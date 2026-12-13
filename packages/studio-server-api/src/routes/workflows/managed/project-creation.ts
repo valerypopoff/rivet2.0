@@ -7,10 +7,8 @@ import {
   serializeDatasets,
   serializeProject,
 } from '@valerypopoff/rivet2-node';
-import type {
-  StructuralCommand,
-  StructuralMutation,
-} from '../../../../../studio-server-shared/workflow-mutation-contract.js';
+import type { StructuralMutation } from '@valerypopoff/rivet-studio-server-shared/workflow-mutation-contract.js';
+import type { ProjectCreationCommand } from '../data-backend.js';
 import type { WorkflowProjectItem } from '../../../../../studio-server-shared/workflow-types.js';
 import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { createBlankProjectFile, sanitizeWorkflowName } from '../fs-helpers.js';
@@ -31,11 +29,6 @@ import {
   withMutationReceipt,
 } from './namespace-receipts.js';
 import { createPreparedRevisions } from './prepared-revisions.js';
-
-type ProjectCreationCommand = Extract<
-  StructuralCommand,
-  { operation: 'create-project' | 'copy-project' | 'upload-project' }
->;
 
 /** Capture/prepare without a SQL lease; commit identity checks, pointers and
  * receipt together. Never call the save service from inside another transaction. */

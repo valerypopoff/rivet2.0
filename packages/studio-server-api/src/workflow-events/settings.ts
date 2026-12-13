@@ -12,7 +12,6 @@ export const workflowEventSettingsRepository = new VersionedSettingsRepository<W
   key: 'workflow events',
   currentVersion: 2,
   migrations: { 1: (stored) => ({ ...stored, retentionDays: legacyWorkflowEventRetentionDays() }) },
-  optionalRestore: true,
   capturePerRequest: false,
   getPath: () =>
     path.join(

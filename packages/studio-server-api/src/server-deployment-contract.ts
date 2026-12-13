@@ -1,3 +1,5 @@
+import { isInstallationIdentity } from './installation-identity.js';
+
 /** Validate the supported serving boundary before importing the server or opening stores.
  * Migration tools and compatibility fixtures deliberately do not use this entry point.
  */
@@ -16,6 +18,9 @@ export function assertServerDeploymentContract(env: NodeJS.ProcessEnv = process.
         `Rivet Server requires ${name}=${value}. Use a managed container deployment; storage initialization belongs to its migration task. Existing data was not changed.`,
       );
     }
+  }
+  if (!isInstallationIdentity(env.RIVET_INSTALLATION_ID)) {
+    throw new Error('Rivet Server requires RIVET_INSTALLATION_ID from the deployment.');
   }
   if (read('RIVET_WORKFLOW_STORAGE_BACKEND') && read('RIVET_WORKFLOW_STORAGE_BACKEND') !== 'managed') {
     throw new Error('RIVET_WORKFLOW_STORAGE_BACKEND selects retired local storage. Existing data was not changed.');

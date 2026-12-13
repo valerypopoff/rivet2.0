@@ -34,7 +34,7 @@ function limit(value: unknown): number {
 }
 
 function installation(env: NodeJS.ProcessEnv): string | null {
-  const value = env.RIVET_LEGACY_RESTORE_INSTALLATION;
+  const value = env.RIVET_INSTALLATION_ID;
   if (!value?.trim()) return null;
   if (!isInstallationIdentity(value)) throw new Error('Invalid execution policy installation identity.');
   return value;
@@ -95,7 +95,6 @@ function parsePolicy(value: Record<string, unknown>): StoredPolicy {
 export const publishedExecutionSettingsRepository = new VersionedSettingsRepository<StoredPolicy>({
   key: PUBLISHED_EXECUTION_SETTINGS_KEY,
   currentVersion: 1,
-  optionalRestore: true,
   capturePerRequest: false,
   getPath: () =>
     path.join(

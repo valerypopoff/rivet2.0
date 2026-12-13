@@ -19,8 +19,6 @@ import {
 import {
   containerServerConfig,
   containerCredentialDefaults,
-  containerStages,
-  containerStorageChoices,
   createManagedCompose,
   containerStorageIdentity,
   serializeManagedCompose,
@@ -419,14 +417,12 @@ test('all six commands share one managed application model without Kubernetes ma
       assert.equal(m.services.evaluation, undefined);
       assert.equal(m.services.backend.environment.RIVET_HOSTED_EVALUATIONS_ENABLED, 'true');
       assert.equal(m.services.backend.environment.RIVET_HOSTED_EVALUATIONS_WORKER_CONCURRENCY, '1');
-      assert.equal(m.services.backend.environment.RIVET_LEGACY_RESTORE_EVALUATION_READY_URL, undefined);
       assert.equal(m.services.proxy.ports[0], `127.0.0.1:${c.port}:8080`);
       assert.equal(m.services.postgres?.ports, undefined);
       assert.equal(m.services.minio?.ports, undefined);
       assert.ok(!JSON.stringify(m).includes('docker.sock'));
       assert.equal(m.services.migrate.environment.RIVET_MANAGED_SCHEMA_OFFLINE, '');
-      assert.equal(m.services.backend.environment.RIVET_LEGACY_RESTORE_INSTALLATION, `docker/${c.project}`);
-      assert.ok(m.services.backend.volumes.includes('restore:/data/rivet-restore'));
+      assert.equal(m.services.backend.environment.RIVET_INSTALLATION_ID, `docker/${c.project}`);
       const commands = m.services.migrate.command[0];
       assert.ok(commands.indexOf('migrate-managed-workflow-schema') < commands.indexOf('import-managed-app-settings'));
       assert.ok(commands.indexOf('import-managed-app-settings') < commands.indexOf('project-managed-app-settings'));
@@ -692,7 +688,7 @@ test('foreign containers, unlabelled named volumes and foreign networks block be
           ]),
         };
       if (args[0] === 'volume' && args[1] === 'ls')
-        return { stdout: foreign === 'volume' ? `${config.project}_restore` : '' };
+        return { stdout: foreign === 'volume' ? `${config.project}_bundles` : '' };
       if (args[0] === 'network' && args[1] === 'ls')
         return { stdout: foreign === 'network' ? `${config.project}_default` : '' };
       return { stdout: JSON.stringify([{ Labels: {} }]) };
@@ -937,48 +933,34 @@ test('an occupied browser port blocks before storage initialization or migration
   assert.equal(calls[0][0], 'stop');
 });
 
-test('only verified restore preparation starts recovery consumers; other migration outcomes stay blocked', async () => {
-  for (const exitCode of [null, undefined, 1, 74, 75, 76]) {
-    const calls = [];
-    const failure = Object.assign(Error('Preparation result; text is not a decision signal'), { exitCode });
-    const startup = startContainerInstallation(
+test('migration failure prevents consumer startup', async () => {
+  const calls = [];
+  const failure = Object.assign(Error('Migration failed'), { exitCode: 75 });
+  await assert.rejects(
+    startContainerInstallation(
       { local: true },
       async (args, options) => {
         calls.push(args);
-        if (args[0] === 'run' && args.at(-1) === 'migrate') {
-          assert.deepEqual(options.acceptedExitCodes, [75]);
-          if (exitCode === 75) return { exitCode };
+        if (args.at(-1) === 'migrate') {
+          assert.equal(options?.acceptedExitCodes, undefined);
           throw failure;
         }
       },
       async () => {},
-    );
-    if (exitCode === 75) {
-      assert.deepEqual(await startup, { restoreRecovery: true });
-      assert.equal(calls.at(-1)[0], 'up');
-      assert.ok(calls.at(-1).includes('backend'));
-      const message = containerStartupMessage({ port: 8081, uiAuthMode: 'key' }, { restoreRecovery: true });
-      assert.match(message, /8081\/\?restore-legacy-backup/);
-      assert.match(message, /pending restore was retained/);
-      assert.match(message, /no schema migration or settings seeding/);
-    } else {
-      await assert.rejects(startup, (error) => error === failure);
-      assert.equal(calls.at(-1).at(-1), 'migrate');
-    }
-    assert.equal(calls.filter((args) => args.at(-1) === 'migrate').length, 1);
-    assert.ok(calls.every((args) => !args.includes('down') && !args.includes('--volumes')));
-  }
+    ),
+    (error) => error === failure,
+  );
+  assert.equal(calls.at(-1).at(-1), 'migrate');
 });
 
-test('failed recovery readiness still drains producers without replaying preparation', async () => {
+test('failed readiness drains producers without replaying preparation', async () => {
   const calls = [];
-  const failure = Error('Recovery consumer failed');
+  const failure = Error('Consumer failed');
   await assert.rejects(
     startContainerInstallation(
       { local: false },
       async (args) => {
         calls.push(args);
-        if (args.at(-1) === 'migrate') return { exitCode: 75 };
         if (args[0] === 'up') throw failure;
       },
       async () => {},

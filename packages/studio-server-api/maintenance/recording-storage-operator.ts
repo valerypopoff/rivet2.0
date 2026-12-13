@@ -10,7 +10,7 @@ import {
   deriveManagedSettingsEncryptionKey,
 } from '../src/app-settings/managed-settings-crypto.js';
 import { deploymentStorageSettingsRepository } from '../src/deployment-storage-settings.js';
-import { acquireRestoreServingLease } from '../src/legacy-restore/control.js';
+import { checkDeploymentIdentity, type InstallationBinding } from '../src/deployment-identity.js';
 import { getManagedDbPoolConfig } from '../src/routes/workflows/managed/db.js';
 import {
   getManagedWorkflowStorageConfig,
@@ -159,7 +159,13 @@ export async function recordingStorageRequiredEncodings(pool: Pick<Pool, 'query'
 export async function withRecordingOperatorLease<T>(
   config: ManagedWorkflowStorageConfig,
   role: 'converter' | 'transition',
-  run: (pool: Pool, signal: AbortSignal, check: () => Promise<void>, client: PoolClient) => Promise<T>,
+  run: (
+    pool: Pool,
+    signal: AbortSignal,
+    check: () => Promise<void>,
+    client: PoolClient,
+    installation: InstallationBinding,
+  ) => Promise<T>,
   connection?: Pick<ManagedWorkflowStorageConfig, 'databaseUrl' | 'databaseSslMode'>,
 ) {
   if (role === 'converter' && (isReleaseMaintenanceActive() || isVmMigrationMaintenanceActive()))
@@ -173,7 +179,7 @@ export async function withRecordingOperatorLease<T>(
   const lost = () => abort.abort(new Error('Recording storage coordination was lost.'));
   client.on('error', lost);
   pool.on('error', lost);
-  let unlock: (() => Promise<void>) | undefined, restore: (() => Promise<void>) | undefined;
+  let unlock: (() => Promise<void>) | undefined;
   let checking: Promise<void> | undefined;
   const check = async () => {
     abort.signal.throwIfAborted();
@@ -193,20 +199,18 @@ export async function withRecordingOperatorLease<T>(
   const failures: unknown[] = [];
   let result!: T;
   try {
-    // Serialize converters. Transitions share the lock so their nested DDL or
-    // restore subprocess can join it without deadlocking the outer wrapper.
+    // Transitions share the lock so their nested DDL can join the outer wrapper.
     unlock = await acquireRecordingStorageLock(client, role === 'converter' ? 'exclusive' : 'shared');
-    // Backups/releases also remain readers until completion. Native supervised
-    // restore owns its exclusive restore lock internally and is not nested here.
-    restore = await acquireRestoreServingLease(pool, client);
-    result = await run(pool, abort.signal, check, client);
+    const installation = await checkDeploymentIdentity(client, process.env.RIVET_INSTALLATION_ID);
+    if (!installation) throw new Error('Installation identity is unavailable.');
+    result = await run(pool, abort.signal, check, client, installation);
   } catch (error) {
     failures.push(error);
   } finally {
     // Keep the listener through socket destruction: a terminated PostgreSQL
     // session can emit another error while its failed queries are unwinding.
     // This client is destroyed below, never returned for reuse.
-    for (const dispose of [() => checking, restore, unlock, () => client.release(true), () => pool.end()]) {
+    for (const dispose of [() => checking, unlock, () => client.release(true), () => pool.end()]) {
       try {
         await dispose?.();
       } catch (error) {

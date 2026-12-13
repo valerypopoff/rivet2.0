@@ -5,7 +5,6 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import type { DeploymentStatus } from '../../studio-server-shared/deployment-status-types.js';
 
-let admissionClosed = false;
 export function assertHousekeepingWorkerOwnership(env: NodeJS.ProcessEnv = process.env): void {
   if (env.RIVET_HA_CONTROL_PLANE_MODE !== 'singleton-overlap' || env.RIVET_HA_MAINTENANCE !== '1') return;
   if (
@@ -13,12 +12,6 @@ export function assertHousekeepingWorkerOwnership(env: NodeJS.ProcessEnv = proce
     (globalThis as Record<symbol, unknown>)[Symbol.for('rivet.housekeeping.kernel-owner')] !== true
   )
     throw Error('The overlap maintenance worker requires verified inherited kernel ownership.');
-}
-export function closeHousekeepingAdmission(): void {
-  admissionClosed = true;
-}
-export function getHousekeepingAdmissionState(): 'ready' | 'handover' {
-  return admissionClosed ? 'handover' : 'ready';
 }
 
 export async function getHousekeepingReadiness(
@@ -55,7 +48,7 @@ export async function getHousekeepingReadiness(
 }
 
 export async function readHousekeepingOwner(env: NodeJS.ProcessEnv = process.env) {
-  const file = path.join(env.RIVET_LEGACY_RESTORE_ROOT || '/data/rivet-restore', 'housekeeping-owner.json');
+  const file = path.join(env.RIVET_MAINTENANCE_ROOT || '/data/rivet-maintenance', 'housekeeping-owner.json');
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096)
     throw Error('Housekeeping owner descriptor is unsafe.');
@@ -84,10 +77,7 @@ export async function readHousekeepingOwner(env: NodeJS.ProcessEnv = process.env
 }
 
 /** The private worker never treats an external/UI request as an internal hop. */
-export function createHousekeepingIncarnationGuard(
-  env: NodeJS.ProcessEnv,
-  accepting = () => !admissionClosed,
-): RequestHandler {
+export function createHousekeepingIncarnationGuard(env: NodeJS.ProcessEnv): RequestHandler {
   return (req, res, next) => {
     if (env.RIVET_HA_CONTROL_PLANE_MODE !== 'singleton-overlap' || env.RIVET_HA_MAINTENANCE !== '1') return next();
     const supplied = Buffer.from(String(req.headers['x-rivet-housekeeping-capability'] ?? ''));
@@ -101,17 +91,6 @@ export function createHousekeepingIncarnationGuard(
       res.status(503).json({
         code: 'housekeeping_handover',
         error: 'Maintenance handover in progress. This request was not retried.',
-      });
-      return;
-    }
-    if (
-      !accepting() &&
-      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
-      /^\/api\/workflows\/project-bundles(?:\/container)?\/?(?:\?|$)/.test(req.originalUrl)
-    ) {
-      res.set('Retry-After', '2').status(503).json({
-        code: 'housekeeping_handover',
-        error: 'Maintenance handover in progress. This request was not accepted or retried.',
       });
       return;
     }

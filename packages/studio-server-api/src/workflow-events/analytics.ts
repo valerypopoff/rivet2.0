@@ -81,9 +81,9 @@ export function compileAnalysis(q: AnalysisQuery) {
     [q.entity, q.breakdown, q.input?.field].some((f) => f && isWorkflowEventRunField(f));
   const table = outcomes
     ? `(SELECT e.*, r.result AS __run_result, r.duration_ms AS __run_duration
-    FROM public.workflow_events e LEFT JOIN public.workflow_event_run_results r
+    FROM workflow_events e LEFT JOIN workflow_event_run_results r
     ON r.source=e.source AND r.root_project_id=e.root_project_id AND r.root_run_id=e.metadata->>'rootRunId') AS entries`
-    : 'public.workflow_events';
+    : 'workflow_events';
   const where = [`recorded_at >= ${param(source.from)}::timestamptz`, `recorded_at < ${param(source.to)}::timestamptz`];
   if (source.eventName) where.push(`event_name=${param(source.eventName)}`);
   if (source.filter) where.push(sqlFilter(source.filter, field, param));

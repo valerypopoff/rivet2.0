@@ -11,7 +11,7 @@ metadata:
 spec:
   type: ClusterIP
   {{- if eq .Values.deploymentProfile "single-machine" }}
-  # Role startup/restore probes must remain reachable while peers warm up.
+  # Role startup probes must remain reachable while peers warm up.
   publishNotReadyAddresses: true
   {{- end }}
   selector:

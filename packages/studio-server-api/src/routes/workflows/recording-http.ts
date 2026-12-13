@@ -12,14 +12,10 @@ import { prepareWorkflowRecordingInputExtractor } from './recording-input-extrac
 import { normalizeWorkflowRecordingInputFilter, parseWorkflowRecordingInputAfter } from './recording-input-filter.js';
 import { getStatisticsQueryPeriod } from './recording-statistics.js';
 import {
-  deleteWorkflowRecordingWithBackend,
-  getWorkflowRunStatisticsWithBackend,
-  listWorkflowRecordingRunsPageWithBackend,
-  listWorkflowRecordingWorkflowsWithBackend,
-  listWorkflowRunStatisticsCatalogWithBackend,
-  readWorkflowRecordingArtifactWithBackend,
-  getWorkflowRecordingSummaryWithBackend,
-} from './storage-backend.js';
+  deleteWorkflowRecording,
+  getWorkflowRecordingReader,
+  listWorkflowRecordingRunsPage,
+} from './recording-storage.js';
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
@@ -99,7 +95,9 @@ export function registerWorkflowRecordingHttpRoutes(
     timing,
     asyncHandler(async (req, res) => {
       const startedAt = performance.now();
-      const catalog = await listWorkflowRecordingWorkflowsWithBackend(req.query.includeEvidence === 'true');
+      const includeEvidence = req.query.includeEvidence === 'true';
+      const recordings = await getWorkflowRecordingReader();
+      const catalog = await recordings.listWorkflowRecordingWorkflows(includeEvidence);
       res.setHeader('Server-Timing', `recording_catalog;dur=${(performance.now() - startedAt).toFixed(2)}`);
       prepareWorkflowRecordingInputExtractor();
       res.json(catalog);
@@ -110,7 +108,8 @@ export function registerWorkflowRecordingHttpRoutes(
     '/run-statistics/targets',
     asyncHandler(async (req, res) => {
       const query = runStatisticsCatalogQuerySchema.parse(req.query);
-      res.json(await listWorkflowRunStatisticsCatalogWithBackend(query.surface));
+      const recordings = await getWorkflowRecordingReader();
+      res.json(await recordings.listWorkflowRunStatisticsCatalog(query.surface));
     }),
   );
 
@@ -126,7 +125,8 @@ export function registerWorkflowRecordingHttpRoutes(
       } catch (error) {
         throw badRequest(error instanceof Error ? error.message : 'Invalid statistics period');
       }
-      res.json(await getWorkflowRunStatisticsWithBackend({ ...body, period }));
+      const recordings = await getWorkflowRecordingReader();
+      res.json(await recordings.getWorkflowRunStatistics({ ...body, period }));
     }),
   );
 
@@ -159,7 +159,7 @@ export function registerWorkflowRecordingHttpRoutes(
       }
 
       try {
-        const runsPage = await listWorkflowRecordingRunsPageWithBackend({
+        const runsPage = await listWorkflowRecordingRunsPage({
           includeEvidence: parsedQuery.includeEvidence,
           workflowId: String(req.params.workflowId ?? ''),
           page: parsedQuery.page,
@@ -197,7 +197,7 @@ export function registerWorkflowRecordingHttpRoutes(
         .parse(req.query);
       const recordingId = z.string().min(1).max(256).parse(req.params.recordingId);
       res.json(
-        await listWorkflowRecordingRunsPageWithBackend({
+        await listWorkflowRecordingRunsPage({
           workflowId: recordingId,
           includeEvidence: req.query.includeEvidence === 'true',
           page,
@@ -209,44 +209,29 @@ export function registerWorkflowRecordingHttpRoutes(
     }),
   );
 
-  workflowsRouter.get(
-    '/recordings/:recordingId/recording',
-    asyncHandler(async (req, res) => {
-      res
-        .type('text/plain; charset=utf-8')
-        .send(await readWorkflowRecordingArtifactWithBackend(String(req.params.recordingId ?? ''), 'recording'));
-    }),
-  );
-
-  workflowsRouter.get(
-    '/recordings/:recordingId/replay-project',
-    asyncHandler(async (req, res) => {
-      res
-        .type('text/plain; charset=utf-8')
-        .send(await readWorkflowRecordingArtifactWithBackend(String(req.params.recordingId ?? ''), 'replay-project'));
-    }),
-  );
-
-  workflowsRouter.get(
-    '/recordings/:recordingId/replay-dataset',
-    asyncHandler(async (req, res) => {
-      res
-        .type('text/plain; charset=utf-8')
-        .send(await readWorkflowRecordingArtifactWithBackend(String(req.params.recordingId ?? ''), 'replay-dataset'));
-    }),
-  );
+  for (const artifact of ['recording', 'replay-project', 'replay-dataset'] as const) {
+    workflowsRouter.get(
+      `/recordings/:recordingId/${artifact}`,
+      asyncHandler(async (req, res) => {
+        const id = String(req.params.recordingId ?? '');
+        const recordings = await getWorkflowRecordingReader();
+        res.type('text/plain; charset=utf-8').send(await recordings.readWorkflowRecordingArtifact(id, artifact));
+      }),
+    );
+  }
 
   workflowsRouter.get(
     '/recordings/:recordingId/summary',
     asyncHandler(async (req, res) => {
-      res.json(await getWorkflowRecordingSummaryWithBackend(String(req.params.recordingId ?? '')));
+      const recordings = await getWorkflowRecordingReader();
+      res.json(await recordings.getWorkflowRecordingSummary(String(req.params.recordingId ?? '')));
     }),
   );
 
   workflowsRouter.delete(
     '/recordings/:recordingId',
     asyncHandler(async (req, res) => {
-      await deleteWorkflowRecordingWithBackend(String(req.params.recordingId ?? ''));
+      await deleteWorkflowRecording(String(req.params.recordingId ?? ''));
       res.json({ deleted: true });
     }),
   );

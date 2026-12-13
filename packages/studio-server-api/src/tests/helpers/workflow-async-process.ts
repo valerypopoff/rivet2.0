@@ -104,13 +104,15 @@ export async function startAsyncWorkflowProcess(
       ? undefined
       : await (hooks.startStorage ?? startManagedHistoryStorage)({ signal: options.signal });
     options.signal?.throwIfAborted();
+    // A file can reuse its disposable MinIO process across isolated API instances.
+    const bucket = `async-fixture-${crypto.randomUUID()}`;
     const storage = options.storage ?? {
       storageMode: 'managed',
       databaseMode: 'managed',
       databaseSslMode: 'disable',
       databaseConnectionString: owned!.databaseUrl,
-      storageUrl: owned!.objectStorageUrl + '/async-fixture',
-      objectStorageBucket: 'async-fixture',
+      storageUrl: `${owned!.objectStorageUrl}/${bucket}`,
+      objectStorageBucket: bucket,
       objectStorageEndpoint: owned!.objectStorageUrl,
       objectStorageRegion: 'us-east-1',
       objectStoragePrefix: 'workflows/',
@@ -210,7 +212,7 @@ async function startOwnedProcess(
     RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS: String(maxActiveRuns),
     ...(options.liveExecutionPolicy || options.resourceMonitoring
       ? {
-          RIVET_LEGACY_RESTORE_INSTALLATION: 'fixture/async',
+          RIVET_INSTALLATION_ID: 'fixture/async',
           RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({
             mode: options.admissionMode ?? 'enforce',
             maxActiveRunsPerPod: maxActiveRuns,

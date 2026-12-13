@@ -6,12 +6,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { assertPortableRuntimeTree } from '../legacy-restore/native-runtime.js';
-import { localSourceBundleLimit, withLocalSourceBudget } from '../local-metadata/source-budget.js';
-import { LocalUpgradeDiagnosticError } from '../local-metadata/upgrade-diagnostics.js';
-import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
-
-import { iterateSourceRecordings } from '../local-metadata/filesystem-recording-source.js';
 import {
   collectSourceWorkflows,
   iterateSourceWorkflows,
@@ -34,7 +28,7 @@ import { readStoredWorkflowRecordingMetadata } from '../routes/workflows/recordi
 import {
   enableWorkflowRecordingMigrationCopyMode,
   initializeWorkflowRecordingStorage,
-  listWorkflowRecordingRunsPage,
+  readFilesystemRecordingRunsForMigration,
   listWorkflowRecordingWorkflows,
   readWorkflowRecordingArtifact,
 } from '../routes/workflows/recordings.js';
@@ -51,13 +45,8 @@ import {
   verifyVmMigrationTargetGate,
 } from '../vm-migration-target-gate.js';
 import { collectSourceAppSettings, migrateAppSettings } from './migrate-app-settings.js';
-import { migrateOperationalSqlite, validateOperationalMigrationSource } from './migrate-operational-sqlite.js';
-import {
-  assertRuntimeLibraryArchiveSpace,
-  migrateRuntimeLibraries,
-  readSourceRuntimeSelection,
-  validateRuntimeLibraryDirectory,
-} from './migrate-runtime-libraries.js';
+import { migrateOperationalSqlite } from './migrate-operational-sqlite.js';
+import { migrateRuntimeLibraries } from './migrate-runtime-libraries.js';
 import {
   collectFolderPaths,
   fingerprintWorkflowMigrationState,
@@ -224,7 +213,7 @@ async function importSourceWorkflows(
       importedProjects.set(workflow.relativePath, workflow.workflowId);
       continue;
     }
-    const importedProject = await backend.importWorkflow({
+    const importedProject = await backend.projects.importWorkflow({
       workflowId: workflow.workflowId,
       relativePath: workflow.relativePath,
       name: workflow.name,
@@ -265,7 +254,7 @@ async function importSourceFolders(
   const folderPaths = collectFolderPaths(
     native ? (await native.workflows.getTree()).folders : await listWorkflowFolders(root),
   );
-  const existingPaths = new Set(collectFolderPaths((await backend.getTree()).folders));
+  const existingPaths = new Set(collectFolderPaths((await backend.projects.getTree()).folders));
   for (const existingPath of existingPaths) {
     if (!folderPaths.includes(existingPath)) throw new Error(`Unexpected managed workflow folder: ${existingPath}`);
   }
@@ -273,13 +262,32 @@ async function importSourceFolders(
   for (const folderPath of folderPaths) {
     if (!existingPaths.has(folderPath)) {
       const parent = path.posix.dirname(folderPath);
-      await backend.createWorkflowFolderItem(path.posix.basename(folderPath), parent === '.' ? '' : parent);
+      await backend.projects.createWorkflowFolderItem(path.posix.basename(folderPath), parent === '.' ? '' : parent);
     }
     await recordMigrationProgress({
       domain: 'folder',
       id: folderPath,
       sourceHash: createHash('sha256').update(folderPath).digest('hex'),
     });
+  }
+}
+
+/** Copy and verification walk the same unfiltered, newest-first source pages. */
+async function* sourceRecordingPages(
+  root: string,
+  native: SqliteMigrationSource | undefined,
+  { workflowId, totalRuns }: { workflowId: string; totalRuns: number },
+) {
+  const pageSize = 100;
+  for (let offset = 0; offset < totalRuns; offset += pageSize) {
+    const page = offset / pageSize + 1;
+    const runs = native
+      ? (await native.workflows.listWorkflowRecordingRunsPage({ workflowId, page, pageSize })).runs
+      : await readFilesystemRecordingRunsForMigration(root, workflowId, offset, pageSize);
+    if (runs.length !== Math.min(pageSize, totalRuns - offset) || runs.some((run) => run.workflowId !== workflowId)) {
+      throw new Error(`Recording source page does not match its catalog for ${workflowId}`);
+    }
+    yield { page, pageSize, runs };
   }
 }
 
@@ -308,17 +316,11 @@ async function importSourceRecordings(
       throw new Error(`Recordings refer to a project that was not imported: ${relativePath}`);
     }
 
-    let page = 1;
-    const pageSize = 100;
-    while (true) {
-      const runsPage = native
-        ? await native.workflows.listWorkflowRecordingRunsPage({
-            workflowId: sourceWorkflow.workflowId,
-            page: page,
-            pageSize: pageSize,
-          })
-        : await listWorkflowRecordingRunsPage(root, sourceWorkflow.workflowId, page, pageSize, 'all');
-      for (const run of runsPage.runs) {
+    if (sourceWorkflow.totalRuns && sourceWorkflow.workflowId !== importedProject) {
+      throw new Error(`Recording source identity does not match the imported project: ${relativePath}`);
+    }
+    for await (const { runs } of sourceRecordingPages(root, native, sourceWorkflow)) {
+      for (const run of runs) {
         if (
           run.status === 'accepted' ||
           run.status === 'running' ||
@@ -335,7 +337,7 @@ async function importSourceRecordings(
         const replayProjectContents = await readArtifact('replay-project');
         const replayDatasetContents = run.hasReplayDataset ? await readArtifact('replay-dataset') : null;
 
-        await backend.importWorkflowRecording({
+        await backend.recordings.importWorkflowRecording({
           recordingId: run.id,
           workflowId: importedProject,
           sourceProjectRelativePath: relativePath,
@@ -363,12 +365,6 @@ async function importSourceRecordings(
             .digest('hex'),
         });
       }
-
-      if (page * pageSize >= runsPage.totalRuns) {
-        break;
-      }
-
-      page += 1;
     }
 
     if (sourceWorkflow.totalRuns > 0) {
@@ -425,6 +421,7 @@ async function validateSourceRecordingBundles(recordingsRoot: string): Promise<n
 async function verifyMigration(
   root: string,
   backend: ManagedWorkflowBackend,
+  sourceRecordingCount: number,
   native?: SqliteMigrationSource,
 ): Promise<VerificationSummary> {
   const [sourceFolders, sourceWorkflows, sourceRecordingWorkflows, targetTree, targetRecordingWorkflows] =
@@ -432,8 +429,8 @@ async function verifyMigration(
       native ? native.workflows.getTree().then((tree) => tree.folders) : listWorkflowFolders(root),
       native ? native.projectHeaders() : readFilesystemProjectHeaders(root),
       native ? native.workflows.listWorkflowRecordingWorkflows() : listWorkflowRecordingWorkflows(root),
-      backend.getTree(),
-      backend.listWorkflowRecordingWorkflows(),
+      backend.projects.getTree(),
+      backend.recordings.listWorkflowRecordingWorkflows(),
     ]);
   const sourceIds = new Set(sourceWorkflows.map((workflow) => workflow.workflowId));
   for (const indexed of native ? [] : await listWorkflowRecordingWorkflowStatsRows()) {
@@ -461,13 +458,6 @@ async function verifyMigration(
     }))
     .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 
-  const targetFolderPathSet = new Set(targetFolderPaths);
-  for (const sourceFolderPath of sourceFolderPaths) {
-    if (!targetFolderPathSet.has(sourceFolderPath)) {
-      throw new Error(`Managed workflow folder is missing: ${sourceFolderPath}`);
-    }
-  }
-
   const sourceRecordingState = flattenProjectsFromRecordingSummary(sourceRecordingWorkflows.workflows);
   const targetRecordingState = flattenProjectsFromRecordingSummary(targetRecordingWorkflows.workflows);
   const summary = verifyMigrationState({
@@ -475,6 +465,7 @@ async function verifyMigration(
     targetFolderPaths,
     sourceProjectState,
     targetProjectState,
+    sourceRecordingCount,
     sourceRecordingState,
     targetRecordingState,
   });
@@ -482,7 +473,7 @@ async function verifyMigration(
   for await (const source of native ? native.projects() : iterateSourceWorkflows(root)) {
     assertWorkflowSnapshotMatches(source, await backend.readWorkflowMigrationSnapshot(source.relativePath));
     if (source.publishedEndpointName) {
-      const resolved = await backend.loadPublishedExecutionProject(source.publishedEndpointName);
+      const resolved = await backend.execution.loadPublishedExecutionProject(source.publishedEndpointName);
       if (!resolved) throw new Error(`Managed published execution route is missing: ${source.relativePath}`);
       if (resolved.project.metadata.id !== source.workflowId)
         throw new Error(`Managed published execution route selected another project: ${source.relativePath}`);
@@ -490,15 +481,15 @@ async function verifyMigration(
         throw new Error(`Managed published execution access policy differs: ${source.relativePath}`);
     }
     if (source.endpointName && source.publishedEndpointName) {
-      const latest = await backend.loadLatestExecutionProject(source.endpointName);
+      const latest = await backend.execution.loadLatestExecutionProject(source.endpointName);
       if (latest?.project.metadata.id !== source.workflowId) {
         throw new Error(`Managed latest execution route did not resolve: ${source.relativePath}`);
       }
     }
     for (const app of source.publishedWebApps) {
       const [resolved, policy] = await Promise.all([
-        backend.loadPublishedWebAppExecutionProject(app.slug),
-        backend.resolveWebAppAccessPolicy(app.slug),
+        backend.execution.loadPublishedWebAppExecutionProject(app.slug),
+        backend.execution.resolveWebAppAccessPolicy(app.slug),
       ]);
       if (
         resolved?.project.metadata.id !== source.workflowId ||
@@ -518,25 +509,18 @@ async function verifyMigration(
     );
     if (!targetWorkflow)
       throw new Error(`Managed recording workflow is missing: ${sourceWorkflow.project.relativePath}`);
-    for (let page = 1; ; page += 1) {
-      const sourceRuns = native
-        ? await native.workflows.listWorkflowRecordingRunsPage({
-            workflowId: sourceWorkflow.workflowId,
-            page: page,
-            pageSize: 100,
-          })
-        : await listWorkflowRecordingRunsPage(root, sourceWorkflow.workflowId, page, 100, 'all');
-      const targetRuns = await backend.listWorkflowRecordingRunsPage({
+    for await (const { page, pageSize, runs } of sourceRecordingPages(root, native, sourceWorkflow)) {
+      const targetRuns = await backend.recordings.listWorkflowRecordingRunsPage({
         workflowId: targetWorkflow.workflowId,
-        page: page,
-        pageSize: 100,
+        page,
+        pageSize,
         statusFilter: 'all',
       });
-      if (sourceRuns.runs.length !== targetRuns.runs.length) {
+      if (runs.length !== targetRuns.runs.length || targetRuns.totalRuns !== sourceWorkflow.totalRuns) {
         throw new Error(`Managed recording page differs for ${sourceWorkflow.project.relativePath}`);
       }
       const targetById = new Map(targetRuns.runs.map((run) => [run.id, run]));
-      for (const run of sourceRuns.runs) {
+      for (const run of runs) {
         const copied = targetById.get(run.id);
         if (
           !copied ||
@@ -573,21 +557,18 @@ async function verifyMigration(
             native
               ? native.workflows.readWorkflowRecordingArtifact(run.id, artifact)
               : readWorkflowRecordingArtifact(root, run.id, artifact),
-            backend.readWorkflowRecordingArtifact(run.id, artifact),
+            backend.recordings.readWorkflowRecordingArtifact(run.id, artifact),
           ]);
           if (sourceContents !== targetContents) {
             throw new Error(`Managed ${artifact} artifact mismatch for recording ${run.id}`);
           }
         }
       }
-      if (page * 100 >= sourceRuns.totalRuns) break;
     }
   }
 
   return summary;
 }
-
-export type LegacyRestoreRoots = { workflows: string; recordings: string; appData: string; runtimeLibraries: string };
 
 /** Retain only cross-domain identity/route metadata, never full project histories. */
 async function readFilesystemProjectHeaders(root: string) {
@@ -599,108 +580,6 @@ async function readFilesystemProjectHeaders(root: string) {
     headers.push({ workflowId, relativePath, endpointName, lastPublishedAt, endpointStatus });
   }
   return headers.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-}
-
-/** Complete non-mutating source preflight, shared by UI restore and its worker. */
-export async function prepareLegacyRestoreSource(
-  roots: LegacyRestoreRoots,
-  target: ManagedWorkflowStorageConfig,
-  options: { runtimePlatformValidated?: boolean } = {},
-) {
-  enableWorkflowRecordingMigrationCopyMode();
-  const workflows = await readFilesystemProjectHeaders(roots.workflows);
-  let recordings = 0;
-  // Use the bounded authoritative reader, not the serving index/normalizer.
-  // Missing project owners, duplicate run IDs and gzip bombs must fail before deletion.
-  for await (const _recording of iterateSourceRecordings(roots.recordings, workflows)) recordings++;
-  const settings = await collectSourceAppSettings(roots.appData, target);
-  await validateOperationalMigrationSource(roots.appData);
-  const { manifest, directory } = await readSourceRuntimeSelection(roots.runtimeLibraries);
-  if (Object.keys(manifest.packages).length) {
-    if (!options.runtimePlatformValidated) await assertPortableRuntimeTree(directory!);
-    await validateRuntimeLibraryDirectory(directory!);
-    const archiveAllowance = await assertRuntimeLibraryArchiveSpace(directory!, path.dirname(roots.runtimeLibraries));
-    if (archiveAllowance > BigInt(localSourceBundleLimit()))
-      throw new LocalUpgradeDiagnosticError('source-bundle-limit');
-  }
-  return {
-    projects: workflows.length,
-    recordings,
-    runtimePackages: Object.keys(manifest.packages).length,
-    settings,
-    sourceManifest: fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)),
-  };
-}
-
-/** Restore uses the same per-domain importer and exact verifier, not an alternate graph/settings parser. */
-export async function importLegacyRestoreSource(options: {
-  roots: LegacyRestoreRoots;
-  target: ManagedWorkflowStorageConfig;
-  encryptionKey: string;
-  settings: readonly import('./migrate-app-settings.js').SettingsRow[];
-  sourceManifest: string;
-  verifyOnly: boolean;
-}) {
-  const { roots, target, verifyOnly } = options;
-  enableWorkflowRecordingMigrationCopyMode();
-  if (fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)) !== options.sourceManifest)
-    throw new Error('Prepared restore source changed.');
-  // UI restore replaces data in an initialized installation. Only the deployment
-  // migration Job may migrate its schema; serving pods must verify it instead.
-  const backend = new ManagedWorkflowBackend(target, undefined, { migrationMode: verifyOnly ? 'verify' : 'restore' });
-  const gatePool = new Pool(getManagedDbPoolConfig(target));
-  const releaseGate = await acquireVmMigrationImporterLock(gatePool);
-  const sourceIdentity = migrationSourceIdentity([
-    roots.workflows,
-    roots.appData,
-    roots.recordings,
-    roots.runtimeLibraries,
-  ]);
-  const targetIdentity = migrationTargetIdentity(target);
-  try {
-    if (!verifyOnly) {
-      await beginVmMigrationTarget(gatePool, sourceIdentity, targetIdentity);
-      await bindVmMigrationSourceManifest(gatePool, sourceIdentity, targetIdentity, options.sourceManifest);
-    }
-    await backend.initialize();
-    if (!verifyOnly) {
-      await importSourceFolders(roots.workflows, backend);
-      const projects = await importSourceWorkflows(iterateSourceWorkflows(roots.workflows), backend);
-      await importSourceRecordings(roots.workflows, backend, projects);
-    }
-    const summary = await verifyMigration(roots.workflows, backend);
-    await migrateOperationalSqlite({ sourceAppDataRoot: roots.appData, target, verifyOnly });
-    await withLocalSourceBudget(() =>
-      migrateRuntimeLibraries({
-        sourceRoot: roots.runtimeLibraries,
-        target,
-        verifyOnly,
-        platformValidated: true,
-        artifactTemporaryDirectory: path.dirname(roots.runtimeLibraries),
-      }),
-    );
-    await migrateAppSettings({
-      sourceRoot: roots.appData,
-      target,
-      encryptionKey: options.encryptionKey,
-      verifyOnly,
-      preparedRows: options.settings,
-    });
-    if (fingerprintVmMigrationSourceParts(await readVmMigrationSourceParts(roots)) !== options.sourceManifest)
-      throw new Error('Restore source changed during import.');
-    if (verifyOnly) await verifyVmMigrationTargetGate(gatePool, sourceIdentity, targetIdentity);
-    return summary;
-  } finally {
-    try {
-      await backend.dispose();
-    } finally {
-      try {
-        await releaseGate();
-      } finally {
-        await gatePool.end();
-      }
-    }
-  }
 }
 
 async function main() {
@@ -871,7 +750,7 @@ async function main() {
 
     if (mode === 'migrate') {
       const sourceProjectPaths = new Set(sourceWorkflows.map((workflow) => workflow.relativePath));
-      const targetTree = await backend.getTree();
+      const targetTree = await backend.projects.getTree();
       for (const project of flattenProjects(targetTree.projects, targetTree.folders)) {
         if (!sourceProjectPaths.has(project.relativePath)) {
           throw new Error(`Unexpected managed workflow: ${project.relativePath}`);
@@ -888,7 +767,7 @@ async function main() {
     }
 
     console.log(`[workflow-storage:${mode}] Verifying managed state...`);
-    const summary = await verifyMigration(sourceRoot, backend, native);
+    const summary = await verifyMigration(sourceRoot, backend, sourceRecordingCount, native);
     console.log(
       `[workflow-storage:${mode}] Verified ${summary.targetProjectCount} workflows, ${summary.targetFolderCount} folders, and ${summary.targetRecordingWorkflowCount} recording workflow summaries.`,
     );

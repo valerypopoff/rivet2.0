@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
+import type { HostedProjectSaveOptions } from '../data-backend.js';
 import { previousStructuralResult, structuralTransaction, assertSaveAsDestination } from './structural-admission.js';
 import { captureOperation } from './namespace-receipts.js';
 import { createPreparedRevisions } from './prepared-revisions.js';
@@ -16,7 +16,7 @@ import { WORKFLOW_PROJECT_EXTENSION } from '../../../../../studio-server-shared/
 import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { normalizeHostedProjectTitle, parseHostedProjectContents } from '../hosted-project-contents.js';
 import { normalizeStoredEndpointName, normalizeWorkflowEndpointLookupName } from '../endpoint-names.js';
-import { normalizeEmailList } from '../publication.js';
+import { normalizeEmailList } from '../publication-policy.js';
 import {
   getManagedWorkflowProjectVirtualPath,
   normalizeManagedWorkflowRelativePath,
@@ -108,15 +108,7 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
       };
     },
 
-    async saveHostedProject(options: {
-      projectPath: string;
-      contents: string;
-      datasetsContents: string | null;
-      expectedRevisionId?: string | null;
-      projectId?: string;
-      saveIntent?: 'in-place' | 'save-as';
-      structuralMutation?: StructuralMutation;
-    }): Promise<SaveHostedProjectResult> {
+    async saveHostedProject(options: HostedProjectSaveOptions): Promise<SaveHostedProjectResult> {
       const captured = captureOperation(
         options,
         (input) => input.structuralMutation,
@@ -132,7 +124,8 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
           },
         }),
       );
-      options = structuredClone(captured.input); // Normalized working bytes, never digest authority.
+      // Replace only the top-level content strings. Keep the frozen receipt and digest input intact.
+      options = { ...captured.input };
       const admission = captured.admission;
       if (options.structuralMutation) {
         const previous = await previousStructuralResult<SaveHostedProjectResult>(context, admission);

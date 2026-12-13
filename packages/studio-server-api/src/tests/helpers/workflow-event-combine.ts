@@ -268,7 +268,7 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
     try {
       const wrapped = {
         query: async (sql: string, params?: unknown[]) => {
-          if (sql.includes('public.workflow_event_run_results')) completionQueries.push({ sql, params });
+          if (/\bFROM workflow_event_run_results\b/.test(sql)) completionQueries.push({ sql, params });
           return observed.query(sql, params);
         },
       } as PoolClient;

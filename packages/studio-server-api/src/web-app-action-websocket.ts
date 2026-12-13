@@ -1,6 +1,5 @@
 import { hostname } from 'node:os';
 import { isVmMigrationMaintenanceActive } from './vm-migration-maintenance.js';
-import { isLegacyRestorePaused } from './legacy-restore/service.js';
 import { watchAuthorization } from './watch-authorization.js';
 import { runOutsideAppSettingsSnapshot } from './app-settings/settings-repository.js';
 import type { IncomingMessage, Server } from 'node:http';
@@ -584,7 +583,7 @@ export async function initializeWebAppActionWebSockets(
       rejectUpgrade(socket, 404, 'Not Found');
       return;
     }
-    if (isVmMigrationMaintenanceActive() || isLegacyRestorePaused()) {
+    if (isVmMigrationMaintenanceActive()) {
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return;
     }

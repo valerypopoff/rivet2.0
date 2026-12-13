@@ -116,10 +116,6 @@ class FilesystemOperationCoordinator {
     }
   }
 
-  async waitForIdle(): Promise<void> {
-    await this.withWrite(async () => undefined);
-  }
-
   #acquire(kind: PendingOperation['kind']): Promise<() => void> {
     if (kind === 'read' && !this.#writerActive && !this.#queue.some((entry) => entry.kind === 'write')) {
       this.#activeReaders += 1;
@@ -712,28 +708,6 @@ export async function withFilesystemWorkflowStorageWrite<T>(operation: () => Pro
       throw error;
     }
   });
-}
-
-export async function withFilesystemWorkflowProjectRead<T>(
-  root: string,
-  projectPath: string,
-  operation: () => Promise<T>,
-): Promise<T> {
-  return operationCoordinator.withWrite(async () => {
-    checkFilesystemProjectTransactionHealth(root);
-    try {
-      await recoverTransactionsUnlocked(root, projectPath);
-      await recoverFilesystemPublicationTransactions(root);
-      await recoverFilesystemProjectMoveTransactions(root);
-    } catch (error) {
-      throw rememberFatalRecoveryError(root, 'defensive-read', projectPath, error);
-    }
-    return operation();
-  });
-}
-
-export async function waitForFilesystemWorkflowStorageIdle(): Promise<void> {
-  await operationCoordinator.waitForIdle();
 }
 
 export async function recoverFilesystemProjectTransactions(root: string): Promise<void> {

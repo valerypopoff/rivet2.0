@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ProjectId } from '@valerypopoff/rivet2-node';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import type { ManagedWorkflowOperationsFactory } from '../routes/workflows/managed/operations.js';
 import { S3ManagedWorkflowBlobStore, type ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
@@ -8,6 +9,9 @@ import { acquireManagedPostgresPool, getManagedPostgresPoolMetrics } from '../ma
 import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
 import { createManagedWorkflowContext } from '../routes/workflows/managed/context.js';
 import { deferEvidenceWork } from '../routes/workflows/recording-evidence-work.js';
+import { WorkflowStorageServices } from '../routes/workflows/storage-services.js';
+import { settleBeforeDeadline } from '../shutdown-deadline.js';
+import { createDeferred } from './helpers/managed-backend-harness.js';
 
 const config: ManagedWorkflowStorageConfig = {
   databaseMode: 'managed',
@@ -22,77 +26,54 @@ const config: ManagedWorkflowStorageConfig = {
   objectStorageForcePathStyle: true,
 };
 
-test('backend drains accepted recording work before closing its evidence owner', async (t) => {
+test('offline disposal does not wait for unrelated serving recordings', async (t) => {
   const before = getManagedPostgresPoolMetrics();
-  const events: string[] = [];
-  const backend = new ManagedWorkflowBackend(
-    config,
-    {
-      dispose() {
-        events.push('storage-closed');
-      },
-    } as ManagedWorkflowBlobStore,
-    { migrationMode: 'verify' },
-  );
-  const disposeEvidence = backend.evidence.dispose.bind(backend.evidence);
-  t.mock.method(backend.evidence, 'dispose', async () => {
-    events.push('evidence-closed');
-    await disposeEvidence();
+  const backend = new ManagedWorkflowBackend(config, { dispose() {} } as ManagedWorkflowBlobStore, {
+    migrationMode: 'verify',
   });
-  const accepted = deferEvidenceWork(async () => {
-    events.push('accepted-write');
-    backend.evidence.track({ id: 'accepted-run', token: 'accepted-token' });
-  });
+  const held = createDeferred<void>();
+  const accepted = deferEvidenceWork(() => held.promise);
   t.after(async () => {
+    held.resolve();
     await accepted;
-    await disposeEvidence();
     await backend.dispose();
   });
-  await backend.dispose();
-  assert.deepEqual(events, ['accepted-write', 'evidence-closed', 'storage-closed']);
+  await settleBeforeDeadline(backend.dispose(), Date.now() + 5000);
   assert.deepEqual(getManagedPostgresPoolMetrics(), before);
 });
 
 for (const action of ['drain', 'dispose'] as const) {
   test(`backend ${action} keeps evidence alive until held accepted work finishes`, async (t) => {
-    let release!: () => void;
-    let entered!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const started = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
+    const held = createDeferred<void>();
+    const started = createDeferred<void>();
     let evidenceClosed = false;
     let storageClosed = false;
     let completed = false;
-    const backend = new ManagedWorkflowBackend(
-      config,
-      {
-        dispose() {
-          storageClosed = true;
-        },
-      } as ManagedWorkflowBlobStore,
-      { migrationMode: 'verify' },
-    );
-    const disposeEvidence = backend.evidence.dispose.bind(backend.evidence);
-    t.mock.method(backend.evidence, 'dispose', async () => {
+    const backend = new ManagedWorkflowBackend(config, {
+      dispose() {
+        storageClosed = true;
+      },
+    } as ManagedWorkflowBlobStore);
+    t.mock.method(backend.recordings, 'initialize', async () => {});
+    await backend.initialize();
+    const disposeEvidence = backend.recordings.evidence.dispose.bind(backend.recordings.evidence);
+    t.mock.method(backend.recordings.evidence, 'dispose', async () => {
       evidenceClosed = true;
       await disposeEvidence();
     });
     const accepted = deferEvidenceWork(async () => {
-      entered();
-      await held;
+      started.resolve();
+      await held.promise;
       assert.equal(evidenceClosed, false, 'Accepted work must retain its evidence owner');
-      backend.evidence.track({ id: `held-${action}`, token: 'accepted-token' });
+      backend.recordings.evidence.track({ id: `held-${action}`, token: 'accepted-token' });
     });
     t.after(async () => {
-      release();
+      held.resolve();
       await accepted.catch(() => undefined);
       await backend.dispose();
       await disposeEvidence();
     });
-    await started;
+    await started.promise;
     const closing = backend[action]().then(() => {
       completed = true;
     });
@@ -100,7 +81,7 @@ for (const action of ['drain', 'dispose'] as const) {
     assert.equal(completed, false, 'The writer barrier must wait for accepted work');
     assert.equal(evidenceClosed, false);
     assert.equal(storageClosed, false);
-    release();
+    held.resolve();
     await Promise.all([accepted, closing]);
     assert.equal(evidenceClosed, true);
     assert.equal(storageClosed, action === 'dispose');
@@ -246,8 +227,10 @@ test('serving composition owns operational producers and settles them before per
 
   let constructions = 0;
   const stores = { profileHealth: {}, evaluations: {} };
+  let sources!: Parameters<ManagedWorkflowOperationsFactory>[0]['sources'];
   const createOperations: ManagedWorkflowOperationsFactory = (input) => {
     constructions++;
+    sources = input.sources;
     assert.deepEqual(Object.keys(input.sources).sort(), [
       'createProjectReferenceLoader',
       'loadSubgraphTarget',
@@ -279,7 +262,7 @@ test('serving composition owns operational producers and settles them before per
     } as ManagedWorkflowBlobStore,
     { createOperations },
   );
-  t.mock.method(backend, 'initialize', async () => {});
+  t.mock.method(backend.recordings, 'initialize', async () => {});
   assert.equal(constructions, 0, 'read-only construction must not allocate operational resources');
   backend.beginRetirement();
   await Promise.all([
@@ -288,6 +271,7 @@ test('serving composition owns operational producers and settles them before per
     backend.getLLMProfileHealthStore(),
   ]);
   assert.equal(constructions, 1);
+  const references = sources.createProjectReferenceLoader();
   await backend.drainAcceptedWork();
   const disposing = backend.dispose();
   await new Promise((resolve) => setImmediate(resolve));
@@ -297,6 +281,10 @@ test('serving composition owns operational producers and settles them before per
   release();
   await disposing;
   assert.deepEqual(events, ['retire', 'settle', 'stop', 'close-persistence']);
+  await assert.rejects(backend.getEvaluationStore(), /shutting down/);
+  const projectId = 'closed' as ProjectId;
+  await assert.rejects(sources.loadSubgraphTarget({ projectId, version: 'latest' }), /shutting down/);
+  await assert.rejects(references.loadProject('/closed.rivet-project', { id: projectId }), /shutting down/);
   // Offline adapters deliberately have no producer factory or serving stores.
   const offline = new ManagedWorkflowBackend(config, { dispose() {} } as ManagedWorkflowBlobStore, {
     migrationMode: 'verify',
@@ -312,22 +300,30 @@ test('serving composition owns operational producers and settles them before per
   assert.equal(constructions, 1);
 });
 
-test('failed operational construction leaves a reachable persistence owner that releases its pool', async (t) => {
+test('a queued recording sees startup failure after cleanup releases the pool', async (t) => {
   const before = getManagedPostgresPoolMetrics();
   const failure = new Error('Operational configuration is invalid');
   let attempts = 0;
-  const backend = new ManagedWorkflowBackend(config, { dispose() {} } as ManagedWorkflowBlobStore, {
-    createOperations() {
-      attempts++;
-      throw failure;
-    },
+  const owner = new WorkflowStorageServices({
+    createManaged: () =>
+      new ManagedWorkflowBackend(config, { dispose() {} } as ManagedWorkflowBlobStore, {
+        createOperations() {
+          attempts++;
+          assert.equal(getManagedPostgresPoolMetrics().pools, before.pools + 1);
+          throw failure;
+        },
+      }),
+    flushRecordings: async () => {},
+    flushRecordingOutcomes: async () => {},
   });
-  t.after(() => backend.dispose());
+  t.after(() => owner.dispose());
   assert.equal(attempts, 0);
-  await assert.rejects(backend.initialize(), (error) => error === failure);
+  // Bound the queue task itself so even a regression releases the blocked disposer.
+  const registration = deferEvidenceWork(() =>
+    settleBeforeDeadline(owner.getRepository('recordings'), Date.now() + 5000),
+  );
+  await assert.rejects(registration, (error) => error === failure);
   assert.equal(attempts, 1);
-  assert.equal(getManagedPostgresPoolMetrics().pools, before.pools + 1);
-  await backend.dispose();
   assert.deepEqual(getManagedPostgresPoolMetrics(), before);
 });
 

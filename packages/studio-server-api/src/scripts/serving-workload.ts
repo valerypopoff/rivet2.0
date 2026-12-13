@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { deserializeProject, serializeProject, serializeDatasets } from '@valerypopoff/rivet2-core/serialization';
-import type { WorkflowDataBackend } from '../routes/workflows/data-backend.js';
+import type { ManagedWorkflowResources } from '../routes/workflows/storage-services.js';
 import type { WorkflowProjectItem } from '../../../studio-server-shared/workflow-types.js';
 
 const conditions = (item: WorkflowProjectItem) => ({
@@ -11,10 +11,9 @@ const conditions = (item: WorkflowProjectItem) => ({
   expectedDraftRevisionId: item.revisionId!,
 });
 
-/** Same deterministic logical workload for both adapters; caller owns a fresh
- * disposable store. This measures service operations, not HTTP/network SLOs. */
+// The caller supplies a fresh disposable store for this service-level workload.
 export async function measureServingWorkload(
-  backend: WorkflowDataBackend,
+  backend: Pick<ManagedWorkflowResources, 'projects' | 'publications' | 'execution' | 'recordings'>,
   checkHealth: () => Promise<void>,
   iterations = 100,
   operational: {
@@ -24,8 +23,8 @@ export async function measureServingWorkload(
 ) {
   const projects: WorkflowProjectItem[] = [];
   for (let index = 0; index < 12; index++) {
-    let item = await backend.createWorkflowProjectItem('', `Workload ${index}`);
-    const loaded = await backend.loadHostedProject(item.absolutePath);
+    let item = await backend.projects.createWorkflowProjectItem('', `Workload ${index}`);
+    const loaded = await backend.projects.loadHostedProject(item.absolutePath);
     const [project, attached] = deserializeProject(loaded.contents);
     const graph = project.graphs[project.metadata.mainGraphId!];
     assert.ok(graph);
@@ -46,7 +45,7 @@ export async function measureServingWorkload(
       },
     ]);
     item = (
-      await backend.saveHostedProject({
+      await backend.projects.saveHostedProject({
         projectPath: item.absolutePath,
         contents: serializeProject(project, attached) as string,
         datasetsContents,
@@ -54,13 +53,13 @@ export async function measureServingWorkload(
       })
     ).project;
     for (let version = 0; version < 3; version++)
-      item = await backend.publishWorkflowProjectItem(
+      item = await backend.publications.publishWorkflowProjectItem(
         item.relativePath,
         { endpointName: `workload-${index}` },
         conditions(item),
       );
     for (let recording = 0; recording < 8; recording++) {
-      const id = await backend.persistWorkflowExecutionRecording({
+      const id = await backend.recordings.persistWorkflowExecutionRecording({
         sourceProject: project,
         sourceProjectPath: item.absolutePath,
         executedProject: project,
@@ -103,7 +102,7 @@ export async function measureServingWorkload(
   const started = performance.now();
   try {
     await timed('cold-execution', async () => {
-      const result = await backend.loadPublishedExecutionProject('workload-1');
+      const result = await backend.execution.loadPublishedExecutionProject('workload-1');
       assert.equal(result?.project.metadata.title, 'Workload 1');
     });
     for (let round = 0; round < iterations; round++) {
@@ -111,40 +110,41 @@ export async function measureServingWorkload(
       await Promise.all([
         timed('tree', async () => {
           assert.equal(
-            (await backend.getTree()).projects.filter((item) => ownedIds.has(item.projectMetadataId)).length,
+            (await backend.projects.getTree()).projects.filter((item) => ownedIds.has(item.projectMetadataId)).length,
             12,
           );
         }),
         timed('recordings-picker', async () => {
           assert.equal(
-            (await backend.listWorkflowRecordingWorkflows()).workflows.filter((item) => ownedIds.has(item.workflowId))
-              .length,
+            (await backend.recordings.listWorkflowRecordingWorkflows()).workflows.filter((item) =>
+              ownedIds.has(item.workflowId),
+            ).length,
             12,
           );
         }),
         timed('project-open', async () => {
-          assert.ok((await backend.loadHostedProject(item.absolutePath)).contents);
+          assert.ok((await backend.projects.loadHostedProject(item.absolutePath)).contents);
         }),
         timed('execution-definition', async () => {
-          const result = await backend.loadPublishedExecutionProject(`workload-${1 + (round % 11)}`);
+          const result = await backend.execution.loadPublishedExecutionProject(`workload-${1 + (round % 11)}`);
           assert.equal(result?.project.metadata.title, item.name);
           if (result) result.project.graphs = {};
         }),
         timed('readiness', checkHealth),
         timed('save-and-publication', async () => {
           const writer = projects[0]!;
-          const loaded = await backend.loadHostedProject(writer.absolutePath);
+          const loaded = await backend.projects.loadHostedProject(writer.absolutePath);
           const [project, attached] = deserializeProject(loaded.contents);
           project.metadata.description = `Round ${round}`;
           const saved = (
-            await backend.saveHostedProject({
+            await backend.projects.saveHostedProject({
               projectPath: writer.absolutePath,
               contents: serializeProject(project, attached) as string,
               datasetsContents: loaded.datasetsContents,
               expectedRevisionId: loaded.revisionId,
             })
           ).project;
-          projects[0] = await backend.publishWorkflowProjectItem(
+          projects[0] = await backend.publications.publishWorkflowProjectItem(
             saved.relativePath,
             { endpointName: 'workload-0' },
             conditions(saved),
@@ -155,7 +155,7 @@ export async function measureServingWorkload(
       sampleResources();
       await yieldTurn();
     }
-    const final = await backend.loadPublishedExecutionProject('workload-1');
+    const final = await backend.execution.loadPublishedExecutionProject('workload-1');
     assert.ok(
       final && Object.keys(final.project.graphs).length > 0,
       'another consumer must not observe execution mutations',

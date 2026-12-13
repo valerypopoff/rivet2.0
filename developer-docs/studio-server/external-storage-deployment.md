@@ -19,9 +19,9 @@ selects an external gateway with existing namespace Secrets and disables Vault.
 - An existing installation-owned PostgreSQL database with migration/runtime
   privileges, provider TLS, and cluster network access. URL-encode reserved
   characters in username/password components.
-  The migration account also needs `CREATE` on that database: legacy restore
-  initializes the separate `rivet_restore_control` schema during the migration
-  hook. Existing permissions on `public` tables alone are insufficient. Before
+  On first install the migration account needs `CREATE` on the database to
+  create the `rivet_restore_control` schema and its installation binding.
+  Upgrades retain the existing binding. Before
   a maintenance cutover, check
   `SELECT has_database_privilege(current_user, current_database(), 'CREATE');`
   through the intended database connection. If it is false, the database owner
@@ -30,13 +30,19 @@ selects an external gateway with existing namespace Secrets and disables Vault.
 - An existing private bucket, actual region/endpoint, and scoped object
   read/write/list/delete credentials. Prefer a dedicated bucket: workflow and
   fixed `runtime-libraries/` roots must not be shared across installations.
-- Dynamic PVC provisioning for restore scratch; set `legacyRestore.storageClassName`
-  if there is no default class. Size for upload, extraction and import scratch.
+- HA requires a persistent disk for housekeeping ownership and project exports.
+  New installations use a `3Gi` claim by default. Set `maintenanceStorage.size`
+  for a larger export budget and `maintenanceStorage.storageClassName` if there
+  is no default StorageClass. On upgrade Helm looks up the live claim and keeps
+  its name, requested size and class. This preserves the lock and existing
+  exports. The installer needs permission to read claims in this namespace.
+  Offline `helm template` output shows the defaults for new claims. Use a
+  server-side dry run to check how existing claims will render.
   Check the selected class's disk type and provider quota before taking serving
   workloads offline. On GKE, a `pd-balanced` class can consume the regional SSD
   quota even when its name contains `standard`. An existing `pd-standard` class
-  is an alternative for restore scratch when that separate quota has capacity,
-  with slower upload/extraction I/O; workflow and settings storage remain remote.
+  is an alternative when that separate quota has capacity. Workflow and settings
+  storage remain remote.
   Never delete unrelated disks to make room. Changing an immutable class on a
   newly created claim requires a guarded retry; replace only a verified unbound,
   empty installation-owned claim after the previous runner has stopped, using

@@ -163,19 +163,19 @@ const timer = setInterval(() => {
 }, 50);
 try {
   await suite.initialize();
-  const created = await suite.workflowMutations.createWorkflowProjectItem('', 'adaptive-pool-study');
-  const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const created = await suite.storage.createWorkflowProjectItem('', 'adaptive-pool-study');
+  const loaded = await suite.storage.loadHostedProject(created.absolutePath);
   const project = isolationFixture(`const fs = require('node:fs');
     fs.writeFileSync(inputs.input.value.marker, 'entered');
     while (!fs.existsSync(inputs.input.value.release)) await new Promise(resolve => setTimeout(resolve, 20));
     return { result: { type: 'number', value: 42 } };`);
   project.metadata.id = suite.rivetNode.loadProjectFromString(loaded.contents).metadata.id;
-  await suite.workflowStorageBackend.saveHostedProject({
+  await suite.storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: suite.rivetNode.serializeProject(project) as string,
     datasetsContents: loaded.datasetsContents,
   });
-  await suite.workflowMutations.publishWorkflowProjectItem(created.relativePath, { endpointName: 'adaptive-study' });
+  await suite.storage.publishWorkflowProjectItem(created.relativePath, { endpointName: 'adaptive-study' });
   const prepareBegan = performance.now();
   await pool.prepare();
   report.prepareMs = performance.now() - prepareBegan;
@@ -184,7 +184,7 @@ try {
   const routers = suite.workflowExecution.createWorkflowExecutionRouters(createIsolatedEndpointSession(pool));
   const { workflowsRouter } = await import('../../routes/workflows/index.js');
   const server = createWorkflowExecutionServerHarness({
-    initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+    initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
     workflowsRouter,
     ...routers,
   });
@@ -280,24 +280,19 @@ try {
     await quiet('after-grace-expiry', 31_000);
     assert.equal(pool.stats.ready, policy === 'warm' ? workers : 1);
     if (!short) await burst(workers, 'after-retirement-ceiling');
-    await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-    const catalog = await suite.workflowRecordings.listWorkflowRecordingWorkflows(suite.workflowsRoot);
+    await suite.storage.flushWorkflowExecutionRecordingPersistence();
+    const catalog = await suite.storage.listWorkflowRecordingWorkflows();
     const workflow = catalog.workflows.find((entry) => entry.project.name === 'adaptive-pool-study');
     assert.ok(workflow);
-    const page = await suite.workflowRecordings.listWorkflowRecordingRunsPage(
-      suite.workflowsRoot,
-      workflow.workflowId,
-      1,
-      100,
-      'all',
-    );
+    const page = await suite.storage.listWorkflowRecordingRunsPage({
+      workflowId: workflow.workflowId,
+      page: 1,
+      pageSize: 100,
+      statusFilter: 'all',
+    });
     assert.equal(page.totalRuns, successful);
     for (const entry of page.runs) {
-      const raw = await suite.workflowRecordings.readWorkflowRecordingArtifact(
-        suite.workflowsRoot,
-        entry.id,
-        'recording',
-      );
+      const raw = await suite.storage.readWorkflowRecordingArtifact(entry.id, 'recording');
       assert.ok(ExecutionRecorder.deserializeFromString(raw).events.length);
     }
     assert.equal(recordingMemory.snapshot().captures, 0);

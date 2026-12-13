@@ -1,5 +1,4 @@
 import type { Pool } from 'pg';
-import type { SubgraphProjectTarget } from '@valerypopoff/rivet2-node';
 import type { WorkflowExecutionSources } from '../data-backend.js';
 import { PostgresRivetLLMProfileHealthStore } from '../../../llm-profile-health/managed-store.js';
 import { PostgresRivetEvaluationStore } from '../../../evaluation-runs/managed-store.js';
@@ -19,9 +18,10 @@ export type ManagedWorkflowOperations = {
 export type ManagedWorkflowOperationsFactory = (input: {
   pool: Pool;
   backgroundTasks: boolean;
-  sources: Pick<WorkflowExecutionSources, 'createProjectReferenceLoader' | 'loadSubgraphTarget'> & {
-    validateSubgraphTarget(target: SubgraphProjectTarget): Promise<void>;
-  };
+  sources: Pick<
+    WorkflowExecutionSources,
+    'createProjectReferenceLoader' | 'loadSubgraphTarget' | 'validateSubgraphTarget'
+  >;
 }) => ManagedWorkflowOperations;
 
 export const createManagedWorkflowOperations: ManagedWorkflowOperationsFactory = ({
@@ -36,8 +36,8 @@ export const createManagedWorkflowOperations: ManagedWorkflowOperationsFactory =
     llmProfileHealthStore: profileHealth,
     createProjectReferenceLoader: () => Promise.resolve(sources.createProjectReferenceLoader()),
     createSubgraphProjectLoader: () => ({
-      loadTarget: sources.loadSubgraphTarget.bind(sources),
-      validateTarget: sources.validateSubgraphTarget.bind(sources),
+      loadTarget: sources.loadSubgraphTarget,
+      validateTarget: sources.validateSubgraphTarget,
     }),
   };
   const directRunner = createHostedEvaluationGraphRunner(executionDependencies);

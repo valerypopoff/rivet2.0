@@ -211,7 +211,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
   const outcomeJoin = (source: string) => {
     if (!outcomeSnapshot) throw new EventQueryError('Missing outcome view. Run the query again.');
     return `(SELECT events.*, outcome.result AS __run_result, outcome.duration_ms AS __run_duration
-      FROM ${source} events LEFT JOIN public.workflow_event_run_results outcome
+      FROM ${source} events LEFT JOIN workflow_event_run_results outcome
       ON outcome.source=events.source AND outcome.root_project_id=events.root_project_id
       AND outcome.root_run_id=events.metadata->>'rootRunId'
       AND (outcome.transaction_epoch <> ${param(outcomeSnapshot.epoch)}::timestamptz
@@ -238,7 +238,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
       filters.push(`(recorded_at,event_id) < (${param(cursor.time)}::timestamptz,${param(cursor.id)}::uuid)`);
     }
     const limit = param((q.limit ?? 50) + 1);
-    const selected = `SELECT * FROM public.workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`;
+    const selected = `SELECT * FROM workflow_events WHERE ${filters.join(' AND ')} ORDER BY recorded_at DESC,event_id DESC LIMIT ${limit}`;
     const metadata = withOutcomes
       ? `metadata || jsonb_build_object('runResult',__run_result,'runDurationMs',__run_duration)`
       : 'metadata';
@@ -251,7 +251,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
         text: `WITH selected AS MATERIALIZED (${selected}) SELECT ${projection} FROM ${source} ORDER BY recorded_at DESC,event_id DESC`,
       };
     }
-    const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
+    const source = withOutcomes ? outcomeJoin('workflow_events') : 'workflow_events';
     return {
       values,
       fingerprint,
@@ -273,7 +273,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
   const d = distinct
     ? `CASE WHEN jsonb_typeof(${distinct}) IN ('string','number','boolean') THEN ${distinct} ELSE NULL END`
     : 'NULL::jsonb';
-  const source = withOutcomes ? outcomeJoin('public.workflow_events') : 'public.workflow_events';
+  const source = withOutcomes ? outcomeJoin('workflow_events') : 'workflow_events';
   const base = `SELECT ${groups.length ? `${groups.join(',')},` : ''}(${invalidGroup}) AS invalid_group,${d} AS d FROM ${source} WHERE ${filters.join(' AND ')}`;
   // Hashable scalar populations avoid sorting every source row for COUNT(DISTINCT).
   // Multiplicity preserves exact excluded-row counts after deduplication.

@@ -32,8 +32,6 @@ hostedEvaluations:
   maxJobsPerRun: 2000
   maxOutstandingJobs: 10000
   # Trials share the editor backend; they do not create another role container.
-legacyRestore:
-  enabled: true
 resourceLimitAcknowledgements:
   proxy:
     memory: 'Single-machine proxy memory cap awaits representative installation measurements.'

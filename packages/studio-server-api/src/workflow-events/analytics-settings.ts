@@ -69,7 +69,6 @@ export function parseAnalysisLibrary(input: unknown): AnalysisLibrary {
 export const analysisRepository = new VersionedSettingsRepository<AnalysisLibrary>({
   key: 'workflow event analytics',
   currentVersion: 1,
-  optionalRestore: true,
   capturePerRequest: false,
   getPath: () =>
     path.join(

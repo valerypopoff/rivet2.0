@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient } from 'pg';
@@ -136,8 +136,9 @@ try {
     HOST: '127.0.0.1',
     RIVET_APP_DATA_ROOT: root,
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'runtime-libraries'),
-    RIVET_LEGACY_RESTORE_ROOT: path.join(root, 'restore'),
+    RIVET_MAINTENANCE_ROOT: path.join(root, 'maintenance'),
     RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
+    RIVET_INSTALLATION_ID: 'fixture/writer',
     RIVET_RUNTIME_CONFIG_PROTOCOL: '1',
     RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',
     RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
@@ -174,6 +175,17 @@ try {
     RIVET_ROLLING_RETIREMENT_TOKEN: token,
     RIVET_PROCESS_INCARNATION: incarnation,
   };
+  stage = 'compiled-migration';
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL('../scripts/migrate-managed-workflow-schema.js', import.meta.url)), 'migrate'],
+    {
+      cwd: root,
+      env,
+      timeout: 15_000,
+      windowsHide: true,
+    },
+  );
   const eventSeed = fileURLToPath(new URL('./helpers/writer-settlement-event.js', import.meta.url));
   stage = 'compiled-api-start';
   child = spawn(process.execPath, ['--import', pathToFileURL(eventSeed).href, serve], {
@@ -229,7 +241,7 @@ try {
       Number(
         (
           await pool!.query(
-            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO public.workflow_event_run_results%'",
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO workflow_event_run_results%'",
           )
         ).rows[0].count,
       ) === 1,

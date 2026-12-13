@@ -19,7 +19,7 @@ test('kernel lock survives owner closure while a maintenance descendant holds it
     process.execPath,
     ['--import', preload, '-e', 'process.stdout.write("ready\\n");setInterval(()=>{},1000)'],
     {
-      env: { ...process.env, RIVET_LEGACY_RESTORE_ROOT: root, RIVET_MAINTENANCE_LOCK_INHERITED: '1' },
+      env: { ...process.env, RIVET_MAINTENANCE_ROOT: root, RIVET_MAINTENANCE_LOCK_INHERITED: '1' },
       stdio: ['ignore', 'pipe', 'inherit', first.fd],
     },
   );
@@ -76,7 +76,7 @@ test('an ownership environment flag and an unrelated open descriptor cannot bypa
       'console.log("unsafe")',
     ],
     {
-      env: { ...process.env, RIVET_LEGACY_RESTORE_ROOT: root, RIVET_MAINTENANCE_LOCK_INHERITED: '1' },
+      env: { ...process.env, RIVET_MAINTENANCE_ROOT: root, RIVET_MAINTENANCE_LOCK_INHERITED: '1' },
       stdio: ['ignore', 'pipe', 'pipe', unrelated.fd],
     },
   );
@@ -106,7 +106,7 @@ test('spawned grandchildren keep the lock even after their Node parent is killed
     {
       env: {
         ...process.env,
-        RIVET_LEGACY_RESTORE_ROOT: root,
+        RIVET_MAINTENANCE_ROOT: root,
         RIVET_MAINTENANCE_LOCK_INHERITED: '1',
         NODE_OPTIONS: `--import=${preload}`,
       },
@@ -146,13 +146,13 @@ test('sanitized maintenance child environments preserve the lock root and their 
   const preload = fileURLToPath(new URL('./maintenance-lock-inherit.mjs', import.meta.url));
   const script = `const {spawnSync}=require('node:child_process');
     const result=spawnSync(process.execPath,['-e',
-      'console.log(JSON.stringify({owner:globalThis[Symbol.for("rivet.housekeeping.kernel-owner")],limit:Error.stackTraceLimit,root:process.env.RIVET_LEGACY_RESTORE_ROOT}))'
-    ],{env:{NODE_OPTIONS:'--stack-trace-limit=27',RIVET_LEGACY_RESTORE_ROOT:'/incorrect-root'}});
+      'console.log(JSON.stringify({owner:globalThis[Symbol.for("rivet.housekeeping.kernel-owner")],limit:Error.stackTraceLimit,root:process.env.RIVET_MAINTENANCE_ROOT}))'
+    ],{env:{NODE_OPTIONS:'--stack-trace-limit=27',RIVET_MAINTENANCE_ROOT:'/incorrect-root'}});
     process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.exitCode=result.status??1;`;
   const child = spawn(process.execPath, ['--import', preload, '-e', script], {
     env: {
       ...process.env,
-      RIVET_LEGACY_RESTORE_ROOT: root,
+      RIVET_MAINTENANCE_ROOT: root,
       RIVET_MAINTENANCE_LOCK_INHERITED: '1',
       NODE_OPTIONS: `--import=${preload}`,
     },

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { serializeProject } from '@valerypopoff/rivet2-core/serialization';
 import type { Project } from '@valerypopoff/rivet2-core';
 import type { ManagedWorkflowContext } from '../../src/routes/workflows/managed/context.js';
@@ -19,10 +20,9 @@ import {
   acquireRecordingStorageLock,
   assertRecordingTransactionLock,
 } from '@valerypopoff/rivet-studio-server-bootstrap/recording-storage.mjs';
-import { readRecordingRestoreIdentity, recompressRecordingBatch } from '../recording-recompression.js';
-import { captureRestoreObjects, type RestoreObject } from '../../src/legacy-restore/scope.js';
+import { recompressRecordingBatch } from '../recording-recompression.js';
 import type { ManagedWorkflowStorageConfig } from '../../src/routes/workflows/storage-config.js';
-import { LegacyRestoreControl } from '../../src/legacy-restore/control.js';
+import { readInstallationBinding, withDeploymentMigration } from '../../src/deployment-identity.js';
 import { getManagedDbPoolConfig } from '../../src/routes/workflows/managed/db.js';
 import { recordingOperatorTransaction, withRecordingOperatorLease } from '../recording-storage-operator.js';
 import { PostgresAppSettingsBackend } from '../../src/app-settings/managed-settings-store.js';
@@ -31,18 +31,13 @@ import { deploymentStorageSettingsRepository } from '../../src/deployment-storag
 export async function verifyRecordingRecompression(
   context: ManagedWorkflowContext,
   config: ManagedWorkflowStorageConfig,
-  copyBackup: (objects: RestoreObject[]) => Promise<ManagedWorkflowContext>,
+  copyBackup: () => Promise<ManagedWorkflowContext>,
   appSettingsEncryptionKey: string,
   runTraffic?: () => Promise<void>,
   readTrace?: (recordingId: string) => Promise<string>,
 ) {
   const { pool, blobStore } = context;
-  const control = new LegacyRestoreControl(getManagedDbPoolConfig(config), 'brotli-test-encryption-key');
-  try {
-    await control.initialize('fixture/rivet');
-  } finally {
-    await control.pool.end();
-  }
+  await withDeploymentMigration(getManagedDbPoolConfig(config), 'fixture/rivet', async () => {});
   const workflowId = 'brotli-recompression-fixture';
   const service = createManagedWorkflowRecordingService({ context });
   const project = { metadata: { id: workflowId, title: 'Brotli fixture', description: '' }, graphs: {} } as Project;
@@ -107,7 +102,7 @@ export async function verifyRecordingRecompression(
   const before = (await pool.query('SELECT * FROM workflow_recordings WHERE recording_id=$1', ['br-01-gzip'])).rows[0];
   const options = {
     cutoff: '2026-02-01T00:00:00.000000Z',
-    restoreIdentity: await readRecordingRestoreIdentity(pool),
+    installation: await readInstallationBinding(pool),
     assertReaders: async () => {},
     workflowId,
     signal: AbortSignal.timeout(30000),
@@ -195,12 +190,12 @@ export async function verifyRecordingRecompression(
   // Replaying a saved cursor cannot duplicate conversion, and epoch mismatch is fail-closed.
   assert.equal((await recompressRecordingBatch(context, { ...options, after: result.after })).converted, 0);
   await assert.rejects(
-    recompressRecordingBatch(context, { ...options, restoreIdentity: 'other-installation' }),
+    recompressRecordingBatch(context, { ...options, installation: { ...options.installation, epoch: randomUUID() } }),
     /identity changed/,
   );
 
   // Exact bytes survive the same real database/object copy used by the backup tests.
-  const restored = await copyBackup(await captureRestoreObjects(pool, config));
+  const restored = await copyBackup();
   try {
     const restoredService = createManagedWorkflowRecordingService({ context: restored });
     assert.equal(await restoredService.readWorkflowRecordingArtifact('br-01-gzip', 'recording'), text);
@@ -402,6 +397,7 @@ async function verifyRecompressionCli(
     assert.equal(first.result.converted, 1);
     assert.equal(first.result.exhausted, false);
     const firstReceipt = JSON.parse(await fs.readFile(receipt, 'utf8'));
+    assert.equal(firstReceipt.restore, JSON.stringify({ deployment: 'fixture/rivet', epoch: null }));
     assert.equal(firstReceipt.after.recordingId, 'br-cli-01');
     const second = await output(apply);
     assert.equal(second.result.converted, 1);

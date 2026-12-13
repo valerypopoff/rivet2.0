@@ -5,20 +5,18 @@ import {
   type ManagedWorkflowResources,
   type WorkflowStorageServiceDependencies,
 } from '../routes/workflows/storage-services.js';
+import { createDeferred } from './helpers/managed-backend-harness.js';
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-function fixture() {
-  const events: string[] = [];
+function managedResources(events: string[]) {
   const health = {},
     evaluations = {};
-  let constructions = 0;
-  const managed = {
+  return {
+    projects: {},
+    bundles: {},
+    publications: {},
+    references: {},
+    recordings: {},
+    execution: {},
     initialize: async () => {
       events.push('initialize');
     },
@@ -37,10 +35,16 @@ function fixture() {
     getLLMProfileHealthStore: async () => health,
     getEvaluationStore: async () => evaluations,
   };
+}
+
+function fixture() {
+  const events: string[] = [];
+  const managed = managedResources(events);
+  let constructions = 0;
   const dependencies: WorkflowStorageServiceDependencies = {
     createManaged: () => {
-      constructions++;
-      return managed as unknown as ManagedWorkflowResources;
+      const instance = constructions++ === 0 ? managed : managedResources(events);
+      return instance as unknown as ManagedWorkflowResources;
     },
     flushRecordings: async () => {
       events.push('flush-recordings');
@@ -61,13 +65,14 @@ function fixture() {
 test('all repository contracts share one owner; installations remain independent', async () => {
   const first = fixture(),
     second = fixture();
-  const repos = await Promise.all([
-    first.owner.getRepository('projects'),
-    first.owner.getRepository('recordings'),
-    first.owner.getRepository('execution'),
-  ]);
-  assert.ok(repos.every((repo) => repo === repos[0]));
-  assert.notEqual(await second.owner.getManaged(), repos[0]);
+  const kinds = ['projects', 'bundles', 'publications', 'references', 'recordings', 'execution'] as const;
+  const repos = await Promise.all(kinds.map((kind) => first.owner.getRepository(kind)));
+  for (const [index, kind] of kinds.entries()) {
+    assert.equal(repos[index], first.managed[kind]);
+    assert.equal(await first.owner.getRepository(kind), repos[index]);
+    assert.notEqual(await second.owner.getRepository(kind), repos[index]);
+  }
+  assert.equal(second.constructions(), 1);
   assert.equal(first.constructions(), 1);
   await Promise.all([first.owner.dispose(), second.owner.dispose()]);
   assert.throws(() => first.owner.getManaged(), /shutting down/);
@@ -75,7 +80,7 @@ test('all repository contracts share one owner; installations remain independent
 
 test('shutdown cancels deferred construction before opening resources', async () => {
   const f = fixture();
-  const rejected = assert.rejects(f.owner.getData(), /shutting down/);
+  const rejected = assert.rejects(f.owner.getRepository('projects'), /shutting down/);
   await f.owner.dispose();
   await rejected;
   assert.equal(f.constructions(), 0);
@@ -115,8 +120,8 @@ test('a failed recording drain retains the owner and its stores', async () => {
 
 test('managed shutdown fences producer startup before waiting for initialization', async () => {
   const f = fixture();
-  const started = deferred();
-  const gate = deferred();
+  const started = createDeferred<void>();
+  const gate = createDeferred<void>();
   let stopping = false;
   f.managed.initialize = async () => {
     f.events.push('initialize');
@@ -142,29 +147,53 @@ test('managed shutdown fences producer startup before waiting for initialization
 
 test('shutdown stops producers before persistence, retaining stores until evidence settles', async () => {
   const f = fixture();
-  await f.owner.getManaged();
-  const health = await f.owner.getProfileHealth();
-  const evaluations = await f.owner.getEvaluations();
+  const managed = await f.owner.getManaged();
+  const health = await managed.getLLMProfileHealthStore();
+  const evaluations = await managed.getEvaluationStore();
   f.dependencies.flushRecordings = async () => {
-    assert.equal(await f.owner.getProfileHealth(), health);
-    assert.equal(await f.owner.getEvaluations(), evaluations);
-    assert.equal(await f.owner.getManaged(), f.managed);
+    const draining = await f.owner.getManaged();
+    assert.equal(draining, managed);
+    assert.equal(await draining.getLLMProfileHealthStore(), health);
+    assert.equal(await draining.getEvaluationStore(), evaluations);
+    assert.equal(await f.owner.getRepository('recordings'), managed.recordings);
+    assert.throws(() => f.owner.initialize(), /shutting down/);
     f.events.push('flush-recordings');
   };
   await Promise.all([f.owner.dispose(), f.owner.dispose()]);
   assert.deepEqual(f.events, ['initialize', 'stop-producers', 'flush-recordings', 'flush-outcomes', 'close']);
 });
 
-test('failed initialization is retryable only after confirmed cleanup', async () => {
+test('startup and first repository lookup share one attempt through failure, cleanup and retry', async () => {
   const f = fixture();
+  const gate = createDeferred<void>();
+  const cleaning = createDeferred<void>();
+  let closes = 0;
+  const failure = new Error('initialization failed');
   f.managed.initialize = async () => {
-    throw new Error('initialization failed');
+    throw failure;
   };
-  await assert.rejects(f.owner.getManaged(), /initialization failed/);
-  f.managed.initialize = async () => {};
-  await f.owner.getManaged();
+  f.managed.dispose = async () => {
+    closes++;
+    cleaning.resolve();
+    await gate.promise;
+  };
+  const startup = f.owner.initialize();
+  const managed = f.owner.getManaged();
+  const projects = f.owner.getRepository('projects');
+  await cleaning.promise;
+  const recordings = f.owner.getRepository('recordings');
+  assert.equal(f.constructions(), 1);
+  const failed = [startup, managed, projects, recordings].map((pending) =>
+    assert.rejects(pending, (error) => error === failure),
+  );
+  gate.resolve();
+  await Promise.all(failed);
+  const [, replacement] = await Promise.all([f.owner.initialize(), f.owner.getRepository('projects')]);
+  assert.notEqual(replacement, f.managed.projects);
+  assert.equal(replacement, (await f.owner.getManaged()).projects);
   assert.equal(f.constructions(), 2);
   await f.owner.dispose();
+  assert.equal(closes, 1);
 });
 
 test('unknown cleanup outcome retains the failed owner and blocks replacement', async () => {

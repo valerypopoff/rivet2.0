@@ -1,3 +1,4 @@
+import { SavedEventQueries } from './SavedEventQueries';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
 import { clearAnalysisSample, newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
@@ -200,50 +201,19 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                     </SegmentedControlButton>
                   </SegmentedControl>
                   {canCombine ? (
-                    <CombineEventsPanel draft={combineDraft} setDraft={setCombineDraft} recent={c.result?.rows ?? []} />
+                    <CombineEventsPanel
+                      draft={combineDraft}
+                      setDraft={setCombineDraft}
+                      recent={c.result?.rows ?? []}
+                      onAccessDenied={c.onAccessDenied}
+                    />
                   ) : (
                     <p role="status">Combine events is unavailable on this server.</p>
                   )}
                 </>
               ) : (
                 <>
-                  <div className="workflow-events-saved">
-                    <div className="workflow-events-controls">
-                      <label>
-                        Saved queries
-                        <WorkflowEventSelect
-                          label="Saved queries"
-                          value={saved.selectedId}
-                          onChange={saved.select}
-                          disabled={saved.disabled}
-                          options={[
-                            { value: '', label: 'Unsaved query' },
-                            ...saved.queries.map((query) => ({ value: query.id, label: query.name })),
-                          ]}
-                          searchable
-                        />
-                      </label>
-                      <label>
-                        Query name
-                        <input
-                          value={saved.name}
-                          maxLength={100}
-                          onChange={(e) => saved.setName(e.target.value)}
-                          disabled={saved.disabled}
-                        />
-                      </label>
-                      <Button onClick={saved.save} isDisabled={saved.disabled}>
-                        {saved.selectedId ? 'Update query' : 'Save query'}
-                      </Button>
-                      {saved.selectedId && (
-                        <Button appearance="danger" onClick={saved.remove} isDisabled={saved.disabled}>
-                          Delete saved query
-                        </Button>
-                      )}
-                    </div>
-                    {saved.error && <p role="alert">{saved.error}</p>}
-                    {saved.saved && <p role="status">Saved queries updated.</p>}
-                  </div>
+                  <SavedEventQueries saved={saved} />
                   <WorkflowEventsSection title="Filters">
                     <div className="workflow-events-controls workflow-events-filters">
                       <label>

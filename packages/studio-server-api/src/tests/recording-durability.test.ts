@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import type { NodeCreatedProcessor } from '@valerypopoff/rivet2-node';
+import type { NodeCreatedProcessor, ProjectId } from '@valerypopoff/rivet2-node';
+import type { ManagedWorkflowContext } from '../routes/workflows/managed/context.js';
+import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
+import { recordingMemory } from '../routes/workflows/recording-memory.js';
+import { createDeferred } from './helpers/managed-backend-harness.js';
 import { ExecutionSession } from '../routes/workflows/execution-session.js';
 import type { RunEvidenceRepository, RunEvidenceOutcome } from '../../../studio-server-shared/workflow-run-evidence.js';
 import {
+  ManagedRecordingEvidence,
   retryableRecordingStorageError,
   recordingDurabilityEnabled,
   validEvidenceHandle,
   evidenceSummary,
   type EvidenceRow,
 } from '../routes/workflows/managed/recording-evidence.js';
-import { createWorkflowRecordingStore } from '../routes/workflows/recordings-store.js';
+import { createWorkflowRecordingQueue } from '../routes/workflows/recording-persistence-queue.js';
 import {
   deferEvidenceWork,
   flushEvidenceWork,
@@ -69,46 +73,71 @@ void test('durable recording defaults on and preserves explicit opt-out', async 
   });
 });
 
-void test('failed trace preparation holds its reservation until sibling compression settles', () => {
-  const compiled = new URL(
-    import.meta.url.endsWith('.ts') ? '../../dist/studio-server-api/src/' : '../',
-    import.meta.url,
+void test('failed project compression waits for the pending trace compressor to release its reservation', async (t) => {
+  const handle = { id: randomUUID(), token: randomUUID() };
+  const { descriptor } = await prepareManagedTextArtifact('trace', '{}', 'br');
+  const row = {
+    run_id: handle.id,
+    workflow_id: metadata.projectId,
+    state: 'succeeded',
+    availability: 'pending',
+    upload_until: new Date(Date.now() + 60_000),
+    input_json: metadata,
+    // A missing trace needs Brotli reconstruction. The invalid gzip level fails the project in parallel.
+    manifest_json: {
+      compression: true,
+      gzipLevel: 99,
+      artifacts: [descriptor],
+      row: { recordingBlobKey: descriptor.key },
+    },
+  };
+  const baseline = recordingMemory.snapshot().estimatedBytes;
+  const held = createDeferred<void>();
+  t.after(() => held.resolve());
+  const reserve = recordingMemory.workspace.bind(recordingMemory);
+  t.mock.method(recordingMemory, 'workspace', <T>(bytes: number, compress: () => Promise<T>) =>
+    reserve(bytes, async () => {
+      await held.promise;
+      return compress();
+    }),
   );
-  const result = spawnSync(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      `
-      import assert from 'node:assert/strict';
-      import zlib from 'node:zlib';
-      import { syncBuiltinESMExports } from 'node:module';
-      import { randomUUID } from 'node:crypto';
-      import { setImmediate } from 'node:timers/promises';
-      const finish = [];
-      zlib.gzip = (_bytes, _options, callback) => finish.push(() => callback(null, Buffer.from('compressed')));
-      syncBuiltinESMExports();
-      const { ManagedRecordingEvidence } = await import(${JSON.stringify(new URL('routes/workflows/managed/recording-evidence.js', compiled).href)});
-      const handle = { id: randomUUID(), token: randomUUID() };
-      const row = { run_id: handle.id, workflow_id: 'project', state: 'succeeded', availability: 'pending',
-        upload_until: new Date(Date.now() + 60000), input_json: { runKind: 'published' },
-        manifest_json: { compression: true, artifacts: [{ key: 'trace', decodedBytes: 999 }], row: { recordingBlobKey: 'trace' } } };
-      const repository = new ManagedRecordingEvidence({ initialize: async () => {}, pool: { query: async () => ({ rows: [row] }) } });
-      const project = { metadata: { id: 'project', title: 'Test', description: '' }, graphs: {} };
-      let settled = false;
-      const work = repository.persist({ sourceProject: project, executedProject: project, executedDatasets: [],
-        recordingSerialized: '{}', runKind: 'published', status: 'succeeded', durationMs: 1 }, handle)
-        .then(() => null, error => { settled = true; return error; });
-      await setImmediate();
-      assert.equal(finish.length, 1, 'Sibling gzip preparation started');
-      assert.equal(settled, false, 'A failed trace must not release ownership while gzip is still pending');
-      finish[0]();
-      assert.match((await work).message, /differs from its manifest/);
-    `,
-    ],
-    { encoding: 'utf8', timeout: 15_000, windowsHide: true },
-  );
-  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const repository = new ManagedRecordingEvidence({
+    initialize: async () => {},
+    pool: { query: async () => ({ rows: [row] }) },
+    blobStore: {
+      getBytes: async () => {
+        throw Object.assign(new Error('Trace missing'), { name: 'NoSuchKey' });
+      },
+    },
+  } as unknown as ManagedWorkflowContext);
+  const project = { metadata: { id: metadata.projectId as ProjectId, title: 'Test', description: '' }, graphs: {} };
+  let settled = false;
+  const work = repository
+    .persist(
+      {
+        sourceProject: project,
+        sourceProjectPath: metadata.sourceProjectRelativePath,
+        executedProject: project,
+        executedAttachedData: {},
+        executedDatasets: [],
+        endpointName: metadata.endpointName,
+        recordingSerialized: '{}',
+        runKind: metadata.runKind,
+        status: 'succeeded',
+        durationMs: 1,
+      },
+      handle,
+    )
+    .finally(() => {
+      settled = true;
+    });
+  const failure = assert.rejects(work, { code: 'ERR_OUT_OF_RANGE' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(recordingMemory.snapshot().estimatedBytes > baseline);
+  assert.equal(settled, false);
+  held.resolve();
+  await failure;
+  assert.equal(recordingMemory.snapshot().estimatedBytes, baseline);
 });
 
 void test('history distinguishes accepted execution, expired ownership and deleted replay readiness', () => {
@@ -425,13 +454,7 @@ void test('background metadata drain includes follow-up work and survives a fail
 void test('deferred raw captures stay count-bounded without serializing in admission', async (t) => {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
-  const store = createWorkflowRecordingStore({
-    maxPendingWrites: 0,
-    rebuildIndex: async () => {},
-    cleanupStorage: async () => {},
-    setSchemaVersion: async () => {},
-    resetDatabaseForTests: async () => {},
-  });
+  const store = createWorkflowRecordingQueue({ maxPendingWrites: 0 });
   let accepted = 0,
     serialized = 0;
   for (let i = 0; i < 100; i++)
@@ -447,7 +470,7 @@ void test('deferred raw captures stay count-bounded without serializing in admis
     )
       accepted++;
   assert.equal(serialized, 0);
-  assert.ok(accepted > 0 && accepted <= 65);
+  assert.equal(accepted, 65, 'one scheduled write and 64 deferred captures');
   await store.flush();
   assert.equal(serialized, accepted);
 });
@@ -455,13 +478,7 @@ void test('accepted recording captures survive disabling recording without bypas
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
   await withScopedEnv(['RIVET_RECORDINGS_ENABLED'], { RIVET_RECORDINGS_ENABLED: 'false' }, async () => {
-    const store = createWorkflowRecordingStore({
-      maxPendingWrites: 1,
-      rebuildIndex: async () => {},
-      cleanupStorage: async () => {},
-      setSchemaVersion: async () => {},
-      resetDatabaseForTests: async () => {},
-    });
+    const store = createWorkflowRecordingQueue({ maxPendingWrites: 1 });
     let saved = 0;
     const persist = async () => {
       saved++;
@@ -480,13 +497,7 @@ void test('accepted recording captures survive disabling recording without bypas
 void test('retained-payload budget bounds queued memory even when the count limit is unlimited', async (t) => {
   t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
-  const store = createWorkflowRecordingStore({
-    maxPendingWrites: 0,
-    rebuildIndex: async () => {},
-    cleanupStorage: async () => {},
-    setSchemaVersion: async () => {},
-    resetDatabaseForTests: async () => {},
-  });
+  const store = createWorkflowRecordingQueue({ maxPendingWrites: 0 });
   assert.equal(
     store.enqueuePersistence(async () => {}, undefined, 200 * 1024 * 1024),
     true,

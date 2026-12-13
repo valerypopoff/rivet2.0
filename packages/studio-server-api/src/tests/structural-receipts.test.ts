@@ -25,7 +25,6 @@ import {
 import { createManagedWorkflowRevisionService } from '../routes/workflows/managed/revisions.js';
 import { datasetOwnershipHash, repairManagedDatasetOwnership } from '../routes/workflows/managed/dataset-ownership.js';
 import { createManagedBundleService } from '../routes/workflows/managed/bundles.js';
-import { importManagedProjectBundle } from '../routes/workflows/managed/bundle-import.js';
 import { mutateManagedNamespace } from '../routes/workflows/managed/namespace-mutations.js';
 
 test('Save As and reviewed repair recheck admission after slow source preparation', async (t) => {
@@ -236,11 +235,8 @@ test('operation owners recover fixed compatibility receipt hashes before admitti
     datasetsContents: null,
     structuralMutation: receipt,
   };
-  const imported = { folderName: 'unused', rootProjectId: 'p', projects: [] };
-  const command = {
-    operation: 'import-bundle',
-    input: { parentRelativePath: 'F', files: [{ path: 'project.rivet-project', contents: 'raw\r\n' }] },
-  };
+  // Deliberately malformed. A matching receipt must win before parsing the raw files.
+  const files = [{ path: 'project.rivet-project', contents: 'raw\r\n' }];
   const cases: Array<{ name: string; hash: string; invoke: (context: ManagedWorkflowContext) => Promise<unknown> }> = [
     {
       name: 'namespace',
@@ -303,7 +299,7 @@ test('operation owners recover fixed compatibility receipt hashes before admitti
     {
       name: 'bundle import',
       hash: '62f8c21a97dd60d9a639e8f2699835589640abe84d1edd6f6839871b6bfb8de3',
-      invoke: (context) => importManagedProjectBundle(context, 'F', imported, receipt, command),
+      invoke: (context) => createManagedBundleService(context).importFiles('F', files, receipt),
     },
     {
       name: 'Save As omitted defaults',

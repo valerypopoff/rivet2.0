@@ -195,6 +195,7 @@ async function main() {
     await spawnProgram(nodeBin, [
       '--test',
       'deploy/studio-server/scripts/ensure-k8s-tools.test.mjs',
+      'deploy/studio-server/scripts/ha-chart.test.mjs',
       'deploy/studio-server/scripts/single-machine-kubernetes.test.mjs',
       'deploy/studio-server/scripts/server-launch-mode.test.mjs',
       'deploy/studio-server/scripts/container-server.test.mjs',

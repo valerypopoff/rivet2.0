@@ -37,6 +37,7 @@ parentPort!.on(
     }
     if (message.kind !== 'inspect' || !store) throw new Error('Invalid reference inspection command');
     active = true;
+    const readTimeout = AbortSignal.timeout(limits.readMs);
     let storedBytes: number | undefined;
     let decodedBytes: number | undefined;
     try {
@@ -48,7 +49,7 @@ parentPort!.on(
         throw new Error('Oversized artifact');
       reading = new AbortController();
       const bytes = await store.getBytes(message.key, {
-        signal: AbortSignal.any([reading.signal, AbortSignal.timeout(limits.readMs)]),
+        signal: AbortSignal.any([reading.signal, readTimeout]),
         maxBytes: limits.artifactBytes,
       });
       storedBytes = bytes.byteLength;
@@ -73,6 +74,11 @@ parentPort!.on(
         decodedBytes,
       });
     } catch {
+      if (stopping) return;
+      if (storedBytes === undefined && readTimeout.aborted) {
+        parentPort!.postMessage({ kind: 'timeout', passId, revisionId: message.revisionId });
+        return;
+      }
       parentPort!.postMessage({
         kind: 'result',
         passId,

@@ -5,7 +5,8 @@ import { createControlPlaneJsonBodyParser } from '../../middleware/body-parsers.
 import { routeMaintenanceOwner } from '../../ha-maintenance-routing.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { badRequest, conflict, createHttpError } from '../../utils/httpError.js';
-import { getExplicitBundleService, readWorkflowBundleReferenceDetailsWithBackend } from './storage-backend.js';
+import { getExplicitBundleService } from './project-storage.js';
+import { getWorkflowReferences } from './project-references.js';
 import { notifyWorkflowTreeChanged } from './workflow-tree-events.js';
 import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
 
@@ -19,7 +20,9 @@ const id = z.string().uuid();
 bundlesRouter.get(
   '/:id/external-references',
   asyncHandler(async (req, res) => {
-    res.json(await readWorkflowBundleReferenceDetailsWithBackend(id.parse(req.params.id)));
+    const bundleId = id.parse(req.params.id);
+    const references = await getWorkflowReferences();
+    res.json(await references.readWorkflowBundleReferenceDetails(bundleId));
   }),
 );
 

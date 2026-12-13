@@ -56,6 +56,7 @@ export function validateClassifierEvaluationResponse(
   body: unknown,
   questions: readonly PreparedClassifierQuestion[],
   providerLabel = 'Decision AI provider',
+  boxFormat: 'jev' | 'liquid' = 'jev',
 ): ClassifierEvaluationResponse {
   const model = isRecord(body) ? responseField(body, 'model') : undefined;
   const answers = isRecord(body) ? responseField(body, 'answers') : undefined;
@@ -102,6 +103,12 @@ export function validateClassifierEvaluationResponse(
       );
       requireResponseMap(responseField(answer, 'legend'), keys, `${question.questionId}.legend`, providerLabel);
     } else if (question.type === 'box') {
+      requireResponseNumber(responseField(answer, 'confidence'), `${question.questionId}.confidence`, providerLabel);
+      if (boxFormat === 'liquid') {
+        requireResponseNumber(responseField(answer, 'found'), `${question.questionId}.found`, providerLabel);
+        // Liquid reports an absent target with an explicit null. Missing fields still fail.
+        if (responseField(answer, 'box') === null) continue;
+      }
       const box = requireResponseMap(
         responseField(answer, 'box'),
         ['top', 'bottom', 'left', 'right'],
@@ -110,7 +117,6 @@ export function validateClassifierEvaluationResponse(
       );
       for (const edge of ['top', 'bottom', 'left', 'right'])
         requireResponseNumber(box[edge], `${question.questionId}.box.${edge}`, providerLabel);
-      requireResponseNumber(responseField(answer, 'confidence'), `${question.questionId}.confidence`, providerLabel);
     } else {
       requireResponseNumber(responseField(answer, 'noul'), `${question.questionId}.noul`, providerLabel);
     }

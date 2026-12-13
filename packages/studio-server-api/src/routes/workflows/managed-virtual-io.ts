@@ -6,7 +6,7 @@ import {
 } from '../../../../studio-server-shared/workflow-types.js';
 import { minimatch } from 'minimatch';
 import { badRequest, createHttpError } from '../../utils/httpError.js';
-import { getWorkflowTree, managedHostedPathExists } from './storage-backend.js';
+import { getWorkflowTree, getWorkflowProjects } from './project-storage.js';
 import { getManagedWorkflowVirtualRoot, isManagedWorkflowVirtualReference } from './virtual-paths.js';
 import { isManagedWorkflowStorageEnabled } from './storage-config.js';
 import { getLocalMetadataServingSelection } from '../../local-metadata/serving-selection.js';
@@ -102,10 +102,11 @@ async function listManagedVirtualEntries(): Promise<ManagedVirtualEntry[]> {
     });
   }
 
+  const projects = await getWorkflowProjects();
   const datasetEntries: ManagedVirtualEntry[] = [];
   for (const projectPath of projectPaths) {
     const datasetPath = getManagedWorkflowVirtualDatasetPath(projectPath);
-    if (!datasetPath || !(await managedHostedPathExists(datasetPath))) {
+    if (!datasetPath || !(await projects.hostedPathExists(datasetPath))) {
       continue;
     }
 
@@ -167,7 +168,7 @@ export async function managedVirtualPathExists(filePath: string): Promise<boolea
   }
 
   if (normalizedPath.endsWith(WORKFLOW_PROJECT_EXTENSION) || normalizedPath.endsWith(WORKFLOW_DATASET_EXTENSION)) {
-    return managedHostedPathExists(normalizedPath);
+    return (await getWorkflowProjects()).hostedPathExists(normalizedPath);
   }
 
   const entries = await listManagedVirtualEntries();

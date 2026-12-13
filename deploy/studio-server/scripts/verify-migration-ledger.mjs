@@ -142,6 +142,8 @@ const currentDestinationSuccessors = new Map([
   ...[
     ['routes/workflows/filesystem-execution-cache.ts', 'routes/workflows/managed/execution-cache.ts'],
     ['routes/workflows/filesystem-execution-source.ts', 'routes/workflows/managed/execution-service.ts'],
+    ['routes/workflows/web-app-publication.ts', 'routes/workflows/managed/publication.ts'],
+    ['routes/workflows/workflow-mutations.ts', 'routes/workflows/managed/project-creation.ts'],
     ['runtime-libraries/filesystem-backend.ts', 'runtime-libraries/managed/backend.ts'],
     ['runtime-libraries/job-runner.ts', 'runtime-libraries/managed/job-worker.ts'],
     ['scripts/benchmark-graph-fixture.ts', 'scripts/hosted-isolation/qualification-server.ts'],

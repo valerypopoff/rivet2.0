@@ -234,7 +234,7 @@ export function buildKubernetesLauncherConfig(env, { singleMachine = false } = {
       throw new Error('Local PostgreSQL uses SSL mode disable; local MinIO requires path-style addressing.');
     }
     if ((readEnv(env, 'RIVET_SERVER_UI_AUTH_MODE') ?? 'key') !== 'key') {
-      throw new Error('The local restore rehearsal requires key UI authentication.');
+      throw new Error('Local managed storage requires key UI authentication.');
     }
     if (
       requireEnv(env, 'RIVET_KEY', launcherName).length < 32 ||
@@ -358,11 +358,6 @@ export function renderKubernetesLauncherValuesYaml(config) {
           '  enabled: true',
           '  workerConcurrency: 1',
         ]
-      : []),
-    'legacyRestore:',
-    '  enabled: true',
-    ...(config.localServices?.storageClassName
-      ? [`  storageClassName: ${yamlString(config.localServices.storageClassName)}`]
       : []),
     'images:',
     '  proxy:',

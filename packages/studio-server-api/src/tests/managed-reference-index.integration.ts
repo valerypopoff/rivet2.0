@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
+import { referenceProject } from './helpers/reference-project.js';
+import { runtimeTestEntry } from './helpers/runtime-test-entry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import {
   serializeProject,
-  SubGraphNodeImpl,
   type Project,
   type ProjectId,
   type GraphId,
@@ -27,37 +27,17 @@ import {
   LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL,
 } from '../routes/workflows/managed/web-app-reference-overview.js';
 import { backfillProjectReferences } from '../routes/workflows/managed/reference-backfill.js';
-import { scanIncomingProjectReferences } from '../routes/workflows/project-references.js';
-import type { WorkflowProjectReferenceSnapshot } from '../routes/workflows/project-reference-snapshots.js';
 import type { ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
 import { getWorkflowProjectIndexDataFromContents } from '../routes/workflows/project-index.js';
 
 const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60_000 }).trim();
 const signal = new AbortController().signal;
-function project(id: string, targets: string[] = []): Project {
-  return {
-    metadata: { id: id as ProjectId, title: id, description: '' },
-    graphs: {
-      ['main' as GraphId]: {
-        metadata: { id: 'main' as GraphId, name: 'Folder/Main' },
-        connections: [],
-        nodes: targets.map((target, i) => {
-          const call = SubGraphNodeImpl.create();
-          call.id = `call-${i}` as typeof call.id;
-          call.data.targetProjectId = target as ProjectId;
-          call.data.targetVersion = i % 2 ? 'published' : 'latest';
-          call.data.graphId = 'main' as GraphId;
-          return call;
-        }),
-      },
-    },
-  };
-}
+const project = (id: string, targets?: string[]) =>
+  referenceProject(id, targets, (index) => (index % 2 ? 'published' : 'latest'));
 const serialized = (value: Project) => serializeProject(value) as string;
 let container: string | undefined;
 let pool: Pool | undefined;
 let observer: Pool | undefined;
-let server: ReturnType<typeof createServer> | undefined;
 try {
   container = docker(
     'run',
@@ -147,8 +127,6 @@ try {
     },
   } as unknown as ManagedWorkflowBlobStore;
   const factory = createManagedWorkflowRevisionFactory({ blobStore, queueObjectDeletions: async () => 0 });
-  const snapshots = new Map<string, WorkflowProjectReferenceSnapshot[]>();
-  const revisionIds = new Map<string, string>();
   async function add(value: Project) {
     const id = value.metadata.id;
     const contents = serialized(value);
@@ -166,14 +144,13 @@ try {
     } finally {
       client.release();
     }
-    snapshots.set(`${id}.rivet-project`, [{ source: { kind: 'saved-latest' }, contents }]);
-    revisionIds.set(id, revision.revision_id);
     return revision;
   }
-  await add(project('target'));
+  const target = await add(project('target'));
   const caller = project('caller', ['target', 'target', 'other']);
   caller.references = [{ id: 'target' as ProjectId, title: 'Target', hintPaths: [] }];
   const prefab = caller.graphs['main' as GraphId]!.nodes[0]!;
+  prefab.title = 'Calls target';
   caller.nodePrefabs = { prefab: { id: 'prefab', sourceNode: prefab } } as unknown as Project['nodePrefabs'];
   caller.graphs['main' as GraphId]!.nodes.push({
     ...prefab,
@@ -208,12 +185,6 @@ try {
   } finally {
     client.release();
   }
-  snapshots
-    .get('caller.rivet-project')!
-    .push(
-      { source: { kind: 'published-endpoint', label: 'caller-endpoint' }, contents: serialized(published) },
-      { source: { kind: 'published-web-app', label: 'caller-app' }, contents: serialized(published) },
-    );
   const savedReferences = await readSavedProjectReferenceOverview(pool);
   const savedCaller = savedReferences.find((item) => item.projectId === 'caller')!;
   assert.equal(savedCaller.revisionId, draft.revision_id);
@@ -223,7 +194,19 @@ try {
   assert.equal(savedCaller.projects.find((item) => item.projectId === 'other')?.relativePath, null);
   assert.deepEqual(savedReferences.find((item) => item.projectId === 'target')?.projects, []);
   assert.equal(reads.length, 0, 'Saved reference metadata must not read project artifacts.');
-  for (let i = 0; i < 320; i++) await add(project(`unrelated-${String(i).padStart(3, '0')}`, Array(200).fill('other')));
+  // Only the first unrelated revision is read back during repair. Keep the same
+  // graph density for the other 319 without serializing 63,800 more nodes.
+  const unrelated = await add(project('unrelated-000', Array(200).fill('other')));
+  await pool.query(
+    `WITH ids AS (SELECT 'unrelated-' || lpad(n::text, 3, '0') AS id FROM generate_series(1, 319) n),
+    added AS (
+      INSERT INTO workflows(workflow_id, name, file_name, relative_path, folder_relative_path, current_draft_revision_id)
+      SELECT id, id, id || '.rivet-project', id || '.rivet-project', '', id FROM ids RETURNING workflow_id
+    )
+    INSERT INTO workflow_revisions(revision_id, workflow_id, project_blob_key, reference_summary)
+    SELECT workflow_id, workflow_id, 'unused', jsonb_set($1::jsonb, '{projectId}', to_jsonb(workflow_id)) FROM added`,
+    [JSON.stringify(unrelated.reference_summary)],
+  );
   // Historic revisions are intentionally irrelevant to live dependency checks.
   await pool.query(
     `INSERT INTO workflow_revisions(revision_id,workflow_id,project_blob_key,reference_summary)
@@ -242,44 +225,82 @@ try {
   };
   visit(plan.Plan);
   console.log(JSON.stringify({ sqlExecutionMs: plan['Execution Time'], revisionAccess }));
-  const catalog = [...snapshots].map(([relativePath]) => ({
-    relativePath,
-    name: relativePath.replace('.rivet-project', ''),
-    projectMetadataId: relativePath.replace('.rivet-project', ''),
-    identity: 'fixture',
-  }));
-  const canonical = (result: unknown) =>
-    JSON.parse(JSON.stringify(result, (key, value) => (key === 'incompleteReasons' ? undefined : value)));
-  for (const graphIds of [undefined, ['main']]) {
-    const indexed = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds, signal });
-    const scanned = await scanIncomingProjectReferences({
-      expectedProjectId: 'target',
-      graphIds,
-      signal,
-      getCatalog: async () => catalog,
-      readSaved: async () => snapshots.get('target.rivet-project')![0]!.contents,
-      readSnapshots: async (path) => snapshots.get(path)!,
-    });
-    // Graph edge order is not part of the API contract.
-    const normalize = (result: typeof indexed) => ({
-      ...result,
-      ...(graphIds
-        ? {
-            graphReferences: [...result.graphReferences!].sort((a, b) =>
-              JSON.stringify(a).localeCompare(JSON.stringify(b)),
-            ),
-          }
-        : {}),
-    });
-    assert.deepEqual(
-      canonical(normalize(indexed)),
-      canonical(normalize(scanned)),
-      'Indexed lookup preserves scanner semantics',
-    );
-  }
-  assert.equal(reads.length, 0, 'Healthy checks never read blobs');
+  const saved = { kind: 'saved-latest' };
+  const endpoint = { kind: 'published-endpoint', label: 'caller-endpoint' };
+  const app = { kind: 'published-web-app', label: 'caller-app' };
+  const location = { projectId: 'caller', relativePath: 'caller.rivet-project' };
+  const expected = {
+    projectId: 'target',
+    checkedProjects: 321,
+    totalProjects: 321,
+    complete: true,
+    changedDuringScan: false,
+    unreadableProjects: [],
+    incompleteReasons: [],
+    references: [
+      {
+        ...location,
+        name: 'caller',
+        sources: [
+          { ...saved, targetVersions: ['latest', 'project-reference', 'published'] },
+          { ...endpoint, targetVersions: ['latest'] },
+          { ...app, targetVersions: ['latest'] },
+        ],
+      },
+    ],
+  };
+  const lookup = { expectedProjectId: 'target', signal };
+  const mainGraph = { ...lookup, graphIds: ['main'] };
+  assert.deepEqual(
+    await readIndexedProjectReferences(pool, { ...lookup, relativePath: 'target.rivet-project' }),
+    expected,
+  );
+  const { graphReferences, ...coverage } = await readIndexedProjectReferences(pool, mainGraph);
+  assert.deepEqual(coverage, { ...expected, graphReferencesTruncated: false });
+  const call = {
+    ...location,
+    projectName: 'caller',
+    sourceGraphId: 'main',
+    sourceGraphName: 'Folder/Main',
+    targetProjectId: 'target',
+    targetGraphId: 'main',
+    nodeId: 'call-0',
+    nodeTitle: 'Subgraph',
+    targetVersion: 'latest',
+    source: saved,
+  };
+  // The API does not specify graph edge order.
+  assert.deepEqual(
+    new Set(graphReferences),
+    new Set([
+      { ...call, nodeTitle: 'Calls target' },
+      { ...call, nodeId: 'call-1', targetVersion: 'published' },
+      { ...call, nodeId: 'instance', nodeTitle: 'Calls target' },
+      { ...call, nodeId: 'legacy', nodeTitle: 'Calls target', targetVersion: 'project-reference' },
+      { ...call, source: endpoint },
+      { ...call, source: app },
+    ]),
+  );
+  assert.deepEqual(await readIndexedProjectReferences(pool, { ...lookup, graphIds: ['unrelated'] }), {
+    ...expected,
+    references: [],
+    graphReferences: [],
+    graphReferencesTruncated: false,
+  });
+  // Exercise both routes in a fresh control API process against this exact catalog.
+  execFileSync(process.execPath, [...runtimeTestEntry('tests/helpers/reference-http-probe.js'), port], {
+    windowsHide: true,
+    stdio: 'inherit',
+    timeout: 180_000,
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RIVET_'))),
+      RIVET_KEY: 'reference-http-fixture',
+      RIVET_MANAGED_MAINTENANCE_ENABLED: 'false',
+      RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
+    },
+  });
   await pool.query("UPDATE workflows SET published_endpoint_name = '' WHERE workflow_id = 'caller'");
-  const blankLabel = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal });
+  const blankLabel = await readIndexedProjectReferences(pool, lookup);
   assert.equal(blankLabel.references[0]!.sources.find((source) => source.kind === 'published-endpoint')!.label, '');
   await pool.query("UPDATE workflows SET published_endpoint_name = 'caller-endpoint' WHERE workflow_id = 'caller'");
   if (draft.reference_summary?.state !== 'complete') throw new Error('Expected fixture summary');
@@ -287,11 +308,8 @@ try {
     JSON.stringify({ ...draft.reference_summary, projectTargets: null }),
     draft.revision_id,
   ]);
-  assert.equal(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal })).complete,
-    true,
-  );
-  assert.equal((await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).complete, false);
+  assert.equal((await readIndexedProjectReferences(pool, mainGraph)).complete, true);
+  assert.equal((await readIndexedProjectReferences(pool, lookup)).complete, false);
   const incompleteSaved = (await readSavedProjectReferenceOverview(pool)).find((item) => item.projectId === 'caller')!;
   assert.equal(incompleteSaved.complete, false);
   assert.deepEqual(incompleteSaved.projects, []);
@@ -304,11 +322,8 @@ try {
     JSON.stringify({ ...draft.reference_summary, graphCalls: null }),
     draft.revision_id,
   ]);
-  assert.equal((await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).complete, true);
-  assert.equal(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal })).complete,
-    false,
-  );
+  assert.equal((await readIndexedProjectReferences(pool, lookup)).complete, true);
+  assert.equal((await readIndexedProjectReferences(pool, mainGraph)).complete, false);
   await pool.query('UPDATE workflow_revisions SET reference_summary = $1::jsonb WHERE revision_id = $2', [
     JSON.stringify(draft.reference_summary),
     draft.revision_id,
@@ -335,11 +350,8 @@ try {
   ]);
   const partialRepair = await backfillProjectReferences({ pool, blobStore, signal, maxRevisions: 1 });
   assert.deepEqual(partialRepair.failures, [{ revisionId: unsafeRevision.revision_id, reason: 'invalid-summary' }]);
-  assert.equal((await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).complete, true);
-  assert.equal(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal })).complete,
-    false,
-  );
+  assert.equal((await readIndexedProjectReferences(pool, lookup)).complete, true);
+  assert.equal((await readIndexedProjectReferences(pool, mainGraph)).complete, false);
   await pool.query("UPDATE workflows SET current_draft_revision_id = $1 WHERE workflow_id = 'caller'", [
     draft.revision_id,
   ]);
@@ -363,12 +375,9 @@ try {
       true,
     );
   await pool.query("UPDATE workflows SET current_draft_revision_id = 'absent-target' WHERE workflow_id = 'target'");
-  assert.deepEqual(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal })).incompleteReasons,
-    ['invalid-summary'],
-  );
+  assert.deepEqual((await readIndexedProjectReferences(pool, lookup)).incompleteReasons, ['invalid-summary']);
   await pool.query("UPDATE workflows SET current_draft_revision_id = $1 WHERE workflow_id = 'target'", [
-    revisionIds.get('target'),
+    target.revision_id,
   ]);
   const empty = await readIndexedProjectReferences(pool, {
     expectedProjectId: 'unrelated-319',
@@ -377,7 +386,7 @@ try {
   });
   assert.equal(empty.complete, true);
   assert.deepEqual(empty.references, []);
-  const writerPayload = snapshots.get('unrelated-000.rivet-project')![0]!.contents;
+  const writerPayload = blobs.get(unrelated.project_blob_key)!;
   const writerTimes: number[][] = [[], []];
   for (let i = 0; i < 50; i++)
     for (const references of [false, true]) {
@@ -392,16 +401,11 @@ try {
       statsAndReferencesP95Ms: Math.round(writerTimes[1]!.sort((a, b) => a - b)[47]!),
     }),
   );
-  await assert.rejects(
-    readIndexedProjectReferences(pool, { expectedProjectId: 'wrong', relativePath: 'target.rivet-project', signal }),
-    /changed/,
-  );
-  await assert.rejects(readIndexedProjectReferences(pool, { expectedProjectId: 'absent', signal }), /not found/);
   // Old writer inserts / missing, outdated, invalid, and newer summaries.
   await pool.query('UPDATE workflow_revisions SET reference_summary = NULL WHERE revision_id = $1', [
     draft.revision_id,
   ]);
-  let partial = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal });
+  let partial = await readIndexedProjectReferences(pool, mainGraph);
   assert.equal(partial.complete, false);
   assert.equal(partial.checkedProjects, 320);
   assert.ok(
@@ -413,9 +417,16 @@ try {
     'UPDATE workflow_revisions SET reference_summary = \'{"version":1,"state":"invalid","reason":"invalid-project"}\' WHERE revision_id = $1',
     [draft.revision_id],
   );
-  const invalid = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal });
+  const invalid = await readIndexedProjectReferences(pool, mainGraph);
   assert.deepEqual(invalid.incompleteReasons, ['invalid-summary']);
-  assert.equal(invalid.graphReferences!.length, 2);
+  assert.deepEqual(invalid.unreadableProjects, [{ name: 'caller', relativePath: location.relativePath }]);
+  assert.deepEqual(
+    new Set(invalid.graphReferences),
+    new Set([
+      { ...call, source: endpoint },
+      { ...call, source: app },
+    ]),
+  );
   await pool.query('UPDATE workflow_revisions SET reference_summary = NULL WHERE revision_id = $1', [
     draft.revision_id,
   ]);
@@ -428,7 +439,7 @@ try {
     "UPDATE workflow_revisions SET reference_summary = reference_summary - 'graphCalls' WHERE revision_id = $1",
     [draft.revision_id],
   );
-  partial = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal });
+  partial = await readIndexedProjectReferences(pool, mainGraph);
   assert.deepEqual(partial.incompleteReasons, ['invalid-summary']);
   const repairedCurrent = await backfillProjectReferences({ pool, blobStore, signal, maxRevisions: 1 });
   assert.equal(repairedCurrent.updated, 1);
@@ -448,7 +459,7 @@ try {
     'UPDATE workflow_revisions SET reference_summary = reference_summary || \'{"version":0}\'::jsonb WHERE revision_id = $1',
     [draft.revision_id],
   );
-  partial = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', signal });
+  partial = await readIndexedProjectReferences(pool, lookup);
   assert.deepEqual(partial.incompleteReasons, ['outdated-summary']);
   assert.equal((await backfillProjectReferences({ pool, blobStore, signal, maxRevisions: 1 })).updated, 1);
   await pool.query('UPDATE workflow_revisions SET reference_summary = \'{"version":99}\' WHERE revision_id = $1', [
@@ -465,7 +476,7 @@ try {
   ]);
   // Concurrent extraction wins over a stale read; a pointer switch is picked up
   // by the next batch, and unreadable blobs are attempted only once per run.
-  const concurrentId = revisionIds.get('unrelated-000')!;
+  const concurrentId = unrelated.revision_id;
   await pool.query('UPDATE workflow_revisions SET reference_summary = NULL WHERE revision_id = $1', [concurrentId]);
   const raced = await backfillProjectReferences({
     pool,
@@ -537,11 +548,7 @@ try {
     "UPDATE workflows SET name = $1, relative_path = 'Moved/caller.rivet-project' WHERE workflow_id = 'caller'",
     [renamed],
   );
-  assert.equal(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal }))
-      .references[0]!.name,
-    renamed,
-  );
+  assert.equal((await readIndexedProjectReferences(pool, mainGraph)).references[0]!.name, renamed);
   await pool.query(
     "UPDATE workflows SET name = 'caller', relative_path = 'caller.rivet-project' WHERE workflow_id = 'caller'",
   );
@@ -564,7 +571,7 @@ try {
   } finally {
     attach.release();
   }
-  const limited = await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal });
+  const limited = await readIndexedProjectReferences(pool, mainGraph);
   assert.equal(limited.graphReferences!.length, 1000);
   assert.equal(limited.graphReferencesTruncated, true);
   assert.deepEqual(limited.incompleteReasons, ['result-limit']);
@@ -597,8 +604,7 @@ try {
   // A revision restored from history needs coverage repair, without scanning the archive.
   await pool.query("UPDATE workflows SET current_draft_revision_id = 'absent-revision' WHERE workflow_id = 'caller'");
   assert.deepEqual(
-    (await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal }))
-      .incompleteReasons,
+    (await readIndexedProjectReferences(pool, mainGraph)).incompleteReasons,
     ['invalid-summary'],
     'A missing revision is a metadata error, not pending indexing',
   );
@@ -626,113 +632,12 @@ try {
     await held.query('ROLLBACK');
     held.release();
   }
-  await delay(50);
-  assert.equal(
-    (
-      await observer.query(
-        "SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'",
-      )
-    ).rows[0].n,
-    0,
-  );
-  // Measure the HTTP -> query -> response path with no process-local summary cache.
-  server = createServer(async (_req, res) => {
-    try {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(
-        JSON.stringify(
-          await readIndexedProjectReferences(pool!, { expectedProjectId: 'target', graphIds: ['main'], signal }),
-        ),
-      );
-    } catch {
-      res.statusCode = 500;
-      res.end('{}');
-    }
-  });
-  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  const times: number[] = [];
-  for (let i = 0; i < 100; i++) {
-    const start = performance.now();
-    const response = await fetch(`http://127.0.0.1:${address.port}/references`);
-    assert.equal(response.status, 200);
-    const result = (await response.json()) as { complete: boolean; checkedProjects: number };
-    assert.equal(result.complete, true);
-    assert.equal(result.checkedProjects, 321);
-    times.push(performance.now() - start);
-  }
-  times.sort((a, b) => a - b);
-  const report = {
-    projects: 322,
-    archivedRevisions: 10000,
-    unrelatedCallsPerProject: 200,
-    samples: 100,
-    p95Ms: Math.round(times[94]!),
-    p99Ms: Math.round(times[98]!),
-    maxMs: Math.round(times[99]!),
-    blobReadsDuringLookup: 0,
-  };
-  console.log(JSON.stringify(report));
-  assert.ok(report.p95Ms <= 2000 && report.p99Ms <= 5000, 'Local end-to-end latency targets');
-  // One first request in a separate Node process, with a fresh pool and no
-  // previously loaded application state. Database and OS caches remain warm.
-  const worker = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-'], {
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  let workerErrors = '';
-  worker.stderr.on('data', (chunk) => {
-    workerErrors = (workerErrors + chunk.toString()).slice(-4000);
-  });
-  try {
-    const endpoint = new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Cold worker did not start')), 20000);
-      let output = '';
-      worker.stdout.on('data', (chunk) => {
-        output += chunk.toString();
-        const match = /REFERENCE_PORT (\d+)/.exec(output);
-        if (match) {
-          clearTimeout(timer);
-          resolve(`http://127.0.0.1:${match[1]}/`);
-        }
-      });
-      worker.once('error', (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      worker.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Cold worker exited (${code}): ${workerErrors}`));
-      });
-    });
-    worker.stdin.end(`
-      import { createRequire } from 'node:module';
-      import { createServer } from 'node:http';
-      const { Pool } = createRequire(${JSON.stringify(new URL('../../package.json', import.meta.url).href)})('pg');
-      const { readIndexedProjectReferences } = await import(${JSON.stringify(new URL('../routes/workflows/managed/reference-index.ts', import.meta.url).href)});
-      const pool = new Pool(${JSON.stringify(config)});
-      const server = createServer(async (_, res) => {
-        try { res.end(JSON.stringify(await readIndexedProjectReferences(pool, { expectedProjectId: 'target', graphIds: ['main'], signal: new AbortController().signal }))); }
-        catch { res.statusCode = 500; res.end('{}'); }
-      });
-      server.listen(0, '127.0.0.1', () => console.log('REFERENCE_PORT ' + server.address().port));
-    `);
-    const url = await endpoint;
-    const start = performance.now();
-    const response = await fetch(url);
-    const body = (await response.json()) as { complete: boolean; checkedProjects: number };
-    const coldFirstRequestMs = Math.round(performance.now() - start);
-    assert.equal(response.status, 200);
-    assert.equal(body.complete, true);
-    assert.equal(body.checkedProjects, 321);
-    assert.ok(coldFirstRequestMs <= 2000);
-    console.log(JSON.stringify({ coldProcessFirstRequestMs: coldFirstRequestMs, databaseCache: 'warm' }));
-  } finally {
-    if (worker.exitCode === null) {
-      const exited = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
-      worker.kill();
-      await exited;
-    }
+  const deadline = performance.now() + 2000;
+  while (
+    (await observer.query("SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active'")).rowCount
+  ) {
+    assert.ok(performance.now() < deadline, 'Timed-out reference queries must release their PostgreSQL sessions');
+    await delay(20);
   }
   // Publication markers use the same active web-app roots as incoming reference
   // diagnostics, but follow live dependency selectors without loading artifacts.
@@ -916,10 +821,9 @@ try {
     'Declared references keep their existing cross-bundle access and still consume the normal traversal budget.',
   );
   console.log(
-    'Reference summary migration, writer, parity, coverage, backfill, deadlines, HTTP latency and app publication overview passed.',
+    'Reference summary migration, writer, caller lookup, coverage, backfill, deadlines, HTTP latency and app publication overview passed.',
   );
 } finally {
-  if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
   await pool?.end();
   await observer?.end();
   if (container) docker('stop', container);

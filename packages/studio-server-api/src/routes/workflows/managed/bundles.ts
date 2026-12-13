@@ -16,7 +16,12 @@ import type {
   WorkflowBundlePreview,
   WorkflowBundleVersion,
 } from '../../../../../studio-server-shared/workflow-bundle-types.js';
-import { PROJECT_BUNDLE_UPLOAD_MAX_BYTES } from '../../../../../studio-server-shared/project-bundle-types.js';
+import {
+  PROJECT_BUNDLE_UPLOAD_MAX_BYTES,
+  type ProjectBundleUploadFile,
+} from '../../../../../studio-server-shared/project-bundle-types.js';
+import type { PreparedProjectBundleImport } from '../project-bundle-import.js';
+import { importManagedBundleFiles, importManagedProjectBundle } from './bundle-import.js';
 import { badRequest, conflict, createHttpError } from '../../../utils/httpError.js';
 import { normalizeManagedWorkflowRelativePath } from '../virtual-paths.js';
 import { sanitizeWorkflowName } from '../fs-helpers.js';
@@ -29,7 +34,7 @@ import { prepareBundleConversion, assertBundleConversion } from './bundle-conver
 import { deleteManagedWorkflowProject } from './project-deletion.js';
 import { captureOperation, recoverCapturedReceipt, withMutationReceipt } from './namespace-receipts.js';
 import { createPreparedRevisions } from './prepared-revisions.js';
-import type { WorkflowMutationReceipt } from '../../../../../studio-server-shared/workflow-namespace-types.js';
+import type { BundleDuplicateOptions, BundleDuplicateResult } from '../data-backend.js';
 import type { WorkflowFolderItem } from '../../../../../studio-server-shared/workflow-types.js';
 import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
 import {
@@ -40,11 +45,6 @@ import {
   withCatalogTransaction,
 } from './structural-admission.js';
 
-type BundleDuplicateOptions = (
-  | { automatic: true }
-  | { version: WorkflowBundleVersion; fingerprint: string; name: string; parentRelativePath: string }
-) & { receipt?: WorkflowMutationReceipt; mutation?: StructuralMutation; relativePath?: string };
-type BundleDuplicateResult = { folder: WorkflowFolderItem; bundleId: string; warnings: string[] };
 const duplicatePayload = (id: string, options: BundleDuplicateOptions) =>
   options.mutation
     ? {
@@ -181,6 +181,10 @@ export function createManagedBundleService(context: ManagedWorkflowContext) {
     return { snapshot, projects, preview };
   }
   return {
+    importFiles: (parent: string, files: ProjectBundleUploadFile[], mutation: StructuralMutation) =>
+      importManagedBundleFiles(context, parent, files, mutation),
+    importPrepared: (parent: string, bundle: PreparedProjectBundleImport) =>
+      importManagedProjectBundle(context, parent, bundle),
     compareManifest: comparison.manifest,
     comparePair: comparison.pair,
     compareChanges: comparison.changes,
@@ -226,7 +230,7 @@ export function createManagedBundleService(context: ManagedWorkflowContext) {
         );
         await context.executionInvalidationController.queueCatalogInvalidation(client);
         return {
-          deleted: true,
+          deleted: true as const,
           deletedProjects: members.map((member) => ({
             path: context.mappers.mapWorkflowRowToProjectItem(member).absolutePath,
             projectId: member.workflow_id,

@@ -207,6 +207,14 @@ export type ApiCompatibleClassifierProviderConfig = {
   checkState?: ClassifierProviderSpec['checkState'];
 };
 
+function buildSystemOneRequest({ model, questions, state }: PreparedClassifierEvaluation) {
+  return {
+    ...systemOneState(state.kind === 'json' ? { state: state.value } : { state: '', stateMessages: state.messages }),
+    model,
+    questions: createQuestionMap(questions),
+  };
+}
+
 /**
  * Builds a provider for the shared System One-compatible protocol. Provider
  * descriptors remain static Core code, while the Evaluate node stays agnostic
@@ -218,11 +226,7 @@ export function createApiCompatibleClassifierProvider(
   return createClassifierProvider({
     ...config,
     browserExecutionSupported: config.browserExecutionSupported ?? false,
-    buildRequest: ({ model, questions, state }) => ({
-      ...systemOneState(state.kind === 'json' ? { state: state.value } : { state: '', stateMessages: state.messages }),
-      model,
-      questions: createQuestionMap(questions),
-    }),
+    buildRequest: buildSystemOneRequest,
     validateResponse: validateClassifierEvaluationResponse,
   });
 }
@@ -266,20 +270,35 @@ export const jevClassifierProvider = createClassifierProvider({
   validateResponse: validateClassifierEvaluationResponse,
 });
 
-export const liquidClassifierProvider = createApiCompatibleClassifierProvider({
+const LIQUID_ULTRA = 'd1.3-ultra';
+const LIQUID_DECISION_MODELS = ['d1', 'd1.1', LIQUID_ULTRA];
+
+export const liquidClassifierProvider = createClassifierProvider({
   id: 'liquid',
   label: 'Liquid AI',
+  browserExecutionSupported: false,
   defaultModel: 'd1',
-  modelOptions: ['d1', 'd1.1'].map((value) => ({ value, label: value, aggregateTokenUsageOnly: true })),
-  modelHelp: 'Images belong in shared State, not Question Instructions.',
+  modelOptions: LIQUID_DECISION_MODELS.map((value) => ({ value, label: value, aggregateTokenUsageOnly: true })),
+  modelHelp:
+    'd1.3-ultra costs $0.042 per million input tokens, including images. Use shared State for images. Bounding Box requires Ultra and exactly one image. Liquid has deprecated d1 and d1.1.',
   credentialNames: LIQUID_DEFAULT_CREDENTIAL_NAMES,
   endpoint: LIQUID_SYSTEM_ONE_ENDPOINT,
-  modelPricing: [{ models: ['d1'], pricing: LIQUID_TOKEN_PRICING }],
-  supportsImages: (model) => model === 'd1' || model === 'd1.1',
+  modelPricing: [
+    { models: ['d1'], pricing: LIQUID_TOKEN_PRICING },
+    // https://docs.liquid.ai/lfm/models/d1 includes image tokens in billed input.
+    { models: [LIQUID_ULTRA], pricing: { inputPerMillionTokens: 0.042, outputPerMillionTokens: 0 } },
+  ],
+  supportsImages: (model) => LIQUID_DECISION_MODELS.includes(model),
+  supportsBoxQuestions: (model) => model === LIQUID_ULTRA,
   maxRequestBytes: 4_500_000,
-  checkState: (state, check) => {
-    if (state.kind === 'messages') assertLiquidImageLimits(state.images, check);
+  checkRequest: ({ state, questions }, check) => {
+    if (state.kind !== 'messages') return;
+    assertLiquidImageLimits(state.images, check);
+    if (state.images.length !== 1 && questions.some((question) => question.type === 'box'))
+      throw new Error('Liquid Bounding Box requires exactly one image in shared State.');
   },
+  buildRequest: buildSystemOneRequest,
+  validateResponse: (body, questions, label) => validateClassifierEvaluationResponse(body, questions, label, 'liquid'),
 });
 
 /** Native Decisions API, not chat completions. Microsoft Decision-1 is text-only.

@@ -1,4 +1,3 @@
-import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -65,29 +64,6 @@ export function sanitizeWorkflowName(value: unknown, label: string): string {
   return trimmed;
 }
 
-export function resolveWorkflowRelativePath(
-  root: string,
-  relativePath: unknown,
-  options: {
-    allowProjectFile: boolean;
-    allowEmpty?: boolean;
-  },
-): string {
-  const normalized = normalizeWorkflowRelativePath(relativePath, options);
-  if (!normalized) return root;
-  const segments = normalized.split('/');
-
-  return validatePath(path.join(root, ...segments));
-}
-
-export function requireProjectPath(resolvedPath: string): string {
-  if (!resolvedPath.endsWith(PROJECT_EXTENSION)) {
-    throw badRequest('Expected project path');
-  }
-
-  return resolvedPath;
-}
-
 export async function pathExists(filePath: string): Promise<boolean> {
   try {
     await fs.access(filePath);
@@ -95,23 +71,6 @@ export async function pathExists(filePath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export const pathsDifferOnlyByCase = (leftPath: string, rightPath: string) =>
-  leftPath !== rightPath && leftPath.toLowerCase() === rightPath.toLowerCase();
-
-export async function renamePathHandlingCaseChange(currentPath: string, nextPath: string): Promise<void> {
-  if (!pathsDifferOnlyByCase(currentPath, nextPath)) {
-    await fs.rename(currentPath, nextPath);
-    return;
-  }
-
-  const temporaryPath = validatePath(
-    path.join(path.dirname(currentPath), `.${randomUUID()}-${path.basename(nextPath)}`),
-  );
-
-  await fs.rename(currentPath, temporaryPath);
-  await fs.rename(temporaryPath, nextPath);
 }
 
 export function getWorkflowProjectSettingsPath(projectPath: string): string {
@@ -202,37 +161,6 @@ export function getProjectSidecarPaths(projectPath: string): { dataset: string; 
   };
 }
 
-export async function deleteProjectWithSidecars(projectPath: string): Promise<void> {
-  await fs.rm(projectPath, { force: false });
-
-  const sidecars = getProjectSidecarPaths(projectPath);
-  if (await pathExists(sidecars.dataset)) {
-    await fs.rm(sidecars.dataset, { force: false });
-  }
-
-  if (await pathExists(sidecars.settings)) {
-    await fs.rm(sidecars.settings, { force: false });
-  }
-
-  if (await pathExists(sidecars.stats)) {
-    await fs.rm(sidecars.stats, { force: false });
-  }
-}
-
-export async function deleteWorkflowProjectRecordings(
-  root: string,
-  projectMetadataId: string | null | undefined,
-): Promise<void> {
-  if (!projectMetadataId) {
-    return;
-  }
-
-  const recordingsRoot = getWorkflowProjectRecordingsRoot(root, projectMetadataId);
-  if (await pathExists(recordingsRoot)) {
-    await fs.rm(recordingsRoot, { recursive: true, force: false });
-  }
-}
-
 export async function listProjectPathsRecursive(folderPath: string): Promise<string[]> {
   const entries = await fs.readdir(folderPath, { withFileTypes: true });
   const nestedProjectPaths = await Promise.all(
@@ -249,7 +177,7 @@ export async function listProjectPathsRecursive(folderPath: string): Promise<str
   ];
 }
 
-export function quoteForYaml(value: string): string {
+function quoteForYaml(value: string): string {
   return JSON.stringify(value);
 }
 

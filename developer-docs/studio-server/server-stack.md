@@ -122,8 +122,7 @@ volumes must not be deleted. Regression coverage is in `container-server.test.mj
 and `managed-workflow-schema-migrations.test.ts`. It rejects lower/upper widened
 windows and both stale/future exact versions before opening the migration's
 database connection. Correcting the window permits migration; retrying afterward
-does not replay committed migrations. Restore-recovery exit 75 still skips both
-DDL and settings seeding, while other preparation failures leave admission closed.
+does not replay committed migrations. Preparation failures leave admission closed.
 The existing managed CI lane also runs
 `yarn node deploy/studio-server/scripts/verify-managed-workflow-schema.mjs` against
 its own disposable PostgreSQL container. It applies the generated Compose writer
@@ -211,7 +210,7 @@ allowlist, then switch to OAuth and restart. Missing OAuth settings or an empty
 allowlist fails closed, never silently falling back to a key session. Port/auth-mode
 changes do not change storage identity or require deleting/rebinding the installation.
 Development-auth bypass flags remain unforwarded; dummy OAuth is not enabled by
-selecting OAuth. The existing API owns sessions, policy revocation and restore access.
+selecting OAuth. The existing API owns sessions and policy revocation.
 Launcher validation reports the selected auth mode without secrets; successful
 startup gives mode-specific login guidance and the fresh-OAuth bootstrap requirement.
 Regression coverage checks that an old key UI cookie does not authorize dashboard
@@ -325,9 +324,9 @@ outcome before removing the stale launcher lock; killing the CLI alone does not
 prove a Docker one-shot task has stopped.
 It drains application services and verifies the host browser port is free
 before DDL; local dependency containers
-remain independent. A root one-shot task initializes only the owned restore/export
-volume roots. The migration task uses the existing schema/settings tools, binds
-restore ownership, seeds absent settings and verifies them before application
+remain independent. A root one-shot task initializes the project export volume.
+The migration task uses the existing schema/settings tools, binds installation
+ownership, seeds absent settings and verifies them before application
 startup. Local MinIO bucket creation is limited to the new owned local endpoint;
 external buckets must already exist.
 The ownership/release inventory is checked both before build/pull and immediately
@@ -347,44 +346,13 @@ after the operator has stopped **all** consumers of that database, including
 other hosts/orchestrators. Stopping this Compose project cannot prove that.
 Kubernetes migrations retain their existing reader inventory guard.
 
-Before DDL, the restore control's read-only ownership gate rejects foreign or
-incomplete installation bindings. SQL advisory locks, schema verification and
-restore writer leases remain unchanged. This prevents a wrong destination from
-being altered before a later ownership check rejects it.
-The migration task now holds the existing restore-coordinator advisory lock from
-that read-only check through DDL and durable installation binding. Concurrent
-first installs cannot both pass an empty-owner check. Any unfinished restore
-must complete or be cancelled through its normal UI before upgrading; migration
-does not recover, cancel or overwrite its journal. Serving verification stays
-read-only and does not acquire that coordinator lock.
-
-Container restart preparation uses the private schema command
-`prepare-container-startup`, not an unconditional `migrate`. With no unfinished
-restore it performs the same guarded migration and subsequent settings seeding.
-With an unfinished restore, it verifies ownership and the existing schema under
-the same coordinator lock, performs no DDL/binding/journal writes, and returns
-the private exit status `75`. The Compose shell stops before settings import or
-projection; the launcher recognizes only that verified status and starts the
-selected consumers so the existing restore UI/service can recover. All other
-errors, unknown acknowledgements, foreign ownership and incompatible schemas
-still block startup. Ordinary/Kubernetes migration continues to reject pending
-restores. There is no text-matching fallback and no automatic journal cancellation.
-Recovery startup prints `/?restore-legacy-backup`, retains the archive and journal,
-and keeps the existing service's maintenance/consumer fencing. Failed readiness
-still drains partially started producers without replaying preparation.
-An interrupted destructive restore may have closed the VM-import gate. Recovery
-admits that copying gate only when its source/destination identities and bound
-manifest match the encrypted restore payload (or the same importer has not yet
-bound its manifest). It never opens the gate. Non-destructive restore recovery
-and ordinary migration still reject incomplete VM imports, as do foreign or
-changed-source copying gates.
-
-This avoids stopping the UI and then requiring that unavailable UI to cancel a
-failed validation before every restart. After finishing/cancelling the restore,
-the next ordinary launcher run performs any pending schema/settings preparation.
-The deployment coordinator requires two connections: one holds the owner lease
-while the other checks/binds state. Single-connection serving coordinators reject
-this operation immediately instead of deadlocking their pool.
+The launcher sets `RIVET_INSTALLATION_ID` to `docker/<project>`. Before DDL,
+the migrator checks the installation binding and holds a PostgreSQL advisory
+lock on a dedicated connection through migration and initial binding.
+Concurrent first installs cannot both claim the same catalog. A foreign
+binding or an unfinished operation from a previous release blocks startup.
+Resolve that operation on the previous release before upgrading. Never edit
+the journal or delete the installation binding to bypass this check.
 
 A write-ahead pending record survives uncertain migration/start acknowledgements.
 Failures never automatically resume old images or roll back a possibly advanced
@@ -457,30 +425,10 @@ The panel explains how to provision external services, set the selected tier's
 connections in the same `.env`, stop the local installation and start the matching
 `external-storage` command. Default local/external installation names are distinct.
 Starting external mode does **not** copy data or overwrite an existing settings
-row. Preserve the source until an explicitly supported transfer is verified;
-original v1 legacy restore is not a managed PostgreSQL/S3 backup restore. Changes
-to an established destination remain subject to ownership/fingerprint/bootstrap
+row. Preserve the source until a supported transfer is verified. Changes to
+an established destination remain subject to ownership/fingerprint/bootstrap
 drift checks and coordinated operator procedures. External PostgreSQL URLs must
 identify a database explicitly; both a missing path and `/` fail before startup.
-
-## Legacy backup restoration
-
-Restore preparation streams project/history bundles with a capacity-selected,
-operation-pinned limit (maximum 128 MiB); normal legacy conversion limits are
-unchanged. Native runtime packages are rebuilt into owned scratch using the
-backup's integrity-pinned npm lock, not copied across platforms or upgraded to
-`latest`. Original and derived fingerprints and the target runtime identity
-remain part of confirmation/retry admission. See
-[runtime preparation and limits](./vm-to-managed-migration.md#target-platform-runtime-preparation).
-
-Open Settings → Storage → Restore legacy backup. Docker and Kubernetes use the
-same importer, table/object ownership checks, durable journal, database writer
-fencing, consumer warmup and authenticated backend-supervisor restart.
-The dedicated restore named volume survives container replacement. Serving
-workers remain verify-only and do not need migration permissions.
-This operation replaces only registered application data; it is not an automatic
-migration from the old launcher. Original v1 legacy backups are supported, not
-arbitrary SQLite/volume snapshots.
 
 ## Kubernetes remains optional
 
@@ -505,33 +453,19 @@ rejecting filesystem/SQLite or serving migrations.
 The repository-structure verifier guards the shipping managed entry point;
 the legacy fixture transformer has an exact-output behavioral test. Launcher
 tests read only their temporary dotenv/receipt artifacts, not implementation text.
-Restore-control tests cover read-only ownership preflight.
-Run focused API/schema/restore tests, Docker image builds and a real isolated
-Docker UI restore/endpoint execution; retain Kubernetes contract/render verification.
+Run the focused API and schema tests, build Docker images and verify the
+Storage panel with `storage-retirement.spec.ts`. Retain Helm render checks.
 External cloud provider qualification is separate from local PostgreSQL/MinIO.
 Build shared Core/Node dependencies before the API suite, and do not rebuild or
 clear their output directories concurrently with tests that import those outputs.
 On Windows, process-tree cancellation checks need permission to terminate only
 their own test descendants; sandbox denial is not equivalent to a passing check.
 
-The destructive Docker check is explicitly opt-in and restricted to the disposable
-`rivet-container-test` project with ownership/fingerprint checks. Start it using
-`RIVET_ENV_FILE` pointing to a private fixture dotenv with `RIVET_DEV_COMPOSE_PROJECT=rivet-container-test`
-and an unused `RIVET_PORT`, then run the normal headless UI runner with
-`PLAYWRIGHT_LOCAL_DOCKER_RESTORE=1` and `local-docker-restore.spec.ts`.
-It generates a real v1 archive inside Linux, restores through the UI, checks the
-restored settings/project and invokes the published internal endpoint once after
-read-only readiness probes. Never point this test at valuable data.
-
 Regression coverage also includes ambient Compose isolation, atomic receipt-write
 failure, linked-directory rejection, unexpected services, cross-stage/dev adoption,
-and migration/restore coordination. The managed PostgreSQL fixture races two
-first-install owners and verifies both foreign-owner and unfinished-restore
-rejection before the migration callback runs.
-The compiled PostgreSQL/MinIO restore fixture also exercises private restart
-preparation at failed validation and awaiting-confirmation checkpoints, checks
-that normal migration remains blocked, and proves the journal/archive identity
-are retained before completing the original and edited-backup restores.
+and migration coordination. The managed PostgreSQL fixture races two
+first-install owners and verifies that a foreign owner or unfinished operation
+prevents the migration callback from running.
 Migration command generation is an explicit ordered list (local readiness/bucket
 initialization, schema, settings import, settings verification), not a string
 replacement that can silently omit a step when a script path changes.
@@ -545,14 +479,12 @@ loopback port collision. `RIVET_CONTAINER_LIFECYCLE_CHECK=1` opts into the isola
 `rivet-container-test` Docker lifecycle test: it starts real services, injects a
 lost readiness acknowledgement, proves producers stop while stores remain alive,
 then explicitly recovers forward. It is skipped in ordinary unit lanes and must
-never target valuable data; use the same private fixture `RIVET_ENV_FILE` as the
-UI restore check. This test leaves that disposable installation running for the
-subsequent headless restore check; stop it afterward with the normal launcher.
+never target valuable data. Set `RIVET_ENV_FILE` to a private fixture dotenv
+with `RIVET_DEV_COMPOSE_PROJECT=rivet-container-test` and an unused `RIVET_PORT`.
+Stop the disposable installation afterward with the normal launcher.
 
-Mocked restore-panel browser scenarios use the same access-key sign-in helper
-as live checks, so they work behind the managed proxy gate as well as a static
-test server. Image-contract checks cover the managed `serve` entry point, all
-six launch commands and explicit rejection of retired production aliases.
+Image-contract checks cover the managed `serve` entry point, all six launch
+commands and explicit rejection of retired production aliases.
 
 With that explicit opt-in and private dotenv selected, run the lifecycle fixture
 using `yarn node --test --test-name-pattern="real Docker partial startup" deploy/studio-server/scripts/container-server.test.mjs`.

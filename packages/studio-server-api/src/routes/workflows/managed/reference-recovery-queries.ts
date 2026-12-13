@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { WorkflowReferenceRecoveryScope } from '@valerypopoff/rivet-studio-server-shared/workflow-types.js';
 import { LIVE_PUBLICATION_REFERENCE_REVISIONS_SQL } from './web-app-reference-overview.js';
 import { ACTIVE_REFERENCE_REVISIONS_SQL } from './reference-index.js';
@@ -13,6 +14,16 @@ export type RecoveryCandidate = {
   omitted: boolean;
   future: boolean;
 };
+
+/** Settings and the installation lock live only for this pass's dedicated connection. */
+export async function tryAcquireRecoverySession(query: RecoveryQuery) {
+  // Even a one-row live frontier can trigger PostgreSQL JIT. Recompiling the
+  // recursive traversal each round can consume the entire statement budget.
+  const [lock] = await query<{ acquired: boolean }>(
+    "SELECT pg_try_advisory_lock(8071,24028) AS acquired, set_config('jit', 'off', false) AS jit",
+  );
+  return lock?.acquired === true;
+}
 
 /** Catalog problems need no artifact download and never imply captured data is missing. */
 export async function readRecoveryCatalogIssues(query: RecoveryQuery, scope: WorkflowReferenceRecoveryScope) {
@@ -118,9 +129,33 @@ export async function discoverRecoveryCandidates(
   );
 }
 
+/** One autocommitted update on the dedicated recovery connection. */
+export async function updateWithCommitReceipt(query: RecoveryQuery, sql: string, values: unknown[]) {
+  // RETURNING runs only for a changed row. The session setting rolls back
+  // with the update and a different attempt cannot supply this receipt.
+  const receipt = randomUUID();
+  try {
+    const rows = await query<{ receipt: string }>(
+      `${sql} RETURNING set_config('rivet.reference_repair', $${values.length + 1}, false) AS receipt`,
+      [...values, receipt],
+    );
+    return rows.length > 0;
+  } catch (error) {
+    // A pg read timeout leaves the server free to finish committing. A single
+    // bounded read on the same session runs after it settles. Never replay it.
+    if (!(error instanceof Error) || error.message !== 'Query read timeout' || 'code' in error) throw error;
+    const [row] = await query<{ receipt: string | null }>(
+      "SELECT current_setting('rivet.reference_repair', true) AS receipt",
+    );
+    if (row?.receipt !== receipt) throw error;
+    return true;
+  }
+}
+
 /** Preserve exact old JSONB and active-pointer CAS, independently of view freshness. */
-export async function repairRecoverySummary(query: RecoveryQuery, row: RecoveryCandidate, canonical: string) {
-  const changed = await query<{ revision_id: string }>(
+export function repairRecoverySummary(query: RecoveryQuery, row: RecoveryCandidate, canonical: string) {
+  return updateWithCommitReceipt(
+    query,
     `WITH active AS (${ACTIVE_REFERENCE_REVISIONS_SQL}), replacement AS (
       SELECT CASE WHEN r.reference_summary->'version'=to_jsonb(${summaryVersion}::integer) AND r.reference_summary->>'state'='complete'
         AND r.reference_summary->>'projectId'=r.workflow_id AND jsonb_typeof(r.reference_summary->'graphCalls')='array'
@@ -135,9 +170,7 @@ export async function repairRecoverySummary(query: RecoveryQuery, row: RecoveryC
       AND NOT CASE WHEN jsonb_typeof(r.reference_summary->'version')='number'
         THEN (r.reference_summary->>'version')::numeric>${summaryVersion} ELSE false END
       AND octet_length(replacement.summary::text)<=${limits.summaryBytes}
-      AND EXISTS(SELECT 1 FROM active a WHERE a.revision_id=r.revision_id AND a.workflow_id=r.workflow_id)
-    RETURNING r.revision_id`,
+      AND EXISTS(SELECT 1 FROM active a WHERE a.revision_id=r.revision_id AND a.workflow_id=r.workflow_id)`,
     [canonical, row.revision_id, row.project_id, row.blob_key, row.previous],
   );
-  return changed.length > 0;
 }

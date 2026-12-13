@@ -68,10 +68,6 @@ if (executor) {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
   }
-  if (process.env.RIVET_LEGACY_RESTORE_ENABLED === '1') {
-    const { startRestoreParticipant } = await import('./legacy-restore-participant.mjs');
-    await startRestoreParticipant(settings.storage, disposeManagedRuntimeLibrariesSync);
-  }
   await startManagedRuntimeLibrariesFromSettings(settings.storage);
   let refreshInFlight = false;
   let refreshFailureReported = false;

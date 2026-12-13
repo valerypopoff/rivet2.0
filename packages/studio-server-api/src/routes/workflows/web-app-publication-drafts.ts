@@ -4,7 +4,7 @@ import type {
 } from '../../../../studio-server-shared/workflow-types.js';
 import { badRequest } from '../../utils/httpError.js';
 import { normalizeStoredEndpointName, normalizeWorkflowEndpointLookupName } from './endpoint-names.js';
-import { normalizeEmailList } from './publication.js';
+import { normalizeEmailList } from './publication-policy.js';
 
 function validateAllowedEmailList(allowedEmails: readonly string[]): void {
   for (const email of allowedEmails) {

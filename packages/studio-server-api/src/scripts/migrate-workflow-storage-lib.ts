@@ -191,6 +191,7 @@ export function verifyMigrationState(options: {
   targetFolderPaths: string[];
   sourceProjectState: MigrationProjectState[];
   targetProjectState: MigrationProjectState[];
+  sourceRecordingCount: number;
   sourceRecordingState: MigrationRecordingState[];
   targetRecordingState: MigrationRecordingState[];
 }): VerificationSummary {
@@ -234,6 +235,13 @@ export function verifyMigrationState(options: {
     }
   }
 
+  // Both summaries can agree if the source index omitted a bundle before the copy.
+  const indexedRuns = sourceRecordingState.reduce((total, workflow) => total + workflow.totalRuns, 0);
+  if (indexedRuns !== options.sourceRecordingCount) {
+    throw new Error(
+      `Source recording index covers ${indexedRuns} runs, preflight found ${options.sourceRecordingCount}`,
+    );
+  }
   const targetRecordingStateByRelativePath = new Map(
     targetRecordingState.map((workflow) => [workflow.relativePath, workflow]),
   );

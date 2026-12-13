@@ -310,7 +310,7 @@ test('managed latest web app execution lookup uses the published web app slug an
   assert.match(normalizedSql, /WHERE app\.slug_lookup_name = \$1$/);
 });
 
-test('UI restore verifies the installed schema and bucket without Kubernetes migration permissions', async (t) => {
+test('offline verification reads the installed schema and bucket while copy requires migration permissions', async (t) => {
   const names = ['KUBERNETES_SERVICE_HOST', 'RIVET_SCHEMA_MIGRATION_RELEASE', 'RIVET_MANAGED_WORKFLOW_SCHEMA_MODE'];
   const previous = names.map((name) => process.env[name]);
   process.env.KUBERNETES_SERVICE_HOST = '127.0.0.1';
@@ -322,7 +322,7 @@ test('UI restore verifies the installed schema and bucket without Kubernetes mig
       else process.env[name] = previous[index];
     }),
   );
-  for (const migrationMode of ['restore', 'copy'] as const) {
+  for (const migrationMode of ['verify', 'copy'] as const) {
     let bucketChecks = 0;
     let bucketCreates = 0;
     let schemaChecks = 0;
@@ -337,7 +337,7 @@ test('UI restore verifies the installed schema and bucket without Kubernetes mig
     const context = createManagedWorkflowContext(
       {
         databaseMode: 'managed',
-        databaseUrl: `postgresql://fixture@127.0.0.1:1/restore_${migrationMode}`,
+        databaseUrl: `postgresql://fixture@127.0.0.1:1/migration_${migrationMode}`,
         databaseSslMode: 'disable',
         objectStorageBucket: 'fixture',
         objectStorageRegion: 'us-east-1',
@@ -357,13 +357,13 @@ test('UI restore verifies the installed schema and bucket without Kubernetes mig
     try {
       await assert.rejects(
         context.initialize(),
-        migrationMode === 'restore'
+        migrationMode === 'verify'
           ? /schema verification reached/
           : /Kubernetes schema migration requires its release identity/,
       );
-      assert.equal(bucketChecks, migrationMode === 'restore' ? 1 : 0);
-      assert.equal(bucketCreates, migrationMode === 'restore' ? 0 : 1);
-      assert.equal(schemaChecks, migrationMode === 'restore' ? 1 : 0);
+      assert.equal(bucketChecks, migrationMode === 'verify' ? 1 : 0);
+      assert.equal(bucketCreates, migrationMode === 'verify' ? 0 : 1);
+      assert.equal(schemaChecks, migrationMode === 'verify' ? 1 : 0);
     } finally {
       await context.dispose();
     }

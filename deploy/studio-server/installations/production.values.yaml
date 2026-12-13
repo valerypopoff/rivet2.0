@@ -30,7 +30,7 @@ ha:
     mode: singleton
   enabled: true
   peerLimit: 4
-legacyRestore:
+maintenanceStorage:
   storageClassName: standard
 lifecycle:
   preStopDelaySeconds: 120

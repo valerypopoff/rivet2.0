@@ -129,6 +129,11 @@
   color: #ffe08a;
 }
 
+.app-settings-prefixed-input-row .project-settings-url-prefix {
+  max-width: 60%;
+  overflow-wrap: anywhere;
+}
+
 .app-settings-prefixed-input-row .project-settings-input {
   margin-right: 0;
 }

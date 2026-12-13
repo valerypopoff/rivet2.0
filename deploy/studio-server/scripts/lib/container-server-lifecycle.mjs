@@ -133,10 +133,7 @@ export async function startContainerInstallation(
   if (config.stage === 'dev' && config.local) await compose(['stop', '--timeout', '150', 'postgres', 'minio']);
   if (config.local) await compose(['up', '-d', '--wait', '--wait-timeout', '180', 'postgres', 'minio']);
   await compose(['run', '--rm', '--no-deps', 'prepare-volumes']);
-  // Exit 75 is the private, read-only verified-restore preparation outcome.
-  // Unknown acknowledgements and every other migration failure still block startup.
-  const preparation = await compose(['run', '--rm', '--no-deps', 'migrate'], { acceptedExitCodes: [75] });
-  const restoreRecovery = preparation?.exitCode === 75;
+  await compose(['run', '--rm', '--no-deps', 'migrate']);
   try {
     await compose([
       'up',
@@ -159,5 +156,4 @@ export async function startContainerInstallation(
     }
     throw startupError;
   }
-  return { restoreRecovery };
 }

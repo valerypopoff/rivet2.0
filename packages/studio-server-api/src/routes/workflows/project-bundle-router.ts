@@ -6,7 +6,7 @@ import { createControlPlaneJsonBodyParser } from '../../middleware/body-parsers.
 import { requireAuth } from '../../middleware/auth.js';
 import { projectBundleJobs } from './project-bundle-jobs.js';
 import { createSavedBundleSource, createExplicitBundleSource } from './project-bundle.js';
-import { mutateStructuralWithBackend } from './storage-backend.js';
+import { getExplicitBundleService } from './project-storage.js';
 import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
 import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 import { notifyWorkflowTreeChanged } from './workflow-tree-events.js';
@@ -77,10 +77,9 @@ projectBundleRouter.post(
       allowProjectFile: false,
       allowEmpty: true,
     });
-    const result = await mutateStructuralWithBackend(
-      { operation: 'import-bundle', input: { parentRelativePath: parent, files: input.files } },
-      requireStructuralMutation(input.mutation, req),
-    );
+    const mutation = requireStructuralMutation(input.mutation, req);
+    const bundles = await getExplicitBundleService();
+    const result = await bundles.importFiles(parent, input.files, mutation);
     notifyWorkflowTreeChanged(req);
     res.status(201).json(result);
   }),

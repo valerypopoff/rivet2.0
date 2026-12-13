@@ -37,25 +37,3 @@ export type StoredWorkflowPublishedWebApp = {
   publishedAt: string;
   allowedEmails: string[];
 };
-
-export type PublishedWorkflowMatch = {
-  endpointName: string;
-  projectPath: string;
-  publishedProjectPath: string;
-};
-
-export type PublishedWorkflowWebAppMatch = {
-  appId: string;
-  slug: string;
-  uiGraphId: string;
-  allowedEmails: string[];
-  /** Identifies the specific published app snapshot selected for this route. */
-  publishedSnapshotId: string;
-  projectPath: string;
-  publishedProjectPath: string;
-};
-
-export type LatestWorkflowMatch = {
-  endpointName: string;
-  projectPath: string;
-};

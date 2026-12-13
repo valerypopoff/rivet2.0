@@ -23,7 +23,7 @@ import {
 } from '../routes/workflows/recordings-config.js';
 import { createManagedWorkflowRevisionFactory } from '../routes/workflows/managed/revision-factory.js';
 import type { ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
-import { createWorkflowRecordingStore } from '../routes/workflows/recordings-store.js';
+import { createWorkflowRecordingQueue } from '../routes/workflows/recording-persistence-queue.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 
 test('a disconnected settings listener handles both driver errors without crashing or duplicating reconnect timers', async (t) => {
@@ -342,12 +342,7 @@ test('recording runtime policy and artifact preparation survive settings expiry 
     logger: { error() {}, warn() {}, log() {} },
   });
   const written: string[] = [];
-  const queue = createWorkflowRecordingStore({
-    async rebuildIndex() {},
-    async cleanupStorage() {},
-    async setSchemaVersion() {},
-    async resetDatabaseForTests() {},
-  });
+  const queue = createWorkflowRecordingQueue();
   const factory = createManagedWorkflowRevisionFactory({
     blobStore: {
       putText: async (name: string) => {

@@ -38,7 +38,7 @@ storage availability before returning data. Date bounds are filters over existin
 rows, independent of retention settings or the current time. Reuse the existing
 event reader, authorization and ordinary SQL predicates. Keep all of this out of
 event recording and completion.
-The additional saved collection has its own ETag and optional restore key. Only
+The additional saved collection has its own ETag. Only
 a qualified control or combined process registers it. There is no migration.
 
 The dashboard keeps the Combine draft separate from its last run. Pages slice
@@ -51,27 +51,45 @@ Field suggestions apply only while their source, date range and custom fields
 remain current. Keep source aliases stable when a source is removed or added.
 Saved query and source IDs must also work on plain-HTTP local dashboards.
 
-Combine source and result condition menus follow the declared field type.
+Events, Summary, Entity analytics and both Combine condition menus use the
+same operator rules in `EventConditions.tsx` and `workflowEventsQuery.ts`.
 Numeric fields support range comparisons, strings (including recorded time)
 support text matching, and booleans and run results use equality, membership
 and presence checks. Run results retain their enumerated value picker. The API
 remains authoritative when validating executed and saved definitions.
+
+All four views ignore JSON null when inferring a scalar type. For example,
+a sample with numbers and nulls supports numeric comparisons. Mixed scalar
+types and null-only samples default to string. An explicit field type takes
+precedence. Refreshing discovery preserves fields used by conditions, columns,
+grouping and distinct counts, even if the new sample omits them or suggests
+another type. Keep this rule when copying Events conditions into analytics.
+
+Combine uses the same **Data:** prefix as the other field pickers. For
+example, **projectId** is metadata and **Data: projectId** is payload data.
+New Combine columns use the picker label as their initial heading. Restoring
+a query preserves its saved headings, including those used in CSV.
 
 ## Entity analytics
 
 The header switches between **Events** (the existing Events, Summary and
 Combine views) and **Entity analytics**. The first switch copies the ordinary
 event name, time range, conditions, source, project and known fields. The two
-drafts then change independently. Copied conditions keep their field types
-and the same AND/OR grouping, including project and source restrictions.
+drafts then change independently. `scopedEventConditions` applies the same
+project and source restrictions to both views. It keeps OR groups nested
+under AND so the restrictions apply to every alternative. Copied conditions
+keep their field types.
 Combine stays a separate event join.
 
 Switching away cancels the active read or export. Opening a saved report loads
-its settings without executing it. **Run report** and **Export CSV** each make
+its saved fields and settings without executing it or importing discoveries
+from the previous report. **Run report** and **Export CSV** each make
 one fresh, authorized request. Starting a run clears the previous table so
 a failed refresh cannot leave an old answer on screen. CSV never replaces
 the displayed results. Both paths validate the response against the requested
 measure, grouping and event count before displaying or exporting it.
+Distribution rows must be unique per typed group and value. Every group
+with intervals needs at least one starting event in addition to its pairs.
 
 **Entities** appears first because the server shares entity definitions across
 reports. The divider separates these definitions from **Saved reports** and
@@ -80,8 +98,8 @@ Changing an entity saves only the shared definition. The **Saved** indicator
 beside the report applies only to report edits. Deleting a saved report
 leaves its settings in an unsaved draft and shows **Report deleted**.
 
-Selecting an entity lists the saved reports that use it for
-**One contribution per** or **Within each**. **Remove entity** stays disabled
+Selecting an entity lists the saved reports that use it as the contributor
+or to pair events within a history. **Remove entity** stays disabled
 until the last dependency is removed. The server also checks these references
 on every library write. A group, condition or measurement uses the underlying
 field directly. For example, removing Story leaves reports grouped by
@@ -93,6 +111,11 @@ choose another one to keep using the same measurement.
 1. Select the event name and time range. **Find fields** samples recent
    matching events. Add missing paths or override mixed sample types under
    **Custom fields**. Use a JSON array of segments for literal dots in keys.
+   The picker, results and CSV headers quote keys containing the path
+   separator. For example, `"story › id"` is one key and `story › id` is two.
+   Changing the event name or dates keeps custom fields and the types of
+   fields already in use. Select **Find fields** again for suggestions from
+   the new source. Event name suggestions remain available while typing.
 2. Give an entity a name and select its identifying field. For example,
    Playthrough can use `thread.id`, Player can use `thread.userId` and Story
    can use `story.id`. New entities remember the identifier's field type for
@@ -101,33 +124,69 @@ choose another one to keep using the same measurement.
    regardless of the picker type. To rename an entity, select its chip, edit
    the name and click **Update entity**. This preserves the report's subject
    and measure.
-3. Start with **Group results by**. Pick the story, team or other grouping
-   you want to compare. **No grouping** uses one population.
-4. Choose **One contribution per**. For example, a player with three
-   playthroughs contributes once as a Player and three times as a Playthrough.
-   For **Interval**, select **Within each** to keep consecutive pairs inside
-   the same history.
-5. Select **What to measure**. When a field needs to be reduced to a single
-   value, choose how under **For each player, take**. **Across players, show**
-   combines those values. Both labels follow the selected contributor.
-   Entities named Event or Interval have an **(entity)** suffix in the
-   contributor picker and use **ID** in the explanation.
-   The sentence below the controls describes the draft as it changes, including
-   any pause cutoff. Editing these settings does not run the report.
+3. Edit the highlighted words in **Report**. A new report starts with
+   **Overall, count events for each entity, then calculate the average across
+   entities.** Select **entity** to choose who contributes one value. Adding
+   the first entity to an untouched report selects it. Selecting another
+   named entity preserves the measurement.
+4. Select **Overall** and choose the groups to compare. Select **No grouping**
+   in the same menu to return to a single population. The group can be a
+   named entity or a field. For a field the sentence starts with “For each
+   value of …”. Data fields keep the **Data:** prefix when their name also
+   identifies metadata. The menu marks an entity with **(entity)** if its
+   name matches a field label or **No grouping**.
+   Removing a custom field keeps the grouping key.
+   If the field is unavailable, restore it, select a different group or
+   explicitly choose **No grouping** before running, exporting or saving.
+5. Select **count events** to change the measurement. For **Highest value**,
+   a field picker appears and offers numeric fields. Pick a field, then
+   select the final statistic. Each menu uses the current measurement and
+   field type. Changing a selection keeps compatible choices. Check the new
+   summary if you switch types. Editing the sentence never runs a report.
 
-| Question                                                            | Group results by | One contribution per             | What to measure               | For each contributor, take | Across contributors, show |
-| ------------------------------------------------------------------- | ---------------- | -------------------------------- | ----------------------------- | -------------------------- | ------------------------- |
-| How far does a player get in each story across all attempts?        | Story            | Player                           | `thread.currentScene`         | Highest value              | Average                   |
-| How far does each playthrough get?                                  | Story            | Playthrough                      | `thread.currentScene`         | Highest value              | Distribution              |
-| How long is an average gap, with equal weight for each gap?         | Story            | Interval within each Playthrough | Elapsed time                  | —                          | Average                   |
-| How long is an average gap, with equal weight for each playthrough? | Story            | Playthrough                      | Time between events · Average | —                          | Average                   |
+For example, to measure average completion depth across players, build this
+sentence by selecting the bold terms.
+
+> For each **Story**, find the **highest value** of **thread › currentScene**
+> for each **player**, then calculate the **average** across players.
+
+A player with three playthroughs contributes once per story. Change **player**
+to **Playthrough** to give each attempt equal weight. Change **average** to
+**Distribution** to see how many attempts reached each maximum.
+
+The same contributor menu offers **Interval** and **Event**. For **Interval**,
+choose the entity after “within each” to keep consecutive events inside a
+single history. For example, these reports answer different questions.
+
+- For each **Story**, measure the **elapsed time** for each **interval**
+  within each **playthrough**, then calculate the **average** across intervals.
+- For each **Story**, find the **average time between consecutive events**
+  for each **playthrough**, then calculate the **average** across playthroughs.
+
+Switching from **Interval** with **Elapsed time** to a named entity restores
+the last per-entity gap measurement in this draft, defaulting to **Time
+between events · Average**. The final statistic stays independent. Switching
+back to **Interval** keeps that entity as the history boundary, even after
+temporarily selecting **Event**. Event queries omit the history ID. A pause
+cutoff stays in the draft while editing another measurement. Only active
+settings enter queries and saved reports. Opening a report resets these
+draft preferences.
+
+For simple event counts use **Events → Summary**. Existing event reports
+remain editable. In “Overall, count events”, select **events** to switch
+contributors or **count** to choose a field value or recording time. Entities
+named Event or Interval have an **(entity)** suffix in the contributor menu
+and use **ID** in the sentence.
 
 An entity supplies one observation per ID in each breakdown group. Events
 supply one observation per matching record. Intervals supply one per adjacent
 pair within the same group and ID. Two histories with gaps of 10 and 20 seconds
 in one and 60 seconds in the other give 30 seconds per gap or 37.5 seconds
 with equal weight per history. A single event gives zero duration and no gap.
-Pauses at or above the optional minute limit are excluded after pairing.
+Select **Include all pauses** to switch to **Ignore pauses** and enter a
+positive number of minutes. Pauses at or above that limit are excluded after
+pairing. Choose **Include all pauses** to remove the cutoff. A blank cutoff
+is an incomplete edit and cannot be run, exported or saved.
 PostgreSQL rounds the cutoff to microseconds, matching the recorded timestamps.
 This keeps fractional minute inputs stable at the exact boundary.
 Times come from database recording, so intervals between generated responses
@@ -147,9 +206,12 @@ Distribution rows show frequencies. Durations use seconds and timestamps use UTC
 `studio-server-shared/workflow-events-analytics.ts` defines property types and
 allowed statistics for both the controls and API. `EntityAnalyticsPanel.tsx`
 and `EntityMeasurements.tsx` use the existing field picker, condition editor,
-foldable sections and CSV writer. `entityReportText.tsx` derives visible and
-accessible labels and the live description from the draft. These display
-strings are separate from the stored property and statistic keys.
+foldable sections and CSV writer. `entityReportText.ts` defines the grammar
+for each measurement and summary. `EntityMeasurements.tsx` renders the
+sentence directly from the draft. The grouping, measurement and contributor
+pickers stay reachable in every form. Repeated references to the contributor
+are derived from the same selection. Saved reports use the original field,
+property and statistic keys. The server never receives sentence text.
 `useEntityAnalytics.ts` owns requests and settings. `workflowEventsQuery.ts`
 supplies field labels and scalar types for both modes. `retainAnalysisFields`
 keeps inferred field types in the draft when a field comes from the entity
@@ -170,7 +232,7 @@ versioned settings domain for up to 100 named entities and 50 reports (256 KiB
 total, 64 KiB per executable query). Definitions store field paths, types,
 conditions and date bounds. Each saved report must declare its data fields
 for conditions, measurements and breakdowns so it can reopen without a sample.
-Definitions contain no results. Older restore snapshots can omit this domain.
+Definitions contain no results.
 When adding a property, extend the shared catalog and the exhaustive SQL
 expression map, then check both save and execution.
 
@@ -218,7 +280,9 @@ conflict refresh. Cancel pending reads and exports so late results cannot
 repopulate the table. If the operator switches to Combine before an ordinary
 save is denied, clear the retained ordinary rows used for event and node
 suggestions there too. Keep field types explicitly used by the draft, including
-unfinished conditions. A transient export failure preserves the displayed results.
+unfinished conditions. A denial from a Combine read, export, field suggestion
+or saved query also clears its table and the ordinary event rows that feed
+these suggestions. A transient export failure preserves the displayed results.
 
 ## Ownership
 
@@ -360,6 +424,11 @@ metadata filters. They are display/query evidence, never access authority.
   their default drafts and convert to local time only for display. Do not round-trip
   default bounds through unzoned local time: the repeated daylight-saving hour can
   shift them by an hour.
+- Event writes, run outcomes, reports and retention use the same PostgreSQL
+  search path as the managed schema migration. Keep that search path consistent
+  across all connections. The reader preserves connection options and applies
+  read-only mode and its 4 MiB `work_mem` setting last. If an installation uses
+  a separate schema, its maintenance lease only covers that schema's event tables.
 - Retention captures the saved day count once per pass, uses the existing
   maintenance lease and deletes at most 10,000 oldest expired rows per pass.
   It continues when new writes are disabled. Bursts beyond that cleanup rate
@@ -395,7 +464,7 @@ fold state. Removing a field used by a folded condition must block execution
 until the reference is repaired. Restoring that field keeps the typed value.
 
 The operator selector fits its current label and leaves the remaining width
-for the argument. In Events, Summary and Combine, **is one of** and **is not
+for the argument. In all four views, **is one of** and **is not
 one of** accept 1–100 values, one per line or comma-separated. The text area
 grows from two to eight lines, then scrolls. Blank lines and empty separators
 are ignored. A JSON string on its own line represents a single literal value,
@@ -473,9 +542,14 @@ cursor is stored.
 uses operator authentication, a 256 KiB request/collection limit, at most 50
 unique named definitions and the existing ETag/If-Match conflict protection.
 Conflicts refresh the collection baseline while retaining the edited form.
+`SavedEventQueries.tsx` and `useSavedEventDefinitions` share the controls
+and conflict checks across Events, Summary and Combine. Compare the originally
+selected query with the refreshed entry before retrying a write. If another
+session changed or deleted that entry, disable updates and deletion. Reselect
+the query to load its current definition or choose **Unsaved query** and
+give the draft a new name. Changes to unrelated entries allow a retry.
 This adds no queries, settings snapshots or dependencies to event registration
-or workflow execution. Backups include definitions via managed settings; older
-restore snapshots without the domain start with an empty collection.
+or workflow execution. Full database backups include definitions via managed settings.
 
 The searchable **Columns** picker grows to show every selected chip. Drag a
 label across rows, or focus it and press Space or Enter to start a move.
@@ -493,8 +567,7 @@ field. Reordering needs no settings or database migration.
 Migration 24 adds `workflow_events`, its constraints and three indexes. The
 rollback schema floor remains 23. Existing migration checksums are unchanged.
 Schema verification checks the new table, columns, defaults, keys and checks.
-Full PostgreSQL backups include events; legacy restore clears this managed
-domain under the same drain/restart protections as other domains.
+Full PostgreSQL backups include events.
 
 The release path explicitly qualifies the **23 → 24** rolling transition.
 Its mixed-image probe keeps ordinary recording reads/writes working alongside
@@ -520,8 +593,7 @@ Days retained governs cleanup, not the dates users can query. Queries can return
 older rows until cleanup removes them, or an empty result after they are removed.
 
 `/api/app-settings/workflow-events` uses the existing operator authentication,
-ETag/If-Match conflict protection and settings Save/Revert UI. Old restore
-snapshots without this optional domain default to disabled. The Server palette
+ETag/If-Match conflict protection and settings Save/Revert UI. The Server palette
 advertises node availability independently of this switch so nodes can still be
 edited while recording is disabled; actual appends enforce the live setting.
 
@@ -571,16 +643,29 @@ discovery. They check retention changes, store replacement, and cancellation
 during outcome transaction cleanup.
 
 Web `check:workflow-events` type-checks the dashboard code, unit tests and
-`workflow-events.spec.ts`. Keep list parsing and limits, saved-query round trips,
-column fallback, snapshot continuity and CSV encoding in the web unit suite.
+`workflow-events.spec.ts`. Keep scalar inference, list parsing and limits,
+saved-query round trips, column fallback, response validation, snapshot
+continuity and CSV encoding in the web unit suite. Test local date conversion
+directly through `parseWorkflowEventRange` and `localTime`.
+
 Playwright covers rendered interactions, submitted requests and downloads.
+For a cross-view check, change the discovery sample after choosing a field and
+check the typed filter sent by Events, Summary and Entity analytics. For a
+late read, hold the response until the replacement has completed. Synchronize
+on the request and visible result instead of relying on request numbers.
 Change the draft before testing saved-query restoration, move a column before
 cancelling a drag, and hold the first run metadata response while selecting
 the second run column to catch duplicate reads.
 
 Dashboard tests share `mockDashboardShell`, which supplies an empty tree and an
 editor-ready message. Register scenario routes after this fixture. Unhandled
-API calls return 503 locally. The `@managed-workflow-events` cases forward
+API calls return 503 locally. In this spec `open(page)` navigates to the
+dashboard afresh. Use the modal buttons to test an in-memory draft across a
+close and reopen. In Events, `reopenEventsAndWaitForQuery` waits for the
+automatic refresh before installing a one-shot response for the next action.
+For cancellation checks, `expectCancelledQuery` holds the response until the
+cancel action and verifies that the browser received no response.
+The `@managed-workflow-events` cases forward
 selected routes to the disposable API for recording settings, saved queries,
 entity reports and the business-key join against PostgreSQL. Browser-only
 runs skip these cases. The analytics fixture in

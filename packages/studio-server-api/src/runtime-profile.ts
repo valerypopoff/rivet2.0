@@ -37,6 +37,11 @@ export function isControlPlaneApiProfile(profile = getApiRuntimeProfile()): bool
   return profile === 'control' || profile === 'combined';
 }
 
+/** The dedicated HA worker runs maintenance only. A singleton serving both roles still needs execution. */
+export function isMaintenanceOnlyApiProfile(profile: ApiRuntimeProfile): boolean {
+  return profile === 'control' && process.env.RIVET_HA_MAINTENANCE === '1';
+}
+
 /** The public execution profile is the capacity reserved for product traffic. */
 export function isPublishedExecutionApiProfile(profile = getApiRuntimeProfile()): boolean {
   return profile === 'combined' || profile === 'execution';

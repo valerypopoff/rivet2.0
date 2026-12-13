@@ -173,7 +173,7 @@ async function main() {
           RIVET_EXECUTION_TEST_NAME: application,
           RIVET_APP_DATA_ROOT: path.join(root, application),
           RIVET_EXECUTION_TEST_DEFAULT: String(max),
-          RIVET_LEGACY_RESTORE_INSTALLATION: scope,
+          RIVET_INSTALLATION_ID: scope,
           RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS: JSON.stringify({ mode: 'enforce', maxActiveRunsPerPod: max }),
         },
       });

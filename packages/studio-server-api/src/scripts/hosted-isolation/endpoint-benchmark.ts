@@ -139,23 +139,23 @@ async function serve(): Promise<void> {
       ['no-code', undefined],
       ['trivial', IDENTITY_CODE],
     ] as const) {
-      const created = await suite.workflowMutations.createWorkflowProjectItem('', name);
-      const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+      const created = await suite.storage.createWorkflowProjectItem('', name);
+      const loaded = await suite.storage.loadHostedProject(created.absolutePath);
       const project = isolationFixture(code);
       project.metadata.id = suite.rivetNode.loadProjectFromString(loaded.contents).metadata.id;
       project.metadata.title = name;
-      await suite.workflowStorageBackend.saveHostedProject({
+      await suite.storage.saveHostedProject({
         projectPath: created.absolutePath,
         contents: serializeProject(project) as string,
         datasetsContents: loaded.datasetsContents,
       });
-      await suite.workflowMutations.publishWorkflowProjectItem(created.relativePath, { endpointName: name });
+      await suite.storage.publishWorkflowProjectItem(created.relativePath, { endpointName: name });
     }
     await new Promise<void>((resolve) => control.listen(0, '127.0.0.1', resolve));
     const settleUrl = `http://127.0.0.1:${(control.address() as AddressInfo).port}`;
     const { workflowsRouter } = await import('../../routes/workflows/index.js');
     const server = createWorkflowExecutionServerHarness({
-      initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+      initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
       workflowsRouter,
       ...suite.workflowExecution.createWorkflowExecutionRouters(session),
     });
@@ -167,7 +167,7 @@ async function serve(): Promise<void> {
       await stopping;
     });
     if (process.argv.includes('--recordings')) {
-      const catalog = await suite.workflowRecordings.listWorkflowRecordingWorkflows(suite.workflowsRoot);
+      const catalog = await suite.storage.listWorkflowRecordingWorkflows();
       assert.equal(
         catalog.workflows.reduce((sum, workflow) => sum + workflow.totalRuns, 0),
         settledRequests,

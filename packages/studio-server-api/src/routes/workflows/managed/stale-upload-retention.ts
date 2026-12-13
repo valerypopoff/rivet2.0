@@ -2,11 +2,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 import { recordStudioMetrics } from '../../../metrics.js';
 import { isManagedWorkflowArtifactObjectKey } from './blob-store.js';
-import type {
-  ManagedObjectDeletionReason,
-  ManagedWorkflowMaintenanceLease,
-  ManagedWorkflowMaintenanceTask,
-} from './maintenance.js';
+import type { ManagedObjectDeletionReason, ManagedWorkflowMaintenanceTask } from './maintenance.js';
 import { findManagedWorkflowObjectReferences } from './workflow-object-references.js';
 
 const DEFAULT_MINIMUM_CANDIDATE_AGE_HOURS = 24;

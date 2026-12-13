@@ -42,6 +42,7 @@ export const HA_RUNTIME_CONTROL_CHECKS = [
   'recording-durability',
   'embedded-maintenance-recovery',
   'embedded-maintenance-capacity',
+  // Stable evidence key for handover of the existing maintenance PVC.
   'exclusive-restore-volume-transfer',
   'reverse-control-transfer',
   'serial-developer-replacement',

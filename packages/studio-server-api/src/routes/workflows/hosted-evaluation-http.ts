@@ -41,14 +41,8 @@ const hostedRetrySchema = hostedRunScopeSchema
   .extend({ jobIds: z.array(z.string().min(1).max(1_024)).min(1).max(100_000) })
   .strict();
 
-async function getConfiguredHostedCoordinator() {
-  const coordinator = await getHostedEvaluationCoordinator();
-  if (!coordinator) throw conflict('Hosted Evaluations require managed workflow storage.');
-  return coordinator;
-}
-
 async function requireHostedSubmissionCoordinator() {
-  const coordinator = await getConfiguredHostedCoordinator();
+  const coordinator = await getHostedEvaluationCoordinator();
   if (!coordinator.getStatus().enabled) {
     throw conflict('Hosted Evaluations are not enabled for this Studio Server.');
   }
@@ -61,7 +55,7 @@ export function registerHostedEvaluationHttpRoutes(evaluationRunsRouter: Router,
     '/hosted/capability',
     asyncHandler(async (_req, res) => {
       const coordinator = await getHostedEvaluationCoordinator();
-      res.json(coordinator?.getStatus() ?? { enabled: false, workerEnabled: false, workerConcurrency: 0 });
+      res.json(coordinator.getStatus());
     }),
   );
 
@@ -97,7 +91,7 @@ export function registerHostedEvaluationHttpRoutes(evaluationRunsRouter: Router,
     asyncHandler(async (req, res) => {
       const parsed = hostedRunScopeSchema.safeParse({ projectId: req.query.projectId, runId: req.params.runId });
       if (!parsed.success) throw badRequest('projectId query parameter is required.');
-      const coordinator = await getConfiguredHostedCoordinator();
+      const coordinator = await getHostedEvaluationCoordinator();
       const state = await coordinator.getRunState({
         projectId: parsed.data.projectId as ProjectId,
         runId: parsed.data.runId,
@@ -119,7 +113,7 @@ export function registerHostedEvaluationHttpRoutes(evaluationRunsRouter: Router,
       if (String(req.params.runId ?? '') !== input.runId)
         throw badRequest('The evaluation run ID must match the request path.');
       const run = await (
-        await getConfiguredHostedCoordinator()
+        await getHostedEvaluationCoordinator()
       ).requestCancel({ projectId: input.projectId as ProjectId, runId: input.runId });
       if (!run) {
         res.status(404).json({ error: 'Hosted Evaluation run not found.' });

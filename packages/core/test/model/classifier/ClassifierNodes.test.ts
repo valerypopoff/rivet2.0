@@ -832,10 +832,12 @@ test('Decision AI model catalogs contain unique real IDs and defaults without re
       assert.notEqual(label.trim(), '');
     }
   }
-  assert.deepEqual(
-    classifierProviders.find(({ id }) => id === 'liquid')!.modelOptions!.map(({ value }) => value),
-    ['d1', 'd1.1'],
-  );
+  const liquid = classifierProviders.find(({ id }) => id === 'liquid')!;
+  assert.deepEqual(liquid.modelOptions!.map(({ value }) => value), ['d1', 'd1.1', 'd1.3-ultra']);
+  for (const { value, aggregateTokenUsageOnly } of liquid.modelOptions!) {
+    assert.equal(liquid.supportsImages?.(value), true, value);
+    assert.equal(aggregateTokenUsageOnly, true, value);
+  }
   assert.deepEqual(classifierProviders.find(({ id }) => id === 'baseten')!.modelOptions, [
     { value: 'decision-models/baseten-elephant-9b-latest', label: 'Elephant-1 (9b)', aggregateTokenUsageOnly: true },
     { value: 'decision-models/baseten-mammoth-27b-latest', label: 'Mammoth-1 (27b)', aggregateTokenUsageOnly: true },

@@ -325,7 +325,7 @@ try {
     // Force a second-row uniqueness failure after the folder and first project
     // have been written, exercising real PostgreSQL rollback and S3 cleanup.
     await assert.rejects(
-      publicationBackend.importProjectBundle('', {
+      publicationBackend.bundles.importPrepared('', {
         folderName: failedFolder,
         rootProjectId: failedId,
         projects: [
@@ -350,7 +350,7 @@ try {
         .rows[0].count,
       0,
     );
-    const parent = await publicationBackend.createWorkflowFolderItem(`Import race ${randomUUID()}`, '');
+    const parent = await publicationBackend.projects.createWorkflowFolderItem(`Import race ${randomUUID()}`, '');
     const childPath = `${parent.relativePath}/Imported group`;
     const writer = await pool.connect();
     try {
@@ -362,7 +362,7 @@ try {
       await writer.query('SELECT relative_path FROM workflow_folders WHERE relative_path = $1 FOR KEY SHARE', [
         parent.relativePath,
       ]);
-      const deletion = publicationBackend.deleteWorkflowFolderItem(parent.relativePath).then(
+      const deletion = publicationBackend.projects.deleteWorkflowFolderItem(parent.relativePath).then(
         () => undefined,
         (error: unknown) => error,
       );
@@ -386,8 +386,8 @@ try {
       await writer.query('ROLLBACK');
       writer.release();
     }
-    await publicationBackend.deleteWorkflowFolderItem(childPath);
-    await publicationBackend.deleteWorkflowFolderItem(parent.relativePath);
+    await publicationBackend.projects.deleteWorkflowFolderItem(childPath);
+    await publicationBackend.projects.deleteWorkflowFolderItem(parent.relativePath);
     console.log(
       'Shared SQL publication contract: PostgreSQL route ownership, reviewed state and endpoint/web-app independence passed.',
     );

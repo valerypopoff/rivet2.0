@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readIndexedProjectReferences, type ProjectReferenceQuery } from './reference-index.js';
 
 import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
 import type { WorkflowNamespaceCommand } from '../../../../../studio-server-shared/workflow-namespace-types.js';
@@ -9,10 +8,9 @@ import type {
   WorkflowProjectItem,
   WorkflowProjectStats,
 } from '../../../../../studio-server-shared/workflow-types.js';
-import { badRequest, conflict, createHttpError } from '../../../utils/httpError.js';
+import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { sanitizeWorkflowName } from '../fs-helpers.js';
 import { getWorkflowProjectIndexDataFromContents } from '../project-index.js';
-import type { WorkflowProjectReferenceSnapshot } from '../project-reference-snapshots.js';
 import {
   getManagedWorkflowProjectVirtualPath,
   getManagedWorkflowVirtualRoot,
@@ -50,7 +48,6 @@ export function createManagedWorkflowCatalogService(options: ManagedWorkflowCata
     queryOne: options.context.db.queryOne,
     queryRows: options.context.db.queryRows,
     listFolderRows: options.context.queries.listFolderRows,
-    listWorkflowRows: options.context.queries.listWorkflowRows,
     getWorkflowByRelativePath: options.context.queries.getWorkflowByRelativePath,
     getCurrentDraftWorkflowRevision: options.context.queries.getCurrentDraftWorkflowRevision,
     getRevision: options.context.queries.getRevision,
@@ -426,81 +423,6 @@ export function createManagedWorkflowCatalogService(options: ManagedWorkflowCata
         operation: 'copy-project',
         input: { relativePath: projectPath(relativePath), version },
       });
-    },
-
-    async uploadWorkflowProjectItem(
-      folderRelativePath: unknown,
-      fileName: unknown,
-      contents: unknown,
-    ): Promise<WorkflowProjectItem> {
-      if (typeof fileName !== 'string' || typeof contents !== 'string')
-        throw badRequest('Missing project file name or contents.');
-      return createManagedProject(options.context, {
-        operation: 'upload-project',
-        input: { parentRelativePath: folderPath(folderRelativePath, true), fileName, contents },
-      });
-    },
-
-    async readIndexedProjectReferences(query: ProjectReferenceQuery) {
-      await deps.initialize();
-      return readIndexedProjectReferences(deps.pool, query);
-    },
-
-    async listWorkflowProjectReferenceCatalog() {
-      await deps.initialize();
-      const [workflows, apps] = await Promise.all([
-        deps.listWorkflowRows(),
-        deps.queryRows<WebAppPublicationRow>(deps.pool, 'SELECT * FROM workflow_web_apps ORDER BY app_id', []),
-      ]);
-      const byWorkflow = new Map<string, WebAppPublicationRow[]>();
-      for (const app of apps) {
-        const entries = byWorkflow.get(app.workflow_id) ?? [];
-        entries.push(app);
-        byWorkflow.set(app.workflow_id, entries);
-      }
-      return workflows.map((workflow) => ({
-        name: workflow.name,
-        relativePath: workflow.relative_path,
-        projectMetadataId: workflow.workflow_id,
-        identity: JSON.stringify([workflow, byWorkflow.get(workflow.workflow_id) ?? []]),
-      }));
-    },
-
-    async readWorkflowProjectReferenceSnapshots(relativePath: unknown): Promise<WorkflowProjectReferenceSnapshot[]> {
-      const workflow = await deps.getWorkflowByRelativePath(
-        deps.pool,
-        normalizeManagedWorkflowRelativePath(relativePath, { allowProjectFile: true }),
-      );
-      if (!workflow) throw createHttpError(404, 'Project not found');
-      const apps = await deps.queryRows<WebAppPublicationRow>(
-        deps.pool,
-        'SELECT * FROM workflow_web_apps WHERE workflow_id = $1 ORDER BY slug',
-        [workflow.workflow_id],
-      );
-      const snapshots: WorkflowProjectReferenceSnapshot[] = [];
-      const contents = new Map<string, string>();
-      const read = async (revisionId: string) => {
-        const cached = contents.get(revisionId);
-        if (cached !== undefined) return cached;
-        const revision = await deps.getRevision(deps.pool, revisionId);
-        if (!revision || revision.workflow_id !== workflow.workflow_id)
-          throw createHttpError(409, 'Project revision is unavailable.');
-        const text = await deps.readRevisionProjectContents(revision);
-        contents.set(revisionId, text);
-        return text;
-      };
-      snapshots.push({ source: { kind: 'saved-latest' }, contents: await read(workflow.current_draft_revision_id) });
-      if (workflow.published_revision_id)
-        snapshots.push({
-          source: { kind: 'published-endpoint', label: workflow.published_endpoint_name ?? workflow.endpoint_name },
-          contents: await read(workflow.published_revision_id),
-        });
-      for (const app of apps)
-        snapshots.push({
-          source: { kind: 'published-web-app', label: app.slug },
-          contents: await read(app.revision_id),
-        });
-      return snapshots;
     },
 
     async readWorkflowProjectDownload(

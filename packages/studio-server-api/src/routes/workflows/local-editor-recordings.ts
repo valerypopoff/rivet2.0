@@ -13,12 +13,9 @@ import { validateBody } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { createControlPlaneJsonBodyParser, createJsonBodyParser } from '../../middleware/body-parsers.js';
 import { badRequest, createHttpError, conflict, type HttpError } from '../../utils/httpError.js';
-import {
-  getLLMProfileHealthStore,
-  getWorkflowTree,
-  loadHostedProject,
-  persistWorkflowExecutionRecordingWithBackend,
-} from './storage-backend.js';
+import { getLLMProfileHealthStore } from './storage-backend.js';
+import { getWorkflowTree, getWorkflowProjects } from './project-storage.js';
+import { persistWorkflowExecutionRecording } from './recording-storage.js';
 import { isWorkflowRecordingEnabled } from './recordings-config.js';
 import { reportRecordingFailure } from './recording-diagnostics.js';
 import { MAX_LOCAL_EDITOR_RECORDING_UPLOAD_BYTES } from './local-editor-recording-limits.js';
@@ -320,7 +317,8 @@ async function loadCurrentHostedProject(
   }
 
   const sourcePath = currentProject.absolutePath;
-  const source = await loadHostedProject(sourcePath);
+  const projects = await getWorkflowProjects();
+  const source = await projects.loadHostedProject(sourcePath);
   const [sourceProject] = parseProjectSnapshot(source.contents, 'The saved project');
 
   if (sourceProject.metadata.id !== projectId) {
@@ -423,7 +421,7 @@ localEditorRecordingsRouter.post(
       if (body.evidenceHandle && !evidence?.sourceRunId?.startsWith('editor-node:'))
         await repository!.outcome(body.evidenceHandle, { state: body.status, durationMs: body.durationMs });
 
-      const recordingId = await persistWorkflowExecutionRecordingWithBackend({
+      const recordingId = await persistWorkflowExecutionRecording({
         evidenceHandle: body.evidenceHandle,
         createdAt,
         sourceProject,
@@ -533,7 +531,7 @@ localEditorRecordingsRouter.post(
         );
         await repository!.outcome(evidenceHandle, { state: body.status, durationMs: body.durationMs });
       }
-      const recordingId = await persistWorkflowExecutionRecordingWithBackend({
+      const recordingId = await persistWorkflowExecutionRecording({
         evidenceHandle,
         createdAt,
         sourceProject,

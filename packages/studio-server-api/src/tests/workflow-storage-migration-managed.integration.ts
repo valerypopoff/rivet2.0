@@ -2,40 +2,19 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { mock } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { createEmptyEvaluationLibrary, normalizeEvaluationRun } from '@valerypopoff/rivet2-evaluations';
 import { loadProjectAndAttachedDataFromString, loadProjectFromFile, serializeProject } from '@valerypopoff/rivet2-node';
 import { Pool } from 'pg';
 
-import { GetObjectCommand, PutBucketVersioningCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import express from 'express';
-import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
-import { createServer } from 'node:http';
-import { configureAppSettingsBackendForTests, installRestoreSettings } from '../app-settings/settings-repository.js';
 import { SqliteAppSettingsBackend } from '../app-settings/sqlite-settings-store.js';
-import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
 import { PostgresRivetEvaluationStore } from '../evaluation-runs/managed-store.js';
-import { verifyRestoreSessionDisconnects } from './restore-session-disconnect.fixture.js';
-import { acquireRestoreServingLease, LegacyRestoreControl } from '../legacy-restore/control.js';
-import { legacyRestoreRouter } from '../legacy-restore/router.js';
-import {
-  assertRestoreTableBoundary,
-  captureRestoreObjects,
-  clearRestoreObjects,
-  clearRestoreTables,
-  existingRestoreTables,
-  LEGACY_RESTORE_GUARDS,
-} from '../legacy-restore/scope.js';
-import { LegacyRestoreService, setLegacyRestorePaused, setLegacyRestoreService } from '../legacy-restore/service.js';
-import { browserBackupDirectory, createBrowserBackupArchive } from '../local-metadata/browser-backup.js';
+import { getWorkspaceEpoch, initializeDeploymentIdentity, withDeploymentMigration } from '../deployment-identity.js';
 import { collectSourceWorkflows } from '../local-metadata/filesystem-workflow-source.js';
 import { localMetadataGenerationPaths } from '../local-metadata/serving-selection.js';
 import { localMetadataSourceIdentity } from '../local-metadata/source-identity.js';
@@ -43,21 +22,14 @@ import { LocalMetadataTransitionJournal } from '../local-metadata/transition-jou
 import { LocalWorkflowCatalog } from '../local-metadata/workflow-catalog.js';
 import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
-import { createManagedWorkflowS3ClientConfig, createRevisionBlobKey } from '../routes/workflows/managed/blob-store.js';
-import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
-import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { createWorkflowProjectContentHash } from '../routes/workflows/publication.js';
 import { resetWorkflowRecordingDatabaseForTests } from '../routes/workflows/recordings-db.js';
 import { listWorkflowFolders } from '../routes/workflows/workflow-query.js';
 import { collectSourceAppSettings } from '../scripts/migrate-app-settings.js';
 import { createSourceArchive } from '../scripts/migrate-runtime-libraries.js';
 import { readWorkflowMigrationTargetConfig } from '../scripts/migrate-workflow-storage-lib.js';
-import { importLegacyRestoreSource, prepareLegacyRestoreSource } from '../scripts/migrate-workflow-storage.js';
-import { fingerprintVmMigrationSource } from '../scripts/vm-migration-source-manifest.js';
 import {
   assertVmMigrationTargetMayServe,
-  beginVmMigrationTarget,
-  bindVmMigrationSourceManifest,
   invalidateVmMigrationTargetGate,
   migrationSourceIdentity,
   migrationTargetIdentity,
@@ -147,159 +119,57 @@ fixture: try {
     }
   }
 
-  verifyRestoreSessionDisconnects(databaseUrl);
   await verifyRuntimeLibrarySchemaClaimConcurrency(pool);
 
   // Two launchers aimed at one fresh catalog must not both pass the empty-owner
   // preflight and apply DDL before a deployment binding becomes durable.
   await pool.query('CREATE DATABASE rivet_migration_ownership');
-  const ownershipConfig = { connectionString: databaseUrl.replace(/rivet_migration$/, 'rivet_migration_ownership') };
-  const firstOwner = new LegacyRestoreControl(ownershipConfig, 'fixture');
-  const competingOwner = new LegacyRestoreControl(ownershipConfig, 'fixture');
-  let entered!: () => void;
-  const preparing = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  let resume!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    resume = resolve;
-  });
+  const ownershipConfig = {
+    connectionString: databaseUrl.replace(/rivet_migration$/, 'rivet_migration_ownership'),
+    statement_timeout: 5000,
+  };
+  const ownership = new Pool(ownershipConfig);
   try {
-    const first = firstOwner.withDeploymentMigration('docker/first', async () => {
-      await firstOwner.pool.query('CREATE TABLE migration_sentinel(value TEXT)');
-      entered();
-      await blocked;
-    });
-    await Promise.race([preparing, first]); // Surface setup failure instead of waiting forever for callback entry.
-    try {
+    const env = { RIVET_DEPLOYMENT_TOPOLOGY: 'replicated', RIVET_INSTALLATION_ID: 'docker/first' };
+    const startup = () => initializeDeploymentIdentity(ownership, env);
+    await assert.rejects(startup(), /run the managed schema migration/i);
+    // The callback runs under the first session's lock. The second session
+    // must reject before entering its own callback, without waiting for release.
+    await withDeploymentMigration(ownershipConfig, env.RIVET_INSTALLATION_ID, async () => {
       await assert.rejects(
-        competingOwner.withDeploymentMigration('docker/second', async () => {
-          throw Error('Foreign migration callback must not run');
-        }),
-        /Another restore owner/,
+        withDeploymentMigration(ownershipConfig, 'docker/second', async () => assert.fail('Foreign migration ran')),
+        /Another deployment migration/,
       );
-    } finally {
-      resume();
-    }
-    await first;
-    await assert.rejects(
-      competingOwner.withDeploymentMigration('docker/second', async () => {
-        throw Error('Foreign migration callback must not run');
-      }),
-      /different Rivet deployment/,
-    );
-    const pending = {
-      id: randomUUID(),
-      phase: 'awaiting-confirmation' as const,
-      destructive: false,
-      createdAt: new Date().toISOString(),
-      bytes: 0,
-      message: 'Fixture restore',
-    };
-    await firstOwner.write(pending, {});
-    await assert.rejects(
-      firstOwner.withDeploymentMigration('docker/first', async () => {
-        throw Error('Migration during restore must not run');
-      }),
-      /Finish or cancel/,
-    );
-    await firstOwner.write({ ...pending, phase: 'cancelled' });
-    await firstOwner.withDeploymentMigration('docker/first', async () => {
-      await firstOwner.pool.query("INSERT INTO migration_sentinel VALUES('owned')");
     });
-    assert.deepEqual((await firstOwner.pool.query('SELECT value FROM migration_sentinel')).rows, [{ value: 'owned' }]);
-    // Reproduce a crashed, accepted restore: its own importer gate is still copying.
-    // Private restart preparation must permit recovery without opening that gate.
-    const recoveryRoots = {
-      workflows: path.join(root, 'recovery/workflows'),
-      appData: path.join(root, 'recovery/appData'),
-      recordings: path.join(root, 'recovery/recordings'),
-      runtimeLibraries: path.join(root, 'recovery/runtimeLibraries'),
-    };
-    const recoveryTarget = readWorkflowMigrationTargetConfig({
-      RIVET_MIGRATION_TARGET_DATABASE_URL: ownershipConfig.connectionString,
-      RIVET_MIGRATION_TARGET_DATABASE_SSL_MODE: 'disable',
-      RIVET_MIGRATION_TARGET_S3_BUCKET: 'fixture',
-      RIVET_MIGRATION_TARGET_S3_ENDPOINT: `http://127.0.0.1:${s3Port}`,
-      RIVET_MIGRATION_TARGET_S3_REGION: 'eu-west-7',
-      RIVET_MIGRATION_TARGET_S3_PREFIX: 'fixture/',
-      RIVET_MIGRATION_TARGET_S3_FORCE_PATH_STYLE: 'true',
-      RIVET_MIGRATION_TARGET_S3_ACCESS_KEY_ID: 'migration',
-      RIVET_MIGRATION_TARGET_S3_SECRET_ACCESS_KEY: 'migrationsecret',
-    });
-    const sourceIdentity = migrationSourceIdentity([
-      recoveryRoots.workflows,
-      recoveryRoots.appData,
-      recoveryRoots.recordings,
-      recoveryRoots.runtimeLibraries,
-    ]);
-    const targetIdentity = migrationTargetIdentity(recoveryTarget);
-    const sourceManifest = 'a'.repeat(64);
-    await beginVmMigrationTarget(firstOwner.pool, sourceIdentity, targetIdentity);
-    await bindVmMigrationSourceManifest(firstOwner.pool, sourceIdentity, targetIdentity, sourceManifest);
-    await migrateManagedWorkflowSchema(firstOwner.pool);
-    const failed = { ...pending, phase: 'failed' as const, destructive: true };
-    await firstOwner.write(failed, { roots: recoveryRoots, sourceManifest });
-    const schemaScript = path.join(
-      repoRoot,
-      'packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js',
-    );
-    const recoveryEnv = {
-      ...process.env,
-      RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
-      RIVET_LEGACY_RESTORE_ENABLED: '1',
-      RIVET_LEGACY_RESTORE_INSTALLATION: 'docker/first',
-      RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'fixture',
-      RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: ownershipConfig.connectionString,
-      RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
-      RIVET_DEPLOYMENT_DATABASE_MODE: 'managed',
-      RIVET_DEPLOYMENT_STORAGE_MODE: 'managed',
-      RIVET_DEPLOYMENT_STORAGE_BUCKET: recoveryTarget.objectStorageBucket,
-      RIVET_DEPLOYMENT_STORAGE_PREFIX: recoveryTarget.objectStoragePrefix,
-      RIVET_DEPLOYMENT_STORAGE_ENDPOINT: recoveryTarget.objectStorageEndpoint ?? '',
-      RIVET_DEPLOYMENT_STORAGE_REGION: recoveryTarget.objectStorageRegion,
-      RIVET_DEPLOYMENT_STORAGE_FORCE_PATH_STYLE: 'true',
-      RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID: 'migration',
-      RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY: 'migrationsecret',
-    };
-    const prepare = (command: string) => {
-      try {
-        execFileSync(process.execPath, [schemaScript, command], {
-          cwd: repoRoot,
-          env: recoveryEnv,
-          stdio: 'pipe',
-          timeout: 30_000,
-        });
-        return 0;
-      } catch (error) {
-        return (error as { status: number }).status;
-      }
-    };
-    for (const mismatch of ['none', 'unbound', 'source', 'target', 'manifest']) {
-      await firstOwner.pool.query(
-        `UPDATE rivet_vm_migration_gate SET source_identity=$1,target_identity=$2,source_manifest_hash=$3`,
-        [
-          mismatch === 'source' ? 'b'.repeat(64) : sourceIdentity,
-          mismatch === 'target' ? 'b'.repeat(64) : targetIdentity,
-          mismatch === 'unbound' ? null : mismatch === 'manifest' ? 'b'.repeat(64) : sourceManifest,
-        ],
+    await startup();
+    assert.equal(getWorkspaceEpoch(), 'initial');
+    for (const RIVET_INSTALLATION_ID of [undefined, 'docker/second']) {
+      const expected = RIVET_INSTALLATION_ID ? /different Rivet deployment/ : /RIVET_INSTALLATION_ID/;
+      await assert.rejects(initializeDeploymentIdentity(ownership, { ...env, RIVET_INSTALLATION_ID }), expected);
+      await assert.rejects(
+        withDeploymentMigration(ownershipConfig, RIVET_INSTALLATION_ID, async () =>
+          assert.fail('Foreign migration ran'),
+        ),
+        expected,
       );
-      assert.equal(prepare('prepare-container-startup'), ['none', 'unbound'].includes(mismatch) ? 75 : 1);
-      assert.equal(prepare('migrate'), 1);
-      assert.equal((await firstOwner.pool.query('SELECT phase FROM rivet_vm_migration_gate')).rows[0].phase, 'copying');
-      assert.deepEqual(await firstOwner.read(), failed, 'Recovery preparation cannot alter the destructive journal');
     }
-    await firstOwner.write({ ...failed, destructive: false });
-    assert.equal(
-      prepare('prepare-container-startup'),
-      1,
-      'Non-destructive recovery cannot bypass an incomplete VM import',
-    );
-    console.log('Deployment migration: concurrent first-install ownership and unfinished-restore fencing passed.');
+    await ownership.query(`CREATE TABLE rivet_restore_control.operation(singleton boolean, journal jsonb);
+      INSERT INTO rivet_restore_control.operation VALUES (true, '{"phase":"importing"}')`);
+    const migrate = () => withDeploymentMigration(ownershipConfig, env.RIVET_INSTALLATION_ID, async () => 'done');
+    await assert.rejects(migrate(), /previous Rivet version/);
+    await assert.rejects(startup(), /previous Rivet version/);
+    const epoch = '12345678-1234-4abc-abcd-123456789abc';
+    await ownership.query('UPDATE rivet_restore_control.installation SET epoch = $1', [epoch]);
+    for (const phase of ['completed', 'cancelled']) {
+      await ownership.query('UPDATE rivet_restore_control.operation SET journal = $1', [{ phase }]);
+      assert.equal(await migrate(), 'done');
+      await startup();
+      assert.equal(getWorkspaceEpoch(), epoch);
+    }
+    await ownership.query('DELETE FROM rivet_restore_control.installation');
+    await assert.rejects(migrate(), /identity is missing/);
   } finally {
-    resume();
-    await firstOwner.dispose();
-    await competingOwner.dispose();
+    await ownership.end();
     await pool.query('DROP DATABASE rivet_migration_ownership');
   }
 
@@ -569,20 +439,6 @@ fixture: try {
     RIVET_MIGRATION_REPORT_PATH: path.join(root, 'verification-report.json'),
     RIVET_LOCAL_METADATA_CONTROL_ROOT: '',
   };
-  const destination = {
-    databaseUrl,
-    databaseSslMode: 'disable',
-    bucket: env.RIVET_MIGRATION_TARGET_S3_BUCKET,
-    endpoint: env.RIVET_MIGRATION_TARGET_S3_ENDPOINT,
-    region: env.RIVET_MIGRATION_TARGET_S3_REGION,
-    prefix: env.RIVET_MIGRATION_TARGET_S3_PREFIX,
-    forcePathStyle: true,
-    accessKeyId: env.RIVET_MIGRATION_TARGET_S3_ACCESS_KEY_ID,
-    secretAccessKey: env.RIVET_MIGRATION_TARGET_S3_SECRET_ACCESS_KEY,
-    settingsEncryptionKey: env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-    targetOffline: true,
-    runtimePlatformCompatible: true,
-  };
   const run = (mode: 'precopy' | 'migrate' | 'verify' | 'freeze-source', overrides: NodeJS.ProcessEnv = {}) =>
     execFileSync(
       process.execPath,
@@ -595,83 +451,6 @@ fixture: try {
       ],
       { cwd: repoRoot, env: { ...env, ...overrides }, encoding: 'utf8', timeout: 180_000 },
     );
-
-  // The same fixture/owners, without unrelated migration negative cases, for fast restore-specific feedback.
-  // CI's default command still runs all cases and the supervised restore below.
-  if (process.argv.includes('--supervised-restore-only')) {
-    run('migrate');
-    run('verify');
-    const target = readWorkflowMigrationTargetConfig(env);
-    const installation = `fixture:${path.basename(root)}`;
-    const coordinator = new LegacyRestoreControl(getManagedDbPoolConfig(target), destination.settingsEncryptionKey);
-    try {
-      await coordinator.initialize(installation);
-    } finally {
-      await coordinator.dispose();
-    }
-    const control = path.join(root, 'supervised-backup');
-    await fs.mkdir(control);
-    const source = {
-      workflows: workflowsRoot,
-      recordings: recordingsRoot,
-      appData: appDataRoot,
-      runtimeLibraries: runtimeRoot,
-    };
-    const id = randomUUID();
-    const createdAt = new Date().toISOString();
-    await createBrowserBackupArchive({
-      control,
-      source,
-      assertFrozen: async () => {},
-      state: {
-        id,
-        revision: 1,
-        pausedAt: createdAt,
-        phase: 'creating',
-        archiveHash: null,
-        bytes: 0,
-        createdAt,
-        sourceFingerprint: await fingerprintVmMigrationSource(source),
-      },
-    });
-    const { verifySupervisedLegacyRestore } = await import(
-      pathToFileURL(path.join(repoRoot, 'packages/studio-server-api/src/tests/helpers/supervised-legacy-restore.mjs'))
-        .href
-    );
-    await verifySupervisedLegacyRestore({
-      repoRoot,
-      root,
-      target,
-      archive: path.join(browserBackupDirectory(control, id), 'backup.tar.gz'),
-      secret: destination.settingsEncryptionKey,
-      installation,
-      ...(process.env.RIVET_RESTORE_OVERLAP_LINUX === '1'
-        ? {
-            dockerServices: {
-              database: {
-                ip: docker(
-                  'inspect',
-                  '--format',
-                  '{{(index .NetworkSettings.Networks "bridge").IPAddress}}',
-                  owned[0]!,
-                ),
-                port: 5432,
-              },
-              objects: {
-                ip: docker(
-                  'inspect',
-                  '--format',
-                  '{{(index .NetworkSettings.Networks "bridge").IPAddress}}',
-                  owned[1]!,
-                ),
-                port: 9000,
-              },
-            },
-          }
-        : {}),
-    });
-    break fixture;
-  }
 
   await pool.query('CREATE TABLE workflow_folders (relative_path TEXT NOT NULL)');
   await pool.query("INSERT INTO workflow_folders (relative_path) VALUES ('occupied')");
@@ -690,212 +469,12 @@ fixture: try {
   await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
   run('migrate'); // A second copy must accept exact existing state.
   run('verify');
-  // Destructive restore runs only against this harness's disposable DB/bucket.
-  // Unrelated sentinels deliberately live in the SAME database and workflow prefix.
-  {
-    const target = readWorkflowMigrationTargetConfig(env);
-    const restoreControl = new LegacyRestoreControl(
-      getManagedDbPoolConfig(target),
-      env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-    );
-    await restoreControl.initialize(`fixture:${path.basename(root)}`);
-    await assert.rejects(restoreControl.assertDeployment('another-installation'), /different Rivet deployment/);
-    const owner = await restoreControl.lock();
-    const servingPool = new Pool(getManagedDbPoolConfig(target));
-    const release = await acquireRestoreServingLease(servingPool);
-    assert.equal(await restoreControl.exclusive(owner), false, 'live writer lease must prevent replacement');
-    await release();
-    await servingPool.end();
-    assert.equal(await restoreControl.exclusive(owner), true);
-    const s3 = new S3Client(createManagedWorkflowS3ClientConfig(target));
-    const sentinelReference = createRevisionBlobKey('unrelated', randomUUID(), 'project');
-    const sentinel = target.objectStoragePrefix + sentinelReference;
-    await s3.send(
-      new PutObjectCommand({ Bucket: target.objectStorageBucket, Key: sentinel, Body: 'keep outside Rivet ownership' }),
-    );
-    await pool!.query(
-      "CREATE TABLE unrelated_restore_sentinel(id INTEGER PRIMARY KEY,value TEXT); INSERT INTO unrelated_restore_sentinel VALUES(1,'keep')",
-    );
-    const names = ['RIVET_APP_DATA_ROOT', 'RIVET_WORKFLOWS_ROOT', 'RIVET_WORKFLOW_RECORDINGS_ROOT'];
-    const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-    Object.assign(process.env, {
-      RIVET_APP_DATA_ROOT: appDataRoot,
-      RIVET_WORKFLOWS_ROOT: workflowsRoot,
-      RIVET_WORKFLOW_RECORDINGS_ROOT: recordingsRoot,
-    });
-    try {
-      const roots = {
-        workflows: workflowsRoot,
-        appData: appDataRoot,
-        recordings: recordingsRoot,
-        runtimeLibraries: runtimeRoot,
-      };
-      const prepared = await prepareLegacyRestoreSource(roots, target);
-      const restoreTables = await existingRestoreTables(pool!);
-      for (const table of ['workflow_run_evidence', 'workflow_endpoint_releases', 'workflow_endpoint_release_projects'])
-        assert.ok(restoreTables.includes(table), table);
-      const definitions = await pool!.query<{ name: string; definition: string }>(
-        `SELECT t.tgname AS name, pg_get_triggerdef(t.oid, true) AS definition
-         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-         JOIN pg_namespace n ON n.oid=c.relnamespace
-         WHERE n.nspname='public' AND t.tgname=ANY($1::text[]) ORDER BY t.tgname`,
-        [LEGACY_RESTORE_GUARDS.map((guard) => guard.name)],
-      );
-      assert.deepEqual(
-        definitions.rows,
-        LEGACY_RESTORE_GUARDS.map(({ name, definition }) => ({ name, definition })).sort((a, b) =>
-          a.name.localeCompare(b.name),
-        ),
-      );
-      await assertRestoreTableBoundary(pool!, restoreTables);
-      const scopeClient = await pool!.connect();
-      try {
-        for (const mutation of [
-          'ALTER FUNCTION lock_workflow_bundle_topology() SECURITY DEFINER',
-          'ALTER FUNCTION lock_workflow_bundle_topology() SET search_path TO public',
-          'CREATE OR REPLACE FUNCTION lock_workflow_bundle_topology() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$',
-          'ALTER TABLE workflows DISABLE TRIGGER workflow_project_topology_lock',
-          'CREATE TRIGGER custom_restore_trigger BEFORE INSERT ON workflows FOR EACH STATEMENT EXECUTE FUNCTION lock_workflow_bundle_topology()',
-          'CREATE TABLE unrelated_restore_dependency(workflow_id TEXT REFERENCES workflows(workflow_id))',
-          'ALTER FUNCTION rivet_recording_evidence_deleted() SECURITY DEFINER',
-          'ALTER TABLE workflow_recordings DISABLE TRIGGER workflow_recording_evidence_deleted',
-          `DROP TRIGGER workflow_project_move_topology_lock ON workflows;
-           CREATE TRIGGER workflow_project_move_topology_lock BEFORE UPDATE ON workflows
-           FOR EACH ROW EXECUTE FUNCTION lock_workflow_bundle_topology()`,
-        ]) {
-          await scopeClient.query('BEGIN');
-          try {
-            await scopeClient.query(mutation);
-            await assert.rejects(assertRestoreTableBoundary(scopeClient, restoreTables), /dependencies or triggers/);
-          } finally {
-            await scopeClient.query('ROLLBACK');
-          }
-        }
-      } finally {
-        scopeClient.release();
-      }
-      await assertRestoreTableBoundary(pool!, restoreTables);
-      await pool!.query(
-        `INSERT INTO workflow_run_evidence
-          (run_id,workflow_id,token,created_at,lease_until,upload_until,state,availability,input_json,outcome_json)
-         VALUES($1,$2,$3,NOW(),NOW(),NOW(),'succeeded','unavailable',$4::jsonb,$5::jsonb)`,
-        [
-          randomUUID(),
-          projectId,
-          randomUUID(),
-          JSON.stringify({
-            projectId,
-            sourceProjectName: 'Previous run',
-            sourceProjectRelativePath: 'previous.rivet-project',
-            endpointName: '',
-            runKind: 'published',
-          }),
-          JSON.stringify({ state: 'succeeded', durationMs: 1 }),
-        ],
-      );
-      // A deleted dependency can still be retained by a frozen release.
-      const {
-        rows: [releaseRoot],
-      } = await pool!.query<{
-        revision_id: string;
-        project_blob_key: string;
-        dataset_blob_key: string | null;
-      }>(
-        `SELECT r.revision_id, r.project_blob_key, r.dataset_blob_key FROM workflows w JOIN workflow_revisions r
-           ON r.workflow_id=w.workflow_id AND r.revision_id=w.current_draft_revision_id WHERE w.workflow_id=$1`,
-        [projectId],
-      );
-      assert.ok(releaseRoot);
-      const dependencyId = randomUUID();
-      const dependencyRevisionId = randomUUID();
-      const projectReference = createRevisionBlobKey(dependencyId, dependencyRevisionId, 'project');
-      const datasetReference = createRevisionBlobKey(dependencyId, dependencyRevisionId, 'dataset');
-      const pinnedKeys = [projectReference, datasetReference].map((key) => target.objectStoragePrefix + key);
-      for (const key of pinnedKeys)
-        await s3.send(
-          new PutObjectCommand({ Bucket: target.objectStorageBucket, Key: key, Body: 'frozen artifact bytes' }),
-        );
-      const releaseId = randomUUID();
-      await pool!.query('INSERT INTO workflow_endpoint_releases (release_id,workflow_id,manifest) VALUES ($1,$2,$3)', [
-        releaseId,
-        projectId,
-        JSON.stringify({
-          version: 1,
-          rootArtifactId: releaseRoot.revision_id,
-          projects: [
-            { projectId, artifactId: releaseRoot.revision_id },
-            { projectId: dependencyId, artifactId: dependencyRevisionId },
-          ],
-        }),
-      ]);
-      await pool!.query(
-        `INSERT INTO workflow_endpoint_release_projects (release_id,revision_id,project_blob_key,dataset_blob_key)
-         VALUES ($1,$2,$3,$4),($1,$5,$6,$7)`,
-        [
-          releaseId,
-          releaseRoot.revision_id,
-          releaseRoot.project_blob_key,
-          releaseRoot.dataset_blob_key,
-          dependencyRevisionId,
-          sentinelReference,
-          datasetReference,
-        ],
-      );
-      await assert.rejects(captureRestoreObjects(pool!, target), /artifact reference belongs to a different resource/i);
-      await pool!.query(
-        'UPDATE workflow_endpoint_release_projects SET project_blob_key=$1 WHERE release_id=$2 AND revision_id=$3',
-        [projectReference, releaseId, dependencyRevisionId],
-      );
-
-      const objects = await captureRestoreObjects(pool!, target);
-      const inventoriedKeys = new Set(objects.map((object) => object.key));
-      assert.ok(
-        pinnedKeys.every((key) => inventoriedKeys.has(key)),
-        'Pins survive the removal of their source revision.',
-      );
-      assert.equal(inventoriedKeys.has(sentinel), false);
-      await clearRestoreObjects(target, objects);
-      await clearRestoreTables(pool!);
-      for (const key of pinnedKeys)
-        await assert.rejects(s3.send(new GetObjectCommand({ Bucket: target.objectStorageBucket, Key: key })), {
-          name: 'NoSuchKey',
-        });
-      const remaining = await pool!.query(
-        `SELECT 1 FROM workflow_run_evidence UNION ALL SELECT 1 FROM workflow_endpoint_releases
-         UNION ALL SELECT 1 FROM workflow_endpoint_release_projects LIMIT 1`,
-      );
-      assert.equal(remaining.rowCount, 0);
-      const options = {
-        roots,
-        target,
-        encryptionKey: env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-        settings: prepared.settings,
-        sourceManifest: prepared.sourceManifest,
-      };
-      await importLegacyRestoreSource({ ...options, verifyOnly: false });
-      await importLegacyRestoreSource({ ...options, verifyOnly: true });
-      assert.equal((await pool!.query('SELECT value FROM unrelated_restore_sentinel')).rows[0]?.value, 'keep');
-      const kept = await s3.send(new GetObjectCommand({ Bucket: target.objectStorageBucket, Key: sentinel }));
-      assert.equal(await kept.Body!.transformToString(), 'keep outside Rivet ownership');
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-      s3.destroy();
-      await restoreControl.unlock(owner);
-      await restoreControl.dispose();
-    }
-    console.log('Legacy restore: real import/verification, writer fencing and unrelated SQL/S3 preservation passed.');
-  }
-  await assertVmMigrationTargetMayServe(pool!);
   const driftFile = path.join(workflowsRoot, 'host-edit-during-freeze.txt');
   await fs.writeFile(driftFile, 'unexpected host edit');
   assert.throws(() => run('verify'), /Frozen VM source changed/);
   await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
   await fs.rm(driftFile);
   run('verify');
-  run('verify'); // Auditing the same verified snapshot remains repeatable.
   await assertVmMigrationTargetMayServe(pool!);
   const reportPath = path.join(root, 'verification-report.json');
   const reportContents = await fs.readFile(reportPath, 'utf8');
@@ -919,10 +498,11 @@ fixture: try {
     projectId,
     evaluationRunId,
   ]);
-  run('verify');
-  await assertVmMigrationTargetMayServe(pool!);
-  run('verify');
-  await assertVmMigrationTargetMayServe(pool!);
+  // Reopening the gate after repair and auditing an already verified target must both allow serving.
+  for (let audit = 0; audit < 2; audit++) {
+    run('verify');
+    await assertVmMigrationTargetMayServe(pool!);
+  }
   const emptySourceRoot = path.join(root, 'empty-workflows');
   await fs.mkdir(emptySourceRoot);
   assert.throws(
@@ -940,7 +520,7 @@ fixture: try {
     migrationMode: 'verify',
   });
   try {
-    const filtered = await managed.listWorkflowRecordingRunsPage({
+    const filtered = await managed.recordings.listWorkflowRecordingRunsPage({
       workflowId: projectId,
       page: 1,
       pageSize: 10,
@@ -1173,7 +753,7 @@ fixture: try {
     const verified = journal.recordVerifiedCandidate(1, proof),
       selected = journal.selectSqliteForValidation(verified.revision, proof);
     const validated = journal.recordRuntimeValidation(selected.revision, 'sqlite', proof.id, '5'.repeat(64));
-    const live = journal.resumeWrites(validated.revision, proof);
+    journal.resumeWrites(validated.revision, proof);
     catalog.close();
     await sourceSettings.dispose();
     journal.close();
@@ -1188,13 +768,17 @@ fixture: try {
     try {
       await target.initialize();
       assert.equal((await target.readWorkflowMigrationSnapshot('fixture.rivet-project'))?.contents, liveContents);
-      assert.equal(await target.readWorkflowRecordingArtifact(recordingId, 'recording'), recordingContents);
-      const migratedRuns = await target.listWorkflowRecordingRunsPage({ workflowId: projectId, page: 1, pageSize: 20 });
+      assert.equal(await target.recordings.readWorkflowRecordingArtifact(recordingId, 'recording'), recordingContents);
+      const migratedRuns = await target.recordings.listWorkflowRecordingRunsPage({
+        workflowId: projectId,
+        page: 1,
+        pageSize: 20,
+      });
       assert.deepEqual(migratedRuns.runs.find((run) => run.id === recordingId)?.cost, {
         status: 'unknown',
         knownCostUsd: null,
       });
-      const migrated = (await target.listWorkflowProjectWebApps('fixture.rivet-project')).project;
+      const migrated = (await target.publications.listWorkflowProjectWebApps('fixture.rivet-project')).project;
       assert.equal(migrated.settings.status, 'unpublished');
       assert.equal(migrated.settings.publicationStatus, 'unpublished_changes');
       assert.equal(migrated.settings.publishedWebApps.length, 1);
@@ -1212,324 +796,6 @@ fixture: try {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-  }
-  {
-    const target = readWorkflowMigrationTargetConfig(env);
-    // Real HTTP upload + durable journal + child importer, with restart ownership simulated (no deployed services touched).
-    const versions = new S3Client(createManagedWorkflowS3ClientConfig(target));
-    await versions.send(
-      new PutBucketVersioningCommand({
-        Bucket: target.objectStorageBucket,
-        VersioningConfiguration: { Status: 'Enabled' },
-      }),
-    );
-    const inventory = await captureRestoreObjects(pool!, target);
-    const referenced = inventory.find((object) => !object.key.startsWith('runtime-libraries/'))!;
-    assert.ok(referenced);
-    assert.equal(
-      inventory.some((object) => object.key.startsWith('runtime-libraries/')),
-      false,
-    );
-    const runtimeRow = (
-      await pool!.query(
-        "SELECT r.artifact_blob_key FROM runtime_library_releases r JOIN runtime_library_activation a ON a.active_release_id=r.release_id WHERE a.slot='default'",
-      )
-    ).rows[0];
-    const runtimeKey = 'runtime-libraries/' + runtimeRow.artifact_blob_key;
-    const runtimeExisting = await versions.send(
-      new GetObjectCommand({ Bucket: target.objectStorageBucket, Key: runtimeKey }),
-    );
-    const runtimeArtifact = await runtimeExisting.Body!.transformToByteArray();
-    const runtimeReference = { key: runtimeKey, versionId: runtimeExisting.VersionId };
-    const existing = await versions.send(
-      new GetObjectCommand({ Bucket: target.objectStorageBucket, Key: referenced.key }),
-    );
-    const artifact = await existing.Body!.transformToByteArray();
-    const historic = await versions.send(
-      new PutObjectCommand({ Bucket: target.objectStorageBucket, Key: referenced.key, Body: artifact }),
-    );
-    const current = await versions.send(
-      new PutObjectCommand({ Bucket: target.objectStorageBucket, Key: referenced.key, Body: artifact }),
-    );
-    const restoreRoot = path.join(root, 'restore-storage');
-    const backupControl = path.join(root, 'portable-backup');
-    await fs.mkdir(restoreRoot);
-    await fs.mkdir(backupControl);
-    const source = {
-      workflows: workflowsRoot,
-      appData: appDataRoot,
-      recordings: recordingsRoot,
-      runtimeLibraries: runtimeRoot,
-    };
-    const createdAt = new Date().toISOString();
-    const backupId = randomUUID();
-    await createBrowserBackupArchive({
-      control: backupControl,
-      source,
-      assertFrozen: async () => {},
-      state: {
-        id: backupId,
-        revision: 1,
-        pausedAt: createdAt,
-        phase: 'creating',
-        archiveHash: null,
-        bytes: 0,
-        createdAt,
-        sourceFingerprint: await fingerprintVmMigrationSource(source),
-      },
-    });
-    const archive = path.join(browserBackupDirectory(backupControl, backupId), 'backup.tar.gz');
-    const scopedEnv = {
-      RIVET_LEGACY_RESTORE_ROOT: restoreRoot,
-      RIVET_LEGACY_RESTORE_INSTALLATION: `fixture:${path.basename(root)}`,
-      RIVET_APP_SETTINGS_ENCRYPTION_KEY: env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-      RIVET_KEY: 'restore-http-test',
-      RIVET_SERVER_UI_AUTH_MODE: 'key',
-      RIVET_APP_DATA_ROOT: appDataRoot,
-      RIVET_WORKFLOWS_ROOT: workflowsRoot,
-      RIVET_WORKFLOW_RECORDINGS_ROOT: recordingsRoot,
-    };
-    const before = Object.fromEntries(Object.keys(scopedEnv).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, scopedEnv);
-    const coordinator = new LegacyRestoreControl(
-      getManagedDbPoolConfig(target),
-      env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-    );
-    let drains = 0;
-    let restarts = 0;
-    const createService = () =>
-      new LegacyRestoreService(coordinator, target, restoreRoot, {
-        drain: async () => {
-          drains++;
-        },
-        restart: async () => {
-          restarts++;
-        },
-      });
-    let service = createService();
-    const app = express();
-    app.use('/api/legacy-restore', legacyRestoreRouter);
-    app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-      if (!(error as { status?: number }).status) console.error('Restore fixture HTTP failure:', error);
-      res.status((error as { status?: number }).status ?? 500).json({ error: 'Restore request failed.' });
-    });
-    const http = createServer(app);
-    http.listen(0, '127.0.0.1');
-    await once(http, 'listening');
-    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/legacy-restore`;
-    const headers = {
-      'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
-      cookie: `rivet_ui_token=${getExpectedUiSessionToken()}`,
-      'X-Rivet-Migration-Intent': '1',
-    };
-    const waitPhase = async (phase: string) => {
-      const deadline = Date.now() + 120000;
-      while (true) {
-        const operation = (await service.status()).operation;
-        if (operation?.phase === phase) return operation;
-        if (operation?.phase === 'failed') throw new Error(operation.message);
-        if (Date.now() > deadline) throw new Error(`Restore did not reach ${phase}`);
-        await delay(100);
-      }
-    };
-    try {
-      const prepared = await prepareLegacyRestoreSource(source, target);
-      installRestoreSettings(prepared.settings, randomUUID());
-      setLegacyRestoreService(service);
-      assert.equal((await fetch(url)).status, 403, 'anonymous restore must be denied');
-      const preliminary = await fetch(url + '/upload', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/gzip' },
-        body: createReadStream(archive) as unknown as BodyInit,
-        duplex: 'half',
-      } as RequestInit);
-      assert.equal(preliminary.status, 202);
-      const validation = (await preliminary.json()).operation;
-      const stopValidation = await fetch(url + '/cancel', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: validation.id }),
-      });
-      assert.equal(stopValidation.status, 202);
-      await stopValidation.body?.cancel();
-      assert.equal(drains, 0);
-      assert.equal(restarts, 0);
-      assert.equal((await fs.readdir(restoreRoot)).length, 0);
-      const untouched = await versions.send(
-        new GetObjectCommand({ Bucket: target.objectStorageBucket, Key: referenced.key, VersionId: current.VersionId }),
-      );
-      assert.deepEqual(
-        await untouched.Body!.transformToByteArray(),
-        artifact,
-        'cancelling validation cannot delete destination objects',
-      );
-      const uploaded = await fetch(url + '/upload', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/gzip' },
-        body: createReadStream(archive) as unknown as BodyInit,
-        duplex: 'half',
-      } as RequestInit);
-      assert.equal(uploaded.status, 202);
-      await uploaded.body?.cancel();
-      const ready = await waitPhase('awaiting-confirmation');
-      assert.equal(ready.projects, 3);
-      assert.equal(ready.recordings, 1);
-      const invalid = await fetch(url + '/start', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(invalid.status, 400);
-      await invalid.body?.cancel();
-      assert.equal(drains, 0);
-      // Pause a real permission query so shutdown lands after lock admission but before commit admission.
-      let probed!: () => void;
-      const probing = new Promise<void>((resolve) => {
-        probed = resolve;
-      });
-      let resumeProbe!: () => void;
-      const probe = new Promise<void>((resolve) => {
-        resumeProbe = resolve;
-      });
-      const originalQuery = coordinator.pool.query.bind(coordinator.pool);
-      const delayedQuery = mock.method(coordinator.pool, 'query', async (sql: string, values?: unknown[]) => {
-        if (sql.startsWith('SELECT tablename FROM pg_catalog.pg_tables')) {
-          probed();
-          await probe;
-        }
-        return originalQuery(sql, values);
-      });
-      try {
-        const rejectedStart = assert.rejects(
-          service.start(ready.id, ready.archiveDigest!, 'RESTORE LEGACY BACKUP'),
-          /stopping/,
-        );
-        await probing;
-        await service.dispose();
-        resumeProbe();
-        await rejectedStart;
-        assert.equal((await coordinator.read())?.phase, 'awaiting-confirmation');
-        assert.equal(drains, 0);
-      } finally {
-        resumeProbe();
-        delayedQuery.mock.restore();
-      }
-      service = createService();
-      setLegacyRestoreService(service);
-      const accepted = await fetch(url + '/start', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: ready.id,
-          archiveDigest: ready.archiveDigest,
-          confirmation: 'RESTORE LEGACY BACKUP',
-        }),
-      });
-      assert.equal(accepted.status, 202);
-      await accepted.body?.cancel();
-      await waitPhase('restarting');
-      const restartDeadline = Date.now() + 10000;
-      while (!restarts) {
-        if (Date.now() > restartDeadline) throw new Error('Restore restart was not requested');
-        await delay(50);
-      }
-      assert.equal(drains, 1);
-      assert.equal(restarts, 1);
-      await service.dispose();
-      service = createService(); // The supervisor's acknowledged restart installs a new warmup owner.
-      setLegacyRestoreService(service);
-      await service.complete();
-      assert.equal((await service.status()).operation?.phase, 'completed');
-      assert.equal((await fs.readdir(restoreRoot)).length, 0);
-      await assert.rejects(coordinator.payload(ready.id), /unavailable/);
-      assert.equal((await pool!.query('SELECT value FROM unrelated_restore_sentinel')).rows[0]?.value, 'keep');
-      const retainedRuntime = await versions.send(
-        new GetObjectCommand({
-          Bucket: target.objectStorageBucket,
-          Key: runtimeReference.key,
-          ...(runtimeReference.versionId ? { VersionId: runtimeReference.versionId } : {}),
-        }),
-      );
-      assert.deepEqual(await retainedRuntime.Body!.transformToByteArray(), runtimeArtifact);
-      const retained = await versions.send(
-        new GetObjectCommand({
-          Bucket: target.objectStorageBucket,
-          Key: referenced.key,
-          VersionId: historic.VersionId,
-        }),
-      );
-      assert.deepEqual(
-        await retained.Body!.transformToByteArray(),
-        artifact,
-        'older unproven S3 versions must remain untouched',
-      );
-      await assert.rejects(
-        versions.send(
-          new GetObjectCommand({
-            Bucket: target.objectStorageBucket,
-            Key: referenced.key,
-            VersionId: current.VersionId,
-          }),
-        ),
-        (error) => (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404,
-        'only the captured current version may be deleted',
-      );
-      await service.dispose();
-      service = createService(); // Completion's restart installs a normal serving owner.
-      setLegacyRestoreService(service);
-      setLegacyRestorePaused(false);
-      const rejected = await fetch(url + '/upload', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/gzip' },
-        body: 'invalid archive',
-      });
-      assert.equal(rejected.status, 202);
-      await rejected.body?.cancel();
-      const failed = await waitPhase('failed');
-      assert.equal(failed.destructive, false);
-      assert.equal(
-        await coordinator.readEpoch(),
-        ready.id,
-        'a later invalid upload must not erase the restored generation',
-      );
-      await delay(500);
-      assert.equal(restarts, 2, 'invalid backup validation must not restart the serving installation');
-      const cancelled = await fetch(url + '/cancel', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: failed.id }),
-      });
-      assert.equal(cancelled.status, 202);
-      await cancelled.body?.cancel();
-      assert.equal((await fs.readdir(restoreRoot)).length, 0);
-      console.log(
-        'Legacy restore: signed HTTP upload, validation, confirmation, child copy/verify and cleanup passed.',
-      );
-    } finally {
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-      await service.dispose();
-      await coordinator.dispose();
-      versions.destroy();
-      setLegacyRestorePaused(false);
-      await configureAppSettingsBackendForTests(null);
-      for (const [key, value] of Object.entries(before)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-    const { verifySupervisedLegacyRestore } = await import(
-      pathToFileURL(path.join(repoRoot, 'packages/studio-server-api/src/tests/helpers/supervised-legacy-restore.mjs'))
-        .href
-    );
-    await verifySupervisedLegacyRestore({
-      repoRoot,
-      root,
-      target,
-      archive,
-      secret: env.RIVET_MIGRATION_TARGET_SETTINGS_ENCRYPTION_KEY,
-      installation: `fixture:${path.basename(root)}`,
-    });
   }
 } catch (error) {
   console.error('Managed fixture primary failure:', error);

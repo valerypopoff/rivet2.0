@@ -1,13 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import type { ProjectId } from '@valerypopoff/rivet2-node';
 
 import { validateBody } from '../middleware/validate.js';
 import { createControlPlaneJsonBodyParser } from '../middleware/body-parsers.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { createResponseTimingMiddleware } from '../utils/responseTiming.js';
 import { getWorkspaceRoot } from '../security.js';
-import { listHostedProjectPaths, loadHostedProject, saveHostedProject } from './workflows/storage-backend.js';
+import { getWorkflowProjects, saveHostedProject } from './workflows/project-storage.js';
 import { notifyWorkflowTreeChanged } from './workflows/workflow-tree-events.js';
 import { structuralMutationSchema, requireStructuralMutation } from './workflows/structural-contract.js';
 
@@ -29,19 +28,13 @@ const saveProjectSchema = z.object({
   saveIntent: z.enum(['in-place', 'save-as']).optional().default('save-as'),
 });
 
-projectsRouter.get(
-  '/list',
-  asyncHandler(async (_req, res) => {
-    res.json({ files: await listHostedProjectPaths() });
-  }),
-);
+const listHostedProjects = asyncHandler(async (_req, res) => {
+  const projects = await getWorkflowProjects();
+  res.json({ files: await projects.listProjectPathsForHostedIo() });
+});
 
-projectsRouter.post(
-  '/open-dialog',
-  asyncHandler(async (_req, res) => {
-    res.json({ files: await listHostedProjectPaths() });
-  }),
-);
+projectsRouter.get('/list', listHostedProjects);
+projectsRouter.post('/open-dialog', listHostedProjects);
 
 projectsRouter.post(
   '/load',
@@ -50,7 +43,8 @@ projectsRouter.post(
   validateBody(loadProjectSchema),
   asyncHandler(async (req, res) => {
     const { path } = req.body as z.infer<typeof loadProjectSchema>;
-    res.json(await loadHostedProject(path));
+    const projects = await getWorkflowProjects();
+    res.json(await projects.loadHostedProject(path));
   }),
 );
 
@@ -69,9 +63,10 @@ projectsRouter.post(
       contents,
       datasetsContents,
       expectedRevisionId,
-      projectId: projectId as ProjectId | undefined,
-      saveIntent,
-      ...(saveIntent === 'save-as' ? { structuralMutation: requireStructuralMutation(req.body.mutation, req) } : {}),
+      projectId,
+      ...(saveIntent === 'save-as'
+        ? { saveIntent, structuralMutation: requireStructuralMutation(req.body.mutation, req) }
+        : { saveIntent }),
     });
     notifyWorkflowTreeChanged(req);
     res.json(result);

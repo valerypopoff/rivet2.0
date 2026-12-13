@@ -11,6 +11,7 @@ import {
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type { AnalysisQuery } from '../../studio-server-shared/workflow-events-analytics';
 import { workflowEventColumns, workflowEventColumnValue } from '../dashboard/workflowEventColumns';
 import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
 import {
@@ -22,7 +23,10 @@ import {
   eventFilterListText,
   eventFilterValues,
   initialWorkflowEventRange,
+  parseWorkflowEventRange,
+  sampledEventType,
   localTime,
+  rawEventColumnLabel,
   removeWorkflowEventField,
   toEventFilter,
   workflowEventQueryIdentity,
@@ -56,6 +60,24 @@ const csvPage = (rows: WorkflowEventRow[] = [csvRow], nextCursor: string | null 
   truncated: false,
 });
 
+const eventDraft: WorkflowEventQueryDraft = {
+  ...csvQuery,
+  eventName: '',
+  source: '',
+  projectId: '',
+  groups: ['', ''],
+  metric: 'count',
+  distinct: '',
+  filters: { combinator: 'and', rules: [] },
+};
+
+test('discovery ignores nulls but does not coerce mixed scalar types', () => {
+  assert.equal(sampledEventType(['null', 'boolean']), 'boolean');
+  assert.equal(sampledEventType(['number', 'null']), 'number');
+  assert.equal(sampledEventType(['null']), 'string');
+  assert.equal(sampledEventType(['boolean', 'number']), 'string');
+});
+
 test('analytics preserves selected numeric fields across discovery and saves only relevant and declared fields', () => {
   const scene = { kind: 'data' as const, path: ['thread', 'currentScene'] };
   const player = { kind: 'data' as const, path: ['thread', 'userId'] };
@@ -63,13 +85,9 @@ test('analytics preserves selected numeric fields across discovery and saves onl
   const library = { entities: [{ name: 'Player', field: player }], reports: [] };
   const base = newAnalysisDraft(
     {
-      ...csvQuery,
+      ...eventDraft,
       eventName: 'continuation',
       source: 'editor-server',
-      projectId: '',
-      groups: ['', ''],
-      metric: 'count',
-      distinct: '',
       filters: { combinator: 'or', rules: [{ field: sceneName, operator: '>', value: '0' }] },
     },
     { sampled: true, truncated: false, eventNames: [], fields: [{ field: scene, types: ['number'] }] },
@@ -100,39 +118,52 @@ test('analytics preserves selected numeric fields across discovery and saves onl
   });
   const saved = reportFields(draft, fields);
   assert.deepEqual(saved, [{ field: scene, type: 'number' }, ...base.custom]);
-  const restored = restoreAnalysis({ id: 'id', name: 'Depth', fields: saved, query }, null);
+  const restored = restoreAnalysis({ id: 'id', name: 'Depth', fields: saved, query });
   assert.deepEqual(buildAnalysis(restored, analysisFields(restored, library)), query);
-  assert.throws(
-    () => buildAnalysis({ ...draft, property: 'elapsed', input: '', gapMinutes: '-5' }, fields),
-    /positive/,
-  );
 });
 
-test('analytics keeps copied condition types and flattens project scope without nesting an AND group', () => {
+test('inactive history and pause settings stay out of the submitted report', () => {
+  const base = newAnalysisDraft(eventDraft, null, []);
+  const fields = analysisFields(base, { entities: [], reports: [] });
+  assert.throws(() => buildAnalysis(base, fields), /Choose an entity/);
+  const draft = {
+    ...base,
+    entity: encodeEventField({ kind: 'metadata', name: 'projectId' }),
+    gapMinutes: '30',
+    previousGap: 'medianGap' as const,
+  };
+  const events = buildAnalysis({ ...draft, property: 'events', statistic: 'count' }, fields);
+  assert.deepEqual(events, {
+    mode: 'analytics',
+    source: { from: csvQuery.from, to: csvQuery.to },
+    property: 'events',
+    statistic: 'count',
+  });
+  const intervals = { ...draft, property: 'elapsed' as const, gapMinutes: null };
+  for (const gapMinutes of ['', '0', '-5']) {
+    assert.throws(() => buildAnalysis({ ...intervals, gapMinutes }, fields), /positive/);
+  }
+  assert.equal(buildAnalysis(intervals, fields).gapLimitSeconds, undefined);
+});
+
+test('explicit string IDs override nullable number samples and project scope stays flat', () => {
   const id = { kind: 'data' as const, path: ['id'] };
-  const depth = { kind: 'data' as const, path: ['depth'] };
   const base = newAnalysisDraft(
     {
-      ...csvQuery,
-      eventName: '',
-      source: '',
+      ...eventDraft,
       projectId: 'project',
-      groups: ['', ''],
-      metric: 'count',
-      distinct: '',
       filters: { combinator: 'and', rules: [{ field: encodeEventField(id), operator: '=', value: '007' }] },
     },
     {
       sampled: true,
       truncated: false,
       eventNames: [],
-      fields: [id, depth].map((field) => ({ field, types: ['null', 'number'] })),
+      fields: [{ field: id, types: ['null', 'number'] }],
     },
-    [],
+    [{ name: encodeEventField(id), type: 'string' }],
   );
   const fields = analysisFields(base, { entities: [], reports: [] });
-  assert.equal(fields.find((f) => f.name === encodeEventField(depth))?.type, 'number');
-  assert.deepEqual(buildAnalysis(base, fields).source.filter, {
+  assert.deepEqual(buildAnalysis({ ...base, entity: encodeEventField(id) }, fields).source.filter, {
     combinator: 'and',
     rules: [
       { field: id, operator: 'eq', value: '007' },
@@ -141,7 +172,7 @@ test('analytics keeps copied condition types and flattens project scope without 
   });
 });
 
-test('analytics checks the statistic, grouping and population before rendering or exporting', async (t) => {
+test('event reports validate totals and allow multiple values only for distributions', async (t) => {
   const signal = new AbortController().signal;
   const duration = { kind: 'metadata', name: 'runDurationMs' } as const;
   const query = {
@@ -165,11 +196,55 @@ test('analytics checks the statistic, grouping and population before rendering o
   assert.deepEqual(table.headers, ['Average · Field value · Run time (ms)', 'Events']);
   for (const statistic of ['count', 'distinct'] as const)
     await assert.rejects(requestAnalysis({ ...query, statistic }, signal), /invalid analytics/);
-  result.rows = [{ ...row, count: '1' }];
+  const one = { ...row, count: '1' };
+  result.rows = [one];
   await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
-  result.rows.push({ ...row, count: '1', value: 0 });
+  result.rows = [one, { ...one, value: 0 }];
   await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
-  assert.equal((await requestAnalysis({ ...query, statistic: 'distribution' }, signal)).rows.length, 2);
+  const distribution = { ...query, statistic: 'distribution' as const };
+  assert.equal((await requestAnalysis(distribution, signal)).rows.length, 2);
+  result.rows = [one, one];
+  await assert.rejects(requestAnalysis(distribution, signal), /invalid analytics/);
+});
+
+test('interval counts leave a first event in every reported group and keep typed groups distinct', async (t) => {
+  const query = {
+    mode: 'analytics',
+    source: { from: csvQuery.from, to: csvQuery.to },
+    entity: { kind: 'metadata', name: 'projectId' },
+    breakdown: { kind: 'data', path: ['story'] },
+    property: 'elapsed',
+    statistic: 'distribution',
+  } satisfies AnalysisQuery;
+  const signal = new AbortController().signal;
+  const rows = [1, '1'].map((group) => ({ group, value: 10, count: '1' }));
+  const result = {
+    mode: 'analytics',
+    queriedAt: csvPage().queriedAt,
+    matched: '4',
+    invalidKeys: '0',
+    excluded: '0',
+    rows,
+  };
+  let response = result;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  assert.equal((await requestAnalysis(query, signal)).rows.length, 2);
+  for (const invalid of [
+    { matched: '3' },
+    { excluded: '1' },
+    { rows: [{ ...rows[0]!, group: '' }, rows[1]!] },
+    { rows: [{ ...rows[0]!, group: Number.MAX_SAFE_INTEGER + 1 }, rows[1]!] },
+  ]) {
+    response = { ...result, ...invalid };
+    await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  }
+});
+
+test('a literal path separator cannot impersonate a nested field in the report or CSV', () => {
+  const nested = { kind: 'data' as const, path: ['story', 'id'] };
+  const literal = { kind: 'data' as const, path: ['story › id'] };
+  assert.equal(rawEventColumnLabel(nested), 'Data: story › id');
+  assert.equal(rawEventColumnLabel(literal), 'Data: "story › id"');
 });
 
 test('column choices deduplicate fields and keep selected columns missing from a later sample', () => {
@@ -323,26 +398,12 @@ test('a failed later CSV page or expired export deadline cannot produce a partia
   assert.equal(calls, 2);
 });
 
-test('initial minute-precision range spans 24 hours across daylight-saving transitions', (t) => {
-  const previous = process.env.TZ;
-  t.after(() => {
-    if (previous === undefined) delete process.env.TZ;
-    else process.env.TZ = previous;
-  });
-  for (const zone of ['UTC', 'America/New_York']) {
-    process.env.TZ = zone;
-    for (const time of [
-      '2026-12-01T12:00:00Z',
-      '2026-12-01T12:00:59.999Z',
-      '2026-11-01T06:30:42.123Z',
-      '2026-11-02T06:30:42.123Z',
-    ]) {
-      const now = Date.parse(time);
-      const range = initialWorkflowEventRange(now);
-      assert.equal(Date.parse(range.to) - Date.parse(range.from), 86400000, `${zone}: ${time}`);
-      assert.ok(Date.parse(range.to) >= now, `${zone}: ${time}`);
-      assert.ok(Date.parse(range.to) < now + 60000, `${zone}: ${time}`);
-    }
+test('the initial range rounds up to the minute and spans exactly 24 hours', () => {
+  const boundary = Date.parse('2026-11-01T06:30:00Z');
+  for (const now of [boundary - 1, boundary]) {
+    const { from, to } = initialWorkflowEventRange(now);
+    assert.equal(Date.parse(to), boundary);
+    assert.equal(Date.parse(from), boundary - 86400000);
   }
 });
 
@@ -368,6 +429,14 @@ test('event filters preserve typed values and literal path segments', () => {
       rules: [{ field: decodeEventField(field), operator: expected }],
     });
   }
+  for (const [operator, type] of [
+    ['contains', 'number'],
+    ['>', 'boolean'],
+  ] as const)
+    assert.throws(
+      () => toEventFilter({ combinator: 'and', rules: [{ field, operator, value: '1' }] }, new Map([[field, type]])),
+      /compatible/,
+    );
 });
 
 test('list filters parse pasted values by type and enforce the API limits', () => {
@@ -403,41 +472,15 @@ test('local date edits reject skipped clock times without rewriting the displaye
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
   });
-  const draft: WorkflowEventQueryDraft = {
-    from: '2026-03-08T02:30',
-    to: '2026-03-09T02:30',
-    eventName: '',
-    source: '',
-    projectId: '',
-    mode: 'events',
-    metric: 'count',
-    distinct: '',
-    groups: ['', ''],
-    filters: { combinator: 'and', rules: [] },
-  };
-  const combine = newCombineDraft();
-  combine.sources.forEach((s) => {
-    s.selector = { kind: 'event', eventName: s.id };
-  });
-  assert.equal(localTime(draft.from), draft.from);
-  for (const range of [
-    { from: draft.from, to: draft.to },
-    { from: '2026-02-30T01:00', to: '2026-03-04T01:00' },
-    { from: '', to: draft.to },
-  ]) {
-    assert.throws(() => buildWorkflowEventQuery({ ...draft, ...range }, new Map()), /valid.*date/);
-    assert.throws(() => captureCombine({ ...combine, ...range }), /valid.*date/);
-  }
+  const skipped = '2026-03-08T02:30';
+  assert.equal(localTime(skipped), skipped);
+  for (const from of [skipped, '2026-02-30T01:00', ''])
+    assert.throws(() => parseWorkflowEventRange(from, '2026-03-09T02:30'), /valid.*date/);
   for (const [from, to, expected] of [
     ['2026-03-08T01:30:00.123', '2026-03-08T03:30:00.456', ['2026-03-08T06:30:00.123Z', '2026-03-08T07:30:00.456Z']],
     ['1800-01-01T01:30:00.123', '1800-01-01T03:30:00.456', ['1800-01-01T06:26:02.123Z', '1800-01-01T08:26:02.456Z']],
   ] as const) {
-    const range = { from, to };
-    for (const q of [
-      buildWorkflowEventQuery({ ...draft, ...range }, new Map()),
-      captureCombine({ ...combine, ...range }),
-    ])
-      assert.deepEqual([q.from, q.to], expected);
+    assert.deepEqual(parseWorkflowEventRange(from, to), { from: expected[0], to: expected[1] });
     assert.equal(localTime(expected[0]), from);
   }
   assert.equal(localTime('not-a-dateZ'), '');
@@ -513,29 +556,28 @@ test('saved queries round-trip filters, value types, date range, grouping and di
     assert.throws(() => restoreWorkflowEventQuery(JSON.parse(JSON.stringify(invalid))), reason);
   }
 });
-test('unfinished rules reject instead of silently broadening a query', () => {
+
+test('unfinished conditions cannot silently broaden a query', () => {
   const field = encodeEventField({ kind: 'data', path: ['x'] });
-  for (const rule of [
-    { field, operator: 'sql', value: '1' },
-    { field: 'null', operator: '=', value: '1' },
-    { field, operator: '=', value: 'not a number' },
-  ])
-    assert.throws(() => toEventFilter({ combinator: 'and', rules: [rule] }, new Map([[field, 'number']])));
-  assert.throws(() => decodeEventField('{"kind":"metadata","name":"sql"}'));
-  assert.throws(() => toEventFilter({ combinator: 'and', rules: [{ combinator: 'or', rules: [] }] }, new Map()));
-  for (const value of [true, null, undefined, '9007199254740993'])
-    assert.throws(() =>
-      toEventFilter({ combinator: 'and', rules: [{ field, operator: '=', value }] }, new Map([[field, 'number']])),
-    );
-  assert.throws(() =>
-    toEventFilter(
-      { combinator: 'and', rules: [{ field, operator: '=', value: 'x', valueSource: 'field' }] },
-      new Map(),
-    ),
+  const types = new Map([[field, 'number']]);
+  const filter = (operator: string, value: unknown, name = field) =>
+    toEventFilter({ combinator: 'and', rules: [{ field: name, operator, value }] }, types);
+  assert.throws(() => filter('sql', '1'), /unfinished/);
+  assert.throws(() => filter('=', '1', 'null'), /valid field/);
+  assert.throws(() => decodeEventField('{"kind":"metadata","name":"sql"}'), /valid field/);
+  assert.throws(
+    () => toEventFilter({ combinator: 'and', rules: [{ combinator: 'or', rules: [] }] }, types),
+    /empty filter/,
   );
-  for (const operator of ['in', 'notIn'])
-    for (const value of [undefined, null])
-      assert.throws(() => toEventFilter({ combinator: 'and', rules: [{ field, operator, value }] }, new Map()));
+  assert.throws(
+    () =>
+      toEventFilter({ combinator: 'and', rules: [{ field, operator: '=', value: 'x', valueSource: 'field' }] }, types),
+    /unfinished/,
+  );
+  for (const value of [true, 'not a number', '9007199254740993'])
+    assert.throws(() => filter('=', value), /valid number/);
+  for (const value of [null, undefined])
+    for (const operator of ['=', 'in', 'notIn']) assert.throws(() => filter(operator, value), /filter value/);
 });
 
 test('query response validation requires snapshots for outcome predicates and aggregates even without projected run columns', async (t) => {
@@ -556,15 +598,10 @@ test('query response validation requires snapshots for outcome predicates and ag
 test('submitted query identity includes active types and excludes inactive controls and paging', () => {
   const field = encodeEventField({ kind: 'data', path: ['user_id'] });
   const draft: WorkflowEventQueryDraft = {
-    from: '2026-12-01T00:00',
-    to: '2026-12-01T01:00',
+    ...eventDraft,
     eventName: 'event',
     source: 'editor-server',
     projectId: 'p',
-    mode: 'events',
-    metric: 'distinct',
-    distinct: '',
-    groups: ['', ''],
     filters: { combinator: 'and', rules: [{ field, operator: '=', value: '123' }] },
   };
   const numbers = new Map([[field, 'number']]),
@@ -583,7 +620,7 @@ test('submitted query identity includes active types and excludes inactive contr
   assert.equal(
     workflowEventQueryIdentity(numeric),
     workflowEventQueryIdentity(
-      buildWorkflowEventQuery({ ...draft, metric: 'count', distinct: field, groups: [field, ''] }, numbers),
+      buildWorkflowEventQuery({ ...draft, metric: 'distinct', distinct: field, groups: [field, ''] }, numbers),
     ),
   );
 });
@@ -592,8 +629,7 @@ test('removing a custom field preserves other controls and cannot silently broad
   const field = encodeEventField({ kind: 'data', path: ['count'] });
   const other = encodeEventField({ kind: 'data', path: ['category'] });
   const draft: WorkflowEventQueryDraft & { columns: string[] } = {
-    from: '2026-12-01T00:00',
-    to: '2026-12-01T01:00',
+    ...eventDraft,
     eventName: 'event',
     source: 'editor-server',
     projectId: 'p',

@@ -5,7 +5,7 @@ import {
   isPostgresAppSettingsBackendEnabled,
 } from '../src/app-settings/managed-settings-store.js';
 import { deploymentStorageSettingsRepository } from '../src/deployment-storage-settings.js';
-import { acquireRestoreServingLease } from '../src/legacy-restore/control.js';
+import { checkDeploymentIdentity } from '../src/deployment-identity.js';
 import { S3ManagedWorkflowBlobStore } from '../src/routes/workflows/managed/blob-store.js';
 import { getManagedDbPoolConfig } from '../src/routes/workflows/managed/db.js';
 import {
@@ -70,7 +70,6 @@ async function main() {
   }
   const config = await readStorageConfig();
   const blobStore = new S3ManagedWorkflowBlobStore(config);
-  // One connection for the restore fence and one for the serial batch.
   const pool = new Pool({ ...getManagedDbPoolConfig(config), max: 2, statement_timeout: 5000 });
   const maintenance = createManagedWorkflowMaintenance({
     config: getManagedWorkflowMaintenanceConfig(),
@@ -81,9 +80,8 @@ async function main() {
   const interrupt = () => stop.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
-  let release: (() => Promise<void>) | undefined;
   try {
-    release = await acquireRestoreServingLease(pool);
+    await checkDeploymentIdentity(pool, process.env.RIVET_INSTALLATION_ID);
     await assertVmMigrationTargetMayServe(pool);
     await verifyManagedWorkflowSchema(pool, {
       compatibilityWindow: {
@@ -105,12 +103,8 @@ async function main() {
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
-    try {
-      await release?.();
-    } finally {
-      blobStore.dispose();
-      await pool.end();
-    }
+    blobStore.dispose();
+    await pool.end();
   }
 }
 

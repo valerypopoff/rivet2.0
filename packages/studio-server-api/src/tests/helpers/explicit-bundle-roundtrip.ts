@@ -39,12 +39,12 @@ export async function verifyExplicitBundleRoundtrip(
     expectedDestinationId,
   });
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-explicit-roundtrip-'));
-  const external = await backend.createWorkflowProjectItem('', `External ${randomUUID()}`);
-  const empty = await backend.createWorkflowFolderItem('Empty', source.relativePath);
-  const originalRoot = await backend.loadHostedProject(root.absolutePath);
+  const external = await backend.projects.createWorkflowProjectItem('', `External ${randomUUID()}`);
+  const empty = await backend.projects.createWorkflowFolderItem('Empty', source.relativePath);
+  const originalRoot = await backend.projects.loadHostedProject(root.absolutePath);
   const [definition, attached] = loadProjectAndAttachedDataFromString(originalRoot.contents);
   definition.references = [{ id: external.projectMetadataId! as ProjectId, hintPaths: [] }];
-  await backend.saveHostedProject({
+  await backend.projects.saveHostedProject({
     projectPath: root.absolutePath,
     projectId: root.projectMetadataId,
     contents: serializeProject(definition, attached) as string,
@@ -72,7 +72,7 @@ export async function verifyExplicitBundleRoundtrip(
     try {
       await assert.rejects(backend.bundles.exportSnapshot(emptyBundle.bundleId!, 'latest'), /Add a project/);
     } finally {
-      await backend.deleteWorkflowFolderItem(emptyBundle.relativePath);
+      await backend.projects.deleteWorkflowFolderItem(emptyBundle.relativePath);
     }
     job = await request<ProjectBundleJobStatus>(`${base}/container`, {
       bundleId: source.bundleId,
@@ -142,7 +142,7 @@ export async function verifyExplicitBundleRoundtrip(
       file.path === 'rivet-bundle.json' ? { ...file, contents: JSON.stringify(legacyManifest) } : file,
     );
     assert.equal(prepareProjectBundleImport(legacyFiles).folders, undefined);
-    const beforeRejectedImports = await backend.getTree();
+    const beforeRejectedImports = await backend.projects.getTree();
     const folders = [...beforeRejectedImports.folders];
     for (let index = 0; index < folders.length; index++) folders.push(...folders[index]!.folders);
     for (const upload of [files, legacyFiles]) {
@@ -160,7 +160,11 @@ export async function verifyExplicitBundleRoundtrip(
         assert.equal(nested.status, 409, await nested.text());
       }
     }
-    assert.deepEqual(await backend.getTree(), beforeRejectedImports, 'rejected uploads leave the catalog unchanged');
+    assert.deepEqual(
+      await backend.projects.getTree(),
+      beforeRejectedImports,
+      'rejected uploads leave the catalog unchanged',
+    );
     imported = await request<ProjectBundleImportResult>(`${base}/import`, {
       folderRelativePath: '',
       files,
@@ -180,19 +184,19 @@ export async function verifyExplicitBundleRoundtrip(
     }
     const importedUnused = imported.folder.projects.find((p) => p.name === unused.name)!;
     const newData = deserializeDatasets(
-      (await backend.loadHostedProject(importedUnused.absolutePath)).datasetsContents!,
+      (await backend.projects.loadHostedProject(importedUnused.absolutePath)).datasetsContents!,
     );
     assert.equal(newData[0]!.meta.projectId, importedUnused.projectMetadataId);
     assert.deepEqual(newData[0]!.data.rows[0]!.data, ['desktop-added']);
     const importedRoot = imported.projects.find((p) => p.projectMetadataId === imported!.rootProjectId)!;
     const [newRoot] = loadProjectAndAttachedDataFromString(
-      (await backend.loadHostedProject(importedRoot.absolutePath)).contents,
+      (await backend.projects.loadHostedProject(importedRoot.absolutePath)).contents,
     );
     assert.equal(newRoot.references![0]!.id, imported.dependenciesFolder.projects[0]!.projectMetadataId);
     const processor = createProcessor(newRoot, {
       projectPath: importedRoot.absolutePath,
-      projectReferenceLoader: backend.createProjectReferenceLoader(),
-      subgraphProjectLoader: { loadTarget: (target) => backend.loadSubgraphTarget(target) },
+      projectReferenceLoader: backend.execution.createProjectReferenceLoader(),
+      subgraphProjectLoader: { loadTarget: (target) => backend.execution.loadSubgraphTarget(target) },
     });
     try {
       assert.equal((await processor.run()).result?.value, 'desktop-edited');
@@ -200,7 +204,7 @@ export async function verifyExplicitBundleRoundtrip(
       processor.dispose();
     }
     const [unchanged] = loadProjectAndAttachedDataFromString(
-      (await backend.loadHostedProject(child.absolutePath)).contents,
+      (await backend.projects.loadHostedProject(child.absolutePath)).contents,
     );
     assert.equal(
       (Object.values(unchanged.graphs)[0]!.nodes.find((n) => n.type === 'text')!.data as { text: string }).text,
@@ -209,13 +213,15 @@ export async function verifyExplicitBundleRoundtrip(
   } finally {
     if (job) await fetch(`${base}/${job.id}`, { method: 'DELETE', headers, signal: AbortSignal.timeout(10_000) });
     if (imported) {
-      for (const project of imported.projects) await backend.deleteWorkflowProjectItem(project.relativePath);
-      for (const folder of imported.folder.folders) await backend.deleteWorkflowFolderItem(folder.relativePath);
-      await backend.deleteWorkflowFolderItem(imported.folder.relativePath);
-      if (imported.dependenciesFolder) await backend.deleteWorkflowFolderItem(imported.dependenciesFolder.relativePath);
+      for (const project of imported.projects) await backend.projects.deleteWorkflowProjectItem(project.relativePath);
+      for (const folder of imported.folder.folders)
+        await backend.projects.deleteWorkflowFolderItem(folder.relativePath);
+      await backend.projects.deleteWorkflowFolderItem(imported.folder.relativePath);
+      if (imported.dependenciesFolder)
+        await backend.projects.deleteWorkflowFolderItem(imported.dependenciesFolder.relativePath);
     }
-    await backend.deleteWorkflowProjectItem(external.relativePath);
-    await backend.deleteWorkflowFolderItem(empty.relativePath);
+    await backend.projects.deleteWorkflowProjectItem(external.relativePath);
+    await backend.projects.deleteWorkflowFolderItem(empty.relativePath);
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }

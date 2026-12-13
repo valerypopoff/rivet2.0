@@ -31,7 +31,10 @@ await settings.configureAppSettingsBackendForTests(
   (await import('../../app-settings/managed-settings-store.js')).createPostgresAppSettingsBackendFromEnv(),
 );
 await (await import('./seed-deployment-storage.js')).seedDeploymentStorageSettings(managedSettings);
-const storage = await import('../../routes/workflows/storage-backend.js');
+const storage = await import('./workflow-storage.js');
+const { getWorkflowExecutionRecordingPersistenceMetrics } = await import(
+  '../../routes/workflows/recording-persistence.js'
+);
 const rivet = await import('@valerypopoff/rivet2-node');
 const { ManagedRecordingEvidence } = await import('../../routes/workflows/managed/recording-evidence.js');
 const canShareReplayProject = ManagedRecordingEvidence.prototype.canShareReplayProject;
@@ -75,10 +78,7 @@ const resume = process.env.RIVET_ASYNC_TEST_RESUME === '1';
 const fixtureFile = path.join(root, 'async-fixture.json');
 const created = resume
   ? JSON.parse(await fs.readFile(fixtureFile, 'utf8'))
-  : await storage.createWorkflowProjectItemWithBackend(
-      '',
-      process.env.RIVET_ASYNC_TEST_PROJECT_NAME || 'Async acceptance',
-    );
+  : await storage.createWorkflowProjectItem('', process.env.RIVET_ASYNC_TEST_PROJECT_NAME || 'Async acceptance');
 const project = rivet.loadProjectFromString((await storage.loadHostedProject(created.absolutePath)).contents);
 const graph = project.graphs[project.metadata.mainGraphId!]!;
 const input = rivet.graphInputNode.impl.create();
@@ -164,18 +164,8 @@ if (!resume) {
   const contents = rivet.serializeProject(project);
   if (typeof contents !== 'string') throw new Error('Expected serialized project');
   await storage.saveHostedProject({ projectPath: created.absolutePath, contents, datasetsContents: null });
-  const reviewed = await storage.listWorkflowProjectWebAppsWithBackend(created.relativePath);
   startupPhase('publish fixture endpoint');
-  await storage.executeWorkflowPublicationCommandWithBackend({
-    kind: 'publish-endpoint',
-    relativePath: created.relativePath,
-    endpointName,
-    preconditions: {
-      expectedProjectId: reviewed.projectId,
-      expectedPublicationVersion: reviewed.publicationVersion,
-      expectedDraftRevisionId: reviewed.draftRevisionId,
-    },
-  });
+  await storage.publishWorkflowProjectItem(created.relativePath, { endpointName });
   await fs.writeFile(fixtureFile, JSON.stringify(created));
 }
 if (process.env.RIVET_ASYNC_TEST_FAILURE === 'serialization') {
@@ -305,7 +295,6 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
     if (message.command === 'begin-snapshot-timing') {
       if (finishSnapshotTiming) throw new Error('A snapshot timing sample is already active.');
       const { getManagedPostgresPoolMetrics } = await import('../../managed-postgres-pool.js');
-      const { getWorkflowExecutionRecordingPersistenceMetrics } = await import('../../routes/workflows/recordings.js');
       const { getAppSettingsBackendKind } = await import('../../app-settings/settings-repository.js');
       const histogram = monitorEventLoopDelay({ resolution: 10 });
       const platform = await readBenchmarkPlatform();
@@ -404,8 +393,6 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       const { getActiveHttpExecutionCount } = await import('../../active-http-executions.js');
       const { getPublishedExecutionAdmission } = await import('../../published-execution-admission.js');
       const { flushEvidenceWork } = await import('../../routes/workflows/recording-evidence-work.js');
-      const { flushWorkflowExecutionRecordingPersistence, getWorkflowExecutionRecordingPersistenceMetrics } =
-        await import('../../routes/workflows/recordings.js');
       await benchmarkHelpers.drainBenchmark(
         {
           active: () => getActiveHttpExecutionCount() + getPublishedExecutionAdmission().getSnapshot().activeRuns,
@@ -415,7 +402,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
           },
           async flush() {
             await flushEvidenceWork();
-            await flushWorkflowExecutionRecordingPersistence();
+            await storage.flushWorkflowExecutionRecordingPersistence();
             await flushEvidenceWork();
           },
         },
@@ -433,7 +420,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       const expectedGraph = rivet.loadProjectFromString(expectedContents).graphs[graph.metadata!.id!];
       let total = 0;
       for (let pageNumber = 1; ; pageNumber++) {
-        const page = await storage.listWorkflowRecordingRunsPageWithBackend({
+        const page = await storage.listWorkflowRecordingRunsPage({
           workflowId: project.metadata.id,
           page: pageNumber,
           pageSize: 100,
@@ -443,10 +430,10 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
           if (ids.has(run.id)) throw new Error('Duplicate recording');
           ids.add(run.id);
           const capture = rivet.ExecutionRecorder.deserializeFromString(
-            await storage.readWorkflowRecordingArtifactWithBackend(run.id, 'recording'),
+            await storage.readWorkflowRecordingArtifact(run.id, 'recording'),
           );
           const snapshot = rivet.loadProjectFromString(
-            await storage.readWorkflowRecordingArtifactWithBackend(run.id, 'replay-project'),
+            await storage.readWorkflowRecordingArtifact(run.id, 'replay-project'),
           );
           const request = benchmarkHelpers.assertBenchmarkRecording(capture, snapshot, expectedGraph, requests);
           if (process.env.RIVET_ASYNC_TEST_RECORDING_PAYLOAD) {
@@ -571,18 +558,14 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       reply({ id: message.id, result: hostedSubgraphFixture });
     } else if (message.command === 'move-hosted-subgraph') {
       if (!hostedSubgraphFixture) throw new Error('Seed the hosted fixture first');
-      await storage.moveWorkflowItemWithBackend(
-        'project',
-        hostedSubgraphFixture.target.relativePath,
-        hostedSubgraphFixture.foreignPath,
-      );
+      const projects = await storage.getFixtureProjects();
+      await projects.moveWorkflowProject(hostedSubgraphFixture.target.relativePath, hostedSubgraphFixture.foreignPath);
       reply({ id: message.id, result: true });
     } else if (message.command === 'scheduled-recordings') {
-      const { flushWorkflowExecutionRecordingPersistence } = await import('../../routes/workflows/recordings.js');
-      await flushWorkflowExecutionRecordingPersistence();
+      await storage.flushWorkflowExecutionRecordingPersistence();
       reply({
         id: message.id,
-        result: await storage.listWorkflowRecordingRunsPageWithBackend({ workflowId: '', page: 1, pageSize: 20 }),
+        result: await storage.listWorkflowRecordingRunsPage({ workflowId: '', page: 1, pageSize: 20 }),
       });
     } else if (message.command === 'snapshot') {
       const { getActiveHttpExecutionCount } = await import('../../active-http-executions.js');
@@ -592,7 +575,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
         result: { active: getActiveHttpExecutionCount(), body: getHttpBodyAdmissionSnapshot() },
       });
     } else if (message.command === 'recordings' || message.command === 'hold-recordings-reply') {
-      const result = await storage.listWorkflowRecordingRunsPageWithBackend({
+      const result = await storage.listWorkflowRecordingRunsPage({
         workflowId: project.metadata.id,
         page: 1,
         pageSize: 20,
@@ -604,7 +587,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       }
       reply({ id: message.id, result });
     } else if (message.command === 'replay') {
-      const page = await storage.listWorkflowRecordingRunsPageWithBackend({
+      const page = await storage.listWorkflowRecordingRunsPage({
         workflowId: project.metadata.id,
         page: 1,
         pageSize: 20,
@@ -612,10 +595,10 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       const results = [];
       for (const run of page.runs) {
         const recording = rivet.ExecutionRecorder.deserializeFromString(
-          await storage.readWorkflowRecordingArtifactWithBackend(run.id, 'recording'),
+          await storage.readWorkflowRecordingArtifact(run.id, 'recording'),
         );
         const replayProject = rivet.loadProjectFromString(
-          await storage.readWorkflowRecordingArtifactWithBackend(run.id, 'replay-project'),
+          await storage.readWorkflowRecordingArtifact(run.id, 'replay-project'),
         );
         const replay = rivet.createProcessor(replayProject, {});
         const tails: unknown[] = [];
@@ -651,7 +634,7 @@ reply({
     baseUrl,
     projectId: project.metadata.id,
     projectPath: created.absolutePath,
-    storageMode: storage.getWorkflowStorageMode(),
+    storageMode: storage.getWorkflowStorageBackendMode(),
     nodeVersion: process.version,
   },
 });

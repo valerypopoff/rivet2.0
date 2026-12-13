@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { assertRecordingPublicationLock } from '@valerypopoff/rivet-studio-server-bootstrap/recording-storage.mjs';
+import { readInstallationBinding, type InstallationBinding } from '../src/deployment-identity.js';
 import {
   decodeManagedArtifactBytes,
   ManagedArtifactIntegrityError,
@@ -29,12 +30,9 @@ const eligible = `r.status IN ('succeeded','failed','suspicious')
   AND NOT EXISTS (SELECT 1 FROM workflow_run_evidence e WHERE e.run_id=r.recording_id)`;
 const timestamp = `TO_CHAR(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-export async function readRecordingRestoreIdentity(client: Pick<PoolClient, 'query'>): Promise<string> {
-  const result = await client.query<{ deployment: string; epoch: string | null }>(
-    'SELECT deployment,epoch::text FROM rivet_restore_control.installation WHERE singleton=TRUE',
-  );
-  if (result.rows.length !== 1) throw new Error('Restore installation identity is unavailable.');
-  return JSON.stringify(result.rows[0]);
+async function matchesInstallation(client: Pick<PoolClient, 'query'>, expected: InstallationBinding) {
+  const current = await readInstallationBinding(client);
+  return current.deployment === expected.deployment && current.epoch === expected.epoch;
 }
 
 export async function inventoryRecordingEncodings(context: Pick<Context, 'pool'>, workflowId?: string) {
@@ -52,12 +50,12 @@ export async function inventoryRecordingEncodings(context: Pick<Context, 'pool'>
   ).rows;
 }
 
-/** Source-only operator. Caller holds the bounded exclusive storage/shared restore lease. */
+/** Source-only operator. Caller holds the exclusive recording storage lease. */
 export async function recompressRecordingBatch(
   context: Context,
   options: {
     cutoff: string;
-    restoreIdentity: string;
+    installation: InstallationBinding;
     assertReaders(): Promise<void>;
     signal: AbortSignal;
     limit?: number;
@@ -100,8 +98,7 @@ export async function recompressRecordingBatch(
   const ioSignal = () => AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   signal.throwIfAborted();
   await options.assertReaders();
-  if ((await readRecordingRestoreIdentity(pool)) !== options.restoreIdentity)
-    throw new Error('Restore identity changed.');
+  if (!(await matchesInstallation(pool, options.installation))) throw new Error('Installation identity changed.');
   const page = await pool.query<Candidate>(
     `SELECT r.recording_id,r.workflow_id,r.recording_blob_key,${timestamp} AS created_at
      FROM workflow_recordings r WHERE ${eligible} AND r.created_at<=$1::timestamptz
@@ -209,8 +206,8 @@ export async function recompressRecordingBatch(
           try {
             changed = await withTransaction(async (client, hooks) => {
               await assertRecordingPublicationLock(client);
-              if ((await readRecordingRestoreIdentity(client)) !== options.restoreIdentity)
-                throw new Error('Restore identity changed before publication.');
+              if (!(await matchesInstallation(client, options.installation)))
+                throw new Error('Installation identity changed before publication.');
               const upload = await client.query(
                 `SELECT 1 FROM managed_object_deletion_outbox
                 WHERE object_key=$1 AND domain=$2 AND status='pending' AND claim_holder_id IS NULL
@@ -241,7 +238,7 @@ export async function recompressRecordingBatch(
             // If that read also fails, don't advance the receipt.
             changed = await withTransaction(async (client) => {
               await assertRecordingPublicationLock(client);
-              if ((await readRecordingRestoreIdentity(client)) !== options.restoreIdentity) throw error;
+              if (!(await matchesInstallation(client, options.installation))) throw error;
               const settled = await client.query<{ recording_blob_key: string }>(
                 'SELECT recording_blob_key FROM workflow_recordings WHERE recording_id=$1 AND workflow_id=$2 FOR UPDATE',
                 [row.recording_id, row.workflow_id],

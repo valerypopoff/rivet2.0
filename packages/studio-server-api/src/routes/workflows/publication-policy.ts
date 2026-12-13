@@ -79,3 +79,25 @@ export function createEndpointPublication(value: unknown) {
     publishedAt: new Date().toISOString(),
   };
 }
+
+export function normalizeEmailList(value: unknown): string[] {
+  const rawItems = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\n,;]/) : [];
+  const seen = new Set<string>();
+  const emails: string[] = [];
+
+  for (const item of rawItems) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+
+    const email = item.trim().toLowerCase();
+    if (!email || seen.has(email)) {
+      continue;
+    }
+
+    seen.add(email);
+    emails.push(email);
+  }
+
+  return emails;
+}

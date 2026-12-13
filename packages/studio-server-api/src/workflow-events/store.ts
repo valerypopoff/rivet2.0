@@ -174,7 +174,7 @@ export class WorkflowEventStore {
           // until it settles, then check again before starting any follow-up.
           await boundStatement();
           const inserted = await client.query(
-            `INSERT INTO public.workflow_event_run_results(source,root_project_id,root_run_id,result,duration_ms,last_recorded_at,unresolved_operations,unresolved_overflow)
+            `INSERT INTO workflow_event_run_results(source,root_project_id,root_run_id,result,duration_ms,last_recorded_at,unresolved_operations,unresolved_overflow)
              VALUES ${tuples.join(',')} ON CONFLICT(source,root_project_id,root_run_id) DO NOTHING RETURNING root_run_id`,
             parameters,
           );
@@ -187,7 +187,7 @@ export class WorkflowEventStore {
               result: string;
               duration_ms: number | null;
             }>(
-              `SELECT source,root_project_id,root_run_id,result,duration_ms FROM public.workflow_event_run_results
+              `SELECT source,root_project_id,root_run_id,result,duration_ms FROM workflow_event_run_results
                WHERE (source,root_project_id,root_run_id) IN (
                  SELECT source,project,run FROM jsonb_to_recordset($1::jsonb) AS ids(source text,project text,run text))`,
               [
@@ -268,7 +268,7 @@ export class WorkflowEventStore {
               event.payload,
             ];
             const result = await client.query<{ eventId: string; recordedAt: string }>(
-              `INSERT INTO public.workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) ON CONFLICT(operation_id) DO NOTHING RETURNING event_id AS "eventId",${eventTimeSql} AS "recordedAt"`,
+              `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb) ON CONFLICT(operation_id) DO NOTHING RETURNING event_id AS "eventId",${eventTimeSql} AS "recordedAt"`,
               values,
             );
             let receipt = result.rows[0];
@@ -276,7 +276,7 @@ export class WorkflowEventStore {
               duplicate = true;
               await boundStatement();
               const original = await client.query<{ eventId: string; recordedAt: string; matches: boolean }>(
-                `SELECT event_id AS "eventId",${eventTimeSql} AS "recordedAt",(event_name=$2 AND source=$3 AND metadata=$4::jsonb AND payload=$5::jsonb) AS matches FROM public.workflow_events WHERE operation_id=$1`,
+                `SELECT event_id AS "eventId",${eventTimeSql} AS "recordedAt",(event_name=$2 AND source=$3 AND metadata=$4::jsonb AND payload=$5::jsonb) AS matches FROM workflow_events WHERE operation_id=$1`,
                 [op, event.eventName, source, metadata, event.payload],
               );
               const prior = original.rows[0];
@@ -381,7 +381,7 @@ export class WorkflowEventStore {
         `WITH ids AS MATERIALIZED (SELECT ARRAY(${probe.text}) AS picked)
         SELECT found.*,cardinality(picked)>32 AS more FROM ids LEFT JOIN LATERAL
         (SELECT e.event_name AS "eventName",e.payload AS data FROM unnest(picked[1:32]) hit(id)
-        CROSS JOIN LATERAL (SELECT event_name,metadata,payload FROM public.workflow_events WHERE event_id=hit.id LIMIT 1) e ${predicate}) found ON true`,
+        CROSS JOIN LATERAL (SELECT event_name,metadata,payload FROM workflow_events WHERE event_id=hit.id LIMIT 1) e ${predicate}) found ON true`,
         probe.values,
       );
       check();

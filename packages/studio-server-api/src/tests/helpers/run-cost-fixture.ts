@@ -18,7 +18,7 @@ import {
   type UiGraphId,
   type UiComponentId,
 } from '@valerypopoff/rivet2-node';
-import * as storage from '../../routes/workflows/storage-backend.js';
+import * as storage from './workflow-storage.js';
 
 const wire = (from: ChartNode, outputId: string, to: ChartNode, inputId: string) => ({
   outputNodeId: from.id,
@@ -29,11 +29,12 @@ const wire = (from: ChartNode, outputId: string, to: ChartNode, inputId: string)
 
 /** A -> background B -> C, with actual provider attempts in every project. */
 export async function seedRunCostFixture(manualPricing = false) {
-  const bundles = await storage.getExplicitBundleService();
-  const bundle = await bundles.create(manualPricing ? 'Profile pricing fixture' : 'Cost accounting fixture', '');
+  const bundle = await storage.createFixtureBundle(
+    manualPricing ? 'Profile pricing fixture' : 'Cost accounting fixture',
+  );
   const items = await Promise.all(
     ['Cost root', 'Cost child', 'Cost grandchild'].map((name) =>
-      storage.createWorkflowProjectItemWithBackend(bundle.relativePath, manualPricing ? `${name} priced` : name),
+      storage.createWorkflowProjectItem(bundle.relativePath, manualPricing ? `${name} priced` : name),
     ),
   );
   const projects: Project[] = [];
@@ -197,28 +198,12 @@ export async function seedRunCostFixture(manualPricing = false) {
     });
   }
   const item = items[0]!;
-  const reviewed = await storage.listWorkflowProjectWebAppsWithBackend(item.relativePath);
-  await storage.executeWorkflowPublicationCommandWithBackend({
-    kind: 'publish-endpoint',
-    relativePath: item.relativePath,
-    endpointName: manualPricing ? 'profile-cost-acceptance' : 'cost-acceptance',
-    preconditions: {
-      expectedProjectId: reviewed.projectId,
-      expectedPublicationVersion: reviewed.publicationVersion,
-      expectedDraftRevisionId: reviewed.draftRevisionId,
-    },
-  });
-  if (manualPricing) return { workflowId: projects[0]!.metadata.id, endpointName: 'profile-cost-acceptance' };
-  const webReview = await storage.listWorkflowProjectWebAppsWithBackend(item.relativePath);
-  await storage.executeWorkflowPublicationCommandWithBackend({
-    kind: 'publish-web-apps',
-    relativePath: item.relativePath,
-    publications: [{ uiGraphId: 'cost-ui', slug: 'cost-app', allowedEmails: [] }],
-    preconditions: {
-      expectedProjectId: webReview.projectId,
-      expectedPublicationVersion: webReview.publicationVersion,
-      expectedDraftRevisionId: webReview.draftRevisionId,
-    },
-  });
-  return { workflowId: projects[0]!.metadata.id, endpointName: 'cost-acceptance' };
+  const endpointName = manualPricing ? 'profile-cost-acceptance' : 'cost-acceptance';
+  await storage.publishWorkflowProjectItem(item.relativePath, { endpointName });
+  if (!manualPricing) {
+    await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: 'cost-ui', slug: 'cost-app', allowedEmails: [] },
+    ]);
+  }
+  return { workflowId: projects[0]!.metadata.id, endpointName };
 }

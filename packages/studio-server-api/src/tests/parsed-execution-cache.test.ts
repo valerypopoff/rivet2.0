@@ -9,7 +9,7 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { ParsedExecutionCache } from '../routes/workflows/parsed-execution-cache.js';
 import { createBlankProjectFile } from '../routes/workflows/fs-helpers.js';
-import { getFilesystemProjectRevisionId } from '../routes/workflows/project-stats.js';
+import { getFilesystemProjectRevisionId } from '../routes/workflows/project-index.js';
 import { getWorkflowProjectIndexDataFromContents } from '../routes/workflows/project-index.js';
 import { configureStudioMetrics, resetStudioMetricsForTests } from '../metrics.js';
 

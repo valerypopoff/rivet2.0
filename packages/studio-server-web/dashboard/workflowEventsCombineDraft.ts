@@ -7,10 +7,11 @@ import type {
   CombineConditions,
   CombineSelector,
 } from '../../studio-server-shared/workflow-events-combine';
-import { WORKFLOW_EVENT_METADATA_FIELDS } from '../../studio-server-shared/workflow-events-types';
 import {
   decodeEventField,
   encodeEventField,
+  workflowEventFields,
+  rawEventColumnLabel,
   initialWorkflowEventRange,
   parseWorkflowEventRange,
   newWorkflowEventQueryId,
@@ -54,27 +55,16 @@ export const newCombineDraft = (): CombineDraft => {
     conditions: group(),
   };
 };
-const label = (f: CombineField) =>
-  f.kind === 'matchCount'
-    ? 'Match count'
-    : f.kind === 'time'
-      ? 'Time (UTC)'
-      : f.kind === 'data'
-        ? f.path.join(' › ')
-        : f.kind === 'metadata'
-          ? ({ runResult: 'Run result', runDurationMs: 'Run time (ms)' } as Record<string, string>)[f.name] ?? f.name
-          : '';
 export function sourceFields(s: DraftSource, extras = false) {
-  const list: Array<{ field: CombineField; type: string }> = [
-    ...WORKFLOW_EVENT_METADATA_FIELDS.map((name) => ({
-      field: { kind: 'metadata' as const, name },
-      type: name === 'runDurationMs' ? 'number' : 'string',
-    })),
-    ...s.fields,
+  const fields = workflowEventFields(s.fields.map(({ field, type }) => ({ field, types: [type] })));
+  if (!extras) return fields;
+  const time = { kind: 'time' } as const;
+  const matches = { kind: 'matchCount' } as const;
+  return [
+    { field: time, type: 'string', name: JSON.stringify(time), label: rawEventColumnLabel('time') },
+    { field: matches, type: 'number', name: JSON.stringify(matches), label: 'Match count' },
+    ...fields,
   ];
-  if (extras)
-    list.unshift({ field: { kind: 'time' }, type: 'string' }, { field: { kind: 'matchCount' }, type: 'number' });
-  return list.map(({ field, type }) => ({ field, type, name: JSON.stringify(field), label: label(field) }));
 }
 export const refId = (alias: string, field: CombineField) => JSON.stringify({ alias, field });
 export function resultFields(d: CombineDraft) {

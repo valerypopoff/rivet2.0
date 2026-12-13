@@ -72,7 +72,7 @@ const sessionFactory =
 const workflowsRouter = (await import('../../routes/workflows/index.js')).workflowsRouter;
 const serverFor = (isolated: boolean) =>
   createWorkflowExecutionServerHarness({
-    initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+    initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
     workflowsRouter,
     ...suite.workflowExecution.createWorkflowExecutionRouters(isolated ? sessionFactory : undefined),
   });
@@ -95,8 +95,8 @@ async function settled() {
   assert.equal(getPublishedExecutionAdmission().getSnapshot().activeRuns, 0);
 }
 async function publish(name: string, code: string | undefined, tail?: string) {
-  const created = await suite.workflowMutations.createWorkflowProjectItem('', name);
-  const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const created = await suite.storage.createWorkflowProjectItem('', name);
+  const loaded = await suite.storage.loadHostedProject(created.absolutePath);
   const original = suite.rivetNode.loadProjectFromString(loaded.contents);
   const project = isolationFixture(code);
   project.metadata.id = original.metadata.id;
@@ -104,12 +104,12 @@ async function publish(name: string, code: string | undefined, tail?: string) {
   if (tail) addIsolationTail(project, project.metadata.mainGraphId!, tail);
   const contents = serializeProject(project);
   assert.equal(typeof contents, 'string');
-  await suite.workflowStorageBackend.saveHostedProject({
+  await suite.storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: contents as string,
     datasetsContents: loaded.datasetsContents,
   });
-  await suite.workflowMutations.publishWorkflowProjectItem(created.relativePath, { endpointName: name });
+  await suite.storage.publishWorkflowProjectItem(created.relativePath, { endpointName: name });
   return { ...created, project, datasetsContents: loaded.datasetsContents };
 }
 async function request(url: string, value: unknown, headers: Record<string, string> = {}) {
@@ -191,12 +191,12 @@ try {
     (code.data as { code: string }).code = `return { result: { type: 'any', value: { revision: 2 } } };`;
     const contents = serializeProject(valuesProject.project);
     assert.equal(typeof contents, 'string');
-    await suite.workflowStorageBackend.saveHostedProject({
+    await suite.storage.saveHostedProject({
       projectPath: valuesProject.absolutePath,
       contents: contents as string,
       datasetsContents: valuesProject.datasetsContents,
     });
-    await suite.workflowMutations.publishWorkflowProjectItem(valuesProject.relativePath, {
+    await suite.storage.publishWorkflowProjectItem(valuesProject.relativePath, {
       endpointName: 'pilot-values',
     });
     const replaced = await request(`${publishedBaseUrl}/pilot-values`, {});
@@ -205,19 +205,18 @@ try {
     await settled();
   });
   await flushWorkflowExecutionRecordingPersistence();
-  const catalog = await suite.workflowRecordings.listWorkflowRecordingWorkflows(suite.workflowsRoot);
+  const catalog = await suite.storage.listWorkflowRecordingWorkflows();
   const workflow = catalog.workflows.find((entry) => entry.project.name === 'pilot-values');
   assert.ok(workflow, 'The real recording catalog must contain the endpoint.');
-  const recordings = await suite.workflowRecordings.listWorkflowRecordingRunsPage(
-    suite.workflowsRoot,
-    workflow.workflowId,
-    1,
-    20,
-    'all',
-  );
+  const recordings = await suite.storage.listWorkflowRecordingRunsPage({
+    workflowId: workflow.workflowId,
+    page: 1,
+    pageSize: 20,
+    statusFilter: 'all',
+  });
   assert.equal(recordings.totalRuns, 4, 'Both drivers and the settings/revision refresh must persist recordings.');
   for (const run of recordings.runs) {
-    const raw = await suite.workflowRecordings.readWorkflowRecordingArtifact(suite.workflowsRoot, run.id, 'recording');
+    const raw = await suite.storage.readWorkflowRecordingArtifact(run.id, 'recording');
     assert.ok(ExecutionRecorder.deserializeFromString(raw).events.length > 0);
     assert.equal(run.status, 'succeeded');
   }
@@ -247,12 +246,12 @@ try {
     graph.nodes[index] = call;
     for (const connection of graph.connections)
       if (connection.outputNodeId === call.id) connection.outputId = 'output' as typeof connection.outputId;
-    await suite.workflowStorageBackend.saveHostedProject({
+    await suite.storage.saveHostedProject({
       projectPath: caller.absolutePath,
       contents: serializeProject(caller.project) as string,
       datasetsContents: caller.datasetsContents,
     });
-    await suite.workflowMutations.publishWorkflowProjectItem(caller.relativePath, { endpointName: 'pilot-subgraph' });
+    await suite.storage.publishWorkflowProjectItem(caller.relativePath, { endpointName: 'pilot-subgraph' });
     await serverFor(true)(async ({ publishedBaseUrl }) => {
       const result = await request(`${publishedBaseUrl}/pilot-subgraph`, { child: true });
       assert.equal(result.status, 200);
@@ -260,27 +259,18 @@ try {
       await settled();
     });
     await flushWorkflowExecutionRecordingPersistence();
-    const childRuns = await suite.workflowRecordings.listWorkflowRecordingRunsPage(
-      suite.workflowsRoot,
-      called.project.metadata.id,
-      1,
-      20,
-      'all',
-      null,
-      0,
-      undefined,
-      undefined,
-      true,
-    );
+    const childRuns = await suite.storage.listWorkflowRecordingRunsPage({
+      workflowId: called.project.metadata.id,
+      page: 1,
+      pageSize: 20,
+      statusFilter: 'all',
+      includeSubgraphRuns: true,
+    });
     assert.equal(childRuns.totalRuns, 1);
     const childRun = childRuns.runs[0]!;
     assert.equal(childRun.executionIdentity?.surface, 'subgraph_project');
     assert.equal(childRun.executionIdentity?.graphName, 'Isolation fixture');
-    const childRecording = await suite.workflowRecordings.readWorkflowRecordingArtifact(
-      suite.workflowsRoot,
-      childRun.id,
-      'recording',
-    );
+    const childRecording = await suite.storage.readWorkflowRecordingArtifact(childRun.id, 'recording');
     assert.ok(ExecutionRecorder.deserializeFromString(childRecording).events.length > 0);
     assert.equal(recordingMemory.snapshot().captures, 0);
     report.subgraphCaptureTransfer = true;

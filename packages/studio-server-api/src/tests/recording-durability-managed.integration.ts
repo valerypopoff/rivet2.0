@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { S3Client, CreateBucketCommand, CopyObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, CreateBucketCommand, CopyObjectCommand, paginateListObjectsV2 } from '@aws-sdk/client-s3';
 import { deserializeProject } from '@valerypopoff/rivet2-core/serialization';
 import {
   migrateManagedWorkflowSchema,
@@ -29,7 +29,6 @@ import {
   recordingStatisticsCatalogSql,
 } from '../routes/workflows/recording-statistics-sql.js';
 import { findManagedWorkflowObjectReferences } from '../routes/workflows/managed/workflow-object-references.js';
-import { captureRestoreObjects, type RestoreObject } from '../legacy-restore/scope.js';
 import { isRecordingProjectSnapshotKey } from '../routes/workflows/managed/blob-store.js';
 import { createRecordingProjectSnapshotRetentionTask } from '../routes/workflows/managed/recording-project-snapshots.js';
 import { startAsyncWorkflowProcess, withAsyncDeadline } from './helpers/workflow-async-process.js';
@@ -95,7 +94,7 @@ async function verifySharedReplayProjects(
   config: ManagedWorkflowStorageConfig,
   baseUrl: string,
   measure: boolean,
-  copyBackup: (objects: RestoreObject[]) => Promise<ReturnType<typeof createManagedWorkflowContext>>,
+  copyBackup: () => Promise<ReturnType<typeof createManagedWorkflowContext>>,
 ) {
   const { pool, blobStore } = context;
   const evidence = new ManagedRecordingEvidence(context);
@@ -252,10 +251,7 @@ async function verifySharedReplayProjects(
       assert.equal(replay.metadata.title, sourceProject.metadata.title);
       assert.deepEqual(attached, { fixture: id === distinct ? 'two' : 'one' });
     }
-    const restoreObjects = await captureRestoreObjects(pool, config);
-    assert.equal(restoreObjects.filter((object) => object.key === config.objectStoragePrefix + key).length, 1);
-    assert.ok(restoreObjects.some((object) => object.key === config.objectStoragePrefix + legacyKey));
-    const restored = await copyBackup(restoreObjects);
+    const restored = await copyBackup();
     try {
       const reader = createManagedWorkflowRecordingService({ context: restored });
       assert.equal(await reader.readWorkflowRecordingArtifact(legacy, 'replay-project'), legacyText);
@@ -380,7 +376,7 @@ async function verifySharedReplayProjects(
     }
     assert.ok(isRecordingProjectSnapshotKey(await keyFor(await gzipCapture)));
     console.log(
-      'Shared replay reuse, exact legacy API bytes, mixed restore scope, pending pins, delayed deletes and missing-object fallback passed.',
+      'Shared replay reuse, exact legacy API bytes, checkpoint recovery, pending pins, delayed deletes and missing-object fallback passed.',
     );
 
     if (measure) {
@@ -749,7 +745,7 @@ async function main() {
     const context = createManagedWorkflowContext(config, undefined, { migrationMode: 'verify' });
     contexts.push(context);
     let restoreNumber = 0;
-    const copyBackup = async (objects: RestoreObject[]) => {
+    const copyBackup = async () => {
       const database = `rivet_durability_restore_${++restoreNumber}`;
       const dbContainer = owned[0]!;
       const fixtureDump = '/tmp/rivet-durability-restore.dump';
@@ -757,15 +753,26 @@ async function main() {
       docker('exec', dbContainer, 'createdb', '-U', 'postgres', database);
       docker('exec', dbContainer, 'pg_restore', '-U', 'postgres', '--exit-on-error', '-d', database, fixtureDump);
       const objectStoragePrefix = `durability-restored-${restoreNumber}/`;
-      for (const { key, etag } of objects)
-        await s3!.send(
-          new CopyObjectCommand({
-            Bucket: config.objectStorageBucket,
-            CopySource: config.objectStorageBucket + '/' + key,
-            CopySourceIfMatch: etag,
-            Key: objectStoragePrefix + key.slice(config.objectStoragePrefix.length),
-          }),
-        );
+      // Copy this disposable fixture's entire prefix alongside pg_dump, including older artifact encodings.
+      for await (const page of paginateListObjectsV2(
+        { client: s3! },
+        {
+          Bucket: config.objectStorageBucket,
+          Prefix: config.objectStoragePrefix,
+        },
+      )) {
+        for (const { Key: key, ETag: etag } of page.Contents ?? []) {
+          assert.ok(key && etag);
+          await s3!.send(
+            new CopyObjectCommand({
+              Bucket: config.objectStorageBucket,
+              CopySource: config.objectStorageBucket + '/' + key,
+              CopySourceIfMatch: etag,
+              Key: objectStoragePrefix + key.slice(config.objectStoragePrefix.length),
+            }),
+          );
+        }
+      }
       const databaseUrl = new URL(config.databaseUrl!);
       databaseUrl.pathname = '/' + database;
       return createManagedWorkflowContext(
@@ -1410,15 +1417,15 @@ async function main() {
     console.log('Disabling recording preserves accepted capture and prevents new recording admission.');
 
     catalogBackend = new ManagedWorkflowBackend(config, undefined, { migrationMode: 'verify' });
-    const catalogBefore = await catalogBackend.listWorkflowRecordingWorkflows(true);
-    const catalogProject = await catalogBackend.createWorkflowProjectItem('', 'Pending-only recordings');
+    const catalogBefore = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
+    const catalogProject = await catalogBackend.projects.createWorkflowProjectItem('', 'Pending-only recordings');
     assert.ok(catalogProject.projectMetadataId);
     const identity = {
       surface: 'editor_local' as const,
       graphId: 'main',
       correlationId: 'rvt-catalog-' + randomUUID(),
     };
-    const catalogHandle = await catalogBackend.evidence.begin({
+    const catalogHandle = await catalogBackend.recordings.evidence.begin({
       ...input,
       projectId: catalogProject.projectMetadataId,
       sourceProjectName: catalogProject.name,
@@ -1426,20 +1433,20 @@ async function main() {
       runKind: 'editor',
       executionIdentity: identity,
     });
-    const pendingCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    const pendingCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       pendingCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.totalRuns,
       1,
     );
     assert.equal(pendingCatalog.totals!.totalRuns, catalogBefore.totals!.totalRuns + 1);
     assert.ok(
-      !(await catalogBackend.listWorkflowRecordingWorkflows()).workflows.some(
+      !(await catalogBackend.recordings.listWorkflowRecordingWorkflows()).workflows.some(
         (item) => item.workflowId === catalogProject.projectMetadataId,
       ),
     );
-    await catalogBackend.evidence.outcome(catalogHandle, { state: 'failed', durationMs: 1 });
-    await catalogBackend.evidence.unavailable(catalogHandle, 'serialization_failed');
-    const unavailableCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    await catalogBackend.recordings.evidence.outcome(catalogHandle, { state: 'failed', durationMs: 1 });
+    await catalogBackend.recordings.evidence.unavailable(catalogHandle, 'serialization_failed');
+    const unavailableCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       unavailableCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.failedRuns,
       1,
@@ -1448,7 +1455,7 @@ async function main() {
       ...project,
       metadata: { ...project.metadata, id: catalogProject.projectMetadataId as Project['metadata']['id'] },
     };
-    await catalogBackend.evidence.persist(
+    await catalogBackend.recordings.evidence.persist(
       {
         ...recording,
         sourceProject: replayProject,
@@ -1459,15 +1466,15 @@ async function main() {
       },
       catalogHandle,
     );
-    const savedCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    const savedCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       savedCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.totalRuns,
       1,
     );
     assert.equal(savedCatalog.totals!.totalRuns, pendingCatalog.totals!.totalRuns);
     assert.equal(savedCatalog.totals!.failedRuns, catalogBefore.totals!.failedRuns + 1);
-    await catalogBackend.deleteWorkflowRecording(catalogHandle.id);
-    const deletedCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    await catalogBackend.recordings.deleteWorkflowRecording(catalogHandle.id);
+    const deletedCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.ok(!deletedCatalog.workflows.some((item) => item.workflowId === catalogProject.projectMetadataId));
     assert.equal(deletedCatalog.totals!.totalRuns, catalogBefore.totals!.totalRuns);
     console.log('Catalog shows first pending/unavailable runs and counts publication/deletion exactly once.');

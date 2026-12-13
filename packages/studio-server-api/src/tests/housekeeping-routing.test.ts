@@ -17,23 +17,19 @@ async function listen(server: Server) {
 }
 test('real streamed maintenance forwarding binds owner identity and never retries an accepted write', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-housekeeping-http-'));
-  const before = { ...process.env };
+  const before = process.env;
   const namespace = randomUUID(),
     incarnation = randomUUID(),
     capability = 'a'.repeat(64);
-  let writes = 0,
-    accepting = true;
+  let writes = 0;
   const workerApp = express();
   workerApp.use(
-    createHousekeepingIncarnationGuard(
-      {
-        RIVET_HA_CONTROL_PLANE_MODE: 'singleton-overlap',
-        RIVET_HA_MAINTENANCE: '1',
-        RIVET_PROCESS_INCARNATION: incarnation,
-        RIVET_HOUSEKEEPING_CAPABILITY: capability,
-      },
-      () => accepting,
-    ),
+    createHousekeepingIncarnationGuard({
+      RIVET_HA_CONTROL_PLANE_MODE: 'singleton-overlap',
+      RIVET_HA_MAINTENANCE: '1',
+      RIVET_PROCESS_INCARNATION: incarnation,
+      RIVET_HOUSEKEEPING_CAPABILITY: capability,
+    }),
   );
   workerApp.post('/api/workflows/project-bundles/container', express.text(), (req, res) => {
     writes++;
@@ -48,7 +44,6 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
     res.json({
       maintenanceOwner: true,
       housekeepingIdentity: { podUid, incarnation },
-      housekeepingAdmission: accepting ? 'ready' : 'handover',
     }),
   );
   const worker = createServer(workerApp),
@@ -59,14 +54,15 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
   try {
     const workerPort = await listen(worker),
       port = await listen(frontend);
-    Object.assign(process.env, {
+    process.env = {
+      ...before,
       RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
       RIVET_HA_DEPLOYMENT: '1',
       RIVET_HA_MAINTENANCE: '0',
       RIVET_HA_CONTROL_PLANE_MODE: 'singleton-overlap',
-      RIVET_LEGACY_RESTORE_ROOT: root,
+      RIVET_MAINTENANCE_ROOT: root,
       RIVET_NAMESPACE_UID: namespace,
-    });
+    };
     const file = path.join(root, 'housekeeping-owner.json');
     const descriptor = {
       protocol: 1,
@@ -78,7 +74,9 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
       incarnation,
       capability,
     };
-    await fs.writeFile(file, JSON.stringify(descriptor));
+    const publish = (changes: Partial<typeof descriptor> = {}) =>
+      fs.writeFile(file, JSON.stringify({ ...descriptor, ...changes }));
+    await publish();
     assert.equal((await getHousekeepingReadiness()).state, 'ready');
     const url = `http://127.0.0.1:${port}/api/workflows/project-bundles/container`;
     const response = await fetch(url, {
@@ -89,11 +87,11 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { body: 'one accepted upload' });
     assert.equal(writes, 1);
-    accepting = false;
+    await publish({ state: 'handover' });
     assert.equal((await getHousekeepingReadiness()).state, 'handover');
     assert.equal((await fetch(url, { method: 'POST', body: 'handover must reject new preparation' })).status, 503);
     assert.equal(writes, 1);
-    accepting = true;
+    await publish();
     const uncertain = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'text/plain' },
@@ -104,12 +102,19 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
     assert.equal(outcome.code, 'housekeeping_owner_unavailable');
     assert.equal(outcome.outcome, 'unknown');
     assert.equal(writes, 2, 'an uncertain accepted write is never sent twice');
-    await fs.writeFile(file, JSON.stringify({ ...descriptor, incarnation: randomUUID() }));
-    assert.equal((await getHousekeepingReadiness()).state, 'unavailable');
-    assert.equal((await fetch(url, { method: 'POST', body: 'must not execute' })).status, 503);
-    assert.equal(writes, 2);
-    await fs.writeFile(file, JSON.stringify({ ...descriptor, namespaceUid: randomUUID() }));
-    assert.equal((await fetch(url, { method: 'POST' })).status, 503);
+    for (const [change, state] of [
+      [{ incarnation: randomUUID() }, 'unavailable'],
+      [{ capability: 'b'.repeat(64) }, 'unavailable'],
+      [{ namespaceUid: randomUUID() }, 'handover'],
+    ] as const) {
+      await publish(change);
+      assert.equal((await getHousekeepingReadiness()).state, state);
+      const refused = await fetch(url, { method: 'POST', body: 'must not execute' });
+      assert.equal(refused.status, 503);
+      assert.equal((await refused.json()).code, 'housekeeping_handover');
+      assert.equal(writes, 2);
+    }
+    await publish();
     assert.equal((await fetch(url, { headers: { 'x-rivet-housekeeping-incarnation': incarnation } })).status, 409);
     await fs.unlink(file);
     const absent = await fetch(url, { method: 'POST' });
@@ -117,8 +122,7 @@ test('real streamed maintenance forwarding binds owner identity and never retrie
     assert.equal((await absent.json()).code, 'housekeeping_handover');
     assert.equal(writes, 2);
   } finally {
-    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
-    Object.assign(process.env, before);
+    process.env = before;
     worker.closeAllConnections();
     frontend.closeAllConnections();
     await Promise.all([

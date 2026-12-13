@@ -21,15 +21,6 @@ yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/ma
 
 ## Ownership and job observation
 
-Legacy-backup restore reuses the managed npm installer in a private preparation
-tree before destructive confirmation. Native releases use the archived npm lock
-to reinstall target-platform optional binaries without running archive/dependency
-scripts or exposing server secrets; portable releases remain byte-preserving.
-The prepared tree is fingerprinted, retained for retries and bound to OS/CPU,
-Node ABI/version and libc identity. See
-[restore preparation](./vm-to-managed-migration.md#target-platform-runtime-preparation)
-for supported lock sources, memory/disk limits and recovery behavior.
-
 `RuntimeLibraryServices` owns one lazily constructed backend. Drain rejects new
 construction but retains an existing backend for accepted work; failed disposal
 keeps that backend fenced and permits cleanup retry. Server composition registers
@@ -275,11 +266,11 @@ queued while its predecessor settles, before closing clients. Concurrent disposa
 callers share that wait; restarting synchronization waits for disposal to finish. No npm
 install or workflow execution is automatically replayed.
 
-Migration, restore, candidate staging and recovery read one validated
+Migration, candidate staging and recovery read one validated
 manifest/directory pair. Selected-runtime exports archive only that directory.
 Full browser backups still contain retained source/history bytes and include them
-in fingerprints and space estimates. Restore only normalizes its private
-extraction. It does not rewrite a live source. See [target-platform preparation](vm-to-managed-migration.md#target-platform-runtime-preparation).
+in fingerprints and space estimates.
+
 Operational flags:
 
 - `RIVET_CODE_RUNNER_TELEMETRY=true` enables ManagedCodeRunner aggregate timing

@@ -1,23 +1,21 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createServer, request as forwardRequest } from 'node:http';
+import { once } from 'node:events';
+import { createServer, request as forwardRequest, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { referenceProject as project } from './helpers/reference-project.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
-import { Client, Pool } from 'pg';
-import {
-  SubGraphNodeImpl,
-  serializeProject,
-  type Project,
-  type ProjectId,
-  type GraphId,
-} from '@valerypopoff/rivet2-node';
+import { Pool } from 'pg';
+import { serializeProject, type Project, type GraphId } from '@valerypopoff/rivet2-node';
 import { startManagedHistoryStorage } from './helpers/managed-history-storage.js';
 import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { S3ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
 import { createManagedWorkflowRevisionFactory } from '../routes/workflows/managed/revision-factory.js';
-import { ManagedReferenceRecovery } from '../routes/workflows/managed/reference-recovery.js';
+import { createRecoveryClient, ManagedReferenceRecovery } from '../routes/workflows/managed/reference-recovery.js';
 import {
   repairRecoverySummary,
+  tryAcquireRecoverySession,
+  updateWithCommitReceipt,
   type RecoveryCandidate,
   type RecoveryQuery,
 } from '../routes/workflows/managed/reference-recovery-queries.js';
@@ -42,23 +40,6 @@ const store = new S3ManagedWorkflowBlobStore(config);
 let clock = performance.now();
 const recovery = new ManagedReferenceRecovery(config, () => clock);
 const signal = new AbortController().signal;
-function project(id: string, targets: string[] = []): Project {
-  return {
-    metadata: { id: id as ProjectId, title: id, description: '' },
-    graphs: {
-      ['main' as GraphId]: {
-        metadata: { id: 'main' as GraphId, name: 'Folder/Main' },
-        connections: [],
-        nodes: targets.map((target) => {
-          const node = SubGraphNodeImpl.create();
-          node.data.targetProjectId = target as ProjectId;
-          node.data.graphId = 'main' as GraphId;
-          return node;
-        }),
-      },
-    },
-  };
-}
 try {
   await migrateManagedWorkflowSchema(pool, { migrationPolicy: 'maintenance', logger: { log() {}, warn() {} } });
   await store.initialize();
@@ -110,7 +91,7 @@ try {
   assert.equal(before.find((p) => p.projectId === 'healthy')!.complete, false);
   assert.equal(before.find((p) => p.projectId === 'broken')!.complete, false);
   const first = await recovery.run({ kind: 'bundle', bundleId }, signal, () => true);
-  assert.equal(first.repaired, 1);
+  assert.equal(first.repaired, 1, JSON.stringify(first));
   assert.equal(first.status, 'partial');
   const problem = first.sources.find((s) => s.projectId === 'broken')!;
   assert.deepEqual(problem.targets, ['target']);
@@ -171,25 +152,48 @@ try {
   );
   clock += 60_001;
   const chain = await recovery.run({ kind: 'contributes', projectId: 'chain-c' }, signal, () => true);
-  assert.equal(chain.repaired, 3);
+  assert.equal(chain.repaired, 3, JSON.stringify(chain));
+  assert.equal(chain.status, 'checked');
   assert.deepEqual(new Set(chain.sources.map((s) => s.projectId)), new Set(['chain-a', 'chain-b', 'chain-c']));
   const live = await readLivePublicationReferenceOverview(pool);
   assert.equal(live.complete, true);
   assert.deepEqual(live.webApps[0]!.dependencies.map((d) => d.projectId).sort(), ['chain-b', 'chain-c']);
 
-  const observer = new Client({ connectionString: storage.databaseUrl, statement_timeout: 500, query_timeout: 750 });
+  const observer = createRecoveryClient({
+    databaseSslMode: config.databaseSslMode,
+    databaseUrl: `${storage.databaseUrl}?query_timeout=60000&statement_timeout=0&lock_timeout=0&application_name=shared`,
+  });
   await observer.connect();
   try {
-    await observer.query('SELECT pg_advisory_lock(8071,24028)');
+    const query: RecoveryQuery = async (sql, values) => (await observer.query(sql, values)).rows;
+    // Exercise the real session policy without depending on CPU load or planner estimates.
+    await observer.query('SET jit = on');
+    assert.equal(await tryAcquireRecoverySession(query), true);
+    const settings =
+      await observer.query(`SELECT current_setting('jit') AS jit, current_setting('lock_timeout') AS lock_timeout,
+      current_setting('statement_timeout') AS statement_timeout, current_setting('application_name') AS application_name`);
+    assert.deepEqual(settings.rows[0], {
+      jit: 'off',
+      lock_timeout: '100ms',
+      statement_timeout: '500ms',
+      application_name: 'rivet-reference-recovery',
+    });
+    const { connectionParameters } = observer as unknown as { connectionParameters: { query_timeout: number } };
+    assert.equal(connectionParameters.query_timeout, 750);
     clock += 60_001;
     assert.equal((await recovery.run({ kind: 'bundle', bundleId }, signal, () => true)).status, 'busy');
-    await observer.query('SELECT pg_advisory_unlock(8071,24028)');
-    const query: RecoveryQuery = async (sql, values) => (await observer.query(sql, values)).rows;
+    const unlocked = await observer.query('SELECT pg_advisory_unlock(8071,24028) AS released');
+    assert.equal(unlocked.rows[0].released, true, 'Recovery must retain the installation lock across statements');
+    async function replaceSummary(summary: string) {
+      const changed = await updateWithCommitReceipt(
+        query,
+        'UPDATE workflow_revisions SET reference_summary=$1::jsonb WHERE revision_id=$2',
+        [summary, broken.revision_id],
+      );
+      assert.equal(changed, true);
+    }
     const old = '{"version":0,"large":9007199254740993}';
-    await observer.query('UPDATE workflow_revisions SET reference_summary=$1::jsonb WHERE revision_id=$2', [
-      old,
-      broken.revision_id,
-    ]);
+    await replaceSummary(old);
     const row = (
       await observer.query(
         `SELECT workflow_id AS project_id,revision_id,project_blob_key AS blob_key,
@@ -204,10 +208,7 @@ try {
       graphCalls: null,
       projectTargets: [],
     });
-    await observer.query('UPDATE workflow_revisions SET reference_summary=$1::jsonb WHERE revision_id=$2', [
-      '{"version":2}',
-      broken.revision_id,
-    ]);
+    await replaceSummary('{"version":2}');
     assert.equal(
       await repairRecoverySummary(query, row, canonical),
       false,
@@ -215,34 +216,62 @@ try {
     );
     row.previous = '{"version": 2}';
     assert.equal(await repairRecoverySummary(query, row, canonical), false, 'Future formats are never downgraded');
-    await observer.query('UPDATE workflow_revisions SET reference_summary=$1::jsonb WHERE revision_id=$2', [
-      old,
-      broken.revision_id,
-    ]);
+    await replaceSummary(old);
     const exactPrevious = (
       await observer.query('SELECT reference_summary::text AS value FROM workflow_revisions WHERE revision_id=$1', [
         broken.revision_id,
       ])
     ).rows[0].value;
-    assert.equal(await repairRecoverySummary(query, { ...row, previous: exactPrevious }, canonical), true);
+    const candidate = { ...row, previous: exactPrevious };
+    assert.equal(await repairRecoverySummary(query, candidate, canonical), true);
+
+    // Lose only the acknowledgement of real SQL. The same revision already
+    // has a successful receipt, which must not confirm a subsequent CAS miss.
+    const timeout = new Error('Query read timeout');
+    function loseWriteReply(): RecoveryQuery {
+      let calls = 0;
+      return async (sql, values) => {
+        if (++calls > 1) {
+          assert.equal(calls, 2, 'Only one confirmation read is allowed');
+          assert.match(sql, /^SELECT\b/i, 'An uncertain update must never be replayed');
+        }
+        const result = await observer.query(sql, values);
+        if (calls === 1) throw timeout;
+        return result.rows;
+      };
+    }
+    await assert.rejects(repairRecoverySummary(loseWriteReply(), candidate, canonical), (error) => error === timeout);
+    await replaceSummary(old);
+    assert.equal(await repairRecoverySummary(loseWriteReply(), candidate, canonical), true);
   } finally {
     await observer.end();
   }
   // Hold a real signed S3 GET while the draft is replaced. The immutable old
   // revision may still be repaired in its published role, but cannot enter the view.
   const switching = await add(project('switching', ['target']), true);
-  const arrived = createDeferred<void>();
-  const releaseRead = createDeferred<void>();
-  const downloadClosed = createDeferred<void>();
-  let readGate = releaseRead.promise;
-  let hold = true;
+  function holdDownload() {
+    const arrived = createDeferred<ServerResponse>();
+    return {
+      arrived,
+      release: createDeferred<void>(),
+      async waitForRequest(pass: Promise<unknown>) {
+        const first = await Promise.race([arrived.promise, pass]);
+        if (!(first instanceof ServerResponse)) assert.fail(`Recovery ended before GET: ${JSON.stringify(first)}`);
+      },
+      async waitForClose() {
+        const response = await arrived.promise;
+        if (!response.closed) await once(response, 'close', { signal: AbortSignal.timeout(5000) });
+      },
+    };
+  }
+  let held: ReturnType<typeof holdDownload> | undefined = holdDownload();
   let gets = 0;
   const proxy = createServer(async (req, res) => {
     gets++;
-    res.once('close', () => downloadClosed.resolve());
-    if (hold) {
-      arrived.resolve();
-      await readGate;
+    const gate = held;
+    if (gate) {
+      gate.arrived.resolve(res);
+      await gate.release.promise;
     }
     if (res.destroyed) return;
     const upstream = forwardRequest(
@@ -271,7 +300,7 @@ try {
       signal,
       () => true,
     );
-    await arrived.promise;
+    await held.waitForRequest(checking);
     const replacement = await factory.createRevision(
       'switching',
       serializeProject(project('switching')) as string,
@@ -292,7 +321,7 @@ try {
     } finally {
       client.release();
     }
-    releaseRead.resolve();
+    held.release.resolve();
     const changed = await checking;
     assert.equal(changed.status, 'changed');
     assert.deepEqual(changed.sources, []);
@@ -305,28 +334,37 @@ try {
       'complete',
       'An old draft still active as a publication retains its correct immutable metadata',
     );
-    await downloadClosed.promise;
+    await held.waitForClose();
 
     const stalled = await add(project('stalled'), true);
-    const releaseStall = createDeferred<void>();
-    readGate = releaseStall.promise;
+    const stalledScope = { kind: 'references' as const, projectId: 'stalled', revisionId: stalled.revision_id };
+    held = holdDownload();
     clock += 60_001;
-    try {
-      const timedOut = await throughProxy.run(
-        { kind: 'references', projectId: 'stalled', revisionId: stalled.revision_id },
-        signal,
-        () => true,
-      );
-      assert.equal(timedOut.status, 'partial');
-      assert.equal(timedOut.sources[0]?.projectId, 'stalled', 'A timed-out source must remain identifiable');
-      assert.equal(timedOut.sources[0]!.issues[0]!.code, 'work-limit');
-    } finally {
-      releaseStall.resolve();
-    }
+    const stalling = throughProxy.run(stalledScope, signal, () => true);
+    await held.waitForRequest(stalling);
+    const timedOut = await stalling;
+    assert.equal(timedOut.status, 'partial');
+    assert.equal(timedOut.sources[0]?.projectId, 'stalled', 'A timed-out source must remain identifiable');
+    assert.equal(timedOut.sources[0]!.issues[0]!.code, 'work-limit');
+    await held.waitForClose();
+    held.release.resolve();
+
+    // After a timeout the next admitted pass must make a fresh GET, exclude
+    // competing owners and close the download on cancellation.
+    held = holdDownload();
+    clock += 60_001;
+    const controller = new AbortController();
+    const cancelled = throughProxy.run(stalledScope, controller.signal, () => true);
+    await held.waitForRequest(cancelled);
+    assert.equal((await recovery.run(stalledScope, signal, () => true)).status, 'busy');
+    controller.abort();
+    await assert.rejects(cancelled, (error) => error === controller.signal.reason);
+    await held.waitForClose();
+    held.release.resolve();
 
     // Failed legacy reads still consume reserved bytes. Five small metadata
     // records must not turn the 32 MiB attempted-read budget into unlimited GETs.
-    hold = false;
+    held = undefined;
     gets = 0;
     const failuresBundle = randomUUID();
     await pool.query(
@@ -366,10 +404,15 @@ try {
     clock = failedAt + 300_002;
     const retried = await throughProxy.run(retryScope, signal, () => true);
     assert.equal(gets, 1, 'Cache hits must not extend a transient failure indefinitely');
-    assert.equal(retried.repaired, 1);
+    assert.equal(retried.repaired, 1, JSON.stringify(retried));
     assert.equal(retried.sources[0]!.complete, true);
+    const persisted = await pool.query(
+      "SELECT reference_summary->>'state' AS state FROM workflow_revisions WHERE revision_id=$1",
+      [retryRevision],
+    );
+    assert.equal(persisted.rows[0].state, 'complete', 'The repaired summary must be visible on a separate connection');
   } finally {
-    releaseRead.resolve();
+    held?.release.resolve();
     await throughProxy.dispose();
     proxy.closeAllConnections();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));

@@ -106,6 +106,25 @@ export async function mockHostedEditorBootstrap(
   });
 }
 
+export const localStorageSettings = {
+  storageMode: 'managed',
+  artifactsHostPath: '../',
+  databaseMode: 'managed',
+  databaseSslMode: 'disable',
+  databaseConnectionStringConfigured: true,
+  storageUrl: '',
+  objectStorageBucket: 'rivet',
+  objectStorageEndpoint: 'http://minio:9000',
+  objectStorageRegion: 'us-east-1',
+  objectStoragePrefix: 'workflows/',
+  objectStorageForcePathStyle: true,
+  deploymentManaged: true,
+  storageAccessKeyId: 'fixture-public-id',
+  storageAccessKeyConfigured: true,
+  updatedAt: null as string | null,
+  source: 'default',
+};
+
 /** Dashboard-only tests use the real shell with an empty tree and a lightweight editor handshake.
  * Register scenario-specific API routes afterwards so unexpected requests never reach a local server.
  */
@@ -120,7 +139,6 @@ export async function mockDashboardShell(page: Page) {
       json: { root: '/workflows', sync: { epoch: 'dashboard-fixture', revision: 0 }, folders: [], projects: [] },
     }),
   );
-  await page.route('**/api/app-settings/local-upgrade/setup', (route) => route.fulfill({ json: { eligible: false } }));
   await page.route(
     (url) => url.pathname === '/' && url.searchParams.has('editor'),
     (route) =>

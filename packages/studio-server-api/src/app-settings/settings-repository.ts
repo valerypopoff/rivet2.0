@@ -21,8 +21,6 @@ export type SettingsMigration = (stored: Record<string, unknown>) => Record<stri
 export type SettingsRepositoryDescriptor<T> = {
   key: string;
   currentVersion: number;
-  /** A new optional domain may be absent from predecessor restore snapshots. */
-  optionalRestore?: boolean;
   /** Control-plane-only settings need no eager read on each graph request. */
   capturePerRequest?: boolean;
   getPath(): string;
@@ -120,19 +118,6 @@ function reportSettingsIssue(level: 'error' | 'warn', message: string, error?: u
 }
 
 export class VersionedSettingsRepository<T> {
-  /** Control-only restore bootstrap. No persistence, subscriptions or defaults are seeded. */
-  installRestoreSnapshot(stored: Record<string, unknown>, operationId: string): void {
-    const settingsPath = this.descriptor.getPath();
-    this.#cache.set(settingsPath, {
-      path: settingsPath,
-      revision: `restore:${operationId}`,
-      value: freezeValue(
-        this.descriptor.parseStored(
-          parseStoredObject(JSON.stringify(stored), this.descriptor as SettingsRepositoryDescriptor<unknown>),
-        ),
-      ),
-    });
-  }
   readonly #cache = new Map<string, SettingsSnapshot<T>>();
   readonly #errors = new Map<string, unknown>();
   readonly #listeners = new Set<(snapshot: SettingsSnapshot<T>) => void>();
@@ -459,40 +444,6 @@ async function initializeSharedBackend(): Promise<void> {
 export async function initializeAppSettingsRepositories(): Promise<void> {
   await initializeSharedBackend();
   await Promise.all([...repositories].map((repository) => repository.initialize()));
-}
-
-export function captureRestoreSettings(): Array<{
-  key: string;
-  schemaVersion: number;
-  value: Record<string, unknown>;
-  sourceHash: null;
-}> {
-  return [...repositories].map((repository) => ({
-    key: repository.descriptor.key,
-    schemaVersion: repository.descriptor.currentVersion,
-    value: {
-      version: repository.descriptor.currentVersion,
-      ...repository.descriptor.serialize(repository.readSync().value),
-    },
-    sourceHash: null,
-  }));
-}
-
-export function installRestoreSettings(
-  rows: readonly { key: string; value: Record<string, unknown> }[],
-  operationId: string,
-): void {
-  for (const repository of repositories) {
-    const row = rows.find((row) => row.key === repository.descriptor.key);
-    if (!row && !repository.descriptor.optionalRestore) throw new Error('Restore bootstrap settings are incomplete.');
-    repository.installRestoreSnapshot(
-      row?.value ?? {
-        version: repository.descriptor.currentVersion,
-        ...repository.descriptor.serialize(repository.descriptor.getDefault()),
-      },
-      operationId,
-    );
-  }
 }
 
 export function runWithAppSettingsSnapshot<T>(callback: () => T): T {

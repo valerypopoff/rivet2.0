@@ -1,6 +1,6 @@
 {
   "name": "@valerypopoff/rivet-studio-server-api",
-  "version": "1.50.0",
+  "version": "1.51.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -52,7 +52,6 @@
     "test:recording-durability-managed": "tsx src/tests/recording-durability-managed.integration.ts",
     "recording-durability:measure": "tsx src/tests/recording-durability-managed.integration.ts --measure",
     "test:migration-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts",
-    "test:legacy-restore-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts --supervised-restore-only",
     "test:workflow-events-managed": "tsx src/tests/workflow-events-managed.integration.ts"
   },
   "dependencies": {

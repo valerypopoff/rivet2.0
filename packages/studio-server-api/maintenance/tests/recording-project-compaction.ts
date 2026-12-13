@@ -7,7 +7,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { deserializeProject, serializeProject } from '@valerypopoff/rivet2-core/serialization';
 import type { DataId, GraphId, Project } from '@valerypopoff/rivet2-core';
 import { createPostgresAppSettingsBackendFromEnv } from '../../src/app-settings/managed-settings-store.js';
-import { captureRestoreObjects, type RestoreObject } from '../../src/legacy-restore/scope.js';
 import { ManagedArtifactIntegrityError } from '../../src/routes/workflows/managed/artifact-descriptor.js';
 import { isRecordingProjectSnapshotKey } from '../../src/routes/workflows/managed/blob-store.js';
 import type { ManagedWorkflowContext } from '../../src/routes/workflows/managed/context.js';
@@ -28,7 +27,7 @@ export async function verifyHistoricalRecordingCompaction(
     storageConfig: ManagedWorkflowStorageConfig;
     count: number;
     compiledCommand?: boolean;
-    copyBackup: (objects: RestoreObject[]) => Promise<ManagedWorkflowContext>;
+    copyBackup: () => Promise<ManagedWorkflowContext>;
     traffic?: { run: () => Promise<number>; settle: () => Promise<void> };
   },
 ) {
@@ -369,16 +368,10 @@ export async function verifyHistoricalRecordingCompaction(
   );
 
   // This tool uses the same persisted format as new shared recordings. Verify
-  // its result and the retained, inert checkpoint through the real backup path.
-  const restoreObjects = await captureRestoreObjects(pool, config.storageConfig);
-  assert.equal(
-    restoreObjects.filter((object) => object.key === config.storageConfig.objectStoragePrefix + sharedKey).length,
-    1,
-  );
-  assert.ok(!restoreObjects.some((object) => object.key === config.storageConfig.objectStoragePrefix + originalKey));
+  // its result and the retained, inert checkpoint through an independent copy.
   const checkpointSql = 'SELECT next_after,resume_at FROM workflow_recording_project_compaction WHERE singleton';
   const checkpoint = (await pool.query(checkpointSql)).rows;
-  const restored = await config.copyBackup(restoreObjects);
+  const restored = await config.copyBackup();
   try {
     const reader = createManagedWorkflowRecordingService({ context: restored });
     assert.equal(await reader.readWorkflowRecordingArtifact(first, 'replay-project'), sharedContents);

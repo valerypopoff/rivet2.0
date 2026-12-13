@@ -30,12 +30,6 @@ import {
 } from './helpers/workflow-web-app-fixtures.js';
 
 const envKeys = [
-  'RIVET_WORKSPACE_ROOT',
-  'RIVET_WORKFLOWS_ROOT',
-  'RIVET_WORKFLOW_RECORDINGS_ROOT',
-  'RIVET_APP_DATA_ROOT',
-  'RIVET_RUNTIME_LIBRARIES_ROOT',
-  'RIVET_STORAGE_MODE',
   'RIVET_KEY',
   'RIVET_REQUIRE_UI_GATE_KEY',
   'RIVET_ENABLE_LATEST_REMOTE_DEBUGGER',
@@ -54,14 +48,6 @@ for (const key of envKeys) {
 }
 
 const suite = await createManagedWorkflowSuiteHarness();
-const { tempRoot, workflowsRoot, recordingsRoot, appDataRoot, runtimeLibrariesRoot } = suite;
-
-process.env.RIVET_WORKSPACE_ROOT = tempRoot;
-process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
-process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
-process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-process.env.RIVET_RUNTIME_LIBRARIES_ROOT = runtimeLibrariesRoot;
-process.env.RIVET_STORAGE_MODE = 'filesystem';
 process.env.RIVET_KEY = 'latest-debugger-test-key';
 process.env.RIVET_REQUIRE_UI_GATE_KEY = 'false';
 delete process.env.RIVET_ENABLE_LATEST_REMOTE_DEBUGGER;
@@ -82,11 +68,8 @@ const {
   resetLatestWorkflowRemoteDebuggerForTests,
 } = await import('../latestWorkflowRemoteDebugger.js');
 const workflowFs = await import('../routes/workflows/fs-helpers.js');
-const workflowMutations = suite.workflowMutations;
-const workflowStorageBackend = suite.workflowStorageBackend;
+const { storage, rivetNode } = suite;
 const workflowEndpointAuthSettings = await import('../workflow-endpoint-auth-settings.js');
-const rivetNode = await import('@valerypopoff/rivet2-node');
-const workflowRecordings = suite.workflowRecordings;
 
 type ApiProfile = 'combined' | 'control' | 'execution';
 
@@ -102,42 +85,38 @@ function toWebSocketUrl(baseUrl: string): string {
 
 async function resetManagedState(): Promise<void> {
   process.env.RIVET_RECORDINGS_ENABLED = 'false';
-  await suite.initialize();
-  await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-  await resetLatestWorkflowRemoteDebuggerForTests();
-  const tree = await workflowStorageBackend.getWorkflowTree();
+  await storage.flushWorkflowExecutionRecordingPersistence();
+  const tree = await storage.getWorkflowTree();
   for (const project of tree.projects) {
     for (const app of project.settings.publishedWebApps ?? [])
-      await workflowStorageBackend.unpublishWorkflowProjectWebAppWithBackend(project.relativePath, app.uiGraphId);
-    if (project.settings.publishedEndpointName)
-      await workflowStorageBackend.unpublishWorkflowProjectItemWithBackend(project.relativePath);
-    await workflowStorageBackend.deleteWorkflowProjectItemWithBackend(project.relativePath);
+      await storage.unpublishWorkflowProjectWebApp(project.relativePath, app.uiGraphId);
+    if (project.settings.publishedEndpointName) await storage.unpublishWorkflowProjectItem(project.relativePath);
+    await storage.deleteWorkflowProjectItem(project.relativePath);
   }
   delete process.env.RIVET_ENABLE_LATEST_REMOTE_DEBUGGER;
   await workflowEndpointAuthSettings.writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
 }
 
 async function createPublishedWorkflow(projectName: string, endpointName: string) {
-  const created = await workflowMutations.createWorkflowProjectItem('', projectName);
-  await workflowMutations.publishWorkflowProjectItem(created.relativePath, { endpointName });
+  const created = await storage.createWorkflowProjectItem('', projectName);
+  await storage.publishWorkflowProjectItem(created.relativePath, { endpointName });
   return created;
 }
 
 async function createPublishedWebApp(projectName: string, slug: string, appName: string) {
-  const created = await workflowMutations.createWorkflowProjectItem('', projectName);
+  const created = await storage.createWorkflowProjectItem('', projectName);
   const blankProjectContents = workflowFs.createBlankProjectFile(projectName);
   const project = createWebAppProject(rivetNode, blankProjectContents, appName);
-  const serializedProject = serializeWebAppProject(rivetNode, project);
 
-  const current = await workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const current = await storage.loadHostedProject(created.absolutePath);
   project.metadata.id = rivetNode.loadProjectFromString(current.contents).metadata.id;
-  await workflowStorageBackend.saveHostedProject({
+  await storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: serializeWebAppProject(rivetNode, project),
     datasetsContents: current.datasetsContents,
     expectedRevisionId: current.revisionId,
   });
-  await workflowStorageBackend.publishWorkflowProjectWebAppsWithBackend(created.relativePath, [
+  await storage.publishWorkflowProjectWebApps(created.relativePath, [
     {
       uiGraphId: WEB_APP_TEST_UI_GRAPH_ID,
       slug,
@@ -162,7 +141,6 @@ async function startApiServer(
     delete process.env.RIVET_ENABLE_LATEST_REMOTE_DEBUGGER;
   }
 
-  await workflowStorageBackend.initializeWorkflowStorage();
   const app = createApiApp(profile);
   const server = http.createServer(app);
 
@@ -187,10 +165,25 @@ async function connectDebuggerSocket(baseUrl: string, trusted = true, suffix = '
   });
 }
 
+test.before(suite.initialize);
+test.beforeEach(resetManagedState);
+test.afterEach(async () => {
+  await resetLatestWorkflowRemoteDebuggerForTests();
+});
+test.after(async () => {
+  try {
+    await suite.cleanupWorkflowSuite();
+  } finally {
+    for (const [key, value] of previousEnv) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 void test('latest debugger revokes an established trusted-client socket after policy removal', async () => {
   const previousMode = process.env.RIVET_SERVER_UI_AUTH_MODE;
   process.env.RIVET_SERVER_UI_AUTH_MODE = 'key';
-  await resetManagedState();
   await writeTrustedClientSettings({ trustedClients: ['10.20.0.0/16'] });
   const listener = await startApiServer('combined', { debuggerEnabled: true });
   let socket: WebSocket | undefined;
@@ -220,7 +213,6 @@ async function expectDebuggerConnectionFailure(baseUrl: string, trusted = true) 
 }
 
 void test('latest debugger rejects unreadable OAuth policy without escaping the upgrade callback', async (t) => {
-  await resetManagedState();
   const previousMode = process.env.RIVET_SERVER_UI_AUTH_MODE;
   process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
   const { webAppAuthSettingsRepository } = await import('../web-app-auth-settings.js');
@@ -330,28 +322,6 @@ async function assertSuccessfulBlankWorkflowResponse(response: Response): Promis
   const payload = (await response.json()) as { durationMs: number };
   assert.equal(typeof payload.durationMs, 'number');
 }
-
-test.beforeEach(async () => {
-  await resetManagedState();
-});
-
-test.afterEach(async () => {
-  await resetLatestWorkflowRemoteDebuggerForTests();
-});
-
-test.after(async () => {
-  await resetLatestWorkflowRemoteDebuggerForTests();
-  await suite.cleanupWorkflowSuite();
-
-  for (const key of envKeys) {
-    const previousValue = previousEnv.get(key);
-    if (previousValue == null) {
-      delete process.env[key];
-    } else {
-      process.env[key] = previousValue;
-    }
-  }
-});
 
 void test('latest debugger defaults on unless explicitly disabled', () => {
   delete process.env.RIVET_ENABLE_LATEST_REMOTE_DEBUGGER;
@@ -720,7 +690,7 @@ void test('multiple debugger clients on the single backend all observe latest ru
 
 void test('same endpoint executions are isolated by URL channel, including late replay and the default channel', async () => {
   const created = await createPublishedWorkflow('Channel Fixture', 'channel-fixture');
-  const current = await workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const current = await storage.loadHostedProject(created.absolutePath);
   const [project] = rivetNode.loadProjectAndAttachedDataFromString(current.contents);
   process.env.RIVET_RECORDINGS_ENABLED = 'true';
   const server = await startApiServer('control', { debuggerEnabled: true });
@@ -762,14 +732,13 @@ void test('same endpoint executions are isolated by URL channel, including late 
     await waitForDebuggerMessages(late, ['start', 'done']);
     assert.equal(replay.filter((message) => message.message === 'start').length, 1);
     assert.ok(replay.every((message) => !message.rivetScope || message.rivetScope.channel === '00123'));
-    await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-    const recordings = await workflowRecordings.listWorkflowRecordingRunsPage(
-      workflowsRoot,
-      project.metadata.id!,
-      1,
-      20,
-      'all',
-    );
+    await storage.flushWorkflowExecutionRecordingPersistence();
+    const recordings = await storage.listWorkflowRecordingRunsPage({
+      workflowId: project.metadata.id!,
+      page: 1,
+      pageSize: 20,
+      statusFilter: 'all',
+    });
     assert.equal(recordings.runs.length, 3, 'two viewers and replay cannot create extra recordings');
     assert.equal(new Set(recordings.runs.map((run) => run.id)).size, 3);
     assert.ok(
@@ -781,7 +750,7 @@ void test('same endpoint executions are isolated by URL channel, including late 
       'the real no-AI execution accounting is persisted independently of observers',
     );
   } finally {
-    await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+    await storage.flushWorkflowExecutionRecordingPersistence();
     clients.forEach(closeDebuggerSocket);
     await server.close();
   }
@@ -798,7 +767,7 @@ void test('production HA initializer preserves authenticated large-history repla
     RIVET_HA_BACKEND_NAME: 'backend',
     RIVET_BACKEND_API_PORT: '8080',
     RIVET_BACKEND_EXECUTOR_PORT: '21889',
-    RIVET_LEGACY_RESTORE_INSTALLATION: 'ha-initializer-fixture',
+    RIVET_INSTALLATION_ID: 'ha-initializer-fixture',
     RIVET_SERVER_UI_AUTH_MODE: 'key',
   };
   const previous = new Map(Object.keys(configuration).map((key) => [key, process.env[key]]));
@@ -830,14 +799,7 @@ void test('production HA initializer preserves authenticated large-history repla
       'x-rivet-ha-pod': 'backend-1',
       'x-rivet-ha-incarnation': incarnation,
       'x-rivet-ha-peer': createHmac('sha256', process.env.RIVET_KEY!)
-        .update(
-          JSON.stringify([
-            'rivet-latest-peer-v1',
-            configuration.RIVET_LEGACY_RESTORE_INSTALLATION,
-            'backend-1',
-            incarnation,
-          ]),
-        )
+        .update(JSON.stringify(['rivet-latest-peer-v1', configuration.RIVET_INSTALLATION_ID, 'backend-1', incarnation]))
         .digest('hex'),
     };
     for (const headers of [

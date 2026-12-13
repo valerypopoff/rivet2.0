@@ -252,7 +252,7 @@ An unavailable database preserves cached/live observations with a warning. A
 control crash can lose an acknowledged but not-yet-written telemetry batch; this
 best-effort monitoring never replays a workflow or changes its outcome. Retained
 database history survives application replacement.
-Installation scope reuses the existing opaque deployment/restore ID exactly,
+Installation scope reuses the existing opaque deployment ID exactly,
 including legacy punctuation and case. It is not interpreted as a path. The
 shared validator bounds its length and rejects empty or NUL-containing values.
 
@@ -336,8 +336,7 @@ Include the installation's private recovery adapter in the normal release
 readiness review: it must validate the actual installed schema and the candidate
 checkpoint with the matching source-owned verifier. Schema-specific adapters may
 need updating. Verify schema compatibility before [deployment](release.md).
-Telemetry tables have no application-table foreign keys and remain outside the
-legacy application restore's destructive table list.
+Telemetry tables have no application-table foreign keys.
 
 ## Local validation and performance
 

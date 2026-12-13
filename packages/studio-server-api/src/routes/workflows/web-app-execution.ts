@@ -38,15 +38,13 @@ import { EncodedRecordingCapture, isRecordingMemoryCapacityError, recordingMemor
 import { enqueueWorkflowExecutionRecordingPersistence } from './recording-persistence.js';
 import { isWorkflowRecordingEnabled, shouldSnapshotWorkflowRecordingDatasets } from './recordings-config.js';
 import { unavailableRunEvidence } from './run-evidence.js';
+import { getLLMProfileHealthStore } from './storage-backend.js';
+import { persistWorkflowExecutionRecording } from './recording-storage.js';
+import { getWorkflowExecutionSources, resolveWebAppAccessPolicy } from './execution-storage.js';
 import {
-  getLLMProfileHealthStore,
-  persistWorkflowExecutionRecordingWithBackend,
-  resolveLatestWebAppExecutionProject as resolveLatestWebAppExecutionProjectWithBackend,
-  resolvePublishedWebAppExecutionProject as resolvePublishedWebAppExecutionProjectWithBackend,
-  resolveWebAppAccessPolicy,
-  type resolvePublishedExecutionProject,
-  type WebAppAccessPolicy,
-} from './storage-backend.js';
+  type WorkflowExecutionDefinition,
+  type WorkflowWebAppAccessPolicy as WebAppAccessPolicy,
+} from './data-backend.js';
 // Shared execution preparation and policy; importing this module registers no HTTP routes.
 
 const WEB_APP_ACTION_PREFLIGHT_TIMEOUT_MS = 15_000;
@@ -59,8 +57,7 @@ export type WorkflowExecutionContext = {
   };
 };
 
-export type WorkflowExecutionProject =
-  Awaited<ReturnType<typeof resolvePublishedExecutionProject>> extends infer T ? Exclude<T, null> : never;
+export type WorkflowExecutionProject = WorkflowExecutionDefinition;
 
 const WORKFLOW_CONTEXT_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_WORKFLOW_CONTEXT_HEADER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
@@ -378,7 +375,7 @@ export async function resolveWebAppSocketExecution(
     return true;
   };
 
-  const readCurrentAccessPolicy = () => resolveWebAppAccessPolicy(slug, executionProject.projectVirtualPath);
+  const readCurrentAccessPolicy = () => resolveWebAppAccessPolicy(slug);
   const evaluateCurrentAccessPolicy = (policy: WebAppAccessPolicy | null): WebAppSocketAuthorizationStatus => {
     if (!isBaseAuthorized()) return 'revoked';
     if (
@@ -410,13 +407,14 @@ export async function resolveWebAppSocketExecution(
 }
 
 /** Definition lookup is shared; HTTP redirects and socket identity lifetimes are not. */
-export function resolveWebAppExecutionDefinition(
+export async function resolveWebAppExecutionDefinition(
   routeKind: WebAppRouteKind,
   slug: string,
 ): Promise<WorkflowExecutionProject | null> {
+  const execution = await getWorkflowExecutionSources();
   return routeKind === 'published'
-    ? resolvePublishedWebAppExecutionProjectWithBackend(slug)
-    : resolveLatestWebAppExecutionProjectWithBackend(slug);
+    ? execution.loadPublishedWebAppExecutionProject(slug)
+    : execution.loadLatestWebAppExecutionProject(slug);
 }
 
 export function createWebAppSocketFetchRequest(req: IncomingMessage): globalThis.Request {
@@ -505,7 +503,7 @@ export function enqueueExecutionRecording(
         captureReason = 'serialization_failed';
         const recordingSerialized = recordingMemory.serialize(recorder, [project, attachedData, executedDatasets]);
         diagnostic.phase = 'persistence';
-        const recordingId = await persistWorkflowExecutionRecordingWithBackend(
+        const recordingId = await persistWorkflowExecutionRecording(
           {
             evidenceHandle,
             createdAt,

@@ -5,7 +5,7 @@ import {
   disposeWorkflowEvents,
 } from './workflow-events/runtime.js';
 import { createServer } from 'node:http';
-import type { Pool } from 'pg';
+import type { PoolConfig } from 'pg';
 import { createPostgresPool } from './managed-postgres-pool.js';
 import { AcceptedWork, ProcessRetirement } from '../../studio-server-shared/process-retirement.js';
 import {
@@ -18,18 +18,17 @@ import {
   isPostgresAppSettingsBackendEnabled,
 } from './app-settings/managed-settings-store.js';
 import {
-  captureRestoreSettings,
   checkAppSettingsRepositoriesHealth,
   disposeAppSettingsRepositories,
   initializeAppSettingsRepositories,
-  installRestoreSettings,
 } from './app-settings/settings-repository.js';
 import { assertApiRuntimeProfileStartupPreconditions, createApiApp } from './app.js';
 import {
   getDeploymentStorageBootstrapDrift,
   readDeploymentStorageRuntimeSettingsSync,
 } from './deployment-storage-settings.js';
-import { getScheduledRunScope, ownsMaintenance } from './ha-control-plane.js';
+import { getScheduledRunScope } from './ha-control-plane.js';
+import { initializeDeploymentIdentity } from './deployment-identity.js';
 import { installExecutorOwnerRouting, readOwnerRoutingConfig } from './ha-owner-routing.js';
 import { getHostedEvaluationsCoordinatorConfig } from './hosted-evaluations-config.js';
 import { HostedExecutionRuntime } from './hosted-execution/runtime.js';
@@ -40,18 +39,6 @@ import {
   disposeLatestWorkflowRemoteDebugger,
   initializeLatestWorkflowRemoteDebugger,
 } from './latestWorkflowRemoteDebugger.js';
-import { acquireRestoreServingLease, LegacyRestoreControl, restoreBlocksServing } from './legacy-restore/control.js';
-import { requestRestoreEndpoint } from './legacy-restore/internal-http.js';
-import { configureRequestReceiveDeadlines } from './legacy-restore/receive-deadline.js';
-import {
-  getLegacyRestoreActiveRequests,
-  isLegacyRestorePaused,
-  LegacyRestoreService,
-  setLegacyRestorePaused,
-  setLegacyRestoreService,
-  setLegacyRestoreWarmup,
-  setLegacyRestoreWorkspaceEpoch,
-} from './legacy-restore/service.js';
 import { configureStudioMetrics } from './metrics.js';
 import { nodeExecutorProxySettingsRepository } from './node-executor-proxy-settings.js';
 import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
@@ -80,7 +67,12 @@ import {
   drainRuntimeLibrariesAcceptedWork,
 } from './runtime-libraries/backend.js';
 import { reconcileRuntimeLibraries } from './runtime-libraries/startup.js';
-import { getApiRuntimeProfile, isControlPlaneApiProfile, isPublishedExecutionApiProfile } from './runtime-profile.js';
+import {
+  getApiRuntimeProfile,
+  isControlPlaneApiProfile,
+  isMaintenanceOnlyApiProfile,
+  isPublishedExecutionApiProfile,
+} from './runtime-profile.js';
 import {
   beginScheduledRunsDrain,
   drainScheduledRunsAcceptedWork,
@@ -95,6 +87,8 @@ import { initializeWebAppActionWebSockets, type WebAppActionWebSocketRuntime } f
 
 const PORT = parseInt(process.env.PORT ?? '3100', 10);
 const apiRuntimeProfile = getApiRuntimeProfile();
+const maintenanceOnly = isMaintenanceOnlyApiProfile(apiRuntimeProfile);
+const servesWebApps = !maintenanceOnly && apiRuntimeProfile !== 'evaluation';
 const metrics = configureStudioMetrics(apiRuntimeProfile);
 const executionRuntime = new HostedExecutionRuntime(apiRuntimeProfile, () => {
   const admission = getPublishedExecutionAdmission().getSnapshot();
@@ -103,20 +97,7 @@ const executionRuntime = new HostedExecutionRuntime(apiRuntimeProfile, () => {
 installHostedExecutionRuntime(executionRuntime);
 let webAppActionWebSockets: WebAppActionWebSocketRuntime | null = null;
 let executionPolicy: ReturnType<typeof bindPublishedExecutionSettings> | undefined;
-let releaseRestoreLease: (() => Promise<void>) | undefined;
-let restoreLeasePool: Pool | undefined;
-let legacyRestoreControl: LegacyRestoreControl | undefined;
-let legacyRestoreService: LegacyRestoreService | undefined;
-let restorePoll: NodeJS.Timeout | undefined;
-let restoreControlOnly = false;
 const runtimeHealthChecks: RuntimeHealthCheck[] = [
-  {
-    name: 'execution-workers',
-    failureCode: 'execution_workers_unavailable',
-    async check() {
-      executionRuntime.checkHealth();
-    },
-  },
   {
     name: 'app-settings',
     failureCode: 'app_settings_unavailable',
@@ -134,9 +115,18 @@ const runtimeHealthChecks: RuntimeHealthCheck[] = [
   },
 ];
 
-// The internal Evaluation profile exposes no web-app routes, so it must not
-// allocate a WebSocket gateway or an extra managed PostgreSQL listener.
-if (apiRuntimeProfile !== 'evaluation') {
+// The private maintenance worker holds the disk lock on descriptor 3. It
+// must never launch the hosted execution pool or accept user runs.
+if (!maintenanceOnly) {
+  runtimeHealthChecks.push({
+    name: 'execution-workers',
+    failureCode: 'execution_workers_unavailable',
+    async check() {
+      executionRuntime.checkHealth();
+    },
+  });
+}
+if (servesWebApps) {
   runtimeHealthChecks.push({
     name: 'web-app-actions',
     failureCode: 'web_app_gateway_unavailable',
@@ -160,8 +150,7 @@ const retirement =
     ? new ProcessRetirement(
         process.env.RIVET_PROCESS_INCARNATION ?? '',
         () => {
-          if (shuttingDown || resources.phase !== 'ready' || isLegacyRestorePaused())
-            throw new Error('This process cannot retire safely.');
+          if (shuttingDown || resources.phase !== 'ready') throw new Error('This process cannot retire safely.');
           requestWork.beginDrain();
           getPublicEndpointLookups().beginDrain();
           beginPassiveStreamRetirement();
@@ -171,11 +160,8 @@ const retirement =
           resources.beginDrain();
         },
         async () => {
-          // Check the durable restore journal before fencing any of its dependencies.
-          await legacyRestoreService?.assertMayRetire();
           // A disconnected HTTP response is not a completed save/upload/stream handler.
           await requestWork.drain();
-          await legacyRestoreService?.assertMayRetire();
           await Promise.all([
             drainScheduledRunsAcceptedWork(),
             drainRuntimeLibrariesAcceptedWork(),
@@ -214,7 +200,7 @@ const server = createServer((req, res) => {
   app(req, res);
 });
 const retirementConnections = createRetirementHttpConnections(server, () => retirement?.isWithdrawing === true);
-const ownerRouting = readOwnerRoutingConfig();
+const ownerRouting = maintenanceOnly ? undefined : readOwnerRoutingConfig();
 const disposeOwnerRouting =
   ownerRouting && isControlPlaneApiProfile(apiRuntimeProfile)
     ? installExecutorOwnerRouting(server, ownerRouting)
@@ -223,9 +209,9 @@ const disposeOwnerRouting =
 // JSON body. It does not limit graph execution after the body has arrived.
 // Keep it below the normal proxy request timeout so a slow client cannot keep
 // an admitted parser reservation indefinitely.
-configureRequestReceiveDeadlines(server, process.env.RIVET_LEGACY_RESTORE_ENABLED === '1');
+server.requestTimeout = 120_000;
 
-if (isControlPlaneApiProfile(apiRuntimeProfile) && !isReleaseMaintenanceActive()) {
+if (!maintenanceOnly && isControlPlaneApiProfile(apiRuntimeProfile) && !isReleaseMaintenanceActive()) {
   initializeLatestWorkflowRemoteDebugger(server);
 }
 if (isReleaseMaintenanceActive()) server.on('upgrade', (_request, socket) => socket.destroy());
@@ -298,169 +284,14 @@ const resources = new ServerResourceLifecycle([
   },
   { name: 'app-settings', dispose: disposeAppSettingsRepositories },
   {
-    name: 'restore-serving-lease',
+    name: 'managed-runtime-sync',
     async dispose() {
       await (
         globalThis as typeof globalThis & { __rivetDisposeManagedRuntimeLibraries?: () => Promise<void> }
       ).__rivetDisposeManagedRuntimeLibraries?.();
-      await releaseRestoreLease?.();
-      releaseRestoreLease = undefined;
-      await restoreLeasePool?.end();
-      restoreLeasePool = undefined;
     },
   },
 ]);
-
-async function requestRestoreRestart(): Promise<void> {
-  const token = process.env.RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN;
-  if (!token) throw new Error('The managed restore restart capability is unavailable.');
-  const response = await requestRestoreEndpoint(
-    `http://127.0.0.1:${process.env.RIVET_BACKEND_HEALTH_PORT}/legacy-restore/restart`,
-    { supervisorToken: token, timeoutMs: 5000 },
-  );
-  if (response.status !== 202) throw new Error('Supervisor refused restore restart.');
-}
-
-async function restartRestoreConsumer(reason: string): Promise<void> {
-  await shutdown(reason);
-  if (
-    process.env.RIVET_HA_CONTROL_PLANE_MODE === 'singleton-overlap' &&
-    isControlPlaneApiProfile(apiRuntimeProfile) &&
-    !ownsMaintenance() &&
-    process.send
-  ) {
-    await new Promise<void>((resolve, reject) =>
-      process.send!(
-        { type: 'rivet-restore-consumer-restart', incarnation: process.env.RIVET_PROCESS_INCARNATION },
-        (error: Error | null) => (error ? reject(error) : resolve()),
-      ),
-    );
-  }
-  process.exit(0);
-}
-
-async function initializeRestoreRole(): Promise<boolean> {
-  if (process.env.RIVET_LEGACY_RESTORE_ENABLED !== '1' || process.env.RIVET_DEPLOYMENT_TOPOLOGY !== 'replicated')
-    return false;
-  const poolConfig = getPostgresAppSettingsPoolConfigFromEnv();
-  const secret = process.env.RIVET_APP_SETTINGS_ENCRYPTION_KEY || process.env.RIVET_KEY;
-  if (!secret) throw new Error('Restore settings encryption key is unavailable.');
-  legacyRestoreControl = new LegacyRestoreControl(
-    poolConfig,
-    secret,
-    isControlPlaneApiProfile(apiRuntimeProfile) ? 2 : 1,
-  );
-  const deployment = process.env.RIVET_LEGACY_RESTORE_INSTALLATION;
-  if (!deployment) throw new Error('Managed restore deployment identity is missing.');
-  if (isControlPlaneApiProfile(apiRuntimeProfile)) await legacyRestoreControl.initialize(deployment);
-  const present = (
-    await legacyRestoreControl.pool.query("SELECT to_regclass('rivet_restore_control.operation') AS name")
-  ).rows[0]?.name;
-  const operation = present ? await legacyRestoreControl.read() : null;
-  setLegacyRestoreWorkspaceEpoch(present ? await legacyRestoreControl.readEpoch() : 'initial');
-  if (present) await legacyRestoreControl.assertDeployment(deployment);
-  const blocked = restoreBlocksServing(operation);
-  setLegacyRestoreWarmup(operation?.phase === 'restarting');
-  setLegacyRestorePaused(blocked);
-  if (blocked && operation && isControlPlaneApiProfile(apiRuntimeProfile)) {
-    const payload = await legacyRestoreControl.payload(operation.id);
-    if (operation.phase !== 'restarting')
-      installRestoreSettings(payload.preserved as ReturnType<typeof captureRestoreSettings>, operation.id);
-    restoreControlOnly = operation.phase !== 'restarting';
-  } else if (blocked && operation?.phase !== 'restarting') {
-    // Keep a fenced, probe-responsive standby instead of crash-looping for long restores.
-    // It owns no stores or writer lease and restarts into the restored generation when warmup begins.
-    restoreControlOnly = true;
-  }
-  if (!restoreControlOnly) {
-    restoreLeasePool = createPostgresPool({ ...poolConfig, max: 1 });
-    releaseRestoreLease = await acquireRestoreServingLease(restoreLeasePool);
-  }
-  let pollBusy = false;
-  restorePoll = setInterval(() => {
-    if (pollBusy) return;
-    pollBusy = true;
-    void legacyRestoreControl!
-      .read()
-      .then(async (operation) => {
-        setLegacyRestoreWorkspaceEpoch(await legacyRestoreControl!.readEpoch());
-        legacyRestoreService?.observe(operation);
-        if (restoreBlocksServing(operation) && operation?.phase !== 'restarting') {
-          setLegacyRestorePaused(true);
-          if ((!isControlPlaneApiProfile(apiRuntimeProfile) || !ownsMaintenance()) && !restoreControlOnly)
-            void restartRestoreConsumer('legacy restore').catch(() => {
-              process.exitCode = 1;
-            });
-        } else if (
-          ((operation?.phase === 'restarting' && restoreControlOnly) || !restoreBlocksServing(operation)) &&
-          isLegacyRestorePaused() &&
-          (!isControlPlaneApiProfile(apiRuntimeProfile) || !ownsMaintenance())
-        ) {
-          void restartRestoreConsumer('restore generation changed').catch(() => {
-            process.exitCode = 1;
-          });
-        }
-      })
-      .catch(() => {
-        setLegacyRestorePaused(true);
-        void shutdown('restore gate unavailable').then(() => process.exit(1));
-      })
-      .finally(() => {
-        pollBusy = false;
-      });
-  }, 1000);
-  restorePoll.unref();
-  return restoreControlOnly;
-}
-
-async function configureRestoreService() {
-  if (!ownsMaintenance()) return;
-  if (!legacyRestoreControl || !isControlPlaneApiProfile(apiRuntimeProfile)) return;
-  if (!process.env.RIVET_LEGACY_RESTORE_SUPERVISOR_TOKEN) return;
-  // Never adopt a UI-selected foreign namespace just because its database is reachable.
-  // Existing serving settings remain authoritative; restore requires explicit deployment alignment.
-  if (getDeploymentStorageBootstrapDrift(readDeploymentStorageRuntimeSettingsSync()).length) return;
-  const bootstrapUrl = new URL(getPostgresAppSettingsPoolConfigFromEnv().connectionString!);
-  const targetUrl = new URL(getManagedWorkflowStorageConfig().databaseUrl);
-  if (
-    bootstrapUrl.hostname !== targetUrl.hostname ||
-    (bootstrapUrl.port || '5432') !== (targetUrl.port || '5432') ||
-    bootstrapUrl.pathname !== targetUrl.pathname
-  )
-    return;
-  legacyRestoreService = new LegacyRestoreService(
-    legacyRestoreControl,
-    getManagedWorkflowStorageConfig(),
-    process.env.RIVET_LEGACY_RESTORE_ROOT || '/data/rivet-restore',
-    {
-      async drain() {
-        setLegacyRestorePaused(true);
-        beginActiveHttpExecutionDrain();
-        getPublicEndpointLookups().beginDrain();
-        getPublishedExecutionAdmission().beginDrain();
-        webAppActionWebSockets?.drain();
-        await stopScheduledRuns(120000);
-        const deadline = Date.now() + 120000;
-        while (
-          getLegacyRestoreActiveRequests() ||
-          getPublicEndpointLookups().snapshot.active ||
-          getActiveHttpExecutionCount() ||
-          webAppActionWebSockets?.getActiveRunCount()
-        ) {
-          if (Date.now() > deadline) throw new Error('Application activity did not drain.');
-          await wait(250);
-        }
-        const preserved = captureRestoreSettings();
-        runtimeHealth.stop();
-        await resources.dispose(false);
-        installRestoreSettings(preserved, (await legacyRestoreControl!.read())!.id);
-      },
-      restart: requestRestoreRestart,
-    },
-  );
-  setLegacyRestoreService(legacyRestoreService);
-  await legacyRestoreService.recover();
-}
 
 async function disposeResources(interrupt: boolean): Promise<void> {
   try {
@@ -562,9 +393,6 @@ async function shutdown(signal: string): Promise<void> {
   }
 
   await disposeResources(!webAppRunsCompleted);
-  if (restorePoll) clearInterval(restorePoll);
-  await legacyRestoreService?.dispose();
-  await legacyRestoreControl?.dispose();
   runtimeHealth.stop();
   process.exitCode ??= 0;
 }
@@ -577,14 +405,19 @@ process.once('SIGTERM', () => {
   void shutdown('SIGTERM');
 });
 
+async function checkServingCatalog(config: PoolConfig) {
+  const pool = createPostgresPool(config);
+  try {
+    await initializeDeploymentIdentity(pool);
+    await assertVmMigrationTargetMayServe(pool);
+  } finally {
+    await pool.end();
+  }
+}
+
 async function startServer(): Promise<void> {
   try {
     assertHousekeepingWorkerOwnership();
-    if (await initializeRestoreRole()) {
-      await listenHttpServer();
-      await configureRestoreService();
-      return;
-    }
     await resources.initialize(async () => {
       if (!isPostgresAppSettingsBackendEnabled())
         throw new Error('Rivet Server requires PostgreSQL app settings. Local file and SQLite storage are retired.');
@@ -604,14 +437,8 @@ async function startServer(): Promise<void> {
       }
       // PostgreSQL settings initialization seeds missing rows. An incomplete
       // migration target must fail before that first potential target write.
-      if (isPostgresAppSettingsBackendEnabled()) {
-        const bootstrapPool = createPostgresPool(getPostgresAppSettingsPoolConfigFromEnv());
-        try {
-          await assertVmMigrationTargetMayServe(bootstrapPool);
-        } finally {
-          await bootstrapPool.end();
-        }
-      }
+      const bootstrapDb = getPostgresAppSettingsPoolConfigFromEnv();
+      await checkServingCatalog(bootstrapDb);
       await initializeAppSettingsRepositories();
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
         executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission(), process.env, (value) => {
@@ -622,12 +449,9 @@ async function startServer(): Promise<void> {
       }
       assertStartupActive();
       if (isManagedWorkflowStorageEnabled()) {
-        const gatePool = createPostgresPool(getManagedDbPoolConfig(getManagedWorkflowStorageConfig()));
-        try {
-          await assertVmMigrationTargetMayServe(gatePool);
-        } finally {
-          await gatePool.end();
-        }
+        // The saved storage row can point at a different catalog than the bootstrap settings.
+        const workflowDb = getManagedDbPoolConfig(getManagedWorkflowStorageConfig());
+        if (workflowDb.connectionString !== bootstrapDb.connectionString) await checkServingCatalog(workflowDb);
       }
       assertApiRuntimeProfileStartupPreconditions(apiRuntimeProfile);
       let startManagedRuntimeLibraries: (() => Promise<void>) | undefined;
@@ -663,9 +487,9 @@ async function startServer(): Promise<void> {
       // release layout. Keep the frozen runtime-library tree untouched too.
       if (!vmMigrationPaused) await reconcileRuntimeLibraries();
       assertStartupActive();
-      await executionRuntime.prepare();
+      if (!maintenanceOnly) await executionRuntime.prepare();
       assertStartupActive();
-      if (apiRuntimeProfile !== 'evaluation') {
+      if (servesWebApps) {
         webAppActionWebSockets = await initializeWebAppActionWebSockets(server, executionRuntime);
       }
       assertStartupActive();
@@ -675,80 +499,17 @@ async function startServer(): Promise<void> {
       assertStartupActive();
       // Existing schedules may be due immediately. Do not start their execution
       // until runtime-library reconciliation and the rest of startup have finished.
-      if (getScheduledRunScope(apiRuntimeProfile) && !isReleaseMaintenanceActive() && !isLegacyRestorePaused())
-        await initializeScheduledRuns();
+      if (getScheduledRunScope(apiRuntimeProfile) && !isReleaseMaintenanceActive()) await initializeScheduledRuns();
       assertStartupActive();
-      if (!isLegacyRestorePaused() && getHostedEvaluationsCoordinatorConfig().workerEnabled) {
+      if (getHostedEvaluationsCoordinatorConfig().workerEnabled) {
         const coordinator = await getHostedEvaluationCoordinator();
         assertStartupActive();
-        coordinator?.start();
+        coordinator.start();
       }
       assertStartupActive();
     });
     void startResourceMonitoring(apiRuntimeProfile);
-    await configureRestoreService();
-    if (isLegacyRestorePaused() && legacyRestoreService) {
-      const urls = [
-        { url: `http://127.0.0.1:${process.env.RIVET_BACKEND_HEALTH_PORT}/readyz`, warmup: false },
-        ...[process.env.RIVET_LEGACY_RESTORE_EXECUTION_READY_URL, process.env.RIVET_LEGACY_RESTORE_EVALUATION_READY_URL]
-          .filter((url): url is string => !!url)
-          .map((url) => ({ url, warmup: true })),
-      ];
-      const deadline = Date.now() + 300000;
-      for (const { url, warmup } of urls) {
-        while (true) {
-          const ready = await requestRestoreEndpoint(url)
-            .then((response) => response.status === 200 && (!warmup || response.restoreWarmup))
-            .catch(() => false);
-          if (ready) break;
-          if (Date.now() > deadline)
-            throw new Error('Restored consumers did not become ready. Maintenance remains active.');
-          await wait(1000);
-        }
-      }
-      await legacyRestoreService.complete();
-    }
   } catch (error) {
-    if (
-      legacyRestoreControl &&
-      isControlPlaneApiProfile(apiRuntimeProfile) &&
-      ownsMaintenance() &&
-      isLegacyRestorePaused() &&
-      !(error instanceof ServerStartupCancelledError)
-    ) {
-      const operation = await legacyRestoreControl.read();
-      if (operation) {
-        if (operation.phase === 'completed') {
-          // Verification is durable, but restart acknowledgement may have been lost.
-          // Close this generation so the ordinary supervisor/container lifecycle brings up a normal one.
-          runtimeHealth.stop();
-          await disposeResources(true);
-          if (restorePoll) clearInterval(restorePoll);
-          await legacyRestoreService?.dispose();
-          await legacyRestoreControl.dispose();
-          server.closeAllConnections();
-          server.close();
-          process.exitCode = 1;
-          return;
-        }
-        const payload = await legacyRestoreControl.payload(operation.id);
-        setLegacyRestoreWarmup(false);
-        runtimeHealth.stop();
-        await resources.dispose(false).catch(() => undefined);
-        installRestoreSettings(payload.preserved as ReturnType<typeof captureRestoreSettings>, operation.id);
-        await legacyRestoreControl.write(
-          {
-            ...operation,
-            phase: 'failed',
-            message: 'Restored consumers could not become ready. Maintenance remains active; retry restore.',
-          },
-          { ...payload, resumePhase: operation.phase },
-        );
-        if (!server.listening) await listenHttpServer();
-        if (!legacyRestoreService) await configureRestoreService();
-        return;
-      }
-    }
     if (error instanceof ServerStartupCancelledError) {
       await disposeResources(true);
       return;
@@ -756,9 +517,6 @@ async function startServer(): Promise<void> {
     console.error('[rivet-api] Startup reconciliation failed:', error);
     runtimeHealth.stop();
     await disposeResources(true);
-    if (restorePoll) clearInterval(restorePoll);
-    await legacyRestoreService?.dispose();
-    await legacyRestoreControl?.dispose();
     process.exitCode = 1;
     return;
   }

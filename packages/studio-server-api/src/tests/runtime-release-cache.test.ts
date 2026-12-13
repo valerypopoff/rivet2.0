@@ -22,7 +22,6 @@ import {
   readSourceRuntimeSelection,
 } from '../scripts/migrate-runtime-libraries.js';
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
-import { normalizeExtractedRuntimeLayout } from '../legacy-restore/runtime-layout.js';
 import { ManagedRuntimeLibrariesLocalCache } from '../runtime-libraries/managed/local-cache.js';
 
 // test-style: fixture-read: only generated release archives and package metadata are read.
@@ -230,8 +229,6 @@ test('legacy adoption retains its source and source exports select the physical 
     assert.ok(first);
     assert.equal(load(first).version, 'A');
     await fs.access(path.join(root, 'current', 'node_modules', 'fixture', 'index.js'));
-    await fs.writeFile(path.join(root, 'active-release'), 'retained-legacy');
-    await normalizeExtractedRuntimeLayout(root);
     const source = await readSourceRuntimeSelection(root);
     await publishRuntimeLibraryCandidate(root, await candidate(root, 'B'), manifest('B'));
     assert.equal(source.manifest.activeReleaseId, 'A');

@@ -11,6 +11,7 @@ import {
   analysisFields,
   analysisTable,
   buildAnalysis,
+  clearAnalysisSample,
   retainAnalysisFields,
   reportFields,
   restoreAnalysis,
@@ -77,7 +78,7 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
       }
       for (const saved of value.reports) {
         if (typeof saved.name !== 'string' || typeof saved.id !== 'string') throw new Error('Invalid saved report.');
-        const restored = restoreAnalysis(saved, null);
+        const restored = restoreAnalysis(saved);
         buildAnalysis(restored, analysisFields(restored, value));
       }
       return value;
@@ -110,13 +111,18 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
     if (library.loaded && library.status !== 'entity') library.clearFeedback();
     setDraft((d) => {
       const next = { ...d, ...patch };
-      return patch.filters || patch.input || patch.breakdown ? retainAnalysisFields(next, fields) : next;
+      // Field discovery is scoped to the source. Keep autocomplete while typing the event name.
+      if (next.sample && (next.from !== d.from || next.to !== d.to)) return clearAnalysisSample(next);
+      if (next.sample && next.eventName !== d.eventName) return clearAnalysisSample(next, true);
+      if (!patch.filters && !patch.input && !patch.breakdown) return next;
+      // Removing a field must not copy its previous type back into the sample.
+      return retainAnalysisFields(next, patch.custom ? analysisFields(next, library.baseline) : fields);
     });
   }
   function selectReport(id: string) {
     const saved = reports.find((r) => r.id === id);
     try {
-      const next = saved ? restoreAnalysis(saved, draft.sample) : { original: null, name: '' };
+      const next = saved ? restoreAnalysis(saved) : { original: null, name: '' };
       request.current?.abort();
       setBusy(null);
       setReport(null);
@@ -138,11 +144,11 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
     }
   }
   function removeField(key: string) {
+    // Keep the grouping key so a missing field cannot silently ungroup a report.
     update({
       custom: draft.custom.filter((f) => encodeEventField(f.field) !== key),
       filters: clearEventConditions(draft.filters, key),
       input: draft.input === key ? '' : draft.input,
-      breakdown: draft.breakdown === key ? '' : draft.breakdown,
     });
   }
   async function saveEntity(name: string, key: string, remove = false) {
@@ -167,11 +173,13 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
         !entities.length &&
         current === draft &&
         !current.original &&
+        !current.entity &&
         !current.name &&
         !current.breakdown &&
-        current.property === 'events'
+        current.property === 'count' &&
+        current.statistic === 'average'
       )
-        return { ...current, entity: key, property: 'count', statistic: 'average' };
+        return { ...current, entity: key };
       return current;
     });
     return true;

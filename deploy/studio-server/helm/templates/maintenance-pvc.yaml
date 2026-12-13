@@ -1,0 +1,29 @@
+{{- $name := include "rivet.maintenanceClaimName" . -}}
+{{- $existing := dict -}}
+{{- if .Release.IsUpgrade -}}
+{{- $existing = lookup "v1" "PersistentVolumeClaim" .Release.Namespace $name | default dict -}}
+{{- end -}}
+{{- /* Keep pre-existing claims even on standalone upgrades. Never resize or reclassify them during rollout. */ -}}
+{{- if or .Values.ha.enabled $existing }}
+{{- $size := .Values.maintenanceStorage.size -}}
+{{- $class := .Values.maintenanceStorage.storageClassName -}}
+{{- if $existing -}}
+{{- $size = $existing.spec.resources.requests.storage -}}
+{{- $class = $existing.spec.storageClassName -}}
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "rivet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ $size | quote }}
+  {{- if or $class (and $existing (hasKey $existing.spec "storageClassName")) }}
+  storageClassName: {{ $class | quote }}
+  {{- end }}
+{{- end }}

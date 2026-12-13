@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
-import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
+import { runWithAppSettingsSnapshot, VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import * as deploymentSettings from '../deployment-storage-settings.js';
-import {
-  readDeploymentStorageRuntimeSettingsSync,
-  type DeploymentStorageRuntimeSettings,
-} from '../deployment-storage-settings.js';
 import * as environmentSettings from '../environment-variable-settings.js';
 import * as executorSettings from '../executor-url-override-settings.js';
 import * as proxySettings from '../node-executor-proxy-settings.js';
@@ -27,15 +23,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 
-import {
-  captureRestoreSettings,
-  installRestoreSettings,
-  runWithAppSettingsSnapshot,
-} from '../app-settings/settings-repository.js';
 import { createApiApp } from '../app.js';
 import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import {
   getDeploymentStorageSettingsPath,
+  readDeploymentStorageRuntimeSettingsSync,
+  type DeploymentStorageRuntimeSettings,
   readDeploymentStorageSettings,
   writeDeploymentStorageSettings,
 } from '../deployment-storage-settings.js';
@@ -107,7 +100,7 @@ test.after(async () => {
 
 const relevantEnvKeys = [
   'RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS',
-  'RIVET_LEGACY_RESTORE_INSTALLATION',
+  'RIVET_INSTALLATION_ID',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'NO_PROXY',
@@ -284,7 +277,7 @@ void test('execution-only workers honor declared capacity even when admission is
 
 test('execution policy API requires auth and a current revision, persists overrides and resets to deployment default', async () => {
   await withAppSettingsEnv(async () => {
-    process.env.RIVET_LEGACY_RESTORE_INSTALLATION = 'fixture:MixedCase';
+    process.env.RIVET_INSTALLATION_ID = 'fixture:MixedCase';
     process.env.RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS = JSON.stringify({
       mode: 'enforce',
       maxActiveRunsPerPod: 32,
@@ -321,9 +314,9 @@ test('execution policy API requires auth and a current revision, persists overri
       assert.equal((await put(16, initial.headers.get('etag')!)).status, 409);
       publishedExecutionSettingsRepository.invalidate();
       assert.equal((await readPublishedExecutionSettings()).effectiveMaxActiveRunsPerPod, 48);
-      process.env.RIVET_LEGACY_RESTORE_INSTALLATION = 'fixture:mixedcase';
+      process.env.RIVET_INSTALLATION_ID = 'fixture:mixedcase';
       assert.equal((await readPublishedExecutionSettings()).effectiveMaxActiveRunsPerPod, 32);
-      process.env.RIVET_LEGACY_RESTORE_INSTALLATION = 'fixture:MixedCase';
+      process.env.RIVET_INSTALLATION_ID = 'fixture:MixedCase';
       assert.equal((await readPublishedExecutionSettings()).effectiveMaxActiveRunsPerPod, 48);
       const latest = await get();
       const reset = await put(null, latest.headers.get('etag')!);
@@ -337,7 +330,7 @@ test('execution policy API requires auth and a current revision, persists overri
 
 test('saved live policies update in-place outside a running request snapshot and stay installation-specific', async () => {
   await withAppSettingsEnv(async () => {
-    process.env.RIVET_LEGACY_RESTORE_INSTALLATION = 'rivet/rivet';
+    process.env.RIVET_INSTALLATION_ID = 'rivet/rivet';
     process.env.RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS = JSON.stringify({
       mode: 'enforce',
       maxActiveRunsPerPod: 32,
@@ -371,16 +364,12 @@ test('saved live policies update in-place outside a running request snapshot and
       assert.equal(permit.kind, 'accepted');
       assert.equal(admission.acquire('workflow-endpoint').kind, 'capacity-exceeded');
       assert.equal(binding.snapshot()?.source, 'app-settings');
-      process.env.RIVET_LEGACY_RESTORE_INSTALLATION = 'rivet-staging-persistent/rivet-qualification';
+      process.env.RIVET_INSTALLATION_ID = 'rivet-staging-persistent/rivet-qualification';
       process.env.RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS = JSON.stringify({
         mode: 'enforce',
         maxActiveRunsPerPod: 4,
       });
       assert.equal((await readPublishedExecutionSettings()).effectiveMaxActiveRunsPerPod, 4);
-      const rows = captureRestoreSettings().filter((r) => r.key !== 'published execution');
-      installRestoreSettings(rows, 'old-backup');
-      assert.equal(publishedExecutionSettingsRepository.readSync().value.maxActiveRunsPerPod, null);
-      assert.equal((await readPublishedExecutionSettings()).maxActiveRunsPerPod, null);
       if (permit.kind === 'accepted') permit.permit.release();
     } finally {
       resume?.();
@@ -403,14 +392,6 @@ function setNodeExecutorProxySettingsReloaderForTest(reloader: (() => Promise<un
       __rivetReloadNodeExecutorProxySettings?: () => Promise<unknown> | unknown;
     }
   ).__rivetReloadNodeExecutorProxySettings = reloader;
-}
-
-function assertPrivateSettingsFile(filePath: string): void {
-  if (process.platform === 'win32') {
-    return;
-  }
-
-  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
 }
 
 test('Node executor proxy settings ignore environment values until saved', async () => {

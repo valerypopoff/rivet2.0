@@ -15,12 +15,14 @@ import {
   workflowEventFields,
   conditionFields,
   selectedEventSample,
+  mergeEventSample,
   captureWorkflowEventQuery,
   columnsNeedRunMetadata,
   restoreWorkflowEventQuery,
   parseEventDataPath,
   decodeEventColumn,
   encodeEventField,
+  eventPathLabel,
   initialWorkflowEventRange,
   removeWorkflowEventField,
   workflowEventQueryIdentity,
@@ -28,6 +30,10 @@ import {
 } from './workflowEventsQuery';
 
 type Draft = WorkflowEventQueryDraft & { columns: string[] };
+function selectedFields(d: Draft) {
+  return new Set([...d.columns, ...d.groups, d.distinct, ...conditionFields(d.filters)]);
+}
+
 const initialDraft = (): Draft => ({
   ...initialWorkflowEventRange(),
   eventName: '',
@@ -95,9 +101,8 @@ export function useWorkflowEventsController(open: boolean, clearOtherSamples: ()
     setPages([]);
     // Drop sampled names and unrelated fields, but keep the schema for edited
     // conditions (including incomplete ones) so a numeric filter cannot become text.
-    const d = currentDraft.current;
+    const selected = selectedFields(currentDraft.current);
     clearOtherSamples();
-    const selected = new Set([...d.columns, ...d.groups, d.distinct, ...conditionFields(d.filters)]);
     setDiscovered((previous) => selectedEventSample(previous, selected));
   }
 
@@ -123,7 +128,13 @@ export function useWorkflowEventsController(open: boolean, clearOtherSamples: ()
             { from: query.from, to: query.to, ...(query.eventName ? { eventName: query.eventName } : {}) },
             owner.signal,
           );
-          if (current === sequence.current && !owner.signal.aborted) setDiscovered(keys);
+          if (current !== sequence.current || owner.signal.aborted) return;
+          // A new sample may omit a selected field or show a different type.
+          const selected = selectedFields(currentDraft.current);
+          setDiscovered((previous) => {
+            const retained = selectedEventSample(previous, selected);
+            return retained ? mergeEventSample(keys, retained.fields) : keys;
+          });
         } catch (e) {
           if (!owner.signal.aborted && current === sequence.current && clearDeniedResults(e))
             setError(e instanceof Error ? e.message : 'Access denied.');
@@ -233,7 +244,7 @@ export function useWorkflowEventsController(open: boolean, clearOtherSamples: ()
     fields,
     customFields: manualFields.flatMap(({ field, types }) =>
       field.kind === 'data'
-        ? [{ name: encodeEventField(field), label: field.path.join(' › '), type: types[0] ?? 'string' }]
+        ? [{ name: encodeEventField(field), label: eventPathLabel(field.path), type: types[0] ?? 'string' }]
         : [],
     ),
     discovered,

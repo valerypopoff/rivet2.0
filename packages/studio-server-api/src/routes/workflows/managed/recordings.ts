@@ -54,9 +54,9 @@ import {
 } from '../recording-input-filter.js';
 import { getManagedRecordingInputCacheKey, workflowRecordingInputCache } from '../recording-input-cache.js';
 import { buildWorkflowRunStatistics, buildWorkflowRunStatisticsCatalog } from '../recording-statistics.js';
-import type { ManagedRecordingEvidence } from './recording-evidence.js';
-import { listRecordingHistory } from './recording-history.js';
-import type { WorkflowRecordingPageQuery } from '../data-backend.js';
+import { ManagedRecordingEvidence } from './recording-evidence.js';
+import { listRecordingHistory, missingRecordingCount } from './recording-history.js';
+import type { WorkflowRecordingPageQuery, WorkflowRecordingRepository } from '../data-backend.js';
 import {
   recordingStatisticsCatalogSql,
   recordingStatisticsIncompleteSql,
@@ -900,4 +900,43 @@ export function createManagedWorkflowRecordingService(options: ManagedWorkflowRe
       await deps.maintenance.runNow();
     },
   };
+}
+
+/** Keep the positional recording reader used by the cross-version schema probe behind the named request contract. */
+export function createManagedRecordingRepository(context: ManagedWorkflowContext, initialize: () => Promise<void>) {
+  const evidence = new ManagedRecordingEvidence(context);
+  const {
+    listHistory,
+    listWorkflowRecordingRunsPage: listPage,
+    ...service
+  } = createManagedWorkflowRecordingService({ context, evidence });
+  return {
+    ...service,
+    evidence,
+    async listWorkflowRecordingRunsPage({
+      inputFilter,
+      runScope = inputFilter ? 'roots' : 'all',
+      ...query
+    }: WorkflowRecordingPageQuery) {
+      if (query.includeEvidence && !inputFilter) {
+        await initialize();
+        return listHistory({ ...query, runScope });
+      }
+      const result = await listPage(
+        query.workflowId,
+        query.page,
+        query.pageSize,
+        query.statusFilter ?? 'all',
+        inputFilter ? { ...inputFilter } : null,
+        query.inputCursor,
+        query.signal,
+        query.inputAfter,
+        query.includeSubgraphRuns,
+        runScope,
+      );
+      if (query.includeEvidence && inputFilter && !query.inputAfter && !query.inputCursor)
+        result.unsearchableRuns = await missingRecordingCount(context, { ...query, runScope });
+      return result;
+    },
+  } satisfies WorkflowRecordingRepository;
 }

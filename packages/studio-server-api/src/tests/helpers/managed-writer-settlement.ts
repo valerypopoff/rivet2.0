@@ -5,21 +5,14 @@ import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, type S3Client 
 import { ManagedWorkflowBackend } from '../../routes/workflows/managed/backend.js';
 import { S3ManagedWorkflowBlobStore } from '../../routes/workflows/managed/blob-store.js';
 import type { ManagedWorkflowStorageConfig } from '../../routes/workflows/storage-config.js';
-
-const deferred = () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
+import { createDeferred } from './managed-backend-harness.js';
 
 /** Real storage owner and maintenance worker, with only its S3 request held. */
 export async function assertManagedWriterSettlement(config: ManagedWorkflowStorageConfig, pool: Pool, s3: S3Client) {
   const store = new S3ManagedWorkflowBlobStore(config);
   const key = `writer-settlement/${randomUUID()}`;
-  const entered = deferred();
-  const release = deferred();
+  const entered = createDeferred<void>();
+  const release = createDeferred<void>();
   const originalDelete = store.delete.bind(store);
   store.delete = async (objectKey) => {
     if (objectKey === key) {
@@ -29,10 +22,14 @@ export async function assertManagedWriterSettlement(config: ManagedWorkflowStora
     await originalDelete(objectKey);
   };
   const previous = process.env.RIVET_MANAGED_MAINTENANCE_ENABLED;
-  process.env.RIVET_MANAGED_MAINTENANCE_ENABLED = 'true';
-  const backend = new ManagedWorkflowBackend(config, store);
-  if (previous === undefined) delete process.env.RIVET_MANAGED_MAINTENANCE_ENABLED;
-  else process.env.RIVET_MANAGED_MAINTENANCE_ENABLED = previous;
+  let backend: ManagedWorkflowBackend;
+  try {
+    process.env.RIVET_MANAGED_MAINTENANCE_ENABLED = 'true';
+    backend = new ManagedWorkflowBackend(config, store);
+  } finally {
+    if (previous === undefined) delete process.env.RIVET_MANAGED_MAINTENANCE_ENABLED;
+    else process.env.RIVET_MANAGED_MAINTENANCE_ENABLED = previous;
+  }
   let maintenance: Promise<void> | undefined;
   let drain: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -55,7 +52,7 @@ export async function assertManagedWriterSettlement(config: ManagedWorkflowStora
        VALUES ($1,'workflow-recording-deletion',NOW(),'2000-01-01')`,
       [key],
     );
-    maintenance = backend.cleanupWorkflowRecordings();
+    maintenance = backend.recordings.cleanupWorkflowRecordingStorage();
     await Promise.race([
       entered.promise,
       new Promise<never>((_resolve, reject) => {
@@ -85,7 +82,7 @@ export async function assertManagedWriterSettlement(config: ManagedWorkflowStora
       [lateKey],
     );
     await backend.checkHealth();
-    await backend.cleanupWorkflowRecordings();
+    await backend.recordings.cleanupWorkflowRecordingStorage();
     assert.equal(
       (await pool.query('SELECT status FROM managed_object_deletion_outbox WHERE object_key=$1', [lateKey])).rows[0]
         .status,

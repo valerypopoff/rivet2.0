@@ -57,7 +57,7 @@ export function parseContainerArgs(argv) {
   return result;
 }
 
-export function containerStartupMessage(config, { restoreRecovery = false } = {}) {
+export function containerStartupMessage(config) {
   const login =
     config.uiAuthMode === 'oauth'
       ? 'Sign in using your configured OAuth provider. A fresh installation needs key-mode setup of the OAuth provider and administrator emails first.'
@@ -66,9 +66,7 @@ export function containerStartupMessage(config, { restoreRecovery = false } = {}
     config.stage === 'dev'
       ? ' Frontend source watching is enabled; successful builds refresh when unsaved edits and active work permit it.'
       : '';
-  return restoreRecovery
-    ? `Rivet restore recovery: http://127.0.0.1:${config.port}/?restore-legacy-backup. ${login} The pending restore was retained. Finish or cancel it in the UI before deployment migration; no schema migration or settings seeding was run.`
-    : `Rivet started: http://127.0.0.1:${config.port}. ${login}${watching} Existing data was not imported or deleted.`;
+  return `Rivet started: http://127.0.0.1:${config.port}. ${login}${watching} Existing data was not imported or deleted.`;
 }
 
 function run(program, args, { capture = false, acceptedExitCodes = [], ...options } = {}) {
@@ -251,10 +249,10 @@ async function main() {
       JSON.stringify({ project: config.project, storageIdentity: containerStorageIdentity(config), digest }),
     );
     await retireLegacyEvaluationContainers(config, docker, verifiedContainers);
-    const startup = await startContainerInstallation(config, compose);
+    await startContainerInstallation(config, compose);
     if (manifest) writeContainerState(statePath, JSON.stringify(manifest));
     fs.unlinkSync(pendingPath);
-    console.log(containerStartupMessage(config, startup));
+    console.log(containerStartupMessage(config));
   } finally {
     releaseLauncher();
   }

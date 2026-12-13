@@ -1,4 +1,4 @@
-import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import type { Pool, QueryResultRow } from 'pg';
 import { bindSharedReplayProjectId } from '@valerypopoff/rivet2-core/serialization';
 import {
   ManagedArtifactIntegrityError,

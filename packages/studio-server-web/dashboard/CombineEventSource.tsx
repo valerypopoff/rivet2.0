@@ -5,7 +5,7 @@ import type { CombineSelector } from '../../studio-server-shared/workflow-events
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
-import { parseEventDataPath } from './workflowEventsQuery';
+import { eventPathLabel, parseEventDataPath } from './workflowEventsQuery';
 import { sourceFields, type CombineDraft } from './workflowEventsCombineDraft';
 type Source = CombineDraft['sources'][number];
 const options = (values: string[]) => values.map((value) => ({ value, label: value }));
@@ -204,10 +204,10 @@ export function CombineEventSource({
         <ul className="workflow-events-custom-fields">
           {s.fields.map((f) => (
             <li key={JSON.stringify(f.field)}>
-              <code>{f.field.kind === 'data' ? f.field.path.join(' › ') : f.field.name}</code> {f.type}
+              <code>{f.field.kind === 'data' ? eventPathLabel(f.field.path) : f.field.name}</code> {f.type}
               <button
                 type="button"
-                aria-label={'Remove ' + (f.field.kind === 'data' ? f.field.path.join('.') : f.field.name)}
+                aria-label={'Remove ' + (f.field.kind === 'data' ? eventPathLabel(f.field.path) : f.field.name)}
                 onClick={() => set({ fields: s.fields.filter((x) => x !== f) })}
               >
                 ×
@@ -233,12 +233,7 @@ export function CombineEventSource({
         </div>
       )}
       <h4>Source conditions</h4>
-      <EventConditions
-        typedOperators
-        fields={fields}
-        query={s.conditions}
-        onChange={(conditions) => set({ conditions })}
-      />
+      <EventConditions fields={fields} query={s.conditions} onChange={(conditions) => set({ conditions })} />
     </WorkflowEventsSection>
   );
 }

@@ -41,8 +41,8 @@ export class ReferenceInspector {
     this.#exited = new Promise((resolve) => this.#worker.once('exit', () => resolve()));
   }
   async initialize(storage: ManagedWorkflowObjectStorageConfig, signal: AbortSignal) {
-    signal = AbortSignal.any([signal, AbortSignal.timeout(limits.startupMs)]);
-    const ready = await this.#exchange(undefined, 'ready', signal, limits.startupMs);
+    const deadline = performance.now() + limits.startupMs;
+    const ready = await this.#exchange(undefined, 'ready', signal, deadline);
     if (
       typeof ready.heapBytes !== 'number' ||
       !Number.isSafeInteger(ready.heapBytes) ||
@@ -52,7 +52,7 @@ export class ReferenceInspector {
       await this.dispose();
       throw new ReferenceWorkerHeapUnavailable('Worker memory limit is unavailable');
     }
-    await this.#exchange({ kind: 'init', storage }, 'initialized', signal, limits.startupMs);
+    await this.#exchange({ kind: 'init', storage }, 'initialized', signal, deadline);
   }
   async inspect(
     input: { projectId: string; revisionId: string; key: string },
@@ -62,7 +62,7 @@ export class ReferenceInspector {
       { kind: 'inspect', ...input },
       'result',
       signal,
-      limits.readMs,
+      performance.now() + limits.readMs,
       input.revisionId,
     );
     const value = message.value;
@@ -91,56 +91,49 @@ export class ReferenceInspector {
     command: Record<string, unknown> | undefined,
     expected: string,
     signal: AbortSignal,
-    timeoutMs: number,
+    deadline: number,
     revisionId?: string,
   ): Promise<WorkerReply> {
     if (this.#disposing || this.#active)
       return Promise.reject(new ReferenceInspectorUnavailable('Worker is unavailable'));
-    signal.throwIfAborted();
     this.#active = true;
     return new Promise((resolve, reject) => {
       let settled = false;
       let inspecting = false;
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout>;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         settled = true;
         clearTimeout(timer);
-        signal.removeEventListener('abort', abort);
+        signal.removeEventListener('abort', failed);
         this.#worker.off('message', message);
         this.#worker.off('error', failed);
         this.#worker.off('exit', failed);
         this.#active = false;
       };
-      const failed = () => {
+      const retire = (error: Error) => {
         if (settled) return;
         cleanup();
-        void this.dispose().then(() =>
-          reject(
-            signal.aborted
-              ? signal.reason
-              : timedOut
-                ? new ReferenceInspectionTimeout('Reference inspection exceeded its time limit')
-                : new ReferenceInspectorUnavailable('Reference worker did not settle successfully'),
-          ),
-        );
+        void this.dispose().then(() => reject(signal.aborted ? signal.reason : error));
       };
-      const abort = () => failed();
-      const arm = (ms: number) => {
+      const failed = () => retire(new ReferenceInspectorUnavailable('Reference worker did not settle successfully'));
+      const timeout = () => retire(new ReferenceInspectionTimeout('Reference inspection exceeded its time limit'));
+      const arm = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => {
-          timedOut = true;
-          failed();
-        }, ms);
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) return timeout();
+        timer = setTimeout(timeout, Math.ceil(remaining));
       };
       const message = (reply: WorkerReply) => {
         if (!reply || reply.passId !== this.passId || (revisionId && reply.revisionId !== revisionId)) {
           failed();
           return;
         }
+        // After an event-loop stall a queued message can run before the timer.
+        if (performance.now() >= deadline || reply.kind === 'timeout') return timeout();
         if (expected === 'result' && reply.kind === 'inspecting' && !inspecting) {
           inspecting = true;
-          arm(limits.inspectMs);
+          deadline = performance.now() + limits.inspectMs;
+          arm();
           return;
         }
         if (reply.kind !== expected) {
@@ -153,10 +146,10 @@ export class ReferenceInspector {
       this.#worker.on('message', message);
       this.#worker.once('error', failed);
       this.#worker.once('exit', failed);
-      signal.addEventListener('abort', abort, { once: true });
-      arm(timeoutMs);
+      signal.addEventListener('abort', failed, { once: true });
+      arm();
       if (signal.aborted) failed();
-      else if (command) this.#worker.postMessage({ ...command, passId: this.passId });
+      else if (!settled && command) this.#worker.postMessage({ ...command, passId: this.passId });
     });
   }
   dispose(): Promise<void> {

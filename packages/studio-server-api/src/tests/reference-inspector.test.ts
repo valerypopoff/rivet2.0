@@ -8,8 +8,56 @@ import { pathToFileURL } from 'node:url';
 import { runtimeTestEntry } from './helpers/runtime-test-entry.js';
 import { serializeProject, type Project, type ProjectId } from '@valerypopoff/rivet2-node';
 import { ReferenceInspectionTimeout, ReferenceInspector } from '../routes/workflows/reference-inspector.js';
+import { REFERENCE_RECOVERY_LIMITS as limits } from '../routes/workflows/reference-recovery-limits.js';
 import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
+
+function inspectionWorker(passId: string) {
+  return new Worker(
+    `const {parentPort, workerData: passId} = require('node:worker_threads');
+      parentPort.postMessage({kind: 'ready', passId, heapBytes: 128 * 1024 * 1024});
+      parentPort.on('message', ({kind, revisionId}) => {
+        if (kind === 'stop') return parentPort.close();
+        if (kind === 'init') return parentPort.postMessage({kind: 'initialized', passId});
+        parentPort.postMessage({kind: 'inspecting', passId, revisionId});
+        if (revisionId === 'blocked') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        parentPort.postMessage({kind: 'result', passId, revisionId});
+      });`,
+    { eval: true, workerData: passId },
+  );
+}
+
+test('queued worker replies cannot restart an expired deadline', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const delays = { initialized: limits.startupMs / 2, inspecting: limits.readMs, result: limits.inspectMs };
+  for (const [late, delay] of Object.entries(delays)) {
+    const passId = randomUUID();
+    const worker = inspectionWorker(passId);
+    // Advance the clock before the inspector receives the queued message,
+    // without sleeping or letting a real timer fire.
+    worker.on('message', ({ kind }) => {
+      if (kind === 'ready') now += limits.startupMs / 2;
+      if (kind === late) now += delay;
+    });
+    const inspector = new ReferenceInspector(passId, worker);
+    const signal = new AbortController().signal;
+    try {
+      const starting = inspector.initialize({} as never, signal);
+      if (late === 'initialized') await assert.rejects(starting, ReferenceInspectionTimeout);
+      else {
+        await starting;
+        await assert.rejects(
+          inspector.inspect({ projectId: 'source', revisionId: 'late', key: 'unused' }, signal),
+          ReferenceInspectionTimeout,
+        );
+      }
+      assert.equal(worker.threadId, -1);
+    } finally {
+      await inspector.dispose();
+    }
+  }
+});
 
 test(
   'real source and compiled readers verify encodings/identity and abort the owned download',
@@ -109,15 +157,7 @@ test(
   { timeout: 10_000 },
   async () => {
     const passId = randomUUID();
-    const worker = new Worker(
-      `const {parentPort,workerData}=require('node:worker_threads');
-    parentPort.postMessage({kind:'ready',passId:workerData.passId,heapBytes:128*1024*1024});
-    parentPort.on('message',m=>{
-      if(m.kind==='init')parentPort.postMessage({kind:'initialized',passId:workerData.passId});
-      else {parentPort.postMessage({kind:'inspecting',passId:workerData.passId,revisionId:m.revisionId});Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);}
-    });`,
-      { eval: true, workerData: { passId } },
-    );
+    const worker = inspectionWorker(passId);
     const inspector = new ReferenceInspector(passId, worker);
     try {
       const signal = new AbortController().signal;

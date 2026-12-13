@@ -11,14 +11,9 @@ import {
   registerWorkflowPublishedVersionHttpRoutes,
 } from './publication-http.js';
 import { registerWorkflowRecordingHttpRoutes } from './recording-http.js';
-import {
-  createExecutionSubgraphProjectLoader,
-  getWorkflowTree,
-  listManagedReconciliationFindingDetailsWithBackend,
-  mutateStructuralWithBackend,
-  readWorkflowProjectDownloadWithBackend,
-  requireGuardedNamespaceMutations,
-} from './storage-backend.js';
+import { createExecutionSubgraphProjectLoader } from './execution-storage.js';
+import { getWorkflowTree, getWorkflowProjects, requireGuardedNamespaceMutations } from './project-storage.js';
+import { listManagedReconciliationFindingDetails } from './storage-backend.js';
 import { requireStructuralMutation, structuralMutationSchema } from './structural-contract.js';
 import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 
@@ -297,9 +292,7 @@ workflowsRouter.get(
   '/maintenance/reconciliation/findings',
   requireAuth,
   asyncHandler(async (req, res) => {
-    res.json(
-      await listManagedReconciliationFindingDetailsWithBackend(reconciliationFindingQuerySchema.parse(req.query)),
-    );
+    res.json(await listManagedReconciliationFindingDetails(reconciliationFindingQuerySchema.parse(req.query)));
   }),
 );
 
@@ -320,10 +313,9 @@ workflowsRouter.post(
   validateBody(createFolderSchema),
   asyncHandler(async (req, res) => {
     const { name, parentRelativePath } = req.body as z.infer<typeof createFolderSchema>;
-    const folder = await mutateStructuralWithBackend(
-      { operation: 'create-folder', input: { name, parentRelativePath } },
-      requireStructuralMutation(req.body.mutation, req),
-    );
+    const mutation = requireStructuralMutation(req.body.mutation, req);
+    const projects = await getWorkflowProjects();
+    const folder = await projects.createWorkflowFolderItem(name, parentRelativePath, mutation);
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ folder });
   }),
@@ -354,9 +346,11 @@ workflowsRouter.post(
   validateBody(createProjectSchema),
   asyncHandler(async (req, res) => {
     const { folderRelativePath, name } = req.body as z.infer<typeof createProjectSchema>;
-    const project = await mutateStructuralWithBackend(
+    const mutation = requireStructuralMutation(req.body.mutation, req);
+    const projects = await getWorkflowProjects();
+    const project = await projects.createProject(
       { operation: 'create-project', input: { name, parentRelativePath: folderRelativePath } },
-      requireStructuralMutation(req.body.mutation, req),
+      mutation,
     );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
@@ -378,9 +372,11 @@ workflowsRouter.post(
   validateBody(duplicateProjectSchema),
   asyncHandler(async (req, res) => {
     const { relativePath, version } = req.body as z.infer<typeof duplicateProjectSchema>;
-    const project = await mutateStructuralWithBackend(
+    const mutation = requireStructuralMutation(req.body.mutation, req);
+    const projects = await getWorkflowProjects();
+    const project = await projects.createProject(
       { operation: 'copy-project', input: { relativePath, version: version ?? 'live' } },
-      requireStructuralMutation(req.body.mutation, req),
+      mutation,
     );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
@@ -393,9 +389,11 @@ workflowsRouter.post(
   validateBody(uploadProjectSchema),
   asyncHandler(async (req, res) => {
     const { folderRelativePath, fileName, contents } = req.body as z.infer<typeof uploadProjectSchema>;
-    const project = await mutateStructuralWithBackend(
+    const mutation = requireStructuralMutation(req.body.mutation, req);
+    const projects = await getWorkflowProjects();
+    const project = await projects.createProject(
       { operation: 'upload-project', input: { parentRelativePath: folderRelativePath, fileName, contents } },
-      requireStructuralMutation(req.body.mutation, req),
+      mutation,
     );
     notifyWorkflowTreeChanged(req);
     res.status(201).json({ project });
@@ -408,7 +406,8 @@ workflowsRouter.post(
   validateBody(downloadProjectSchema),
   asyncHandler(async (req, res) => {
     const { relativePath, version } = req.body as z.infer<typeof downloadProjectSchema>;
-    const download = await readWorkflowProjectDownloadWithBackend(relativePath, version);
+    const projects = await getWorkflowProjects();
+    const download = await projects.readWorkflowProjectDownload(relativePath, version);
     res.setHeader('Content-Type', 'application/x-yaml; charset=utf-8');
     res.setHeader('Content-Disposition', createWorkflowDownloadContentDisposition(download.fileName));
     res.status(200).send(download.contents);
@@ -470,17 +469,6 @@ workflowsRouter.delete(
   }),
 );
 
-export type {
-  LatestWorkflowMatch,
-  PublishedWorkflowMatch,
-  StoredWorkflowProjectSettings,
-  WorkflowFolderItem,
-  WorkflowProjectItem,
-  WorkflowProjectPathMove,
-  WorkflowProjectSettings,
-  WorkflowProjectSettingsDraft,
-  WorkflowProjectStatus,
-} from './types.js';
 export {
   internalLatestWorkflowsRouter,
   internalPublishedWorkflowsRouter,

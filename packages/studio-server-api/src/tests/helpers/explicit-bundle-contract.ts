@@ -78,23 +78,27 @@ export async function verifyExplicitBundleContract(
     assert.equal(response.status, 201, await response.clone().text());
     const created = (await response.json()) as { folder: { relativePath: string; bundleId: string } };
     assert.ok(created.folder.bundleId);
-    await backend.deleteWorkflowFolderItem(created.folder.relativePath);
+    await backend.projects.deleteWorkflowFolderItem(created.folder.relativePath);
   }
   const source = await backend.bundles.create(`Explicit ${randomUUID()}`, '');
   assert.ok(source.bundleId);
-  await assert.rejects(backend.createWorkflowFolderItem('Broken.rivet-project', source.relativePath), { status: 400 });
-  const nested = await backend.createWorkflowFolderItem('Nested', source.relativePath);
-  await assert.rejects(backend.renameWorkflowFolderItem(nested.relativePath, 'Broken.rivet-project'), { status: 400 });
-  const root = await backend.createWorkflowProjectItem(source.relativePath, 'Caller');
-  const child = await backend.createWorkflowProjectItem(nested.relativePath, 'Child');
-  const unused = await backend.createWorkflowProjectItem(source.relativePath, 'Unused');
-  const outsider = await backend.createWorkflowProjectItem('', `Outside ${randomUUID()}`);
+  await assert.rejects(backend.projects.createWorkflowFolderItem('Broken.rivet-project', source.relativePath), {
+    status: 400,
+  });
+  const nested = await backend.projects.createWorkflowFolderItem('Nested', source.relativePath);
+  await assert.rejects(backend.projects.renameWorkflowFolderItem(nested.relativePath, 'Broken.rivet-project'), {
+    status: 400,
+  });
+  const root = await backend.projects.createWorkflowProjectItem(source.relativePath, 'Caller');
+  const child = await backend.projects.createWorkflowProjectItem(nested.relativePath, 'Child');
+  const unused = await backend.projects.createWorkflowProjectItem(source.relativePath, 'Unused');
+  const outsider = await backend.projects.createWorkflowProjectItem('', `Outside ${randomUUID()}`);
   const foreign = await backend.bundles.create(`Foreign ${randomUUID()}`, '');
-  const foreignMember = await backend.createWorkflowProjectItem(foreign.relativePath, 'Foreign member');
+  const foreignMember = await backend.projects.createWorkflowProjectItem(foreign.relativePath, 'Foreign member');
   // Conversion must reject existing cross-bundle bindings before assigning an identity.
-  const candidate = await backend.createWorkflowFolderItem(`Conversion ${randomUUID()}`, '');
-  const candidateNested = await backend.createWorkflowFolderItem('Nested', candidate.relativePath);
-  const caller = await backend.createWorkflowProjectItem(candidateNested.relativePath, 'Caller');
+  const candidate = await backend.projects.createWorkflowFolderItem(`Conversion ${randomUUID()}`, '');
+  const candidateNested = await backend.projects.createWorkflowFolderItem('Nested', candidate.relativePath);
+  const caller = await backend.projects.createWorkflowProjectItem(candidateNested.relativePath, 'Caller');
   const candidateProject = projectBundleFixture().root.project;
   candidateProject.uiGraphs = {
     ui: { id: 'ui', name: 'Conversion app', components: [] },
@@ -107,8 +111,8 @@ export async function verifyExplicitBundleContract(
     ]),
   );
   const saveCandidate = async () => {
-    const saved = await backend.loadHostedProject(caller.absolutePath);
-    await backend.saveHostedProject({
+    const saved = await backend.projects.loadHostedProject(caller.absolutePath);
+    await backend.projects.saveHostedProject({
       projectPath: caller.absolutePath,
       projectId: caller.projectMetadataId,
       contents: serializeProject(candidateProject) as string,
@@ -144,8 +148,8 @@ export async function verifyExplicitBundleContract(
       .rows[0].bundle_id,
     null,
   );
-  const appReview = await backend.listWorkflowProjectWebApps(caller.relativePath);
-  await backend.publishWorkflowProjectWebApps(
+  const appReview = await backend.publications.listWorkflowProjectWebApps(caller.relativePath);
+  await backend.publications.publishWorkflowProjectWebApps(
     caller.relativePath,
     [{ uiGraphId: 'ui', slug: `conversion-${randomUUID()}`, allowedEmails: [] }],
     {
@@ -170,8 +174,8 @@ export async function verifyExplicitBundleContract(
       .rows[0].bundle_id,
     null,
   );
-  const unpublishReview = await backend.listWorkflowProjectWebApps(caller.relativePath);
-  await backend.unpublishWorkflowProjectWebApp(caller.relativePath, 'ui', {
+  const unpublishReview = await backend.publications.listWorkflowProjectWebApps(caller.relativePath);
+  await backend.publications.unpublishWorkflowProjectWebApp(caller.relativePath, 'ui', {
     expectedProjectId: unpublishReview.projectId,
     expectedPublicationVersion: unpublishReview.publicationVersion,
   });
@@ -181,9 +185,9 @@ export async function verifyExplicitBundleContract(
       .rows[0].bundle_id,
   );
   await backend.bundles.setKind(candidate.relativePath, false);
-  await backend.deleteWorkflowProjectItem(caller.relativePath);
-  await backend.deleteWorkflowFolderItem(candidateNested.relativePath);
-  await backend.deleteWorkflowFolderItem(candidate.relativePath);
+  await backend.projects.deleteWorkflowProjectItem(caller.relativePath);
+  await backend.projects.deleteWorkflowFolderItem(candidateNested.relativePath);
+  await backend.projects.deleteWorkflowFolderItem(candidate.relativePath);
   for (const [caller, target, allowed] of [
     [root, child, true],
     [root, outsider, true],
@@ -196,8 +200,8 @@ export async function verifyExplicitBundleContract(
       version: 'latest' as const,
       callerProjectId: caller.projectMetadataId! as ProjectId,
     };
-    if (allowed) await backend.loadSubgraphTarget(selection);
-    else await assert.rejects(backend.loadSubgraphTarget(selection), { status: 403 });
+    if (allowed) await backend.execution.loadSubgraphTarget(selection);
+    else await assert.rejects(backend.execution.loadSubgraphTarget(selection), { status: 403 });
     if (http)
       for (const operation of ['access', 'preview', 'execution']) {
         const response: Response = await fetch(
@@ -209,7 +213,7 @@ export async function verifyExplicitBundleContract(
       }
   }
   await assert.rejects(
-    backend.validateSubgraphTarget({ projectId: child.projectMetadataId! as ProjectId, version: 'latest' }),
+    backend.execution.validateSubgraphTarget({ projectId: child.projectMetadataId! as ProjectId, version: 'latest' }),
     { status: 403 },
   );
   if (http)
@@ -222,15 +226,15 @@ export async function verifyExplicitBundleContract(
       await response.arrayBuffer();
     }
   // A warm definition must not authorize a caller after a hierarchy move.
-  await backend.moveWorkflowProject(foreignMember.relativePath, source.relativePath);
-  await backend.validateSubgraphTarget({
+  await backend.projects.moveWorkflowProject(foreignMember.relativePath, source.relativePath);
+  await backend.execution.validateSubgraphTarget({
     projectId: foreignMember.projectMetadataId! as ProjectId,
     version: 'latest',
     callerProjectId: root.projectMetadataId! as ProjectId,
   });
-  await backend.deleteWorkflowProjectItem(`${source.relativePath}/Foreign member.rivet-project`);
-  await backend.deleteWorkflowFolderItem(foreign.relativePath);
-  await backend.deleteWorkflowProjectItem(outsider.relativePath);
+  await backend.projects.deleteWorkflowProjectItem(`${source.relativePath}/Foreign member.rivet-project`);
+  await backend.projects.deleteWorkflowFolderItem(foreign.relativePath);
+  await backend.projects.deleteWorkflowProjectItem(outsider.relativePath);
   const fixture = projectBundleFixture();
   const ids = new Map([
     ['bundle-root', root.projectMetadataId! as ProjectId],
@@ -241,8 +245,8 @@ export async function verifyExplicitBundleContract(
     [child, fixture.child.project],
   ] as const) {
     remapBundleProject(definition, ids);
-    const loaded = await backend.loadHostedProject(item.absolutePath);
-    await backend.saveHostedProject({
+    const loaded = await backend.projects.loadHostedProject(item.absolutePath);
+    await backend.projects.saveHostedProject({
       projectPath: item.absolutePath,
       projectId: item.projectMetadataId,
       contents: serializeProject(definition) as string,
@@ -257,8 +261,8 @@ export async function verifyExplicitBundleContract(
     });
   }
   for (const item of [child, root]) {
-    const review = await backend.listWorkflowProjectWebApps(item.relativePath);
-    await backend.publishWorkflowProjectItem(
+    const review = await backend.publications.listWorkflowProjectWebApps(item.relativePath);
+    await backend.publications.publishWorkflowProjectItem(
       item.relativePath,
       { endpointName: `copy-source-${randomUUID()}` },
       {
@@ -268,11 +272,11 @@ export async function verifyExplicitBundleContract(
       },
     );
   }
-  const originalChild = await backend.loadHostedProject(child.absolutePath);
+  const originalChild = await backend.projects.loadHostedProject(child.absolutePath);
   const [changedChild, attached] = loadProjectAndAttachedDataFromString(originalChild.contents);
   (Object.values(changedChild.graphs)[0]!.nodes.find((node) => node.type === 'text')!.data as { text: string }).text =
     'latest-only';
-  await backend.saveHostedProject({
+  await backend.projects.saveHostedProject({
     projectPath: child.absolutePath,
     projectId: child.projectMetadataId,
     contents: serializeProject(changedChild, attached) as string,
@@ -283,7 +287,7 @@ export async function verifyExplicitBundleContract(
   // Exercise the actual save service, including folder preparation, not merely
   // its final UPDATE: neither unchanged nor edited saves may request topology.
   const topology = await pool.connect();
-  const savedRoot = await backend.loadHostedProject(root.absolutePath);
+  const savedRoot = await backend.projects.loadHostedProject(root.absolutePath);
   const [editedRoot, rootAttached] = loadProjectAndAttachedDataFromString(savedRoot.contents);
   editedRoot.metadata.description = 'An ordinary edit while bundle topology is busy';
   let save: Promise<unknown> | undefined;
@@ -292,7 +296,7 @@ export async function verifyExplicitBundleContract(
     await topology.query('BEGIN');
     await topology.query('SELECT pg_advisory_xact_lock(8071,24016)');
     for (const contents of [savedRoot.contents, serializeProject(editedRoot, rootAttached) as string]) {
-      save = backend.saveHostedProject({
+      save = backend.projects.saveHostedProject({
         projectPath: root.absolutePath,
         projectId: root.projectMetadataId,
         contents,
@@ -329,23 +333,25 @@ export async function verifyExplicitBundleContract(
     fingerprint: preview.fingerprint,
   });
   assert.notEqual(copy.bundleId, source.bundleId);
-  const copiedTree = (await backend.getTree()).folders.find((folder) => folder.bundleId === copy.bundleId)!;
+  const copiedTree = (await backend.projects.getTree()).folders.find((folder) => folder.bundleId === copy.bundleId)!;
   const copiedRoot = copiedTree.projects.find((project) => project.name === 'Caller')!;
   const copiedChild = copiedTree.folders[0]!.projects[0]!;
   assert.ok(copiedTree.projects.some((project) => project.name === unused.name));
   assert.equal(copiedRoot.bundleId, copy.bundleId);
   assert.equal(copiedChild.bundleId, copy.bundleId);
-  const childData = deserializeDatasets((await backend.loadHostedProject(copiedChild.absolutePath)).datasetsContents!);
+  const childData = deserializeDatasets(
+    (await backend.projects.loadHostedProject(copiedChild.absolutePath)).datasetsContents!,
+  );
   assert.equal(childData[0]!.meta.projectId, copiedChild.projectMetadataId);
   assert.deepEqual(childData[0]!.data.rows[0]!.data, ['preserved']);
   const [definition] = loadProjectAndAttachedDataFromString(
-    (await backend.loadHostedProject(copiedRoot.absolutePath)).contents,
+    (await backend.projects.loadHostedProject(copiedRoot.absolutePath)).contents,
   );
   const call = Object.values(definition.graphs)[0]!.nodes.find((node) => node.type === 'subGraph')!;
   assert.equal((call.data as { targetProjectId: string }).targetProjectId, copiedChild.projectMetadataId);
   assert.equal(copiedRoot.settings.status, 'unpublished');
   const processor = createProcessor(definition, {
-    subgraphProjectLoader: { loadTarget: (target) => backend.loadSubgraphTarget(target) },
+    subgraphProjectLoader: { loadTarget: (target) => backend.execution.loadSubgraphTarget(target) },
   });
   assert.equal((await processor.run())['result']?.value, 'child-result');
   processor.dispose();
@@ -374,14 +380,14 @@ export async function verifyExplicitBundleContract(
     `${source.name} copy 3`,
   ]);
   assert.equal(new Set([source.bundleId, copy.bundleId, ...automaticCopies.map((entry) => entry.bundleId)]).size, 4);
-  const automaticTree = await backend.getTree();
+  const automaticTree = await backend.projects.getTree();
   for (const automatic of automaticCopies) {
     assert.equal(automatic.folder.relativePath, automatic.folder.name, 'the copy is a sibling, not nested');
     const group = automaticTree.folders.find((folder) => folder.bundleId === automatic.bundleId)!;
     const member = group.projects.find((project) => project.name === 'Caller')!;
     const sibling = group.folders[0]!.projects[0]!;
     const [saved] = loadProjectAndAttachedDataFromString(
-      (await backend.loadHostedProject(member.absolutePath)).contents,
+      (await backend.projects.loadHostedProject(member.absolutePath)).contents,
     );
     assert.equal(
       saved.metadata.description,
@@ -420,7 +426,7 @@ export async function verifyExplicitBundleContract(
       .map((row) => row.object_key)
       .sort();
   const queuedBeforeDeletion = await queuedVictimKeys();
-  await assert.rejects(backend.deleteWorkflowFolderItem(victim.folder.relativePath), /Only empty folders/);
+  await assert.rejects(backend.projects.deleteWorkflowFolderItem(victim.folder.relativePath), /Only empty folders/);
   await assert.rejects(
     backend.bundles.delete(victim.bundleId, { ...confirmation, name: 'wrong' }),
     /name or location changed/,
@@ -510,7 +516,7 @@ export async function verifyExplicitBundleContract(
     0,
   );
   assert.ok(
-    (await backend.getTree()).folders.some((folder) => folder.bundleId === automaticCopies[1]!.bundleId),
+    (await backend.projects.getTree()).folders.some((folder) => folder.bundleId === automaticCopies[1]!.bundleId),
     'similarly named sibling is untouched',
   );
   const failName = `${source.name} rollback`;
@@ -534,7 +540,7 @@ export async function verifyExplicitBundleContract(
   } finally {
     await pool.query('DROP TRIGGER fixture_bundle_failure ON workflows; DROP FUNCTION fixture_bundle_failure()');
   }
-  await backend.createWorkflowProjectItem(source.relativePath, 'Concurrent addition');
+  await backend.projects.createWorkflowProjectItem(source.relativePath, 'Concurrent addition');
   await assert.rejects(
     backend.bundles.duplicate(source.bundleId, {
       name: 'Must not appear',
@@ -550,33 +556,38 @@ export async function verifyExplicitBundleContract(
   );
   await assert.rejects(backend.bundles.create('Nested bundle', nested.relativePath), /Bundles cannot contain/);
   await assert.rejects(
-    backend.moveWorkflowFolder(copy.folder.relativePath, nested.relativePath),
+    backend.projects.moveWorkflowFolder(copy.folder.relativePath, nested.relativePath),
     /Bundles cannot contain/,
   );
-  const moved = await backend.renameWorkflowFolderItem(copy.folder.relativePath, `${source.name} moved`);
-  const retained = (await backend.getTree()).folders.find(
+  const moved = await backend.projects.renameWorkflowFolderItem(copy.folder.relativePath, `${source.name} moved`);
+  const retained = (await backend.projects.getTree()).folders.find(
     (folder) => folder.relativePath === moved.folder.relativePath,
   )!;
   assert.equal(retained.bundleId, copy.bundleId);
   await backend.bundles.setKind(retained.relativePath, false);
   assert.ok(
-    !(await backend.getTree()).folders.find((folder) => folder.relativePath === retained.relativePath)!.bundleId,
+    !(await backend.projects.getTree()).folders.find((folder) => folder.relativePath === retained.relativePath)!
+      .bundleId,
   );
   await backend.bundles.setKind(retained.relativePath, true);
-  const recast = (await backend.getTree()).folders.find((folder) => folder.relativePath === retained.relativePath)!;
+  const recast = (await backend.projects.getTree()).folders.find(
+    (folder) => folder.relativePath === retained.relativePath,
+  )!;
   assert.notEqual(recast.bundleId, copy.bundleId, 'conversion removes the previous group identity');
   for (const folder of [source, recast]) {
-    const tree = (await backend.getTree()).folders.find((candidate) => candidate.relativePath === folder.relativePath)!;
+    const tree = (await backend.projects.getTree()).folders.find(
+      (candidate) => candidate.relativePath === folder.relativePath,
+    )!;
     for (const item of [...tree.projects, ...tree.folders.flatMap((folder) => folder.projects)]) {
-      const review = await backend.listWorkflowProjectWebApps(item.relativePath);
+      const review = await backend.publications.listWorkflowProjectWebApps(item.relativePath);
       if (review.project.settings.status !== 'unpublished')
-        await backend.unpublishWorkflowProjectItem(item.relativePath, {
+        await backend.publications.unpublishWorkflowProjectItem(item.relativePath, {
           expectedProjectId: review.projectId,
           expectedPublicationVersion: review.publicationVersion,
         });
-      await backend.deleteWorkflowProjectItem(item.relativePath);
+      await backend.projects.deleteWorkflowProjectItem(item.relativePath);
     }
-    for (const child of tree.folders) await backend.deleteWorkflowFolderItem(child.relativePath);
-    await backend.deleteWorkflowFolderItem(tree.relativePath);
+    for (const child of tree.folders) await backend.projects.deleteWorkflowFolderItem(child.relativePath);
+    await backend.projects.deleteWorkflowFolderItem(tree.relativePath);
   }
 }

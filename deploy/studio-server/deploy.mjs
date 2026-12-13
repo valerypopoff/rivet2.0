@@ -290,7 +290,7 @@ const stagingProfile = {
     backend: { preStopDelaySeconds: 5, terminationGracePeriodSeconds: 150 },
   },
   rollout: { minReadySeconds: 10 },
-  legacyRestore: { storageClassName: 'standard-rwo' },
+  maintenanceStorage: { storageClassName: 'standard-rwo' },
   vault: { enabled: false },
 };
 
@@ -326,6 +326,8 @@ export function stagingValues(production, config = installation('staging')) {
   // Only the predecessor initializes an empty database at the installed image's
   // schema, even if production disabled its migration hook during rollback.
   const values = stagingProfileValues(production, config);
+  // The pinned predecessor chart may still read its disk class from the former key.
+  if (values.legacyRestore) values.legacyRestore.storageClassName = values.maintenanceStorage.storageClassName;
   const version = imageSchema(production);
   values.workflowSchema.migrationJob.enabled = true;
   values.workflowSchema.compatibility = { minimumVersion: version, maximumVersion: version };

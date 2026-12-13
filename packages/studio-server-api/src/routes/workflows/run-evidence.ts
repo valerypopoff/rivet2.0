@@ -45,17 +45,13 @@ export function executionRunEvidenceInput(
 export async function getRunEvidenceRepository(accepted = false): Promise<RunEvidenceRepository | undefined> {
   if (!accepted && (!isWorkflowRecordingEnabled() || !recordingDurabilityEnabled())) return undefined;
   const services = getWorkflowStorageServices();
-  if (services.mode !== 'managed') return undefined;
   return (await services.getRepository('recordings')).evidence;
 }
 export function beginRunEvidence(input: RunEvidenceInput): ExecutionEvidenceOwner | undefined {
   try {
-    if (
-      !isWorkflowRecordingEnabled() ||
-      !recordingDurabilityEnabled() ||
-      getWorkflowStorageServices().mode !== 'managed'
-    )
-      return undefined;
+    if (!isWorkflowRecordingEnabled() || !recordingDurabilityEnabled()) return undefined;
+    // Validate storage configuration before accepting deferred evidence.
+    getWorkflowStorageServices();
   } catch (error) {
     reportRecordingFailure(error, { projectId: input.projectId, phase: 'admission' });
     return undefined;

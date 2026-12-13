@@ -2,10 +2,9 @@ import { createWorkflowEventSink, workflowEventFailure, type WorkflowEventSender
 import { acquireManagedPostgresPool, type ManagedPostgresPoolLease } from '../managed-postgres-pool.js';
 import { getManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import { getManagedDbConnectionConfig } from '../routes/workflows/managed/db.js';
-import { isLegacyRestorePaused } from '../legacy-restore/service.js';
 import { isReleaseMaintenanceActive } from '../release-maintenance.js';
 import { WorkflowEventStore } from './store.js';
-import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
+import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT, workflowEventReaderConfig } from './config.js';
 import { recordStudioMetrics } from '../metrics.js';
 import { createHttpError } from '../utils/httpError.js';
 import { isWorkflowEventRecordingEnabled } from './settings.js';
@@ -32,7 +31,7 @@ function reportCompletion(reason: 'full' | 'failed' | 'aborted' | 'owner-changed
 }
 
 export function getWorkflowEventStore() {
-  if (draining || isLegacyRestorePaused() || isReleaseMaintenanceActive())
+  if (draining || isReleaseMaintenanceActive())
     throw createHttpError(503, 'Workflow events are unavailable during maintenance.');
   if (!store) {
     const config = getManagedDbConnectionConfig(getManagedWorkflowStorageConfig());
@@ -47,17 +46,7 @@ export function getWorkflowEventStore() {
       WORKFLOW_EVENT_WRITER_LIMIT,
     );
     try {
-      const reader = acquireManagedPostgresPool(
-        {
-          ...config,
-          application_name: 'rivet-workflow-events-read',
-          connectionTimeoutMillis: 1000,
-          statement_timeout: 5000,
-          query_timeout: 6000,
-          options: '-c default_transaction_read_only=on -c work_mem=4096',
-        },
-        WORKFLOW_EVENT_READER_LIMIT,
-      );
+      const reader = acquireManagedPostgresPool(workflowEventReaderConfig(config), WORKFLOW_EVENT_READER_LIMIT);
       leases = [writer, reader];
       store = new WorkflowEventStore(writer.pool, reader.pool);
     } catch (error) {
@@ -91,7 +80,7 @@ export function createServerWorkflowEventService(
             values: readonly { source: string; completion: WorkflowEventRunCompletion }[],
             signal: AbortSignal,
           ) => {
-            if (target !== store || isLegacyRestorePaused() || isReleaseMaintenanceActive()) {
+            if (target !== store || isReleaseMaintenanceActive()) {
               throw Object.assign(new Error('Workflow event completion is unavailable during maintenance.'), {
                 retryable: false,
               });
@@ -112,7 +101,7 @@ export function createServerWorkflowEventService(
     let result;
     let writeStarted = false;
     try {
-      if (draining || isLegacyRestorePaused() || isReleaseMaintenanceActive()) {
+      if (draining || isReleaseMaintenanceActive()) {
         result = workflowEventFailure(
           event.operationId,
           'unavailable',

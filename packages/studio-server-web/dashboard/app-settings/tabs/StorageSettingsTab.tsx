@@ -1,5 +1,4 @@
 import TextField from '@atlaskit/textfield';
-import { LegacyRestorePanel } from './LegacyRestorePanel';
 import type { useDeploymentStorageForm } from '../useDeploymentStorageForm';
 
 function StorageField({ label, value, hidden = false }: { label: string; value: string; hidden?: boolean }) {
@@ -98,12 +97,10 @@ export function StorageSettingsTab({ storage }: { storage: ReturnType<typeof use
         </ol>
         <p role="note">
           Starting an external deployment does not move existing data. Keep the local installation until a supported
-          transfer is complete and verified. Restore legacy backup below accepts original v1 legacy archives; it is not
-          a PostgreSQL/S3 backup or a general local-to-external transfer. Changing connections for an existing
+          transfer is complete and verified. Changing connections for an existing
           installation requires a coordinated operator procedure.
         </p>
       </section>
-      {storage.loaded && form.deploymentManaged && form.storageMode === 'managed' && <LegacyRestorePanel />}
     </div>
   );
 }

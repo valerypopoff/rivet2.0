@@ -65,11 +65,9 @@ appSettings:
   encryptionKeySecretName: rivet-settings-encryption
   encryptionKeySecretKey: encryptionKey
 
-# Settings -> Storage -> Restore legacy backup needs a dynamically provisioned PVC.
-# Size for compressed upload + extracted backup + import scratch, not upload alone.
-legacyRestore:
-  enabled: true
-  size: 64Gi
+# HA housekeeping and project exports share this persistent volume.
+maintenanceStorage:
+  size: 3Gi
   storageClassName: '' # REPLACE if the cluster has no default StorageClass.
 
 replicaCount:

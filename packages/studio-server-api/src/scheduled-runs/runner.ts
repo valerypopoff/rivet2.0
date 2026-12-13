@@ -1,11 +1,9 @@
 import { loadProjectAndAttachedDataFromString, type ProjectId } from '@valerypopoff/rivet2-node';
 import type { ScheduledOccurrence } from '../../../studio-server-shared/scheduled-run-types.js';
 import { getWorkflowRecordingCreatedAt } from '../../../studio-server-shared/workflow-recording-time.js';
-import {
-  createExecutionSubgraphProjectLoader,
-  persistWorkflowExecutionRecordingWithBackend,
-  getLLMProfileHealthStore,
-} from '../routes/workflows/storage-backend.js';
+import { createExecutionSubgraphProjectLoader } from '../routes/workflows/execution-storage.js';
+import { persistWorkflowExecutionRecording } from '../routes/workflows/recording-storage.js';
+import { getLLMProfileHealthStore } from '../routes/workflows/storage-backend.js';
 import {
   createHostedProcessor,
   createServingRuntimeOptions,
@@ -197,7 +195,7 @@ export async function runScheduledGraph(
         executedDatasets,
       ]);
       diagnostic.phase = 'persistence';
-      recordingId = await persistWorkflowExecutionRecordingWithBackend(
+      recordingId = await persistWorkflowExecutionRecording(
         {
           evidenceHandle,
           createdAt:

@@ -138,7 +138,7 @@ const dataset = (owner: Project, value: string) =>
   ]);
 const put = (value: Project, relativePath: string, datasetsContents: string | null = null, legacyEndpointName = '') => {
   const contents = serializeProject(value) as string;
-  return writer.importWorkflow({
+  return writer.projects.importWorkflow({
     workflowId: value.metadata.id,
     relativePath,
     name: value.metadata.title!,
@@ -156,7 +156,7 @@ const save = async (
   instance = writer,
 ) =>
   (
-    await instance.saveHostedProject({
+    await instance.projects.saveHostedProject({
       projectPath: getManagedWorkflowProjectVirtualPath(previous.relativePath),
       projectId: previous.projectMetadataId,
       expectedRevisionId: previous.revisionId,
@@ -199,15 +199,19 @@ async function whileWriterReadPaused<T>(run: () => Promise<T>, concurrent: () =>
   }
 }
 const publish = (saved: WorkflowProjectItem, endpointName: string, releaseReviewToken?: string) =>
-  writer.publishWorkflowProjectItem(saved.relativePath, { endpointName, releaseReviewToken }, reviewed(saved));
+  writer.publications.publishWorkflowProjectItem(
+    saved.relativePath,
+    { endpointName, releaseReviewToken },
+    reviewed(saved),
+  );
 const execute = async (name: string, instance = reader, { frozen = true, publicLookup = true } = {}) => {
-  const loaded = await instance.loadPublishedExecutionProject(name, publicLookup);
+  const loaded = await instance.execution.loadPublishedExecutionProject(name, publicLookup);
   assert.ok(loaded);
   assert.equal(Boolean(loaded.frozenReferences), frozen, `Release mode for ${name}`);
   const processor = createProcessor(loaded.project, {
     ...(loaded.frozenReferences ?? {
-      projectReferenceLoader: instance.createProjectReferenceLoader(),
-      subgraphProjectLoader: { loadTarget: (target) => instance.loadSubgraphTarget(target) },
+      projectReferenceLoader: instance.execution.createProjectReferenceLoader(),
+      subgraphProjectLoader: { loadTarget: (target) => instance.execution.loadSubgraphTarget(target) },
     }),
     datasetProvider: loaded.datasetProvider,
   });
@@ -286,7 +290,7 @@ try {
   const floatingStandalone = await profileEndpoint('standalone-endpoint', false);
   const floatingBundle = await profileEndpoint('endpoint-a', false);
   const { result: readyToCapture, objects: legacyOverviewReads } = await measureIo(() =>
-    writer.readWorkflowReferenceOverview(),
+    writer.references.readWorkflowReferenceOverview(),
   );
   assert.equal(legacyOverviewReads, 0, 'Legacy reference discovery uses metadata without loading artifacts.');
   assert.equal(readyToCapture.publicationsComplete, true);
@@ -312,7 +316,7 @@ try {
   for (const change of ['private', 'unpublished'] as const) {
     const selected = createDeferred<void>();
     const release = createDeferred<void>();
-    const lookup = () => reader.resolvePublishedExecutionTarget('standalone-endpoint', true);
+    const lookup = () => reader.execution.resolvePublishedExecutionTarget('standalone-endpoint', true);
     const original = gate.resolve(client, async () => {
       const target = await lookup();
       selected.resolve();
@@ -385,13 +389,14 @@ try {
     console.log('Library save load profile', JSON.stringify(percentiles(endpointSamples.slice(8))));
   }
   const { result: currentReferences, objects: overviewReads } = await measureIo(() =>
-    writer.readWorkflowReferenceOverview(),
+    writer.references.readWorkflowReferenceOverview(),
   );
   assert.equal(overviewReads, 0, 'The reference overview must use saved metadata without reading project artifacts.');
   assert.ok(
     !currentReferences.endpoints.find((item) => item.projectId === standalone.projectMetadataId)?.canCaptureRelease,
   );
-  const standaloneHistory = (await writer.listWorkflowPublishedVersions(standalone.relativePath)).versions[0]!;
+  const standaloneHistory = (await writer.publications.listWorkflowPublishedVersions(standalone.relativePath))
+    .versions[0]!;
   const setStandaloneHistory = (versionId: string) =>
     fresh.query('UPDATE workflows SET published_version_id = $1 WHERE workflow_id = $2', [
       versionId,
@@ -416,24 +421,24 @@ try {
     assert.equal(second?.pointer.workflowId, b.projectMetadataId);
     assert.equal(missing, null);
     assert.deepEqual(repeated, first);
-    await assert.rejects(writer.loadPublishedExecutionProject('standalone-endpoint', true), {
+    await assert.rejects(writer.execution.loadPublishedExecutionProject('standalone-endpoint', true), {
       status: 503,
       message: /active endpoint revision is missing from history/i,
     });
-    const entry = (await writer.readWorkflowReferenceOverview()).endpoints.find(
+    const entry = (await writer.references.readWorkflowReferenceOverview()).endpoints.find(
       (item) => item.projectId === standalone.projectMetadataId,
     );
     assert.equal(entry?.coverage, 'project-only', 'A missing active version must not be treated as legacy history.');
     assert.equal(entry?.referenceCoverage, undefined, 'Invalid history must not enable live reference fallback.');
     assert.equal(entry?.canCaptureRelease, undefined);
-    const history = await writer.listWorkflowPublishedVersions(standalone.relativePath);
-    const review = await writer.reviewEndpointRelease(standalone.relativePath, reviewed(standalone));
+    const history = await writer.publications.listWorkflowPublishedVersions(standalone.relativePath);
+    const review = await writer.publications.reviewEndpointRelease(standalone.relativePath, reviewed(standalone));
     assert.equal(review.missingRollback, true);
     await assert.rejects(publish(standalone, 'standalone-endpoint', review.token), {
       status: 409,
       message: /cannot be captured for rollback/i,
     });
-    assert.deepEqual(await writer.listWorkflowPublishedVersions(standalone.relativePath), history);
+    assert.deepEqual(await writer.publications.listWorkflowPublishedVersions(standalone.relativePath), history);
   } finally {
     await setStandaloneHistory(standaloneHistory.id);
   }
@@ -446,8 +451,8 @@ try {
       [c.projectMetadataId, false],
     ]),
   );
-  const oldA = (await writer.listWorkflowPublishedVersions(a.relativePath)).versions[0]!;
-  const preview = await writer.readWorkflowHistoryPreview(a.relativePath, oldA.id, a.projectMetadataId);
+  const oldA = (await writer.publications.listWorkflowPublishedVersions(a.relativePath)).versions[0]!;
+  const preview = await writer.publications.readWorkflowHistoryPreview(a.relativePath, oldA.id, a.projectMetadataId);
   assert.deepEqual(preview.projects.map((item) => item.relativePath).sort(), [
     'Experiment/a.rivet-project',
     'Experiment/deep/helper.rivet-project',
@@ -482,7 +487,7 @@ try {
     await fresh.query("UPDATE workflow_folders SET bundle_id = $1 WHERE relative_path = 'Experiment'", [bundleId]);
   }
   const frozenChild = preview.projects.find((item) => item.projectId === c1.metadata.id)!;
-  const download = await writer.readWorkflowPublishedVersionDownload(a.relativePath, oldA.id);
+  const download = await writer.publications.readWorkflowPublishedVersionDownload(a.relativePath, oldA.id);
   assert.ok(download.fileName.endsWith('.zip') && Buffer.isBuffer(download.contents));
   assert.equal(await execute('endpoint-a'), 'C1');
   assert.equal(await execute('endpoint-b'), 'C1');
@@ -507,17 +512,17 @@ try {
     metadata: { id: toolGraph, name: toolGraph },
   };
   const toolEndpoint = await publish(await put(toolOwner, 'tool-owner.rivet-project'), 'tool-endpoint');
-  const toolHistory = (await writer.listWorkflowPublishedVersions(toolEndpoint.relativePath)).versions[0]!;
-  const toolPreview = await writer.readWorkflowHistoryPreview(toolEndpoint.relativePath, toolHistory.id);
+  const toolHistory = (await writer.publications.listWorkflowPublishedVersions(toolEndpoint.relativePath)).versions[0]!;
+  const toolPreview = await writer.publications.readWorkflowHistoryPreview(toolEndpoint.relativePath, toolHistory.id);
   assert.ok(toolPreview.references.some((edge) => edge.sourceGraphId === toolGraph));
   assert.ok(toolPreview.projects.some((artifact) => artifact.artifactId === c.revisionId));
 
-  const outdatedReview = await writer.reviewEndpointRelease(a.relativePath, reviewed(a));
+  const outdatedReview = await writer.publications.reviewEndpointRelease(a.relativePath, reviewed(a));
   c = await save(c, project('shared', 'C2'), dataset(c1, 'C2'));
   await assert.rejects(publish(a, 'endpoint-a', outdatedReview!.token), /reviewed endpoint dependencies changed/i);
   assert.equal(await execute('endpoint-a'), 'C1');
   assert.equal(await execute('endpoint-b'), 'C1');
-  const status = await writer.readWorkflowReferenceOverview();
+  const status = await writer.references.readWorkflowReferenceOverview();
   for (const id of [a1.metadata.id, b1.metadata.id]) {
     const dependency = status.endpoints
       .find((item) => item.projectId === id)
@@ -531,7 +536,7 @@ try {
     .find((item) => item.projectId === a.projectMetadataId)
     ?.dependencies.find((item) => item.projectId === helper.projectMetadataId);
   assert.equal(helperStatus?.changed, false);
-  const external = await writer.readWorkflowBundleReferenceDetails(bundleId);
+  const external = await writer.references.readWorkflowBundleReferenceDetails(bundleId);
   assert.equal(external.complete, true);
   assert.deepEqual(
     external.projects.map((item) => item.name),
@@ -547,11 +552,11 @@ try {
     'missing-live-revision',
     a.projectMetadataId,
   ]);
-  const missingRevisions = await writer.readWorkflowReferenceOverview();
+  const missingRevisions = await writer.references.readWorkflowReferenceOverview();
   assert.deepEqual(
     {
       bundle: missingRevisions.bundles.find((entry) => entry.bundleId === bundleId),
-      details: await writer.readWorkflowBundleReferenceDetails(bundleId),
+      details: await writer.references.readWorkflowBundleReferenceDetails(bundleId),
       endpointCoverage: missingRevisions.endpoints.find((entry) => entry.projectId === a.projectMetadataId)?.coverage,
     },
     {
@@ -575,10 +580,10 @@ try {
     [inner.metadata.id],
   );
   assert.deepEqual(
-    (await writer.readWorkflowReferenceOverview()).bundles.find((bundle) => bundle.bundleId === bundleId),
+    (await writer.references.readWorkflowReferenceOverview()).bundles.find((bundle) => bundle.bundleId === bundleId),
     { bundleId, count: 1, complete: false },
   );
-  assert.equal((await writer.readWorkflowBundleReferenceDetails(bundleId)).complete, false);
+  assert.equal((await writer.references.readWorkflowBundleReferenceDetails(bundleId)).complete, false);
   await fresh.query('UPDATE workflow_revisions SET reference_summary = NULL WHERE workflow_id = $1', [
     inner.metadata.id,
   ]);
@@ -595,7 +600,7 @@ try {
     await delay(20);
   }
   assert.ok(getWorkflowTreeSyncState().revision > previousTree.revision);
-  assert.equal((await writer.readWorkflowBundleReferenceDetails(bundleId)).complete, true);
+  assert.equal((await writer.references.readWorkflowBundleReferenceDetails(bundleId)).complete, true);
 
   if (measure) {
     for (let i = 0; i < 120; i++) {
@@ -606,8 +611,8 @@ try {
         `${withReference ? 'Experiment' : 'Library'}/${id}.rivet-project`,
       );
     }
-    const tree = await measureIo(() => writer.getTree());
-    const treeOverview = await measureIo(() => writer.readWorkflowReferenceOverview());
+    const tree = await measureIo(() => writer.projects.getTree());
+    const treeOverview = await measureIo(() => writer.references.readWorkflowReferenceOverview());
     const summarize = ({ result, ...io }: typeof tree | typeof treeOverview) => ({
       ...io,
       bytes: Buffer.byteLength(JSON.stringify(result)),
@@ -621,8 +626,8 @@ try {
   // The first protected publish captures what this currently live legacy
   // endpoint serves, including the current selection of shared C2.
   legacy = await publish(legacy, 'legacy-endpoint');
-  const legacyVersions = (await writer.listWorkflowPublishedVersions(legacy.relativePath)).versions;
-  const checkpoint = await writer.readWorkflowHistoryPreview(legacy.relativePath, legacyVersions[1]!.id);
+  const legacyVersions = (await writer.publications.listWorkflowPublishedVersions(legacy.relativePath)).versions;
+  const checkpoint = await writer.publications.readWorkflowHistoryPreview(legacy.relativePath, legacyVersions[1]!.id);
   assert.equal(checkpoint.coverage, 'frozen');
   assert.equal(checkpoint.projects.find((item) => item.projectId === c1.metadata.id)?.artifactId, c.revisionId);
 
@@ -630,23 +635,23 @@ try {
   const repairPath = 'repair-legacy.rivet-project';
   const legacyDataProject = project('repair-legacy', 'old revision');
   const oldLegacyData = await put(legacyDataProject, repairPath, '{invalid dataset', 'repair-legacy');
-  const beforeRepair = await writer.listWorkflowPublishedVersions(repairPath);
-  await assert.rejects(reader.loadPublishedExecutionProject('repair-legacy', true));
+  const beforeRepair = await writer.publications.listWorkflowPublishedVersions(repairPath);
+  await assert.rejects(reader.execution.loadPublishedExecutionProject('repair-legacy', true));
   const safeDraft = await save(oldLegacyData, project('repair-legacy', 'repaired revision'), serializeDatasets([]));
-  const repairReview = await writer.reviewEndpointRelease(repairPath, reviewed(safeDraft));
+  const repairReview = await writer.publications.reviewEndpointRelease(repairPath, reviewed(safeDraft));
   assert.ok(repairReview.missingRollback);
   await assert.rejects(publish(safeDraft, 'repair-legacy', repairReview.token), {
     status: 409,
     message: /cannot be captured for rollback/i,
   });
-  assert.deepEqual(await writer.listWorkflowPublishedVersions(repairPath), beforeRepair);
-  await writer.publishWorkflowProjectItem(
+  assert.deepEqual(await writer.publications.listWorkflowPublishedVersions(repairPath), beforeRepair);
+  await writer.publications.publishWorkflowProjectItem(
     repairPath,
     { endpointName: 'repair-legacy', releaseReviewToken: repairReview.token, acknowledgeMissingRollback: true },
     reviewed(safeDraft),
   );
   assert.equal(await execute('repair-legacy'), 'repaired revision');
-  const repairedHistory = (await writer.listWorkflowPublishedVersions(repairPath)).versions;
+  const repairedHistory = (await writer.publications.listWorkflowPublishedVersions(repairPath)).versions;
   assert.equal(repairedHistory[0]?.coverage, 'frozen');
   assert.equal(repairedHistory[1]?.id, beforeRepair.versions[0]?.id);
   assert.equal(repairedHistory[1]?.coverage, 'project-only');
@@ -657,15 +662,19 @@ try {
     standalone.revisionId,
     oldVersionId,
   ]);
-  await assert.rejects(writer.readWorkflowPublishedVersionPreview(repairPath, oldVersionId), { status: 404 });
-  await assert.rejects(writer.readWorkflowPublishedVersionDownload(repairPath, oldVersionId), { status: 404 });
+  await assert.rejects(writer.publications.readWorkflowPublishedVersionPreview(repairPath, oldVersionId), {
+    status: 404,
+  });
+  await assert.rejects(writer.publications.readWorkflowPublishedVersionDownload(repairPath, oldVersionId), {
+    status: 404,
+  });
   await fresh.query('UPDATE workflow_published_versions SET revision_id = $1 WHERE version_id = $2', [
     oldLegacyData.revisionId,
     oldVersionId,
   ]);
 
   a = await save(a, { ...a1, metadata: { ...a1.metadata, description: 'A2' } });
-  const beforeFailedPublish = await writer.listWorkflowPublishedVersions(a.relativePath);
+  const beforeFailedPublish = await writer.publications.listWorkflowPublishedVersions(a.relativePath);
   const manifestCount = () =>
     fresh.query('SELECT count(*) FROM workflow_endpoint_releases WHERE workflow_id = $1', [a1.metadata.id]);
   const retainedBeforeFailedPublish = (await manifestCount()).rows;
@@ -674,10 +683,10 @@ try {
   );
   await assert.rejects(publish(a, 'fixture-failed-publish'), { code: '23514' });
   await fresh.query('ALTER TABLE workflow_published_versions DROP CONSTRAINT fixture_failed_publish');
-  assert.deepEqual(await writer.listWorkflowPublishedVersions(a.relativePath), beforeFailedPublish);
+  assert.deepEqual(await writer.publications.listWorkflowPublishedVersions(a.relativePath), beforeFailedPublish);
   assert.deepEqual((await manifestCount()).rows, retainedBeforeFailedPublish);
   assert.equal(await execute('endpoint-a'), 'C1');
-  assert.equal(await reader.loadPublishedExecutionProject('fixture-failed-publish', true), null);
+  assert.equal(await reader.execution.loadPublishedExecutionProject('fixture-failed-publish', true), null);
   a = await publish(a, 'endpoint-a');
   c = await save(c, project('shared', 'C3'), dataset(c1, 'C3'));
   b = await save(b, { ...b1, metadata: { ...b1.metadata, description: 'B2' } });
@@ -685,31 +694,37 @@ try {
   assert.equal(await execute('endpoint-a'), 'C2');
   assert.equal(await execute('endpoint-b'), 'C3');
 
-  const openRun = await reader.loadPublishedExecutionProject('endpoint-a', true);
-  const aDraft = await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(a.relativePath));
-  const cDraft = await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(c.relativePath));
-  const restored = await writer.restoreWorkflowPublishedVersion(a.relativePath, oldA.id, {
+  const openRun = await reader.execution.loadPublishedExecutionProject('endpoint-a', true);
+  const aDraft = await writer.projects.loadHostedProject(getManagedWorkflowProjectVirtualPath(a.relativePath));
+  const cDraft = await writer.projects.loadHostedProject(getManagedWorkflowProjectVirtualPath(c.relativePath));
+  const restored = await writer.publications.restoreWorkflowPublishedVersion(a.relativePath, oldA.id, {
     expectedProjectId: a.projectMetadataId!,
     expectedPublicationVersion: a.settings.publicationVersion!,
   });
   assert.equal(restored.version.restoredFrom, oldA.id);
   assert.equal(restored.project.revisionId, a.revisionId);
   assert.equal(restored.project.settings.status, 'unpublished_changes');
-  assert.deepEqual(await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(a.relativePath)), aDraft);
-  assert.deepEqual(await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(c.relativePath)), cDraft);
+  assert.deepEqual(
+    await writer.projects.loadHostedProject(getManagedWorkflowProjectVirtualPath(a.relativePath)),
+    aDraft,
+  );
+  assert.deepEqual(
+    await writer.projects.loadHostedProject(getManagedWorkflowProjectVirtualPath(c.relativePath)),
+    cDraft,
+  );
   assert.equal(await execute('endpoint-a'), 'C1');
   assert.equal(await execute('endpoint-b'), 'C3');
   const target = { callerProjectId: inner.metadata.id, projectId: c1.metadata.id, version: 'latest' } as const;
-  const restoredRun = await reader.loadPublishedExecutionProject('endpoint-a', true);
+  const restoredRun = await reader.execution.loadPublishedExecutionProject('endpoint-a', true);
   const restoredTarget = await restoredRun!.frozenReferences!.subgraphProjectLoader.loadTarget(target);
   assert.deepEqual((await restoredTarget.datasetProvider!.getDatasetData(datasetId)).rows[0]!.data, ['C1']);
   await restoredTarget.datasetProvider!.putDatasetRow(datasetId, { id: 'row', data: ['run-only'] });
-  const anotherRun = await reader.loadPublishedExecutionProject('endpoint-a', true);
+  const anotherRun = await reader.execution.loadPublishedExecutionProject('endpoint-a', true);
   const anotherTarget = await anotherRun!.frozenReferences!.subgraphProjectLoader.loadTarget(target);
   assert.deepEqual((await anotherTarget.datasetProvider!.getDatasetData(datasetId)).rows[0]!.data, ['C1']);
 
   await assert.rejects(
-    writer.restoreWorkflowPublishedVersion(a.relativePath, oldA.id, {
+    writer.publications.restoreWorkflowPublishedVersion(a.relativePath, oldA.id, {
       expectedProjectId: a.projectMetadataId!,
       expectedPublicationVersion: a.settings.publicationVersion!,
     }),
@@ -726,7 +741,7 @@ try {
     'SELECT project_blob_key FROM workflow_endpoint_release_projects WHERE revision_id = $1 LIMIT 1',
     [frozenChild.artifactId],
   );
-  await writer.deleteWorkflowProjectItem(c.relativePath);
+  await writer.projects.deleteWorkflowProjectItem(c.relativePath);
   assert.ok(
     (await findManagedWorkflowObjectReferences(fresh, [pins.rows[0]!.project_blob_key])).has(
       pins.rows[0]!.project_blob_key,
@@ -734,11 +749,11 @@ try {
   );
   assert.ok(
     (
-      await writer.readWorkflowPublishedVersionPreview(a.relativePath, oldA.id, frozenChild.artifactId)
+      await writer.publications.readWorkflowPublishedVersionPreview(a.relativePath, oldA.id, frozenChild.artifactId)
     ).contents.includes('C1'),
   );
   await assert.rejects(
-    writer.readWorkflowPublishedVersionPreview(a.relativePath, oldA.id, 'foreign-revision'),
+    writer.publications.readWorkflowPublishedVersionPreview(a.relativePath, oldA.id, 'foreign-revision'),
     /not captured/,
   );
   assert.equal(await execute('endpoint-a', writer), 'C1');
@@ -756,7 +771,7 @@ try {
   both.graphs[main]!.connections.push(...publishedCall.connections);
   let mixed = await put(both, 'Both.rivet-project');
   mixed = await publish(mixed, 'both-choices');
-  const selection = await reader.loadPublishedExecutionProject('both-choices', true);
+  const selection = await reader.execution.loadPublishedExecutionProject('both-choices', true);
   assert.ok(selection?.frozenReferences);
   const paired = createProcessor(selection.project, selection.frozenReferences);
   try {
@@ -766,8 +781,8 @@ try {
   } finally {
     paired.dispose();
   }
-  const mixedHistory = (await writer.listWorkflowPublishedVersions(mixed.relativePath)).versions[0]!;
-  const multiple = await writer.readWorkflowHistoryPreview(mixed.relativePath, mixedHistory.id);
+  const mixedHistory = (await writer.publications.listWorkflowPublishedVersions(mixed.relativePath)).versions[0]!;
+  const multiple = await writer.publications.readWorkflowHistoryPreview(mixed.relativePath, mixedHistory.id);
   assert.equal(multiple.projects.filter((item) => item.projectId === 'dual').length, 2);
 
   // Runtime, preview and Restore must agree on whether a release is usable.
@@ -786,14 +801,14 @@ try {
       [key, rootArtifact.release_id, artifactId],
     );
   const restoreMixed = () =>
-    writer.restoreWorkflowPublishedVersion(mixed.relativePath, mixedHistory.id, {
+    writer.publications.restoreWorkflowPublishedVersion(mixed.relativePath, mixedHistory.id, {
       expectedProjectId: mixed.projectMetadataId!,
       expectedPublicationVersion: mixed.settings.publicationVersion!,
     });
   let changedDual = dual;
   for (const malformed of ['', '{"datasets":{}}']) {
     changedDual = await save(changedDual, project('dual', 'New draft with invalid data'), malformed);
-    await assert.rejects(writer.reviewEndpointRelease(mixed.relativePath, reviewed(mixed)), {
+    await assert.rejects(writer.publications.reviewEndpointRelease(mixed.relativePath, reviewed(mixed)), {
       status: 503,
       message: /dataset is invalid/i,
     });
@@ -801,7 +816,7 @@ try {
   assert.equal(await execute('both-choices'), 'Saved latest revision');
   await changePin('missing-root-artifact', multiple.rootArtifactId);
   await assert.rejects(
-    writer.loadPublishedExecutionProject('both-choices', true),
+    writer.execution.loadPublishedExecutionProject('both-choices', true),
     /captured endpoint revision is unavailable/i,
   );
   await assert.rejects(restoreMixed(), /captured endpoint revision is unavailable/i);
@@ -817,7 +832,7 @@ try {
       rootArtifact.release_id,
     ]);
   const mixedCoverage = async () => {
-    const entry = (await writer.readWorkflowReferenceOverview()).endpoints.find(
+    const entry = (await writer.references.readWorkflowReferenceOverview()).endpoints.find(
       (item) => item.projectId === mixed.projectMetadataId,
     );
     assert.equal(entry?.referenceCoverage, undefined, 'Captured releases must not use live reference fallback.');
@@ -838,7 +853,7 @@ try {
   });
   await assert.rejects(restoreMixed(), /conflicting revisions/i);
   assert.equal(await mixedCoverage(), 'project-only');
-  const historyAfterFailures = await writer.listWorkflowPublishedVersions(mixed.relativePath);
+  const historyAfterFailures = await writer.publications.listWorkflowPublishedVersions(mixed.relativePath);
   assert.deepEqual(
     historyAfterFailures.versions.map((version) => version.id),
     [mixedHistory.id],
@@ -856,13 +871,13 @@ try {
   // A dependency preview must never serve a different project's bytes through a captured pin.
   await changePin(rootArtifact.project_blob_key, dependencyArtifactId);
   await assert.rejects(
-    writer.readWorkflowPublishedVersionPreview(mixed.relativePath, mixedHistory.id, dependencyArtifactId),
+    writer.publications.readWorkflowPublishedVersionPreview(mixed.relativePath, mixedHistory.id, dependencyArtifactId),
     { status: 503, message: /captured project has a different saved identity/i },
   );
 
   // A new reader must also refuse a protected release whose dependency artifact is missing.
   await changePin('missing-test-artifact', dependencyArtifactId);
-  await assert.rejects(writer.loadPublishedExecutionProject('both-choices', true), { name: 'NoSuchKey' });
+  await assert.rejects(writer.execution.loadPublishedExecutionProject('both-choices', true), { name: 'NoSuchKey' });
   // Keep legacy damaged-data fixtures separate from the new-save acceptance checks.
   {
     const healthy = project('library-save-validation', 'healthy');
@@ -876,7 +891,7 @@ try {
     await assert.rejects(save(saved, broken), { status: 400 });
     const rejectedOperationId = randomUUID();
     await assert.rejects(
-      writer.saveHostedProject({
+      writer.projects.saveHostedProject({
         projectPath: getManagedWorkflowProjectVirtualPath('new-invalid-library.rivet-project'),
         contents: serializeProject(broken) as string,
         datasetsContents: null,
@@ -903,7 +918,7 @@ try {
       'A rejected Save As must not create its target',
     );
     assert.equal(
-      (await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(saved.relativePath))).revisionId,
+      (await writer.projects.loadHostedProject(getManagedWorkflowProjectVirtualPath(saved.relativePath))).revisionId,
       saved.revisionId,
     );
     const source = structuredClone(healthy.graphs[main]!.nodes[0]!);
@@ -949,7 +964,9 @@ try {
       ),
       { status: 409 },
     );
-    const afterRace = await writer.loadHostedProject(getManagedWorkflowProjectVirtualPath(edited.relativePath));
+    const afterRace = await writer.projects.loadHostedProject(
+      getManagedWorkflowProjectVirtualPath(edited.relativePath),
+    );
     assert.equal(afterRace.revisionId, repairResult.revisionId);
     const repairedNode = deserializeProject(afterRace.contents)[0].graphs[main]!.nodes.find(
       (node) => node.id === source.id,
@@ -988,22 +1005,22 @@ try {
         expectedDestinationPath: '',
       },
     };
-    let winner!: Awaited<ReturnType<typeof writer.saveHostedProject>>;
+    let winner!: Awaited<ReturnType<typeof writer.projects.saveHostedProject>>;
     const recovered = await whileWriterReadPaused(
-      () => writer.saveHostedProject(receiptRequest),
+      () => writer.projects.saveHostedProject(receiptRequest),
       async () => {
-        winner = await reader.saveHostedProject(receiptRequest);
+        winner = await reader.projects.saveHostedProject(receiptRequest);
       },
     );
     assert.deepEqual(recovered, winner, 'A receipt committed during preparation must win over the stale snapshot');
     const later = await save(winner.project!, repairedPublication);
     assert.deepEqual(
-      await writer.saveHostedProject(receiptRequest),
+      await writer.projects.saveHostedProject(receiptRequest),
       winner,
       'Lost acknowledgements recover the original result',
     );
     assert.equal(
-      (await writer.loadHostedProject(receiptRequest.projectPath)).revisionId,
+      (await writer.projects.loadHostedProject(receiptRequest.projectPath)).revisionId,
       later.revisionId,
       'Receipt recovery must not replay an old write over a later edit',
     );
