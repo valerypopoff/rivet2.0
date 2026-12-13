@@ -1,3 +1,4 @@
+import type { WorkflowExecutionSources } from '../data-backend.js';
 import { workflowFailure } from '../workflow-failure.js';
 import { LRUCache } from 'lru-cache';
 import type { ManagedWorkflowBlobStore } from './blob-store.js';
@@ -57,6 +58,7 @@ type ManagedWorkflowExecutionContext = {
 
 type ManagedWorkflowExecutionServiceDependencies = {
   context: ManagedWorkflowExecutionContext;
+  initialize?: () => Promise<void>;
 };
 
 // Only immutable source bytes and route metadata may be shared by concurrent
@@ -78,7 +80,8 @@ type ManagedExecutionTarget = {
   load(coalesceSource?: boolean): Promise<ManagedExecutionSource | null>;
 };
 
-export class ManagedWorkflowExecutionService {
+export class ManagedWorkflowExecutionService implements WorkflowExecutionSources {
+  readonly #initialize?: () => Promise<void>;
   readonly #pool: Pool;
   readonly #blobStore?: ManagedWorkflowBlobStore;
   readonly #readyReleases = new LRUCache<string, ReadyEndpointRelease>({
@@ -109,6 +112,7 @@ export class ManagedWorkflowExecutionService {
   readonly #revisionMaterializationInflight = new Map<string, Promise<ManagedRevisionMaterializationCacheEntry>>();
 
   constructor(dependencies: ManagedWorkflowExecutionServiceDependencies) {
+    this.#initialize = dependencies.initialize;
     this.#pool = dependencies.context.pool;
     this.#blobStore = dependencies.context.blobStore;
     this.#executionCache = dependencies.context.executionCache;
@@ -132,13 +136,18 @@ export class ManagedWorkflowExecutionService {
     endpointName: string,
     requireFreshPointer = false,
   ): Promise<WorkflowPublishedExecutionTarget | null> {
+    if (this.#initialize) await this.#initialize();
     const target = await this.#resolveExecutionTarget('published', normalizeWorkflowEndpointLookupName(endpointName), {
       forceBypassPointerCache: requireFreshPointer,
       publicPhase: requireFreshPointer ? 'lookup' : undefined,
     });
-    return target && {
+    if (!target) return null;
+    return {
       endpointAccess: target.endpointAccess,
-      load: async () => this.#materializeExecutionProject(await target.load()),
+      load: async () => {
+        if (this.#initialize) await this.#initialize();
+        return this.#materializeExecutionProject(await target.load());
+      },
     };
   }
 
@@ -158,6 +167,7 @@ export class ManagedWorkflowExecutionService {
   }
 
   async resolveWebAppAccessPolicy(slug: string): Promise<ManagedWebAppAccessPolicy | null> {
+    if (this.#initialize) await this.#initialize();
     return this.#resolveWebAppAccessPolicyFromDatabase(this.#pool, normalizeWorkflowEndpointLookupName(slug));
   }
 
@@ -175,6 +185,7 @@ export class ManagedWorkflowExecutionService {
           );
         }
 
+        if (service.#initialize) await service.#initialize();
         for (const hintPath of reference.hintPaths ?? []) {
           let relativePath: string;
           try {
@@ -201,7 +212,17 @@ export class ManagedWorkflowExecutionService {
     };
   }
 
-  async loadSubgraphTarget(
+  async validateSubgraphTarget(target: SubgraphProjectTarget): Promise<void> {
+    if (this.#initialize) await this.#initialize();
+    await validateManagedSubgraphTarget(this.#pool, target);
+  }
+
+  async loadSubgraphTarget(target: SubgraphProjectTarget): Promise<ResolvedSubgraphProject> {
+    if (this.#initialize) await this.#initialize();
+    return this.#loadSubgraphTarget(target);
+  }
+
+  async #loadSubgraphTarget(
     target: SubgraphProjectTarget,
     remainingRetries = MANAGED_WORKFLOW_EXECUTION_INVALIDATION_RETRY_LIMIT,
   ): Promise<ResolvedSubgraphProject> {
@@ -210,7 +231,7 @@ export class ManagedWorkflowExecutionService {
     const workflow = await this.#getWorkflowById(this.#pool, target.projectId);
     if (!workflow) throw createHttpError(404, `Subgraph project ${target.projectId} was not found.`);
     if (this.#invalidationController.shouldRetryAfterResolve(resolveSnapshot, workflow.workflow_id)) {
-      if (remainingRetries > 0) return this.loadSubgraphTarget(target, remainingRetries - 1);
+      if (remainingRetries > 0) return this.#loadSubgraphTarget(target, remainingRetries - 1);
       throw createHttpError(503, 'Subgraph project changed while loading. Retry the run.');
     }
     const revisionId =
@@ -232,7 +253,7 @@ export class ManagedWorkflowExecutionService {
           workflowSnapshot,
         )
       ) {
-        if (remainingRetries > 0) return this.loadSubgraphTarget(target, remainingRetries - 1);
+        if (remainingRetries > 0) return this.#loadSubgraphTarget(target, remainingRetries - 1);
         throw createHttpError(503, 'Subgraph project changed while loading. Retry the run.');
       }
       const { project, datasets } = this.#executionCache.parsedDefinitions.materialize(materialization);
@@ -257,6 +278,7 @@ export class ManagedWorkflowExecutionService {
     endpointName: string,
     requireFreshPointer = false,
   ): Promise<ManagedExecutionProjectResult | null> {
+    if (this.#initialize) await this.#initialize();
     const lookupName = normalizeWorkflowEndpointLookupName(endpointName);
     if (requireFreshPointer) {
       // A request arriving after an access change must not join a lookup that

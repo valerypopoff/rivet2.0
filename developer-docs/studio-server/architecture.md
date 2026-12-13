@@ -143,24 +143,37 @@ Startup credentials and release orchestration are described in
 
 ## Workflow repositories and serving composition
 
-`routes/workflows/storage-services.ts` owns one installation's persistence
-resources and shutdown lifecycle. Feature delegations select a narrow repository
-(`projects`, `publications`, `execution`, `recordings`) instead of receiving the
-combined adapter. This is a TypeScript dependency boundary, not authorization or
-a new backend instance. Filesystem migration compatibility remains in its legacy
-adapter; do not delete it as unused serving code.
+`routes/workflows/storage-composition.ts` creates one `WorkflowStorageServices`
+owner per installation. Its `getRepository(kind)` waits for the same managed
+backend and returns the requested service. All six services share the same
+PostgreSQL pool, object storage and shutdown sequence. Route authentication and
+authorization remain independent of repository selection.
 
-Keep project IO separate from execution loading and the storage compatibility facade.
+| Repository | Owns | Serving entry point |
+| --- | --- | --- |
+| `projects` | Hosted IO, revisions, tree, folder and project creation, namespace changes and receipt recovery | `project-storage.ts` and `namespace-router.ts` |
+| `bundles` | Archive import, explicit bundle operations, comparison and merge | `getExplicitBundleService` in `project-storage.ts` |
+| `publications` | Reviewed endpoint and web-app updates, history, preview and restore | `publication-storage.ts` |
+| `references` | Indexed lookups, overview, bundle details and recovery | `project-references.ts` |
+| `execution` | Published and latest targets, web-app policy and project loaders | `execution-storage.ts` |
+| `recordings` | Recording persistence, evidence, history, artifacts and statistics | `recording-storage.ts` |
+
+`managed/backend.ts` constructs these services once. `storage-backend.ts` exposes
+lifecycle, health, reconciliation details and operational stores to the server.
+The reconciliation status CLI reads from `managed/reconciliation.ts` directly. Offline
+migration opens its own resources and uses the historical source readers.
 
 The serving composition root injects `managed/operations.ts` to create shared
 profile-health/Evaluation stores and the optional Evaluation coordinator with
-narrow execution-source callbacks. Construction occurs once during owned backend
-initialization, not inside the backend constructor.
+narrow execution-source callbacks. Backend initialization is the only place
+that constructs these stores.
 This keeps failed factory configuration inside an already reachable resource
 owner and keeps operational stores available for accepted shutdown flushes.
-Offline managed adapters omit that factory. A getter arriving after drain cannot
-create it; an earlier retirement request is forwarded to a newly created
-coordinator before it can start. Factories must not start producers themselves.
+Offline managed adapters omit that factory. A newly created coordinator receives
+any pending retirement request before it can start. Deferred published endpoint,
+project reference and Evaluation subgraph loaders check the original owner
+when invoked. They can finish accepted work during drain and reject after
+close, even if another owner still holds the shared database pool.
 The managed lifecycle drains operational producers before closing persistence;
 initialization alone must not start graph execution. Preserve that ordering when
 adding resources. See [feature-readiness consolidation](./feature-readiness-refactoring.md).
@@ -324,9 +337,9 @@ remain in their owning services; the lifecycle does not replay transactions.
 reads and writes. Invalid/unavailable counts fail closed. Transport admission and
 foreground-versus-terminal execution tracking remain separate.
 
-`workflow-inputs.ts` normalizes public paths once, with physical containment still
-enforced by the filesystem adapter. Backend contracts accept typed operations,
-not arbitrary request values. Recording pagination uses one named
+`workflow-inputs.ts` normalizes public paths. Repository contracts accept typed
+operations and managed storage resolves virtual project paths.
+Recording pagination uses one named
 `WorkflowRecordingPageQuery`, with mutable input filters captured before async
 delegation. `workflow-failure.ts` carries stable conflict/busy codes through
 worker error envelopes; adapters inspect native SQLite extended result codes,
@@ -355,28 +368,26 @@ when browser timers are throttled. Undelivered committed notifications hand off
 to the existing authoritative tree reconciler rather than retaining an overflow
 queue or replaying uncertain mutations.
 
-`legacy-workflow-commands.ts` owns legacy project/publication locking and
-post-mutation invalidation hooks. `legacy-project-storage.ts` owns filesystem
-tree/hosted IO, identity-safe saves and post-commit statistics. It receives the
-execution invalidator from composition in the compatibility facade. Hosted saves
-capture their input before adapter acquisition or writer waits; filesystem saves
-reuse the normalized written contents for statistics and the returned revision.
-`legacy-execution-storage.ts` owns filesystem execution/reference loaders,
-targeted web-app access-policy reads and cache/policy invalidation; the existing
-execution cache and source implementations remain unchanged. Published and
-latest web-app loads share one implementation after selecting the executable
-file; source paths and publication bindings still identify the saved project.
-`filesystem-project-identity.ts` supplies the physical ID scan shared by saves
-and cross-project Subgraphs, independently of UI/tree projections.
+Hosted saves capture the request before acquiring the project repository.
+The save keeps the immutable project and dataset strings and copies the nested
+mutation metadata. Normalization writes to a separate object so the receipt
+still describes the original submission. Project and folder creation go to
+`projects`. Bundle uploads go to [`bundles.importFiles`](./project-bundles.md#uploading-bundles-into-the-workflow-library).
 
-`storage-backend.ts` retains mode selection, compatibility exports, capability
-guards, indexed-reference admission/deadlines and shared recording policy.
-Publication dispatch selects one narrow repository inside each supported command
-case, after synchronously capturing the reviewed command. Unsupported commands
-reject before opening storage; filesystem commands enter their existing writer
-without another await. Short project/recording delegations remain explicit. This
-is not a universal repository or SQL framework; legacy IO result nullability and
-mode-specific web-app binding/path mapping remain deliberate.
+Publication dispatch captures reviewed commands synchronously and rejects
+unknown commands before opening storage. Recording history snapshots the page
+and filter while keeping the caller's abort signal connected.
+
+Reference lookups copy graph IDs, reserve a slot and start their deadline
+before waiting for storage. The database receives the remaining budget.
+Check the monotonic clock before each statement, including commit, and before
+accepting a result. A queued reply can run before an overdue timer when the
+event loop is busy. Cancellation releases the caller immediately.
+The database helper keeps the original `pool.connect()` promise until it owns
+the client. If cancellation wins during handoff, the helper destroys the
+unclaimed client as soon as the pool delivers it. The pool admission slot
+stays occupied until acquisition fails or the client is released. This bounds
+the pool queue even when callers disconnect faster than the pool can respond.
 
 Web-app preparation, request-context normalization, runtime options and recording
 identity live in `web-app-execution.ts`, shared by HTTP and WebSocket adapters.
@@ -424,56 +435,47 @@ carries the newest observed revision into its opening state. A concurrent save
 cannot fall between the read and subscription. Failed reads and disconnected
 clients release the temporary listener; this adds no workflow execution work.
 
-Workflow contracts live in `routes/workflows/data-backend.ts`, independently of
-the PostgreSQL implementation. Project IO, publication, execution sources and
-recording repositories are separate interfaces; `WorkflowDataBackend` composes
-them for adapter registration. New consumers should depend on the smallest
-repository they need. Managed compatibility types re-export these contracts,
-rather than making SQLite derive its API from the managed backend class.
+The `WorkflowRepositories` contract in `routes/workflows/data-backend.ts` lists
+the operations that each serving repository exposes. Project and bundle writes
+require the reviewed mutation data. Prepared bundle imports and direct setup
+operations stay outside those contracts. Adding a method to a managed service
+does not automatically expose it to serving callers.
+
+The [offline importer](./vm-to-managed-migration.md) reads historical files and
+SQLite catalogs. `yarn check:file-tree` checks that the serving dependency graph
+cannot reach the legacy publication, history, catalog, recording or transaction
+modules. Keep shared validation and response formatting independent of those
+readers.
 
 `publication-policy.ts` owns reviewed-state validation, version increments,
-endpoint-name/access validation and endpoint publication identity. Adapters
-translate their pointer representation into that policy and recheck it inside
-their existing atomic mutation boundary. Draft-publishing commands check the
-reviewed draft; access/unpublish commands check project identity and publication
-version without requiring an unchanged draft. Endpoint access requires an active
-endpoint publication, not merely a saved endpoint preference or retained history.
-Route uniqueness, artifact integrity, locking, rollback and invalidation remain
-adapter-owned. No generic transaction abstraction replaces those guarantees.
-The command dispatcher snapshots reviewed preconditions before asynchronous
-delegation; SQL adapters also snapshot them at direct-call boundaries. A caller
-mutating its request object during a writer/row-lock wait cannot change the
-publication state that the command was authorized to act on.
+endpoint identity and access validation, and web-app email normalization.
+The publication dispatcher captures reviewed preconditions before waiting for
+storage. The managed service rechecks them in its transaction. Publishing a
+draft checks its revision as well as the project ID and publication version.
+Access changes, restore and unpublish use the project ID and publication version.
+Endpoint access changes also require an active publication. The managed service
+owns route uniqueness, artifact integrity, locking, rollback and invalidation.
 
-`WorkflowStorageServices` owns one serving installation's workflow adapter,
-operational stores and retention timer. `storage-composition.ts` is the serving
-construction site and captures the selected generation and managed connection
-configuration. The mode cannot change during that owner's lifetime. Existing
-route entry points forward to the owner; offline migration adapters remain
-separate and never join serving timers. On shutdown, reject new resource
-construction and fence managed producer startup immediately, then wait for
-initialization/retention and producer shutdown, flush recordings and their health
-evidence, and close resources. Existing
-resources remain available during persistence drain. Failed initialization is
-retryable only after confirmed resource cleanup; unknown cleanup outcomes retain
-the old owner. Failed disposal must never detach it or admit a replacement.
-Managed initialization is single-flight and cannot restart the coordinator after
-drain begins, including through health/Evaluation store getters.
-Shutdown fences an already-constructed managed adapter before awaiting its late
-initialization, so the initializer cannot start a coordinator during shutdown.
-Deferred adapter construction that has not begun is canceled without allocating
-resources; an initializer already running is still awaited and disposed.
-The owner's public operational-store getters route to the selected backend;
-managed owners never construct filesystem health/Evaluation stores. Resource
-shutdown confirms catalog termination before closing local operational stores,
-so accepted deletion hooks retain access to them. An unconfirmed catalog close
-keeps those stores open and the owner fenced. Operational-store closes are
-independently settled even if a disposer throws synchronously.
-The owner exposes a single-flight `drain()` independently of `dispose()`:
-drain fences new construction, stops producers and flushes persistence, while
-disposal reuses that drain and confirms catalog termination before closing stores.
-HTTP/WebSocket admission and active-run waits still belong to the server; do not
-close storage merely because a transport has delivered its foreground response.
+The serving owner captures the connection configuration once. Startup and
+repository requests share one pending initialization. A failure permits a retry only after
+confirmed disposal of the failed backend. A cleanup failure keeps that backend
+attached so another caller cannot create competing workers or pools.
+
+Recording registration can itself be the first repository request. Failed startup
+must release its resources before reporting the error to that caller. Waiting for
+the recording queue during that cleanup would deadlock. Offline migration also
+closes independently of serving recordings.
+
+During retirement, stop accepting new work and let the coordinator finish
+accepted jobs. `drain()` blocks new construction immediately, including a
+deferred constructor that has yet to run. It fences existing producers before
+waiting for pending initialization. Once ready, the managed backend joins reference
+recovery, Evaluations, maintenance and deferred evidence work before stopping the
+recording heartbeat. The owner then flushes recording
+persistence and health outcomes while existing stores are still available.
+`dispose()` shares that drain before releasing the managed context. HTTP and
+WebSocket admission and active-run waits remain the server's responsibility.
+A delivered response can still have pending recording work.
 
 `hosted-runtime-policy.ts` supplies environment, code runner, native IO, reference
 and cross-project loaders, health store, debugger and child-recording options for
@@ -904,9 +906,9 @@ loader. Explicit project/version bindings preserve matching datasets and Subgrap
 wire contracts; local execution never guesses server paths. Legacy aliases obtain
 their artifact-owned datasets through the additive reference-loader hook, not the
 caller's provider. Captured files feed a backpressured ZIP writer without raw
-staging, then one final source check gates atomic publication. The same authenticated
-download contract serves filesystem, local SQLite and managed PostgreSQL/S3 sources;
-the ZIP always lives in private control-API scratch, not authoritative source storage. See
+staging, then one final source check gates atomic publication. The API reads
+revision metadata from PostgreSQL and project and dataset blobs from object
+storage. The ZIP lives in private control-API scratch. See
 [Portable project bundles](project-bundles.md) for ownership, limits, lifecycle,
 security, release requirements and regression commands.
 
@@ -1370,7 +1372,7 @@ read-only in both Docker and Kubernetes. The local
 launcher provisions PostgreSQL/MinIO automatically without exposing their ports.
 See [storage configuration](server-stack.md) for the configuration accepted by each launcher.
 
-- `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS` enables additive execution timing headers for endpoint resolve/materialize/execute stages in both filesystem and managed modes.
+- `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS` enables additive execution timing headers for endpoint resolution, materialization and execution.
 - `RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS` tunes managed runtime-library background reconciliation for API and executor processes.
 - `RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_RETENTION_MS` and `RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_CLEANUP_INTERVAL_MS` tune how long stale managed replica-status rows are kept and how often background cleanup runs.
 - `RIVET_RUNTIME_PROCESS_ROLE=api|executor` tells managed runtime-library readiness reporting which process role the current runtime represents.
@@ -1380,7 +1382,7 @@ See [storage configuration](server-stack.md) for the configuration accepted by e
 Development-only execution measurement is available through:
 
 - `yarn workspace @valerypopoff/rivet-studio-server-api run workflow-execution:measure -- --base-url http://localhost:8080 --endpoint hello-world --kind published --runs 5 --warmups 1`
-- this tool is read-only and meant for route-timing diagnosis; in managed mode it helps compare cold-hit versus warm-hit behavior, while in filesystem mode it exposes the fixed resolve/materialize cost directly without changing server behavior
+- use this read-only tool to compare cold and warm route timings
 
 ### Safety and compatibility
 

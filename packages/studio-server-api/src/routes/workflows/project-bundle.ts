@@ -22,11 +22,8 @@ import {
   type SubgraphProjectTarget,
   type ProjectId,
 } from '@valerypopoff/rivet2-node';
-import {
-  createExecutionSubgraphProjectLoader,
-  readWorkflowProjectDownloadWithBackend,
-  getExplicitBundleService,
-} from './storage-backend.js';
+import { createExecutionSubgraphProjectLoader } from './execution-storage.js';
+import { getWorkflowProjects, getExplicitBundleService } from './project-storage.js';
 import type { WorkflowProjectDownloadVersion } from '../../../../studio-server-shared/workflow-types.js';
 import { PROJECT_BUNDLE_UPLOAD_MAX_BYTES } from '../../../../studio-server-shared/project-bundle-types.js';
 import { createHttpError } from '../../utils/httpError.js';
@@ -115,7 +112,7 @@ function abortableRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<
   });
 }
 
-/** Adapter reuses saved execution snapshots for every backend, including matching datasets. */
+/** Use the same saved project and matching dataset snapshots as execution. */
 export function createSavedBundleSource(
   relativePath: string,
   version: WorkflowProjectDownloadVersion,
@@ -139,14 +136,15 @@ export function createSavedBundleSource(
     versionPolicy,
     validateTarget: (target) => loader.validateTarget(target),
     async root() {
-      let download = await readWorkflowProjectDownloadWithBackend(relativePath, versionPolicy ? 'live' : version);
+      const projects = await getWorkflowProjects();
+      let download = await projects.readWorkflowProjectDownload(relativePath, versionPolicy ? 'live' : version);
       const project = loadProjectFromString(download.contents);
       const snapshot = await target({
         projectId: project.metadata.id,
         version: version === 'live' ? 'latest' : 'published',
       });
       if (versionPolicy && snapshot.selectedVersion === 'published')
-        download = await readWorkflowProjectDownloadWithBackend(relativePath, 'published');
+        download = await projects.readWorkflowProjectDownload(relativePath, 'published');
       if (snapshot.projectContents !== download.contents)
         throw createHttpError(409, 'Project changed while exporting. Retry the export.');
       return snapshot;

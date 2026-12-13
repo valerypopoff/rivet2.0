@@ -12,10 +12,7 @@ import path from 'node:path';
 
 import type {
   WorkflowRecordingExecutionIdentity,
-  WorkflowRecordingFilterStatus,
-  WorkflowRecordingInputFilter,
   WorkflowRecordingRunKind,
-  WorkflowRecordingRunsPageResponse,
   WorkflowRecordingRunSummary,
   WorkflowRecordingStatus,
   WorkflowRecordingWorkflowListResponse,
@@ -38,18 +35,9 @@ import {
   PROJECT_EXTENSION,
 } from './fs-helpers.js';
 import { notifyRecordingPersisted } from './recording-diagnostics.js';
-import { getFilesystemRecordingInputCacheKey, workflowRecordingInputCache } from './recording-input-cache.js';
-import {
-  createWorkflowRecordingInputAfter,
-  filterRecordingInputWindows,
-  isRequestIdInputFilter,
-  parseWorkflowRecordingInputAfter,
-} from './recording-input-filter.js';
 import { buildWorkflowRunStatistics, buildWorkflowRunStatisticsCatalog } from './recording-statistics.js';
-import type { RecordingRunScope } from './recording-workflow-scope.js';
 import {
   getRecordingArtifactPath,
-  readArtifactCompressedBuffer,
   readArtifactText,
   serializeArtifact,
   type WorkflowRecordingArtifactKind,
@@ -60,18 +48,12 @@ import {
   isWorkflowRecordingEnabled,
 } from './recordings-config.js';
 import {
-  countWorkflowRecordingRuns,
   deleteEmptyWorkflowRecordingWorkflows,
   deleteWorkflowRecordingWorkflowRow,
   getWorkflowRecordingIndexRevision,
   getWorkflowRecordingRunRow,
-  getWorkflowRecordingScopeCounts,
-  getWorkflowRecordingStorageState,
-  getWorkflowRecordingWorkflowRowsBySourceProjectPath,
   hasWorkflowRecordingRuns,
   listWorkflowRecordingBundlePaths,
-  listWorkflowRecordingRunRowsByWorkflowId,
-  listWorkflowRecordingRunRowsForWorkflow,
   listWorkflowRecordingRunRowsForWorkflowWindow,
   listWorkflowRecordingStatisticsCatalogRows,
   listWorkflowRecordingStatisticsRows,
@@ -151,26 +133,6 @@ let migrationCopyMode = false;
 export function enableWorkflowRecordingMigrationCopyMode(): void {
   migrationCopyMode = true;
 }
-
-/** Quiesce derived index repair as well as queued writes on the live VM. */
-export async function prepareWorkflowRecordingsForVmMigration(): Promise<void> {
-  migrationCopyMode = true;
-  if (indexRepairTimer) {
-    clearTimeout(indexRepairTimer);
-    indexRepairTimer = null;
-    pendingIndexRepairRoot = '';
-  }
-  await indexRepairPromise;
-  await workflowRecordingStore.flush();
-}
-
-export {
-  disposeWorkflowRecordingQueuePolicy,
-  enqueueWorkflowExecutionRecordingPersistence,
-  flushWorkflowExecutionRecordingPersistence,
-  getWorkflowExecutionRecordingPersistenceMetrics,
-  initializeWorkflowRecordingQueuePolicy,
-} from './recording-persistence.js';
 
 function toWorkflowRecordingRunSummary(row: WorkflowRecordingRunRow): WorkflowRecordingRunSummary {
   return {
@@ -398,7 +360,8 @@ function scheduleWorkflowRecordingIndexRepair(recordingsRoot: string): void {
   indexRepairTimer.unref();
 }
 
-export async function flushWorkflowRecordingIndexRepairForTests(): Promise<void> {
+export async function flushWorkflowRecordingMaintenanceForTests(): Promise<void> {
+  await workflowRecordingStore.flush();
   if (indexRepairTimer) {
     clearTimeout(indexRepairTimer);
     indexRepairTimer = null;
@@ -432,10 +395,9 @@ export async function listWorkflowRecordingWorkflows(root: string): Promise<Work
       includeAggregatePublicationStatus: false,
       includeStats: false,
     });
-    const workflowByPath = recordingWorkflowByPath.get(projectPath);
     // getWorkflowProject already resolves the ID through the validated index
     // cache. Do not deserialize every unrecorded project just to read it again.
-    let workflowId = workflowByPath?.workflowId || project.projectMetadataId || '';
+    let workflowId = project.projectMetadataId || '';
 
     if (!workflowId) {
       try {
@@ -445,7 +407,11 @@ export async function listWorkflowRecordingWorkflows(root: string): Promise<Work
       }
     }
 
-    const recordingWorkflow = (workflowId ? recordingWorkflowById.get(workflowId) : undefined) ?? workflowByPath;
+    // The path stored with a run can be reused after a move. Only an empty
+    // historical catalog entry can be matched by path alone.
+    const workflowByPath = recordingWorkflowByPath.get(projectPath);
+    const recordingWorkflow =
+      recordingWorkflowById.get(workflowId) ?? (workflowByPath?.totalRuns === 0 ? workflowByPath : undefined);
     const shouldIncludeProject =
       Boolean(recordingWorkflow) ||
       (project.settings.status !== 'unpublished' && Boolean(project.settings.endpointName));
@@ -455,7 +421,7 @@ export async function listWorkflowRecordingWorkflows(root: string): Promise<Work
     }
 
     workflows.push({
-      workflowId: workflowId || recordingWorkflow?.workflowId || project.absolutePath,
+      workflowId: recordingWorkflow?.workflowId || workflowId || project.absolutePath,
       project,
       latestRunAt: recordingWorkflow?.latestRunAt,
       totalRuns: recordingWorkflow?.totalRuns ?? 0,
@@ -486,87 +452,16 @@ export async function listWorkflowRecordingWorkflows(root: string): Promise<Work
   return { workflows, totals: sumWorkflowRecordingCounts(recordingWorkflows) };
 }
 
-export async function listWorkflowRecordingRunsPage(
+/** The offline importer reads every run, regardless of status or execution surface. */
+export async function readFilesystemRecordingRunsForMigration(
   root: string,
   workflowId: string,
-  page: number,
-  pageSize: number,
-  statusFilter: WorkflowRecordingFilterStatus,
-  inputFilter: WorkflowRecordingInputFilter | null = null,
-  inputCursor = 0,
-  signal?: AbortSignal,
-  inputAfter?: string,
-  includeSubgraphRuns = false,
-  runScope: RecordingRunScope = inputFilter ? 'roots' : 'all',
-): Promise<WorkflowRecordingRunsPageResponse> {
+  offset: number,
+  limit: number,
+): Promise<WorkflowRecordingRunSummary[]> {
   await ensureWorkflowRecordingStorage(root);
-  const scopeCounts =
-    (workflowId && includeSubgraphRuns) || runScope === 'roots'
-      ? await getWorkflowRecordingScopeCounts(workflowId, runScope === 'families' ? 'all' : runScope)
-      : undefined;
-
-  const normalizedPage = Math.max(1, Math.floor(page));
-  const normalizedPageSize = Math.min(100, Math.max(1, Math.floor(pageSize)));
-  if (inputFilter) {
-    const filteredPage = await listWorkflowRecordingRowsMatchingInputFilter(
-      workflowId,
-      statusFilter,
-      inputFilter,
-      inputCursor,
-      normalizedPageSize,
-      signal,
-      inputAfter,
-      includeSubgraphRuns,
-    );
-
-    return {
-      workflowId,
-      scopeCounts,
-      page: normalizedPage,
-      pageSize: normalizedPageSize,
-      totalRuns: filteredPage.totalRuns,
-      totalRunsExact: filteredPage.totalRunsExact,
-      hasMore: filteredPage.hasMore,
-      nextInputCursor: filteredPage.nextInputCursor,
-      inputSearchAnalyzedRuns: filteredPage.analyzedRuns,
-      nextInputAfter: filteredPage.nextInputAfter,
-      statusFilter,
-      inputFilter,
-      runs: filteredPage.rows.map(toWorkflowRecordingRunSummary),
-    };
-  }
-
-  const totalRuns =
-    scopeCounts && runScope !== 'families'
-      ? statusFilter === 'failed'
-        ? scopeCounts.failedRuns + scopeCounts.suspiciousRuns
-        : scopeCounts.totalRuns
-      : await countWorkflowRecordingRuns(workflowId, statusFilter, includeSubgraphRuns, runScope);
-  const rows = await listWorkflowRecordingRunRowsByWorkflowId(workflowId, {
-    page: normalizedPage,
-    pageSize: normalizedPageSize,
-    statusFilter,
-    includeSubgraphRuns,
-    runScope,
-  });
-
-  return {
-    workflowId,
-    scopeCounts,
-    page: normalizedPage,
-    pageSize: normalizedPageSize,
-    totalRuns,
-    totalRunsExact: true,
-    hasMore: normalizedPage * normalizedPageSize < totalRuns,
-    statusFilter,
-    inputFilter,
-    runs: rows.map((row) => ({
-      ...toWorkflowRecordingRunSummary(row),
-      ...(runScope === 'families' && row.executionIdentity?.surface === 'subgraph_project'
-        ? { familyContext: true as const }
-        : {}),
-    })),
-  };
+  const rows = await listWorkflowRecordingRunRowsForWorkflowWindow(workflowId, { statusFilter: 'all', limit, offset });
+  return rows.map(toWorkflowRecordingRunSummary);
 }
 
 export async function listWorkflowRunStatisticsCatalog(
@@ -586,88 +481,6 @@ export async function getWorkflowRunStatistics(
     await listWorkflowRecordingStatisticsRows(query.period.from, query.period.to, query.target),
     query,
     { includeCost: true },
-  );
-}
-
-async function listWorkflowRecordingRowsMatchingInputFilter(
-  workflowId: string,
-  statusFilter: WorkflowRecordingFilterStatus,
-  inputFilter: WorkflowRecordingInputFilter,
-  inputCursor: number,
-  pageSize: number,
-  signal?: AbortSignal,
-  inputAfter?: string,
-  includeSubgraphRuns = false,
-) {
-  const inputAfterCursor = parseWorkflowRecordingInputAfter(inputAfter, {
-    workflowId,
-    statusFilter,
-    filter: inputFilter,
-    includeSubgraphRuns,
-  });
-  return filterRecordingInputWindows(
-    inputFilter,
-    (after, offset, limit) =>
-      listWorkflowRecordingRunRowsForWorkflowWindow(workflowId, {
-        statusFilter,
-        includeSubgraphRuns,
-        runScope: 'roots',
-        offset: after ? 0 : offset,
-        after: parseWorkflowRecordingInputAfter(after, {
-          workflowId,
-          statusFilter,
-          filter: inputFilter,
-          includeSubgraphRuns,
-        }),
-        limit,
-      }),
-    async (row, readSignal) => {
-      const recordingPath = getRecordingArtifactPath(row.bundlePath, 'recording', row.encoding);
-      let stat: Awaited<ReturnType<typeof fs.stat>>;
-      try {
-        stat = await fs.stat(recordingPath);
-      } catch (error: unknown) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          return null;
-        }
-        throw error;
-      }
-      if (!stat.isFile()) {
-        return null;
-      }
-
-      return workflowRecordingInputCache.getOrLoad(
-        getFilesystemRecordingInputCacheKey({
-          recordingPath,
-          encoding: row.encoding,
-          size: stat.size,
-          mtimeMs: stat.mtimeMs,
-        }),
-        async (cacheSignal) => ({
-          kind: 'artifact' as const,
-          bytes: await readArtifactCompressedBuffer(recordingPath, cacheSignal),
-          encoding: row.encoding,
-        }),
-        readSignal,
-        stat.size * 2 + (row.recordingUncompressedBytes || stat.size) * 4,
-        { requestIdOnly: isRequestIdInputFilter(inputFilter) },
-      );
-    },
-    {
-      inputCursor: inputAfterCursor ? inputAfterCursor.legacyCursor : inputCursor,
-      inputAfter,
-      pageSize,
-      getInputAfter: (row, nextInputCursor) =>
-        createWorkflowRecordingInputAfter(
-          {
-            createdAt: row.createdAt,
-            recordingId: row.id,
-            legacyCursor: nextInputCursor,
-          },
-          { workflowId, statusFilter, filter: inputFilter, includeSubgraphRuns },
-        ),
-      signal,
-    },
   );
 }
 
@@ -693,20 +506,6 @@ export async function readWorkflowRecordingArtifact(
   }
 
   return readArtifactText(filePath, row.encoding);
-}
-
-export async function getWorkflowRecordingSummary(
-  root: string,
-  recordingId: string,
-): Promise<WorkflowRecordingRunSummary> {
-  await ensureWorkflowRecordingStorage(root);
-
-  const row = await getWorkflowRecordingRunRow(recordingId);
-  if (!row) {
-    throw createHttpError(404, 'Recording not found');
-  }
-
-  return toWorkflowRecordingRunSummary(row);
 }
 
 export async function deleteWorkflowRecording(root: string, recordingId: string): Promise<void> {
@@ -880,46 +679,6 @@ export async function persistWorkflowExecutionRecording(
   return recordingId;
 }
 
-export async function deleteWorkflowRecordingsBySourceProjectPath(root: string, projectPath: string): Promise<void> {
-  const recordingsRoot = await ensureWorkflowRecordingStorage(root);
-
-  const relativePath = path.relative(root, projectPath).replace(/\\/g, '/');
-  const workflows = await getWorkflowRecordingWorkflowRowsBySourceProjectPath(projectPath, relativePath);
-
-  for (const workflow of workflows) {
-    const runs = await listWorkflowRecordingRunRowsForWorkflow(workflow.workflowId);
-    for (const run of runs) {
-      await deleteRecordingRun(run);
-    }
-
-    await deleteWorkflowRecordingWorkflowRow(workflow.workflowId);
-
-    await removeEmptyWorkflowProjectRecordingsRoot(recordingsRoot, workflow.workflowId);
-  }
-
-  await deleteEmptyWorkflowRecordingWorkflows();
-}
-
-export async function deleteWorkflowRecordingsByWorkflowId(
-  root: string,
-  workflowId: string | null | undefined,
-): Promise<void> {
-  if (!workflowId) {
-    return;
-  }
-
-  const recordingsRoot = await ensureWorkflowRecordingStorage(root);
-
-  const runs = await listWorkflowRecordingRunRowsForWorkflow(workflowId);
-  for (const run of runs) {
-    await deleteRecordingRun(run);
-  }
-
-  await deleteWorkflowRecordingWorkflowRow(workflowId);
-
-  await removeEmptyWorkflowProjectRecordingsRoot(recordingsRoot, workflowId);
-}
-
 export async function resetWorkflowRecordingStorageForTests(): Promise<void> {
   if (indexRepairTimer) {
     clearTimeout(indexRepairTimer);
@@ -932,8 +691,4 @@ export async function resetWorkflowRecordingStorageForTests(): Promise<void> {
   unresolvedWorkflowRecordingDriftSignature = null;
   await workflowRecordingStore.resetForTests();
   migrationCopyMode = false;
-}
-
-export async function getWorkflowRecordingStorageSchemaVersion(): Promise<string | null> {
-  return getWorkflowRecordingStorageState('schema-version');
 }

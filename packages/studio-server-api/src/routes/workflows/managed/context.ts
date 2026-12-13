@@ -34,7 +34,7 @@ import {
   getManagedWebAppActionRetentionConfig,
 } from '../../../web-app-action-managed-retention.js';
 import { createManagedWorkflowMaintenance, getManagedWorkflowMaintenanceConfig } from './maintenance.js';
-import { createManagedReconciliationTask, getManagedReconciliationStatus } from './reconciliation.js';
+import { createManagedReconciliationTask } from './reconciliation.js';
 import {
   createManagedStaleUploadRetentionTask,
   getManagedStaleUploadRetentionConfig,
@@ -71,7 +71,6 @@ export type ManagedWorkflowContext = {
   endpointSync: ReturnType<typeof createManagedWorkflowEndpointSync>;
   publicationInspector?: ReturnType<typeof acquirePublicationInspector>;
   maintenance: ReturnType<typeof createManagedWorkflowMaintenance>;
-  getReconciliationStatus(): ReturnType<typeof getManagedReconciliationStatus>;
   mappers: typeof mappers;
   initialize(): Promise<void>;
   checkHealth(context?: RuntimeHealthCheckContext): Promise<void>;
@@ -317,7 +316,6 @@ export function createManagedWorkflowContext(
     endpointSync,
     publicationInspector,
     maintenance,
-    getReconciliationStatus: () => getManagedReconciliationStatus(pool),
     mappers,
     initialize,
     checkHealth,

@@ -116,7 +116,6 @@ export const defaultApiTestFiles = [
   'src/tests/project-bundle-import.test.ts',
   'src/tests/project-bundle.test.ts',
   'src/tests/project-reference-summary.test.ts',
-  'src/tests/project-references.test.ts',
   'src/tests/public-endpoint-lookups.test.ts',
   'src/tests/publication-inspector.test.ts',
   'src/tests/published-capacity-load.test.ts',
@@ -175,6 +174,7 @@ export const defaultApiTestFiles = [
   'src/tests/workflow-publication-policy.test.ts',
   'src/tests/workflow-response.test.ts',
   'src/tests/workflow-storage-config.test.ts',
+  'src/tests/workflow-storage-routing.test.ts',
   'src/tests/workflow-storage-services.test.ts',
   'src/tests/writer-fixture-database.test.ts',
 ];

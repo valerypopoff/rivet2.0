@@ -96,8 +96,8 @@ const until = async (predicate: () => Promise<boolean> | boolean, draining = fal
 };
 try {
   await suite.initialize();
-  const created = await suite.workflowMutations.createWorkflowProjectItem('', 'capacity');
-  const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const created = await suite.storage.createWorkflowProjectItem('', 'capacity');
+  const loaded = await suite.storage.loadHostedProject(created.absolutePath);
   const project = isolationFixture(
     `return { result: { type: 'any', value: { ...inputs.input.value, payload: 'x'.repeat(${payloadKiB * 1024}) } } };`,
     2,
@@ -109,12 +109,12 @@ try {
     fs.writeFileSync(inputs.input.value.marker, 'entered');
     while (!fs.existsSync(inputs.input.value.release)) ${busy ? '{}' : 'await new Promise(resolve => setTimeout(resolve, 25));'}
     return { result: { type: 'number', value: inputs.input.value.payload.length } };`;
-  await suite.workflowStorageBackend.saveHostedProject({
+  await suite.storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: serializeProject(project) as string,
     datasetsContents: loaded.datasetsContents,
   });
-  await suite.workflowMutations.publishWorkflowProjectItem(created.relativePath, { endpointName: 'capacity' });
+  await suite.storage.publishWorkflowProjectItem(created.relativePath, { endpointName: 'capacity' });
   if (!direct) await supervisor.prepare();
   await sample();
   const routers = suite.workflowExecution.createWorkflowExecutionRouters(
@@ -122,7 +122,7 @@ try {
   );
   const { workflowsRouter } = await import('../../routes/workflows/index.js');
   const server = createWorkflowExecutionServerHarness({
-    initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+    initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
     workflowsRouter,
     ...routers,
   });
@@ -175,24 +175,19 @@ try {
       }
     }
     await until(() => getActiveHttpExecutionCount() === 0);
-    await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-    const catalog = await suite.workflowRecordings.listWorkflowRecordingWorkflows(suite.workflowsRoot);
+    await suite.storage.flushWorkflowExecutionRecordingPersistence();
+    const catalog = await suite.storage.listWorkflowRecordingWorkflows();
     const workflow = catalog.workflows.find((entry) => entry.project.name === 'capacity');
     assert.ok(workflow);
-    const page = await suite.workflowRecordings.listWorkflowRecordingRunsPage(
-      suite.workflowsRoot,
-      workflow.workflowId,
-      1,
-      100,
-      'all',
-    );
+    const page = await suite.storage.listWorkflowRecordingRunsPage({
+      workflowId: workflow.workflowId,
+      page: 1,
+      pageSize: 100,
+      statusFilter: 'all',
+    });
     assert.equal(page.totalRuns, workers);
     for (const run of page.runs) {
-      const raw = await suite.workflowRecordings.readWorkflowRecordingArtifact(
-        suite.workflowsRoot,
-        run.id,
-        'recording',
-      );
+      const raw = await suite.storage.readWorkflowRecordingArtifact(run.id, 'recording');
       assert.ok(ExecutionRecorder.deserializeFromString(raw).events.length > 0);
     }
     assert.equal(recordingMemory.snapshot().captures, 0);
@@ -212,7 +207,7 @@ try {
     await until(() => getActiveHttpExecutionCount() === 0, true);
   } finally {
     await supervisor.close();
-    await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+    await suite.storage.flushWorkflowExecutionRecordingPersistence();
     await suite.cleanupWorkflowSuite();
   }
   peakBytes = Math.max(peakBytes, await memoryPeak());

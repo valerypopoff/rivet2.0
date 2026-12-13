@@ -135,14 +135,12 @@ const sampler = setInterval(() => {
 async function catalog(verify: boolean) {
   const result: Record<string, number> = {};
   let unavailable = 0;
-  const entries = await suite.workflowStorageBackend.listWorkflowRecordingWorkflowsWithBackend(
-    expectedCapacityUnavailable > 0,
-  );
+  const entries = await suite.storage.listWorkflowRecordingWorkflows(expectedCapacityUnavailable > 0);
   for (const entry of entries.workflows) {
     result[entry.project.name] = entry.totalRuns;
     if (verify || expectedCapacityUnavailable) {
       for (let page = 1; ; page++) {
-        const runs = await suite.workflowStorageBackend.listWorkflowRecordingRunsPageWithBackend({
+        const runs = await suite.storage.listWorkflowRecordingRunsPage({
           workflowId: entry.workflowId,
           page,
           pageSize: 100,
@@ -160,7 +158,7 @@ async function catalog(verify: boolean) {
             continue;
           }
           if (!verify) continue;
-          const raw = await suite.workflowStorageBackend.readWorkflowRecordingArtifactWithBackend(run.id, 'recording');
+          const raw = await suite.storage.readWorkflowRecordingArtifact(run.id, 'recording');
           assert.ok(ExecutionRecorder.deserializeFromString(raw).events.length, 'Empty recording');
         }
         if (page * 100 >= runs.totalRuns) break;
@@ -181,7 +179,7 @@ async function settle() {
     await delay(5);
   }
   await flushEvidenceWork();
-  await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+  await suite.storage.flushWorkflowExecutionRecordingPersistence();
   const capture = recordingMemory.snapshot();
   assert.equal(capture.captures, 0);
   if (expectedCapacityUnavailable) assert.ok(capture.rejections <= expectedCapacityUnavailable);
@@ -224,18 +222,18 @@ try {
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
   await writeRunRecordingsSettings({ maxRunsPerEndpoint: 100000, retentionDays: 1 });
   async function publish(name: string, code: string | undefined, nodes = 1) {
-    const created = await suite.workflowStorageBackend.createWorkflowProjectItemWithBackend('', name);
-    const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+    const created = await suite.storage.createWorkflowProjectItem('', name);
+    const loaded = await suite.storage.loadHostedProject(created.absolutePath);
     const project = isolationFixture(code, nodes);
     project.metadata.id = suite.rivetNode.loadProjectFromString(loaded.contents).metadata.id;
     project.metadata.title = name;
     const save = async () => {
-      await suite.workflowStorageBackend.saveHostedProject({
+      await suite.storage.saveHostedProject({
         projectPath: created.absolutePath,
         contents: serializeProject(project) as string,
         datasetsContents: loaded.datasetsContents,
       });
-      await suite.workflowStorageBackend.publishWorkflowProjectItemWithBackend(created.relativePath, {
+      await suite.storage.publishWorkflowProjectItem(created.relativePath, {
         endpointName: name,
       });
     };
@@ -276,7 +274,7 @@ try {
   if (mode === 'process') await runtime.prepare();
   const { workflowsRouter } = await import('../../routes/workflows/index.js');
   const server = createWorkflowExecutionServerHarness({
-    initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+    initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
     workflowsRouter,
     ...suite.workflowExecution.createWorkflowExecutionRouters(mode === 'process' ? runtime.sessionFactory : undefined),
   });
@@ -308,7 +306,7 @@ try {
   await new Promise<void>((resolve) => control.close(() => resolve()));
   try {
     await runtime.close();
-    await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+    await suite.storage.flushWorkflowExecutionRecordingPersistence();
     await suite.cleanupWorkflowSuite();
     await disposeRuntimeLibrariesBackend();
   } catch (error) {

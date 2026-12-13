@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  createManagedRecordingRepository,
   createManagedWorkflowRecordingService,
   selectManagedRecordingRowsForCleanup,
 } from '../routes/workflows/managed/recordings.js';
@@ -17,6 +18,7 @@ import {
   workflowRecordingInputCache,
 } from '../routes/workflows/recording-input-cache.js';
 import { runRecordingsSettingsRepository } from '../routes/workflows/recordings-config.js';
+import { createDeferred } from './helpers/managed-backend-harness.js';
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import { getWorkflowRecordingCreatedAt } from '../../../studio-server-shared/workflow-recording-time.js';
 import { getManagedWorkflowProjectVirtualPath } from '../routes/workflows/virtual-paths.js';
@@ -39,8 +41,7 @@ test('recording creation time uses the first start lifecycle, including child an
   assert.equal(getWorkflowRecordingCreatedAt([], start), new Date(start).toISOString());
 });
 
-test('managed persistence supplies the captured start to the existing timestamp column, preserving legacy callers', async (t) => {
-  const writes: Array<Parameters<ManagedWorkflowContext['revisions']['insertRecordingRow']>[2]> = [];
+function recordingWriter(insertRecordingRow: ManagedWorkflowContext['revisions']['insertRecordingRow']) {
   const context = {
     pool: {},
     initialize: async () => {},
@@ -50,14 +51,19 @@ test('managed persistence supplies the captured start to the existing timestamp 
         replayProjectBlobKey: 'project',
         replayDatasetBlobKey: null,
       }),
-      insertRecordingRow: async (_pool: unknown, _row: unknown, options: (typeof writes)[number]) => {
-        writes.push(options);
-      },
+      insertRecordingRow,
     },
-    db: {},
+    db: { queryOne: async () => null },
     mappers: {},
   } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+  return createManagedWorkflowRecordingService({ context });
+}
+
+test('managed persistence supplies the captured start to the existing timestamp column, preserving legacy callers', async (t) => {
+  const writes: Array<Parameters<ManagedWorkflowContext['revisions']['insertRecordingRow']>[2]> = [];
+  const service = recordingWriter(async (_pool, _row, options) => {
+    writes.push(options);
+  });
   const project: Project = {
     metadata: { id: 'workflow-a' as Project['metadata']['id'], title: 'A', description: '' },
     graphs: {},
@@ -141,21 +147,47 @@ function createRecordingRow(
   };
 }
 
-test('single recording summary uses its indexed identity without loading artifact bodies', async () => {
-  const row = createRecordingRow('selected', 'Original endpoint', '2026-10-01T00:00:00Z');
+type RecordingQuery = (pool: unknown, sql: string, parameters: unknown[]) => Promise<unknown>;
+
+function recordingReader(options: {
+  db: { queryOne?: RecordingQuery; queryRows?: RecordingQuery };
+  blobStore?: Pick<ManagedWorkflowContext['blobStore'], 'getText' | 'getBytes'>;
+}) {
   const context = {
     pool: {},
     initialize: async () => {},
     revisions: {},
+    mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: String },
+    ...options,
+  } as unknown as ManagedWorkflowContext;
+  return createManagedWorkflowRecordingService({ context });
+}
+
+function recordingWithInput(value: unknown) {
+  return JSON.stringify({
+    strings: {},
+    recording: { events: [{ type: 'start', data: { inputs: { input: { value } } } }] },
+  });
+}
+
+function recordingWindow(rows: RecordingRow[], sql: string, parameters: unknown[]) {
+  if (sql.includes('WITH recording_matches'))
+    return rows.filter((row) => (parameters[1] as string[]).includes(row.recording_id));
+  const after = parameters.length === 5;
+  const offset = after ? rows.findIndex((row) => row.recording_id === parameters[2]) + 1 : Number(parameters[2]);
+  return rows.slice(offset, offset + Number(parameters[after ? 3 : 1]));
+}
+
+test('single recording summary uses its indexed identity without loading artifact bodies', async () => {
+  const row = createRecordingRow('selected', 'Original endpoint', '2026-10-01T00:00:00Z');
+  const service = recordingReader({
     db: {
-      queryOne: async (_pool: unknown, sql: string, values: unknown[]) => {
+      queryOne: async (_pool, sql, values) => {
         assert.match(sql, /WHERE recording_id = \$1/);
         return values[0] === row.recording_id ? row : null;
       },
     },
-    mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: string) => value },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+  });
   const result = await service.getWorkflowRecordingSummary('selected');
   assert.equal(result.endpointNameAtExecution, 'Original endpoint');
   assert.equal(result.sourceProjectName, 'Project A');
@@ -245,47 +277,12 @@ test('managed recording statistics preserve web-app action identity and run-kind
     execution_surface: 'subgraph_project',
     graph_id_at_execution: 'extract',
   };
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    withTransaction: async () => {},
-    revisions: {
-      uploadRecordingBlobs: async () => ({
-        recordingBlobKey: 'recording',
-        replayProjectBlobKey: 'project',
-        replayDatasetBlobKey: null,
-      }),
-      insertRecordingRow: async () => {},
-      deleteBlobKeysBestEffort: async () => {},
-    },
+  const service = recordingReader({
     db: {
       queryOne: async () => null,
-      queryRows: async (_client: unknown, sql: string) =>
+      queryRows: async (_client, sql) =>
         sql.includes('WITH source AS') ? [{ ...webAppRow, metadata_valid: 1, total_runs: '1' }] : [webAppRow, childRow],
     },
-    blobStore: { getText: async () => '' },
-    mappers: {
-      getWorkflowStatus: () => 'unpublished',
-      mapWorkflowRowToProjectItem: () => ({}),
-      toIsoString: (value: unknown) => String(value),
-      WORKFLOW_COLUMNS_QUALIFIED: '',
-      RECORDING_COLUMNS: 'recording_id',
-    },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({
-    context,
-    getRecordingConfig: () => ({
-      enabled: true,
-      compression: 'gzip',
-      gzipLevel: 4,
-      maxPendingWrites: 100,
-      includePartialOutputs: false,
-      includeTrace: false,
-      datasetMode: 'none',
-      retentionDays: 0,
-      maxRunsPerEndpoint: 0,
-      maxTotalBytes: 0,
-    }),
   });
 
   const catalog = await service.listWorkflowRunStatisticsCatalog('web_app');
@@ -313,39 +310,20 @@ test('managed Any scope applies status, pagination and input continuations witho
     assert.equal(parameters[0], '');
     return sql.includes("status IN ('failed', 'suspicious')") ? rows.filter((row) => row.status !== 'succeeded') : rows;
   };
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    revisions: {},
-    maintenance: { registerTask: () => () => {} },
+  const service = recordingReader({
     db: {
-      queryOne: async (_pool: unknown, sql: string, parameters: unknown[]) => {
+      queryOne: async (_pool, sql, parameters) => {
         const matches = scopedRows(sql, parameters);
         return sql.includes('AS "totalRuns"')
           ? { totalRuns: matches.length, failedRuns: 0, suspiciousRuns: 1 }
           : { total_runs: matches.length };
       },
-      queryRows: async (_pool: unknown, sql: string, parameters: unknown[]) => {
-        const available = scopedRows(sql, parameters);
-        if (sql.includes('WITH recording_matches'))
-          return available.filter((row) => (parameters[1] as string[]).includes(row.recording_id));
-        const after = parameters.length === 5;
-        const offset = after
-          ? available.findIndex((row) => row.recording_id === parameters[2]) + 1
-          : Number(parameters[2]);
-        return available.slice(offset, offset + Number(parameters[after ? 3 : 1]));
+      queryRows: async (_pool, sql, parameters) => {
+        return recordingWindow(scopedRows(sql, parameters), sql, parameters);
       },
     },
-    blobStore: {
-      getText: async () =>
-        JSON.stringify({
-          strings: {},
-          recording: { events: [{ type: 'start', data: { inputs: { input: { value: { matched: true } } } } }] },
-        }),
-    },
-    mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: unknown) => String(value) },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+    blobStore: { getText: async () => recordingWithInput({ matched: true }) },
+  });
   const page = await service.listWorkflowRecordingRunsPage('', 1, 1, 'all');
   assert.equal(page.totalRuns, 2);
   assert.equal(page.runs[0]!.workflowId, 'workflow-b');
@@ -396,12 +374,9 @@ test('managed caller scope wires related counts, status filters and matching inp
     assert.match(sql, /COALESCE\(root\.execution_surface, ''\) <> 'subgraph_project'/);
     return sql.includes("AND status IN ('failed', 'suspicious')") ? [child] : rows;
   };
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    revisions: {},
+  const service = recordingReader({
     db: {
-      queryOne: async (_pool: unknown, sql: string, parameters: unknown[]) => {
+      queryOne: async (_pool, sql, parameters) => {
         const matches = available(sql, parameters);
         if (sql.includes('AS total_runs')) return { total_runs: matches.length };
         assert.match(sql, /AS "totalRuns"/);
@@ -411,27 +386,12 @@ test('managed caller scope wires related counts, status filters and matching inp
           suspiciousRuns: 0,
         };
       },
-      queryRows: async (_pool: unknown, sql: string, parameters: unknown[]) => {
-        const matching = available(sql, parameters);
-        if (sql.includes('WITH recording_matches'))
-          return matching.filter((row) => (parameters[1] as string[]).includes(row.recording_id));
-        const after = parameters.length === 5;
-        const offset = after
-          ? matching.findIndex((row) => row.recording_id === parameters[2]) + 1
-          : Number(parameters[2]);
-        return matching.slice(offset, offset + Number(parameters[after ? 3 : 1]));
+      queryRows: async (_pool, sql, parameters) => {
+        return recordingWindow(available(sql, parameters), sql, parameters);
       },
     },
-    blobStore: {
-      getText: async () =>
-        JSON.stringify({
-          strings: {},
-          recording: { events: [{ type: 'start', data: { inputs: { input: { value: { matched: true } } } } }] },
-        }),
-    },
-    mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: unknown) => String(value) },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+    blobStore: { getText: async () => recordingWithInput({ matched: true }) },
+  });
   const page = await service.listWorkflowRecordingRunsPage(
     'workflow-a',
     1,
@@ -490,16 +450,13 @@ test('managed input continuations enrich only matches and preserve progress acro
   );
   let counts = 0;
   const queries: string[] = [];
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    revisions: {},
+  const service = recordingReader({
     db: {
       queryOne: async () => {
         counts++;
         return { totalRuns: 4, failedRuns: 0, suspiciousRuns: 0 };
       },
-      queryRows: async (_pool: unknown, sql: string, parameters: unknown[]) => {
+      queryRows: async (_pool, sql, parameters) => {
         queries.push(sql);
         if (sql.includes('WITH recording_matches')) {
           assert.deepEqual(parameters[1], ['race-1', 'race-2', 'race-3']);
@@ -515,15 +472,8 @@ test('managed input continuations enrich only matches and preserve progress acro
         return rows.slice(Number(parameters[2]));
       },
     },
-    blobStore: {
-      getText: async () =>
-        JSON.stringify({
-          recording: { events: [{ type: 'start', data: { inputs: { input: { value: { request_id: 'needle' } } } } }] },
-        }),
-    },
-    mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: unknown) => String(value) },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+    blobStore: { getText: async () => recordingWithInput({ request_id: 'needle' }) },
+  });
   const page = await service.listWorkflowRecordingRunsPage(
     '',
     1,
@@ -546,24 +496,16 @@ test('managed input continuations enrich only matches and preserve progress acro
 });
 
 test('managed search validates cursors before counts and stops after a canceled active metadata read', async () => {
-  let started!: () => void, finish!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
+  const entered = createDeferred<void>();
+  const pending = createDeferred<void>();
   let counts = 0,
     windows = 0;
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    revisions: {},
+  const service = recordingReader({
     db: {
       queryOne: async () => {
         counts++;
-        started();
-        await pending;
+        entered.resolve();
+        await pending.promise;
         return { totalRuns: 1 };
       },
       queryRows: async () => {
@@ -571,17 +513,18 @@ test('managed search validates cursors before counts and stops after a canceled 
         return [];
       },
     },
-    mappers: { RECORDING_COLUMNS: 'recording_id' },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+  });
   const filter = { path: '$.request_id', operator: '==' as const, value: 'needle' };
-  await assert.rejects(service.listWorkflowRecordingRunsPage('', 1, 20, 'all', filter, 0, undefined, 'invalid'));
+  await assert.rejects(
+    service.listWorkflowRecordingRunsPage('', 1, 20, 'all', filter, 0, undefined, 'invalid'),
+    /Invalid recording input search continuation/,
+  );
   assert.equal(counts, 0);
   const controller = new AbortController();
   const search = service.listWorkflowRecordingRunsPage('', 1, 20, 'all', filter, 0, controller.signal);
-  await entered;
+  await entered.promise;
   controller.abort();
-  finish();
+  pending.resolve();
   await assert.rejects(search, { name: 'AbortError' });
   assert.equal(windows, 0);
 });
@@ -593,14 +536,11 @@ test('input search rechecks replaced traces during extraction and hydration with
     const current = { ...old, recording_blob_key: `current-${phase}` };
     let replaced = false;
     const reads: string[] = [];
-    const context = {
-      pool: {},
-      initialize: async () => {},
-      revisions: {},
+    const service = recordingReader({
       db: {
-        queryOne: async (_pool: unknown, sql: string) =>
+        queryOne: async (_pool, sql) =>
           sql.includes('WHERE recording_id=$1') ? current : { totalRuns: 2, failedRuns: 0, suspiciousRuns: 0 },
-        queryRows: async (_pool: unknown, sql: string) => {
+        queryRows: async (_pool, sql) => {
           if (sql.includes('WITH recording_matches')) {
             replaced = true;
             return [current, later];
@@ -610,37 +550,21 @@ test('input search rechecks replaced traces during extraction and hydration with
         },
       },
       blobStore: {
-        getText: async (key: string) => {
+        getText: async (key) => {
           reads.push(key);
           if (key === old.recording_blob_key && phase === 'missing') {
             replaced = true;
             throw Object.assign(new Error('missing'), { name: 'NoSuchKey' });
           }
-          return JSON.stringify({
-            recording: {
-              events: [
-                {
-                  type: 'start',
-                  data: {
-                    inputs: {
-                      input: { value: { request_id: key === current.recording_blob_key ? 'other' : 'needle' } },
-                    },
-                  },
-                },
-              ],
-            },
-          });
+          return recordingWithInput({ request_id: key === current.recording_blob_key ? 'other' : 'needle' });
         },
       },
-      mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: unknown) => String(value) },
-    } as unknown as ManagedWorkflowContext;
-    const result = await createManagedWorkflowRecordingService({ context }).listWorkflowRecordingRunsPage(
-      '',
-      1,
-      20,
-      'all',
-      { path: '$.request_id', operator: '==', value: 'needle' },
-    );
+    });
+    const result = await service.listWorkflowRecordingRunsPage('', 1, 20, 'all', {
+      path: '$.request_id',
+      operator: '==',
+      value: 'needle',
+    });
     assert.deepEqual(
       result.runs.map((row) => row.id),
       [later.recording_id],
@@ -665,61 +589,21 @@ test('managed input filtering reads a bounded newest-first window and returns a 
   rows[0]!.recording_cursor_created_at = '2026-08-04T12:59:00.000123Z';
   const queryCalls: Array<{ sql: string; parameters: unknown[] }> = [];
   let blobReads = 0;
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    withTransaction: async () => {},
-    revisions: {
-      uploadRecordingBlobs: async () => ({
-        recordingBlobKey: 'recording',
-        replayProjectBlobKey: 'project',
-        replayDatasetBlobKey: null,
-      }),
-      insertRecordingRow: async () => {},
-      deleteBlobKeysBestEffort: async () => {},
-    },
+  const service = recordingReader({
     db: {
       queryOne: async () => null,
-      queryRows: async (_pool: unknown, sql: string, parameters: unknown[]) => {
+      queryRows: async (_pool, sql, parameters) => {
         queryCalls.push({ sql, parameters });
-        if (sql.includes('WITH recording_matches'))
-          return rows.filter((row) => (parameters[1] as string[]).includes(row.recording_id));
-        const offset =
-          parameters.length === 5
-            ? rows.findIndex((row) => row.recording_id === parameters[2]) + 1
-            : Number(parameters[2]);
-        const limit = Number(parameters[parameters.length === 5 ? 3 : 1]);
-        return rows.slice(offset, offset + limit);
+        return recordingWindow(rows, sql, parameters);
       },
     },
     blobStore: {
-      getText: async (key: string) => {
+      getText: async (key) => {
         blobReads += 1;
-        return JSON.stringify({
-          recording: {
-            events: [
-              {
-                type: 'start',
-                data: {
-                  inputs: { input: { value: { requestId: key === rows[0]!.recording_blob_key ? 'fresh' : key } } },
-                },
-              },
-            ],
-          },
-          strings: {},
-        });
+        return recordingWithInput({ requestId: key === rows[0]!.recording_blob_key ? 'fresh' : key });
       },
     },
-    maintenance: { registerTask: () => () => {} },
-    mappers: {
-      getWorkflowStatus: () => 'unpublished',
-      mapWorkflowRowToProjectItem: () => ({}),
-      toIsoString: (value: unknown) => String(value),
-      WORKFLOW_COLUMNS_QUALIFIED: '',
-      RECORDING_COLUMNS: 'recording_id',
-    },
-  } as unknown as ManagedWorkflowContext;
-  const service = createManagedWorkflowRecordingService({ context });
+  });
 
   const page = await service.listWorkflowRecordingRunsPage('workflow-a', 1, 20, 'all', {
     path: '$.requestId',
@@ -779,7 +663,7 @@ test('managed input search supplies descriptor bounds only for encoded byte read
   row.recording_compressed_bytes = artifact.descriptor.storedBytes;
   row.recording_uncompressed_bytes = artifact.descriptor.decodedBytes;
   for (const byteReader of [true, false]) {
-    t.mock.method(
+    const cache = t.mock.method(
       workflowRecordingInputCache,
       'getOrLoad',
       async (_key: string, load: Parameters<typeof workflowRecordingInputCache.getOrLoad>[1]) => {
@@ -798,27 +682,24 @@ test('managed input search supplies descriptor bounds only for encoded byte read
         return { exists: true, value: 'needle' };
       },
     );
-    const context = {
-      pool: {},
-      initialize: async () => {},
-      revisions: {},
+    const service = recordingReader({
       db: {
         queryOne: async () => null,
-        queryRows: async (_pool: unknown, sql: string, parameters: unknown[]) =>
+        queryRows: async (_pool, sql, parameters) =>
           sql.includes('WITH recording_matches') || Number(parameters[2]) === 0 ? [row] : [],
       },
       blobStore: {
         getText: async () => text,
         ...(byteReader ? { getBytes: async () => artifact.bytes } : {}),
       },
-      mappers: { RECORDING_COLUMNS: 'recording_id', toIsoString: (value: unknown) => String(value) },
-    } as unknown as ManagedWorkflowContext;
-    const service = createManagedWorkflowRecordingService({ context });
+    });
     const page = await service.listWorkflowRecordingRunsPage('workflow-a', 1, 20, 'all', {
       path: '$',
       operator: '==' as const,
       value: 'needle',
     });
+    assert.equal(cache.mock.callCount(), 1);
+    cache.mock.restore();
     assert.deepEqual(
       page.runs.map((run) => run.id),
       [row.recording_id],
@@ -967,49 +848,8 @@ test('managed retention preserves startup recovery, live settings, fencing and c
 
 test('managed recording imports account for UTF-8 bytes instead of JavaScript characters', async () => {
   const insertedRows: RecordingInsertRowData[] = [];
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    withTransaction: async () => {},
-    revisions: {
-      uploadRecordingBlobs: async () => ({
-        recordingBlobKey: 'recording',
-        replayProjectBlobKey: 'project',
-        replayDatasetBlobKey: null,
-      }),
-      insertRecordingRow: async (_client: object, row: RecordingInsertRowData) => {
-        insertedRows.push(row);
-      },
-      deleteBlobKeysBestEffort: async () => {},
-    },
-    db: {
-      queryOne: async () => null,
-      queryRows: async () => [],
-    },
-    blobStore: { getText: async () => '' },
-    mappers: {
-      getWorkflowStatus: () => 'unpublished',
-      mapWorkflowRowToProjectItem: () => ({}),
-      toIsoString: (value: unknown) => String(value),
-      WORKFLOW_COLUMNS_QUALIFIED: '',
-      RECORDING_COLUMNS: 'recording_id',
-    },
-  } as unknown as ManagedWorkflowContext;
-
-  const service = createManagedWorkflowRecordingService({
-    context,
-    getRecordingConfig: () => ({
-      enabled: true,
-      compression: 'gzip',
-      gzipLevel: 4,
-      maxPendingWrites: 100,
-      includePartialOutputs: false,
-      includeTrace: false,
-      datasetMode: 'none',
-      retentionDays: 0,
-      maxRunsPerEndpoint: 0,
-      maxTotalBytes: 0,
-    }),
+  const service = recordingWriter(async (_pool, row) => {
+    insertedRows.push(row);
   });
   await service.importWorkflowRecording({
     recordingId: 'unicode',
@@ -1031,4 +871,27 @@ test('managed recording imports account for UTF-8 bytes instead of JavaScript ch
   assert.equal(insertedRow.recordingCompressedBytes, 2);
   assert.equal(insertedRow.projectCompressedBytes, 2);
   assert.equal(insertedRow.datasetCompressedBytes, 0);
+});
+
+test('evidence history keeps the submitted workflow, page and signal through initialization', async () => {
+  const signal = new AbortController().signal;
+  const context = {
+    pool: {},
+    revisions: {},
+    mappers: {},
+    db: {
+      async queryOne(_pool: unknown, _sql: string, params: unknown[], requestSignal: AbortSignal) {
+        assert.deepEqual(params, ['original', false, 10, 10]);
+        assert.equal(requestSignal, signal);
+        return { total: 0, playable: 0, rows: [] };
+      },
+    },
+  } as unknown as ManagedWorkflowContext;
+  const recordings = createManagedRecordingRepository(context, async () => {});
+  const query = { workflowId: 'original', page: 2, pageSize: 10, includeEvidence: true, signal };
+  const page = recordings.listWorkflowRecordingRunsPage(query);
+  query.workflowId = 'replacement';
+  query.page = 3;
+  query.signal = new AbortController().signal;
+  assert.equal((await page).workflowId, 'original');
 });

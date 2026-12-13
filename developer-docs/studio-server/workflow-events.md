@@ -424,6 +424,11 @@ metadata filters. They are display/query evidence, never access authority.
   their default drafts and convert to local time only for display. Do not round-trip
   default bounds through unzoned local time: the repeated daylight-saving hour can
   shift them by an hour.
+- Event writes, run outcomes, reports and retention use the same PostgreSQL
+  search path as the managed schema migration. Keep that search path consistent
+  across all connections. The reader preserves connection options and applies
+  read-only mode and its 4 MiB `work_mem` setting last. If an installation uses
+  a separate schema, its maintenance lease only covers that schema's event tables.
 - Retention captures the saved day count once per pass, uses the existing
   maintenance lease and deletes at most 10,000 oldest expired rows per pass.
   It continues when new writes are disabled. Bursts beyond that cleanup rate

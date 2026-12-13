@@ -6,7 +6,6 @@ import test from 'node:test';
 import { configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
 import { observeFileReads } from './helpers/file-reads.js';
 import { initializeMemoryAppSettings } from './helpers/memory-app-settings.js';
-import { createReviewedFilesystemMutationFixtures } from './helpers/reviewed-publication.js';
 import { createWorkflowTestRoots, resetWorkflowTestRoots } from './helpers/workflow-fixtures.js';
 
 // test-style: fixture-read: Reads generated index/project fixtures to exercise metadata errors and verify capture leaves source files unchanged.
@@ -16,7 +15,6 @@ const envKeys = [
   'RIVET_WORKFLOWS_ROOT',
   'RIVET_WORKFLOW_RECORDINGS_ROOT',
   'RIVET_APP_DATA_ROOT',
-  'RIVET_STORAGE_MODE',
 ] as const;
 
 const previousEnv = new Map<string, string | undefined>();
@@ -32,16 +30,78 @@ process.env.RIVET_WORKSPACE_ROOT = tempRoot;
 process.env.RIVET_WORKFLOWS_ROOT = workflowsRoot;
 process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = recordingsRoot;
 process.env.RIVET_APP_DATA_ROOT = appDataRoot;
-process.env.RIVET_STORAGE_MODE = 'filesystem';
 
 const workflowFs = await import('../routes/workflows/fs-helpers.js');
-const workflowMutations = createReviewedFilesystemMutationFixtures(
-  await import('../routes/workflows/workflow-mutations.js'),
-);
+const { createWorkflowPublicationStateHashFromContents } = await import('../routes/workflows/publication.js');
+const { createEndpointPublication } = await import('../routes/workflows/publication-policy.js');
+const { getWorkflowProject } = await import('../routes/workflows/workflow-query.js');
 const workflowRecordings = await import('../routes/workflows/recordings.js');
 const workflowRecordingDb = await import('../routes/workflows/recordings-db.js');
 const { writeRunRecordingsSettings } = await import('../routes/workflows/recordings-config.js');
 const rivetNode = await import('@valerypopoff/rivet2-node');
+
+// Seed the historical on-disk format, including the cached identity used by recording lookups.
+async function createRecordingProject(name: string, endpointName?: string) {
+  const root = await workflowFs.ensureWorkflowsRoot();
+  const file = path.join(root, name + workflowFs.PROJECT_EXTENSION);
+  const contents = workflowFs.createBlankProjectFile(name);
+  await fs.writeFile(file, contents);
+  if (endpointName) {
+    const { versionId, publishedAt } = createEndpointPublication({ endpointName });
+    await fs.writeFile(workflowFs.getPublishedWorkflowSnapshotPath(root, versionId), contents);
+    await fs.writeFile(
+      workflowFs.getWorkflowProjectSettingsPath(file),
+      JSON.stringify({
+        endpointName,
+        publishedEndpointName: endpointName,
+        publishedSnapshotId: versionId,
+        publishedStateHash: createWorkflowPublicationStateHashFromContents(contents, null, endpointName),
+        lastPublishedAt: publishedAt,
+        publicationVersion: '1',
+      }),
+    );
+  }
+  return getWorkflowProject(root, file);
+}
+
+async function recordingWriter(sourceProjectPath: string, endpointName: string) {
+  const [project, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(sourceProjectPath);
+  const workflowId = project.metadata.id;
+  assert.ok(workflowId);
+  type Recording = Parameters<typeof workflowRecordings.persistWorkflowExecutionRecording>[0];
+  async function persist(overrides: Partial<Recording> = {}) {
+    const id = await workflowRecordings.persistWorkflowExecutionRecording({
+      workflowsRoot,
+      sourceProject: project,
+      sourceProjectPath,
+      executedProject: project,
+      executedAttachedData: attachedData,
+      executedDatasets: [],
+      endpointName,
+      recordingSerialized: JSON.stringify({
+        version: 1,
+        recording: { recordingId: 'fixture', events: [], startTs: 1, finishTs: 1 },
+        assets: {},
+        strings: {},
+      }),
+      runKind: 'latest',
+      status: 'succeeded',
+      durationMs: 1,
+      ...overrides,
+    });
+    assert.ok(id);
+    return id;
+  }
+  return { workflowId, persist };
+}
+
+async function seedIndexedRecording(name: string, publishedEndpoint?: string) {
+  const created = await createRecordingProject(name, publishedEndpoint);
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, publishedEndpoint ?? 'previous-endpoint');
+  await persist({ runKind: 'published' });
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
+  return workflowId;
+}
 
 async function resetFilesystemRoots(): Promise<void> {
   await workflowRecordings.resetWorkflowRecordingStorageForTests();
@@ -49,8 +109,8 @@ async function resetFilesystemRoots(): Promise<void> {
 }
 
 test.beforeEach(async () => {
-  await initializeMemoryAppSettings();
   await resetFilesystemRoots();
+  await initializeMemoryAppSettings();
 });
 
 test.after(async () => {
@@ -88,8 +148,8 @@ test('workflow and recordings roots initialize separately', async () => {
 });
 
 test('filesystem recordings preserve optional target names and legacy traces without modifying the source project', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'RecordedTargetNames');
-  const [project, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const created = await createRecordingProject('RecordedTargetNames');
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, 'names');
   const before = await fs.readFile(created.absolutePath, 'utf8');
   const target = {
     nodeId: 'node',
@@ -115,61 +175,38 @@ test('filesystem recordings preserve optional target names and legacy traces wit
             data: {
               graphId: 'main',
               inputs: {},
-              execution: { projectId: project.metadata.id },
+              execution: { projectId: workflowId },
               ...(named ? { subgraphTargets: [target] } : {}),
             },
           },
         ],
       },
     });
-    const id = await workflowRecordings.persistWorkflowExecutionRecording({
-      workflowsRoot,
-      sourceProject: project,
-      sourceProjectPath: created.absolutePath,
-      executedProject: project,
-      executedAttachedData: attachedData,
-      executedDatasets: [],
-      endpointName: 'names',
-      recordingSerialized: serialized,
-      runKind: 'latest',
-      status: 'succeeded',
-      durationMs: 1,
-    });
-    assert.ok(id);
+    const id = await persist({ recordingSerialized: serialized });
     const restored = await workflowRecordings.readWorkflowRecordingArtifact(workflowsRoot, id, 'recording');
     assert.equal(restored, serialized);
-    assert.deepEqual(JSON.parse(restored).recording.events[0].data.subgraphTargets, named ? [target] : undefined);
   }
   assert.equal(await fs.readFile(created.absolutePath, 'utf8'), before);
 });
 
 test('filesystem run statistics exclude editor recordings without relying on execution surface', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'EditorStatistics');
-  const [project, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const created = await createRecordingProject('EditorStatistics');
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, 'editor-statistics');
   for (const [runKind, executionIdentity] of [
     ['published', { surface: 'workflow_endpoint' }],
     ['editor', undefined],
     ['editor', { surface: 'workflow_endpoint' }],
   ] as const) {
-    await workflowRecordings.persistWorkflowExecutionRecording({
-      workflowsRoot,
-      sourceProject: project,
-      sourceProjectPath: created.absolutePath,
-      executedProject: project,
-      executedAttachedData: attachedData,
-      executedDatasets: [],
-      endpointName: 'editor-statistics',
-      recordingSerialized: '{}',
+    await persist({
       runKind,
-      status: 'succeeded',
       durationMs: 10,
       executionIdentity,
       cost: { status: 'complete', knownCostUsd: 0.125 },
     });
   }
-  await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
   const query = {
-    target: { surface: 'endpoint' as const, workflowId: project.metadata.id! },
+    target: { surface: 'endpoint' as const, workflowId },
     period: { from: new Date(Date.now() - 60_000).toISOString(), to: new Date(Date.now() + 60_000).toISOString() },
     runKind: 'both' as const,
     includeFailed: true,
@@ -193,89 +230,65 @@ test('filesystem run statistics exclude editor recordings without relying on exe
 });
 
 test('filesystem recordings keep logical start time even when the earlier run completes last', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'StartTime');
-  const [project, attached] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const created = await createRecordingProject('StartTime');
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, 'start-time');
   const starts = [new Date(Date.now() - 20_000).toISOString(), new Date(Date.now() - 40_000).toISOString()];
   const ids: string[] = [];
   for (const [index, status] of (['failed', 'succeeded'] as const).entries()) {
-    ids.push(
-      (await workflowRecordings.persistWorkflowExecutionRecording({
-        createdAt: starts[index],
-        workflowsRoot,
-        sourceProject: project,
-        sourceProjectPath: created.absolutePath,
-        executedProject: project,
-        executedAttachedData: attached,
-        executedDatasets: [],
-        endpointName: 'start-time',
-        recordingSerialized: '{}',
-        runKind: 'latest',
-        status,
-        durationMs: 1,
-      }))!,
-    );
+    const surface = index === 0 ? 'workflow_endpoint' : 'subgraph_project';
+    ids.push(await persist({ createdAt: starts[index], status, executionIdentity: { surface } }));
   }
-  await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
   assert.equal((await workflowRecordingDb.getWorkflowRecordingRunRow(ids[0]!))!.createdAt, starts[0]);
   assert.equal((await workflowRecordingDb.getWorkflowRecordingRunRow(ids[1]!))!.createdAt, starts[1]);
   assert.ok(
     Number(ids[1]!.split('-')[0]) > Date.parse(starts[1]!),
     'storage identity still belongs to persistence time',
   );
+  const page = (offset: number) =>
+    workflowRecordings.readFilesystemRecordingRunsForMigration(workflowsRoot, workflowId, offset, 1);
+  assert.deepEqual(
+    [...(await page(0)), ...(await page(1))].map((run) => [run.id, run.status, run.executionIdentity?.surface]),
+    [
+      [ids[0], 'failed', 'workflow_endpoint'],
+      [ids[1], 'succeeded', 'subgraph_project'],
+    ],
+  );
 });
 
 test('deleting a recording checks remaining history without materializing row arrays', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'BoundedDelete');
-  const [project, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const created = await createRecordingProject('BoundedDelete');
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, 'bounded-delete');
   const ids: string[] = [];
   for (const surface of ['workflow_endpoint', 'subgraph_project'] as const) {
-    const id = await workflowRecordings.persistWorkflowExecutionRecording({
-      workflowsRoot,
-      sourceProject: project,
-      sourceProjectPath: created.absolutePath,
-      executedProject: project,
-      executedAttachedData: attachedData,
-      executedDatasets: [],
-      endpointName: 'bounded-delete',
-      recordingSerialized: JSON.stringify({
-        version: 1,
-        recording: { recordingId: surface, events: [], startTs: 1, finishTs: 1 },
-        assets: {},
-        strings: {},
-      }),
-      runKind: 'latest',
+    const id = await persist({
       status: surface === 'workflow_endpoint' ? 'succeeded' : 'failed',
       executionIdentity: { surface },
-      durationMs: 1,
     });
-    assert.ok(id);
     ids.push(id);
   }
 
   // Drain persistence-triggered retention so the spy measures deletion only.
-  await workflowRecordings.flushWorkflowExecutionRecordingPersistence();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
 
   const allRows = t.mock.method(StatementSync.prototype, 'all');
-  const recordingRowArrays = () => allRows.mock.calls.filter((call) => call.arguments[0] === project.metadata.id);
+  const recordingRowArrays = () => allRows.mock.calls.filter((call) => call.arguments[0] === workflowId);
   await workflowRecordings.deleteWorkflowRecording(workflowsRoot, ids[0]!);
   assert.deepEqual(recordingRowArrays(), []);
   // A remaining failed child recording still counts as retained history.
   assert.ok(await workflowRecordingDb.getWorkflowRecordingRunRow(ids[1]!));
-  assert.equal(await workflowFs.pathExists(path.join(recordingsRoot, project.metadata.id!)), true);
+  assert.equal(await workflowFs.pathExists(path.join(recordingsRoot, workflowId)), true);
   await workflowRecordings.deleteWorkflowRecording(workflowsRoot, ids[1]!);
   assert.deepEqual(recordingRowArrays(), []);
   assert.equal(await workflowRecordingDb.getWorkflowRecordingRunRow(ids[1]!), null);
   allRows.mock.restore();
   assert.equal((await workflowRecordingDb.listWorkflowRecordingWorkflowStatsRows()).length, 0);
-  assert.equal(await workflowFs.pathExists(path.join(recordingsRoot, project.metadata.id!)), false);
+  assert.equal(await workflowFs.pathExists(path.join(recordingsRoot, workflowId)), false);
 });
 
 test('recordings catalog reuses cached project IDs without reopening unpublished projects', async (t) => {
-  const draft = await workflowMutations.createWorkflowProjectItem('', 'CachedDraft');
-  const published = await workflowMutations.createWorkflowProjectItem('', 'CachedPublished');
-  await workflowMutations.publishWorkflowProjectItem(published.relativePath, {
-    endpointName: 'cached-published',
-  });
+  const draft = await createRecordingProject('CachedDraft');
+  const published = await createRecordingProject('CachedPublished', 'cached-published');
   assert.ok(draft.projectMetadataId);
   assert.ok(published.projectMetadataId);
 
@@ -299,8 +312,7 @@ test('recordings catalog reuses cached project IDs without reopening unpublished
 });
 
 test('recordings catalog resolves project identity when metadata cache writes are denied', async (t) => {
-  const published = await workflowMutations.createWorkflowProjectItem('', 'Read-only catalog');
-  await workflowMutations.publishWorkflowProjectItem(published.relativePath, { endpointName: 'read-only-catalog' });
+  const published = await createRecordingProject('Read-only catalog', 'read-only-catalog');
   assert.ok(published.projectMetadataId);
   const cachePath = workflowFs.getWorkflowProjectStatsPath(published.absolutePath);
   await fs.rm(cachePath);
@@ -326,36 +338,23 @@ test('recordings catalog resolves project identity when metadata cache writes ar
   assert.equal(deniedWrites, 2);
 });
 
-test('recordings catalog matches a moved unpublished project by its cached ID', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'MovedCachedProject');
-  assert.ok(created.projectMetadataId);
-  const [project, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
-  await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: project,
-    sourceProjectPath: created.absolutePath,
-    executedProject: project,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'previous-location',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: { recordingId: 'moved-project-recording', events: [], startTs: 1, finishTs: 1 },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'latest',
-    status: 'succeeded',
-    durationMs: 1,
-  });
+async function indexPreviousLocation(workflowId: string) {
   await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
-    workflowId: created.projectMetadataId,
-    sourceProjectMetadataId: created.projectMetadataId,
+    workflowId,
+    sourceProjectMetadataId: workflowId,
     sourceProjectPath: path.join(workflowsRoot, 'PreviousLocation.rivet-project'),
     sourceProjectRelativePath: 'PreviousLocation.rivet-project',
     sourceProjectName: 'PreviousLocation',
     updatedAt: new Date().toISOString(),
   });
+}
+
+test('recordings catalog keeps moved recordings with their cached owner when the old path is reused', async (t) => {
+  const created = await createRecordingProject('MovedCachedProject');
+  assert.ok(created.projectMetadataId);
+  const { persist } = await recordingWriter(created.absolutePath, 'previous-location');
+  await persist();
+  await indexPreviousLocation(created.projectMetadataId);
 
   const reads = observeFileReads(t);
   const catalog = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
@@ -367,56 +366,38 @@ test('recordings catalog matches a moved unpublished project by its cached ID', 
   assert.ok(catalog.workflows[0]?.latestRunAt);
   assert.equal(catalog.totals?.totalRuns, 1);
   assert.equal(reads.filter((file) => file === created.absolutePath).length, 0);
+
+  const replacement = await createRecordingProject('PreviousLocation', 'replacement');
+
+  const updated = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
+  assert.deepEqual(
+    updated.workflows.map((item) => [item.project.relativePath, item.workflowId, item.totalRuns]),
+    [
+      [created.relativePath, created.projectMetadataId, 1],
+      [replacement.relativePath, replacement.projectMetadataId, 0],
+    ],
+  );
+  assert.equal(updated.totals?.totalRuns, 1);
+  assert.equal(reads.filter((file) => file === created.absolutePath).length, 0);
 });
 
-test('recordings catalog retains the project-loading fallback when cached metadata has no ID', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'MissingCachedId');
+test('recordings catalog loads a moved project once when its identity cache is missing or unusable', async (t) => {
+  const created = await createRecordingProject('ColdCachedProject');
   assert.ok(created.projectMetadataId);
+  await workflowRecordings.initializeWorkflowRecordingStorage(workflowsRoot);
+  await indexPreviousLocation(created.projectMetadataId);
+
   const cachePath = workflowFs.getWorkflowProjectStatsPath(created.absolutePath);
   const cache = JSON.parse(await fs.readFile(cachePath, 'utf8'));
-  cache.projectMetadataId = null;
-  await fs.writeFile(cachePath, JSON.stringify(cache), 'utf8');
-  await workflowRecordings.initializeWorkflowRecordingStorage(workflowsRoot);
-  await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
-    workflowId: created.projectMetadataId,
-    sourceProjectMetadataId: created.projectMetadataId,
-    sourceProjectPath: path.join(workflowsRoot, 'PreviousLocation.rivet-project'),
-    sourceProjectRelativePath: 'PreviousLocation.rivet-project',
-    sourceProjectName: 'PreviousLocation',
-    updatedAt: new Date().toISOString(),
-  });
-
   const reads = observeFileReads(t);
-  const catalog = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  assert.equal(catalog.workflows[0]?.workflowId, created.projectMetadataId);
-  assert.equal(reads.filter((file) => file === created.absolutePath).length, 1);
-});
-
-test('recordings catalog resolves missing, stale and corrupt caches without a second project load', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'ColdCachedProject');
-  assert.ok(created.projectMetadataId);
-  await workflowRecordings.initializeWorkflowRecordingStorage(workflowsRoot);
-  await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
-    workflowId: created.projectMetadataId,
-    sourceProjectMetadataId: created.projectMetadataId,
-    sourceProjectPath: path.join(workflowsRoot, 'PreviousLocation.rivet-project'),
-    sourceProjectRelativePath: 'PreviousLocation.rivet-project',
-    sourceProjectName: 'PreviousLocation',
-    updatedAt: new Date().toISOString(),
-  });
-
-  const cachePath = workflowFs.getWorkflowProjectStatsPath(created.absolutePath);
-  const reads = observeFileReads(t);
-  for (const state of ['missing', 'stale', 'corrupt']) {
-    if (state === 'missing') {
-      await fs.unlink(cachePath);
-    } else if (state === 'corrupt') {
-      await fs.writeFile(cachePath, '{', 'utf8');
-    } else {
-      const cache = JSON.parse(await fs.readFile(cachePath, 'utf8'));
-      cache.fileSize++;
-      await fs.writeFile(cachePath, JSON.stringify(cache), 'utf8');
-    }
+  for (const [state, contents] of [
+    ['missing', null],
+    ['missing ID', JSON.stringify({ ...cache, projectMetadataId: null })],
+    ['stale', JSON.stringify({ ...cache, fileSize: cache.fileSize + 1 })],
+    ['corrupt', '{'],
+  ] as const) {
+    if (contents === null) await fs.unlink(cachePath);
+    else await fs.writeFile(cachePath, contents, 'utf8');
     reads.length = 0;
     const catalog = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
     assert.equal(catalog.workflows[0]?.workflowId, created.projectMetadataId);
@@ -425,11 +406,8 @@ test('recordings catalog resolves missing, stale and corrupt caches without a se
 });
 
 test('recordings catalog refreshes source and dataset revisions while preserving cached identity', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'EditedCachedProject');
+  const created = await createRecordingProject('EditedCachedProject', 'edited-cached-project');
   assert.ok(created.projectMetadataId);
-  await workflowMutations.publishWorkflowProjectItem(created.relativePath, {
-    endpointName: 'edited-cached-project',
-  });
   const initial = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
   let previousRevision = initial.workflows[0]?.project.revisionId;
   assert.ok(previousRevision);
@@ -463,7 +441,7 @@ test('recordings catalog refreshes source and dataset revisions while preserving
 });
 
 test('recordings catalog preserves the recording-index identity for an indexed project path', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'IndexedIdentity');
+  const created = await createRecordingProject('IndexedIdentity');
   await workflowRecordings.initializeWorkflowRecordingStorage(workflowsRoot);
   const historicalId = 'indexed-historical-workflow-id';
   await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
@@ -603,43 +581,22 @@ test('recording index rebuild keeps workflow metadata from the newest bundle', a
 });
 
 test('filesystem recording persistence writes bundles under the configured recordings root', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'RootSplit');
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
-
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
+  const created = await createRecordingProject('RootSplit');
+  const { workflowId, persist } = await recordingWriter(created.absolutePath, 'root-split-endpoint');
+  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, workflowId);
   let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'root-split-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'root-split-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'latest',
-    status: 'succeeded',
-    durationMs: 1,
+  let metadataVisibleAtCallback = false;
+  const recordingId = await persist({
     onPersisted: async (persistedRecordingId) => {
       callbackRecordingId = persistedRecordingId;
-      assert.equal(
-        await workflowFs.pathExists(path.join(projectRecordingsRoot, persistedRecordingId, 'metadata.json')),
-        true,
+      metadataVisibleAtCallback = await workflowFs.pathExists(
+        path.join(projectRecordingsRoot, persistedRecordingId, 'metadata.json'),
       );
     },
   });
 
   assert.equal(recordingId, callbackRecordingId);
+  assert.equal(metadataVisibleAtCallback, true);
   const bundleDirectories = (await fs.readdir(projectRecordingsRoot, { withFileTypes: true })).filter(
     (entry) => entry.isDirectory() && !entry.name.startsWith('.'),
   );
@@ -657,48 +614,18 @@ test('filesystem recording persistence writes bundles under the configured recor
 });
 
 test('recordings listing repairs on-disk index drift without blocking the list response', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'DriftRepair');
-  await workflowMutations.publishWorkflowProjectItem(created.relativePath, {
-    endpointName: 'drift-repair-endpoint',
-  });
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
-
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
-  let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'drift-repair-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'drift-repair-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'published',
-    status: 'succeeded',
-    durationMs: 1,
-  });
+  const workflowId = await seedIndexedRecording('DriftRepair', 'drift-repair-endpoint');
 
   await workflowRecordingDb.clearWorkflowRecordingIndex();
 
   const staleWorkflows = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  const stale = staleWorkflows.workflows.find((workflow) => workflow.workflowId === loadedProject.metadata.id);
+  const stale = staleWorkflows.workflows.find((workflow) => workflow.workflowId === workflowId);
   assert.ok(stale);
   assert.equal(stale.totalRuns, 0);
 
-  await workflowRecordings.flushWorkflowRecordingIndexRepairForTests();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
   const repairedWorkflows = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  const repaired = repairedWorkflows.workflows.find((workflow) => workflow.workflowId === loadedProject.metadata.id);
+  const repaired = repairedWorkflows.workflows.find((workflow) => workflow.workflowId === workflowId);
 
   assert.ok(repaired);
   assert.equal(repaired.totalRuns, 1);
@@ -707,36 +634,8 @@ test('recordings listing repairs on-disk index drift without blocking the list r
 });
 
 test('recording index replacement is atomic and rejects a stale concurrent scan', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'AtomicRecordingIndex');
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const workflowId = await seedIndexedRecording('AtomicRecordingIndex');
 
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
-  let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'atomic-recording-index-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'atomic-recording-index-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'published',
-    status: 'succeeded',
-    durationMs: 1,
-  });
-
-  const workflowId = loadedProject.metadata.id!;
   const [existingRun] = await workflowRecordingDb.listWorkflowRecordingRunRowsForWorkflow(workflowId);
   assert.ok(existingRun);
 
@@ -768,36 +667,8 @@ test('recording index replacement is atomic and rejects a stale concurrent scan'
 });
 
 test('recordings drift repair detects swapped bundle rows when counts stay equal', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'EqualCountDrift');
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const workflowId = await seedIndexedRecording('EqualCountDrift');
 
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
-  let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'equal-count-drift-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'equal-count-drift-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'published',
-    status: 'succeeded',
-    durationMs: 1,
-  });
-
-  const workflowId = loadedProject.metadata.id!;
   const [storedRun] = await workflowRecordingDb.listWorkflowRecordingRunRowsForWorkflow(workflowId);
   const [storedWorkflow] = await workflowRecordingDb.listWorkflowRecordingWorkflowStatsRows();
   assert.ok(storedRun);
@@ -811,7 +682,7 @@ test('recordings drift repair detects swapped bundle rows when counts stay equal
   await workflowRecordingDb.replaceWorkflowRecordingIndex([storedWorkflow], [indexOnlyRun]);
 
   await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  await workflowRecordings.flushWorkflowRecordingIndexRepairForTests();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
 
   const repairedRuns = await workflowRecordingDb.listWorkflowRecordingRunRowsForWorkflow(workflowId);
   assert.equal(repairedRuns.length, 1);
@@ -820,173 +691,64 @@ test('recordings drift repair detects swapped bundle rows when counts stay equal
 });
 
 test('recordings listing ignores empty workflow recording directories during drift repair', async () => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'EmptyRecordingRoots');
-  await workflowMutations.publishWorkflowProjectItem(created.relativePath, {
-    endpointName: 'empty-recording-roots-endpoint',
-  });
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
-
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
-  let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'empty-recording-roots-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'empty-recording-roots-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'published',
-    status: 'succeeded',
-    durationMs: 1,
-  });
+  const workflowId = await seedIndexedRecording('EmptyRecordingRoots', 'empty-recording-roots-endpoint');
 
   await fs.mkdir(path.join(recordingsRoot, 'empty-workflow-recording-root'), { recursive: true });
-  const sentinelUpdatedAt = '2099-01-01T00:00:00.000Z';
-  await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
-    workflowId: loadedProject.metadata.id!,
-    sourceProjectMetadataId: loadedProject.metadata.id!,
-    sourceProjectPath: created.absolutePath,
-    sourceProjectRelativePath: created.relativePath,
-    sourceProjectName: 'EmptyRecordingRoots',
-    updatedAt: sentinelUpdatedAt,
-  });
-
+  const before = workflowRecordingDb.getWorkflowRecordingIndexRevision();
   const workflows = await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  const indexedWorkflows = await workflowRecordingDb.listWorkflowRecordingWorkflowStatsRows();
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
 
   assert.equal(workflows.workflows.length, 1);
-  assert.equal(workflows.workflows[0]?.workflowId, loadedProject.metadata.id);
+  assert.equal(workflows.workflows[0]?.workflowId, workflowId);
   assert.equal(workflows.workflows[0]?.totalRuns, 1);
-  assert.equal(indexedWorkflows.length, 1);
-  assert.equal(indexedWorkflows[0]?.workflowId, loadedProject.metadata.id);
-  assert.equal(indexedWorkflows[0]?.updatedAt, sentinelUpdatedAt);
+  assert.equal(workflowRecordingDb.getWorkflowRecordingIndexRevision(), before);
 });
 
 test('recordings listing does not repeat an unrepairable drift rebuild on every request', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'CorruptRecordingMetadata');
-  await workflowMutations.publishWorkflowProjectItem(created.relativePath, {
-    endpointName: 'corrupt-recording-metadata-endpoint',
-  });
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
+  const workflowId = await seedIndexedRecording('CorruptRecordingMetadata', 'corrupt-recording-metadata-endpoint');
 
-  const projectRecordingsRoot = workflowFs.getWorkflowProjectRecordingsRoot(recordingsRoot, loadedProject.metadata.id!);
-  let callbackRecordingId: string | undefined;
-  const recordingId = await workflowRecordings.persistWorkflowExecutionRecording({
-    workflowsRoot,
-    sourceProject: loadedProject,
-    sourceProjectPath: created.absolutePath,
-    executedProject: loadedProject,
-    executedAttachedData: attachedData,
-    executedDatasets: [],
-    endpointName: 'corrupt-recording-metadata-endpoint',
-    recordingSerialized: JSON.stringify({
-      version: 1,
-      recording: {
-        recordingId: 'corrupt-recording-metadata-valid-recording',
-        events: [],
-        startTs: 1,
-        finishTs: 1,
-      },
-      assets: {},
-      strings: {},
-    }),
-    runKind: 'published',
-    status: 'succeeded',
-    durationMs: 1,
-  });
-
-  const corruptBundleRoot = path.join(recordingsRoot, loadedProject.metadata.id!, 'corrupt-bundle');
-  await fs.mkdir(corruptBundleRoot, { recursive: true });
-  await fs.writeFile(path.join(corruptBundleRoot, 'metadata.json'), '{', 'utf8');
-
-  const warnings: unknown[] = [];
-  const originalConsoleWarn = console.warn;
-  console.warn = (...args: unknown[]) => {
-    warnings.push(args);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const repairWarnings = () =>
+    warnings.mock.calls.filter(({ arguments: args }) =>
+      String(args[0]).includes('Recording index repair did not converge'),
+    );
+  const addCorruptBundle = async (id: string) => {
+    const root = path.join(recordingsRoot, workflowId, id);
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, 'metadata.json'), '{', 'utf8');
   };
-  t.after(() => {
-    console.warn = originalConsoleWarn;
-  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const checkDrift = async () => {
+    // Each check must run past the five-minute throttle to exercise drift suppression.
+    now += 6 * 60_000;
+    await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
+    await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
+    return workflowRecordingDb.getWorkflowRecordingIndexRevision();
+  };
 
-  await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  await workflowRecordings.flushWorkflowRecordingIndexRepairForTests();
-
-  const sentinelUpdatedAt = '2099-01-01T00:00:00.000Z';
-  await workflowRecordingDb.upsertWorkflowRecordingWorkflow({
-    workflowId: loadedProject.metadata.id!,
-    sourceProjectMetadataId: loadedProject.metadata.id!,
-    sourceProjectPath: created.absolutePath,
-    sourceProjectRelativePath: created.relativePath,
-    sourceProjectName: 'CorruptRecordingMetadata',
-    updatedAt: sentinelUpdatedAt,
-  });
-
-  await workflowRecordings.listWorkflowRecordingWorkflows(workflowsRoot);
-  const indexedWorkflows = await workflowRecordingDb.listWorkflowRecordingWorkflowStatsRows();
-
-  assert.equal(indexedWorkflows.length, 1);
-  assert.equal(indexedWorkflows[0]?.workflowId, loadedProject.metadata.id);
-  assert.equal(indexedWorkflows[0]?.totalRuns, 1);
-  assert.equal(indexedWorkflows[0]?.updatedAt, sentinelUpdatedAt);
-  assert.equal(
-    warnings.some((args) => String((args as unknown[])[0] ?? '').includes('Recording index repair did not converge')),
-    true,
+  await addCorruptBundle('corrupt-bundle');
+  const firstRepair = await checkDrift();
+  assert.equal(repairWarnings().length, 1);
+  assert.equal(await checkDrift(), firstRepair, 'Unchanged corruption must not trigger a second rebuild');
+  await addCorruptBundle('another-corrupt-bundle');
+  assert.ok((await checkDrift()) > firstRepair, 'New drift should trigger repair again');
+  assert.equal(repairWarnings().length, 2);
+  const indexed = await workflowRecordingDb.listWorkflowRecordingWorkflowStatsRows();
+  assert.deepEqual(
+    indexed.map((row) => [row.workflowId, row.totalRuns]),
+    [[workflowId, 1]],
   );
 });
 
 test('recordings cleanup tolerates a permission failure deleting one stale bundle', async (t) => {
-  const created = await workflowMutations.createWorkflowProjectItem('', 'CleanupPermissions');
-  const [loadedProject, attachedData] = await rivetNode.loadProjectAndAttachedDataFromFile(created.absolutePath);
-
-  const persistRun = async (recordingId: string) => {
-    await workflowRecordings.persistWorkflowExecutionRecording({
-      workflowsRoot,
-      sourceProject: loadedProject,
-      sourceProjectPath: created.absolutePath,
-      executedProject: loadedProject,
-      executedAttachedData: attachedData,
-      executedDatasets: [],
-      endpointName: 'cleanup-permissions-endpoint',
-      recordingSerialized: JSON.stringify({
-        version: 1,
-        recording: {
-          recordingId,
-          events: [],
-          startTs: 1,
-          finishTs: 1,
-        },
-        assets: {},
-        strings: {},
-      }),
-      runKind: 'latest',
-      status: 'succeeded',
-      durationMs: 1,
-    });
-  };
-
-  await persistRun('cleanup-permissions-recording-1');
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  await persistRun('cleanup-permissions-recording-2');
-
-  const runs = await workflowRecordingDb.listWorkflowRecordingRunRowsByWorkflowId(loadedProject.metadata.id!, {
-    page: 1,
-    pageSize: 10,
-    statusFilter: 'all',
-  });
-  assert.equal(runs.length, 2);
-  const run = runs[runs.length - 1];
+  const created = await createRecordingProject('CleanupPermissions');
+  const { persist } = await recordingWriter(created.absolutePath, 'cleanup-permissions-endpoint');
+  const now = Date.now();
+  const older = await persist({ createdAt: new Date(now - 1000).toISOString() });
+  const latest = await persist({ createdAt: new Date(now).toISOString() });
+  await workflowRecordings.flushWorkflowRecordingMaintenanceForTests();
+  const run = await workflowRecordingDb.getWorkflowRecordingRunRow(older);
   assert.ok(run);
 
   await writeRunRecordingsSettings({
@@ -996,16 +758,7 @@ test('recordings cleanup tolerates a permission failure deleting one stale bundl
   });
 
   const originalRm = fs.rm;
-  const errors: unknown[] = [];
-  const originalConsoleError = console.error;
-
-  console.error = (...args: unknown[]) => {
-    errors.push(args);
-  };
-
-  t.after(() => {
-    console.error = originalConsoleError;
-  });
+  const errors = t.mock.method(console, 'error', () => {});
 
   t.mock.method(fs, 'rm', async (targetPath: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) => {
     if (String(targetPath) === run.bundlePath) {
@@ -1019,11 +772,9 @@ test('recordings cleanup tolerates a permission failure deleting one stale bundl
 
   await (await import('../routes/workflows/recordings-maintenance.js')).cleanupWorkflowRecordingStorage();
 
-  const rowAfterCleanup = await workflowRecordingDb.getWorkflowRecordingRunRow(run.id);
-  assert.ok(rowAfterCleanup);
-  assert.equal(errors.length > 0, true);
-  const [firstErrorArgs] = errors as unknown[] as Array<unknown[]>;
-  assert.match(String(firstErrorArgs?.[0] ?? ''), /Failed to delete recording during cleanup/);
+  assert.ok(await workflowRecordingDb.getWorkflowRecordingRunRow(older));
+  assert.ok(await workflowRecordingDb.getWorkflowRecordingRunRow(latest));
+  assert.match(String(errors.mock.calls[0]?.arguments[0]), /Failed to delete recording during cleanup/);
 });
 
 test('recordings cleanup keeps independent limits when projects reuse an endpoint slug', async () => {

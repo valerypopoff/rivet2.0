@@ -1,12 +1,18 @@
 import type { ManagedWorkflowContext } from './context.js';
 import type { RevisionRow } from './types.js';
-import type { PreparedProjectBundleImport } from '../project-bundle-import.js';
+import { prepareProjectBundleImport, type PreparedProjectBundleImport } from '../project-bundle-import.js';
 import { normalizeManagedWorkflowRelativePath } from '../virtual-paths.js';
 import { sanitizeWorkflowName } from '../fs-helpers.js';
 import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { randomUUID } from 'node:crypto';
-import type { ProjectBundleImportResult } from '../../../../../studio-server-shared/project-bundle-types.js';
-import type { StructuralMutation } from '../../../../../studio-server-shared/workflow-mutation-contract.js';
+import type {
+  ProjectBundleImportResult,
+  ProjectBundleUploadFile,
+} from '@valerypopoff/rivet-studio-server-shared/project-bundle-types.js';
+import type {
+  StructuralCommand,
+  StructuralMutation,
+} from '@valerypopoff/rivet-studio-server-shared/workflow-mutation-contract.js';
 import {
   assertFolderIdentity,
   folderIdentity,
@@ -16,23 +22,54 @@ import {
 import { captureOperation, type CapturedReceipt } from './namespace-receipts.js';
 import { createPreparedRevisions } from './prepared-revisions.js';
 
-/** Immutable artifacts are prepared outside SQL; the complete folder/group becomes visible in one commit. */
-export async function importManagedProjectBundle(
+// Hash the submitted files before parsing generates fresh project identities. A
+// committed retry must not parse the archive or allocate another set of IDs.
+export async function importManagedBundleFiles(
+  context: ManagedWorkflowContext,
+  parentRelativePath: string,
+  files: ProjectBundleUploadFile[],
+  mutation: StructuralMutation,
+): Promise<ProjectBundleImportResult> {
+  const { input, admission } = captureOperation(
+    { parentRelativePath, files, mutation },
+    (snapshot) => snapshot.mutation,
+    ({ parentRelativePath, files }) =>
+      ({ operation: 'import-bundle', input: { parentRelativePath, files } }) satisfies StructuralCommand,
+  );
+  const previous = await previousStructuralResult<ProjectBundleImportResult>(context, admission);
+  if (previous.state === 'committed') return previous.result;
+  return commitBundle(
+    context,
+    input.parentRelativePath,
+    prepareProjectBundleImport(input.files),
+    input.mutation,
+    admission,
+  );
+}
+
+/** Trusted callers may supply a prepared bundle without a raw archive. */
+export function importManagedProjectBundle(
   context: ManagedWorkflowContext,
   parent: string,
   bundle: PreparedProjectBundleImport,
   mutation?: StructuralMutation,
-  command: unknown = { operation: 'import-bundle', input: { parent, bundle } },
-  suppliedAdmission?: CapturedReceipt,
 ): Promise<ProjectBundleImportResult> {
-  // The HTTP adapter may have captured the raw archive command before parsing it.
-  const captured = captureOperation(
-    { parent, bundle, mutation, command },
-    (input) => (suppliedAdmission ? undefined : input.mutation),
-    (input) => input.command,
+  const { input, admission } = captureOperation(
+    { parent, bundle, mutation },
+    (snapshot) => snapshot.mutation,
+    ({ parent, bundle }) => ({ operation: 'import-bundle', input: { parent, bundle } }),
   );
-  ({ parent, bundle, mutation } = captured.input);
-  const admission = suppliedAdmission ?? captured.admission;
+  return commitBundle(context, input.parent, input.bundle, input.mutation, admission);
+}
+
+async function commitBundle(
+  context: ManagedWorkflowContext,
+  parent: string,
+  bundle: PreparedProjectBundleImport,
+  mutation: StructuralMutation | undefined,
+  admission: CapturedReceipt | undefined,
+): Promise<ProjectBundleImportResult> {
+  // Preparation can be expensive. Recheck admission and concurrent completion before uploading.
   const previous = await previousStructuralResult<ProjectBundleImportResult>(context, admission);
   if (previous.state === 'committed') return previous.result;
   const parentPath = normalizeManagedWorkflowRelativePath(parent, { allowProjectFile: false, allowEmpty: true });
@@ -41,7 +78,6 @@ export async function importManagedProjectBundle(
   const dependencyName = `${name} dependencies`;
   const dependencyPath = parentPath ? `${parentPath}/${dependencyName}` : dependencyName;
   const hasDependencies = bundle.projects.some((project) => project.externalDependency);
-  await context.initialize();
   await context.queries.assertFolderExists(context.pool, parentPath);
   const destinationId = mutation ? mutation.expectedDestinationId : await folderIdentity(context.pool, parentPath);
   if (destinationId === undefined || destinationId !== (await folderIdentity(context.pool, parentPath)))

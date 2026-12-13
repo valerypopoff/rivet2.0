@@ -9,24 +9,24 @@ process.env.RIVET_RECORDINGS_ENABLED = 'true';
 const suite = await createManagedWorkflowSuiteHarness();
 try {
   await suite.initialize();
-  const created = await suite.workflowMutations.createWorkflowProjectItem('', 'Managed storage smoke');
-  const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const created = await suite.storage.createWorkflowProjectItem('', 'Managed storage smoke');
+  const loaded = await suite.storage.loadHostedProject(created.absolutePath);
   const original = suite.rivetNode.loadProjectFromString(loaded.contents);
   const project = isolationFixture('return { result: { type: "string", value: "managed-ok" } };');
   project.metadata.id = original.metadata.id;
   project.metadata.title = 'Managed storage smoke';
-  await suite.workflowStorageBackend.saveHostedProject({
+  await suite.storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: suite.rivetNode.serializeProject(project) as string,
     datasetsContents: loaded.datasetsContents,
     expectedRevisionId: loaded.revisionId,
   });
-  await suite.workflowMutations.publishWorkflowProjectItem(created.relativePath, {
+  await suite.storage.publishWorkflowProjectItem(created.relativePath, {
     endpointName: 'storage-retirement',
   });
   const routes = await import('../routes/workflows/index.js');
   const serve = createWorkflowExecutionServerHarness({
-    initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+    initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
     workflowsRouter: routes.workflowsRouter,
     ...suite.workflowExecution.createWorkflowExecutionRouters(),
   });
@@ -40,20 +40,17 @@ try {
     assert.equal(response.status, 200, body);
     assert.deepEqual(JSON.parse(body).output, { type: 'string', value: 'managed-ok' });
   });
-  await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-  const catalog = await suite.workflowStorageBackend.listWorkflowRecordingWorkflowsWithBackend();
+  await suite.storage.flushWorkflowExecutionRecordingPersistence();
+  const catalog = await suite.storage.listWorkflowRecordingWorkflows();
   assert.equal(catalog.workflows.length, 1);
-  const runs = await suite.workflowStorageBackend.listWorkflowRecordingRunsPageWithBackend({
+  const runs = await suite.storage.listWorkflowRecordingRunsPage({
     workflowId: catalog.workflows[0]!.workflowId,
     page: 1,
     pageSize: 10,
     statusFilter: 'all',
   });
   assert.equal(runs.totalRuns, 1);
-  const recorded = await suite.workflowStorageBackend.readWorkflowRecordingArtifactWithBackend(
-    runs.runs[0]!.id,
-    'recording',
-  );
+  const recorded = await suite.storage.readWorkflowRecordingArtifact(runs.runs[0]!.id, 'recording');
   assert.ok(suite.rivetNode.ExecutionRecorder.deserializeFromString(recorded).events.length);
   const { getLLMProfileHealthStore } = await import('../routes/workflows/storage-backend.js');
   const health = await getLLMProfileHealthStore();
@@ -70,10 +67,10 @@ try {
     policy: { failureThreshold: 2, failureWindowMs: 1000, openDurationMs: 1000, halfOpenLeaseMs: 1000 },
   });
   assert.equal((await health.list({ projectId })).length, 1);
-  await suite.workflowStorageBackend.unpublishWorkflowProjectItemWithBackend(created.relativePath);
-  await suite.workflowStorageBackend.deleteWorkflowProjectItemWithBackend(created.relativePath);
+  await suite.storage.unpublishWorkflowProjectItem(created.relativePath);
+  await suite.storage.deleteWorkflowProjectItem(created.relativePath);
   assert.equal((await health.list({ projectId })).length, 0);
-  await assert.rejects(suite.workflowStorageBackend.loadHostedProject(created.absolutePath), { status: 404 });
+  await assert.rejects(suite.storage.loadHostedProject(created.absolutePath), { status: 404 });
   async function assertNoSqlite(directory: string): Promise<void> {
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
       assert.ok(!/\.sqlite(?:-|$)/.test(entry.name), 'Serving must not create a local SQLite database.');

@@ -4,6 +4,23 @@ import { createHttpError } from '../../../utils/httpError.js';
 const admitted = new WeakMap<Pool, number>();
 export const REFERENCE_QUERY_TIMEOUT_MS = 5_000;
 
+// Promise continuations can run before an overdue timeout callback.
+export function remainingReferenceTime(deadline: number): number {
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) throw createHttpError(503, 'Reference checking timed out. Try again shortly.');
+  return remaining;
+}
+
+/** The caller may stop waiting. The owner still settles the underlying work. */
+export function waitForReferenceWork<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) abort();
+  });
+}
+
 /** No unbounded admission queue, abandoned query, or leaked transaction-local settings. */
 export async function queryReferences<Row extends QueryResultRow>(
   pool: Pool,
@@ -15,72 +32,48 @@ export async function queryReferences<Row extends QueryResultRow>(
   const timeoutMs = options.timeoutMs ?? REFERENCE_QUERY_TIMEOUT_MS;
   signal.throwIfAborted();
   if ((admitted.get(pool) ?? 0) >= 2) throw createHttpError(503, 'Reference checks are busy. Try again shortly.');
-  admitted.set(pool, (admitted.get(pool) ?? 0) + 1);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
   const bounded = AbortSignal.any([signal, timeout]);
+  let acquisition: Promise<PoolClient> | undefined;
   let client: PoolClient | undefined;
-  let released = false;
-  let acquiring = true;
-  let finished = false;
+  let completed = false;
   const freeSlot = () => admitted.set(pool, (admitted.get(pool) ?? 1) - 1);
-  const destroy = () => {
-    if (client && !released) {
-      released = true;
-      client.release(true);
-    }
-  };
-  bounded.addEventListener('abort', destroy, { once: true });
-  const wait = <T>(promise: Promise<T>): Promise<T> =>
-    new Promise((resolve, reject) => {
-      const abort = () => reject(bounded.reason);
-      bounded.addEventListener('abort', abort, { once: true });
-      promise.then(resolve, reject).finally(() => bounded.removeEventListener('abort', abort));
-      if (bounded.aborted) abort();
-    });
+  admitted.set(pool, (admitted.get(pool) ?? 0) + 1);
   try {
-    client = await wait(
-      pool.connect().then(
-        (lease) => {
-          acquiring = false;
-          if (bounded.aborted) {
-            lease.release(true);
-            if (finished) freeSlot();
-            throw bounded.reason;
-          }
-          return lease;
-        },
-        (error) => {
-          acquiring = false;
-          if (finished) freeSlot();
-          throw error;
-        },
-      ),
-    );
+    acquisition = pool.connect();
+    const lease = await waitForReferenceWork(acquisition, bounded);
+    client = lease;
+    const query = <T extends QueryResultRow>(text: string, params?: unknown[]) => {
+      // A result can arrive just before cancellation, including immediately before COMMIT.
+      bounded.throwIfAborted();
+      remainingReferenceTime(deadline);
+      return waitForReferenceWork(lease.query<T>(text, params), bounded);
+    };
+    await query(options.write ? 'BEGIN' : 'BEGIN READ ONLY');
+    await query("SELECT set_config('statement_timeout', $1, true)", [String(remainingReferenceTime(deadline))]);
+    const result = await query<Row>(sql, values);
+    await query(options.write ? 'COMMIT' : 'ROLLBACK');
     bounded.throwIfAborted();
-    await wait(client.query(options.write ? 'BEGIN' : 'BEGIN READ ONLY'));
-    await wait(
-      client.query("SELECT set_config('statement_timeout', $1, true)", [String(Math.max(1, deadline - Date.now()))]),
-    );
-    const result = await wait(client.query<Row>(sql, values));
-    await wait(client.query(options.write ? 'COMMIT' : 'ROLLBACK'));
-    bounded.throwIfAborted();
+    remainingReferenceTime(deadline);
+    completed = true;
     return result.rows;
   } catch (error) {
-    destroy();
     signal.throwIfAborted();
     if (timeout.aborted || (error as { code?: string })?.code === '57014')
       throw createHttpError(503, 'Reference checking timed out. Try again shortly.');
     throw error;
   } finally {
-    finished = true;
-    bounded.removeEventListener('abort', destroy);
-    if (client && !released) {
-      released = true;
-      client.release();
+    if (acquisition && !client) {
+      // Cancellation can win even when connect() has already resolved. Keep the
+      // slot until the original promise fails or its unclaimed lease is destroyed.
+      void acquisition.then((lease) => {
+        lease.release(true);
+        freeSlot();
+      }, freeSlot);
+    } else {
+      client?.release(completed ? undefined : true);
+      freeSlot();
     }
-    // A timed-out pool acquisition keeps its admission slot until its late lease
-    // is returned. Otherwise repeated requests could grow pg's waiting queue.
-    if (!acquiring) freeSlot();
   }
 }

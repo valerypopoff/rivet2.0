@@ -2616,7 +2616,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/web-app-publication.ts",
           "migrationMode": "100644",
-          "migrationBlob": "d4bad7335e5d271e73dccc0cf973e2d3d8440a50"
+          "migrationBlob": "d4bad7335e5d271e73dccc0cf973e2d3d8440a50",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/publication.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },
@@ -2644,7 +2646,9 @@
         {
           "path": "packages/studio-server-api/src/routes/workflows/workflow-mutations.ts",
           "migrationMode": "100644",
-          "migrationBlob": "dd1503195f82b994b74072e5f59452e55aa1ca62"
+          "migrationBlob": "dd1503195f82b994b74072e5f59452e55aa1ca62",
+          "currentPath": "packages/studio-server-api/src/routes/workflows/managed/project-creation.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },

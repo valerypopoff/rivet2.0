@@ -11,19 +11,8 @@ import { REFERENCE_RECOVERY_LIMITS } from './reference-recovery-limits.js';
 import { normalizeWorkflowRelativePath } from './workflow-inputs.js';
 import { notifyWorkflowTreeChanged } from './workflow-tree-events.js';
 import { createWorkflowDownloadContentDisposition } from './workflow-download.js';
-import {
-  executeWorkflowPublicationCommandWithBackend,
-  listWorkflowProjectWebAppsWithBackend,
-  listWorkflowPublishedVersionsWithBackend,
-  readWorkflowHistoryPreviewWithBackend,
-  readWorkflowReferenceOverviewWithBackend,
-  recoverWorkflowReferencesWithBackend,
-  reviewEndpointReleaseWithBackend,
-  readWorkflowPublishedVersionDownloadWithBackend,
-  readWorkflowPublishedVersionPreviewWithBackend,
-  setWorkflowPublishedVersionCommentWithBackend,
-  setWorkflowPublishedVersionStarWithBackend,
-} from './storage-backend.js';
+import { executeWorkflowPublicationCommand, withWorkflowPublications } from './publication-storage.js';
+import { getWorkflowReferences } from './project-references.js';
 
 const workflowPathSchema = z
   .unknown()
@@ -148,7 +137,7 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     '/projects/published-versions',
     asyncHandler(async (req, res) => {
       const { relativePath } = publishedVersionsQuerySchema.parse(req.query);
-      res.json(await listWorkflowPublishedVersionsWithBackend(relativePath));
+      res.json(await withWorkflowPublications((repo) => repo.listWorkflowPublishedVersions(relativePath)));
     }),
   );
 
@@ -158,7 +147,9 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(publishedVersionDownloadSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId } = req.body as z.infer<typeof publishedVersionDownloadSchema>;
-      const download = await readWorkflowPublishedVersionDownloadWithBackend(relativePath, versionId);
+      const download = await withWorkflowPublications((repo) =>
+        repo.readWorkflowPublishedVersionDownload(relativePath, versionId),
+      );
       res.setHeader(
         'Content-Type',
         typeof download.contents === 'string' ? 'application/x-yaml; charset=utf-8' : 'application/zip',
@@ -174,7 +165,9 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(historyPreviewSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId, ownerId } = req.body as z.infer<typeof historyPreviewSchema>;
-      res.json(await readWorkflowHistoryPreviewWithBackend(relativePath, versionId, ownerId));
+      res.json(
+        await withWorkflowPublications((repo) => repo.readWorkflowHistoryPreview(relativePath, versionId, ownerId)),
+      );
     }),
   );
   workflowsRouter.post(
@@ -183,7 +176,11 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(historyPreviewSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId, artifactId, ownerId } = req.body as z.infer<typeof historyPreviewSchema>;
-      res.json(await readWorkflowPublishedVersionPreviewWithBackend(relativePath, versionId, artifactId, ownerId));
+      res.json(
+        await withWorkflowPublications((repo) =>
+          repo.readWorkflowPublishedVersionPreview(relativePath, versionId, artifactId, ownerId),
+        ),
+      );
     }),
   );
 
@@ -193,7 +190,11 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(publishedVersionStarSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId, isStarred } = req.body as z.infer<typeof publishedVersionStarSchema>;
-      res.json({ version: await setWorkflowPublishedVersionStarWithBackend(relativePath, versionId, isStarred) });
+      res.json({
+        version: await withWorkflowPublications((repo) =>
+          repo.setWorkflowPublishedVersionStar(relativePath, versionId, isStarred),
+        ),
+      });
     }),
   );
 
@@ -203,7 +204,11 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(publishedVersionCommentSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId, comment } = req.body as z.infer<typeof publishedVersionCommentSchema>;
-      res.json({ version: await setWorkflowPublishedVersionCommentWithBackend(relativePath, versionId, comment) });
+      res.json({
+        version: await withWorkflowPublications((repo) =>
+          repo.setWorkflowPublishedVersionComment(relativePath, versionId, comment),
+        ),
+      });
     }),
   );
 
@@ -213,7 +218,7 @@ export function registerWorkflowPublishedVersionHttpRoutes(workflowsRouter: Rout
     validateBody(publishedVersionRestoreSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, versionId, preconditions } = req.body as z.infer<typeof publishedVersionRestoreSchema>;
-      const result = await executeWorkflowPublicationCommandWithBackend({
+      const result = await executeWorkflowPublicationCommand({
         kind: 'restore-version',
         relativePath,
         versionId,
@@ -229,7 +234,8 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
   workflowsRouter.get(
     '/projects/reference-overview',
     asyncHandler(async (_req, res) => {
-      res.json(await readWorkflowReferenceOverviewWithBackend());
+      const references = await getWorkflowReferences();
+      res.json(await references.readWorkflowReferenceOverview());
     }),
   );
   if (isControlPlaneApiProfile()) {
@@ -246,7 +252,8 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
       asyncHandler(async (req, res) => {
         const owner = ownReferenceRecoveryRequest(req, res);
         try {
-          const result = await recoverWorkflowReferencesWithBackend(req.body, owner.signal, owner.authorized);
+          const references = await getWorkflowReferences();
+          const result = await references.recoverProjectReferences(req.body, owner.signal, owner.authorized);
           if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
           owner.signal.throwIfAborted();
           res.json(result);
@@ -269,14 +276,14 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(releaseReviewSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, preconditions } = req.body as z.infer<typeof releaseReviewSchema>;
-      res.json(await reviewEndpointReleaseWithBackend(relativePath, preconditions));
+      res.json(await withWorkflowPublications((repo) => repo.reviewEndpointRelease(relativePath, preconditions)));
     }),
   );
   workflowsRouter.get(
     '/projects/web-apps',
     asyncHandler(async (req, res) => {
       const { relativePath } = publishedVersionsQuerySchema.parse(req.query);
-      res.json(await listWorkflowProjectWebAppsWithBackend(relativePath));
+      res.json(await withWorkflowPublications((repo) => repo.listWorkflowProjectWebApps(relativePath)));
     }),
   );
 
@@ -286,7 +293,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(publishProjectWebAppsSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, publications, preconditions } = req.body as z.infer<typeof publishProjectWebAppsSchema>;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'publish-web-apps',
         relativePath,
         publications,
@@ -305,7 +312,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
       const { relativePath, accessUpdates, preconditions } = req.body as z.infer<
         typeof updateProjectWebAppAccessSchema
       >;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'set-web-app-access',
         relativePath,
         accessUpdates,
@@ -322,7 +329,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(unpublishProjectWebAppSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, uiGraphId, preconditions } = req.body as z.infer<typeof unpublishProjectWebAppSchema>;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'unpublish-web-app',
         relativePath,
         uiGraphId,
@@ -339,7 +346,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(publishProjectSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, settings, preconditions } = req.body as z.infer<typeof publishProjectSchema>;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'publish-endpoint',
         relativePath,
         endpointName: settings.endpointName,
@@ -358,7 +365,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(publicationPathSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, preconditions } = req.body as z.infer<typeof publicationPathSchema>;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'unpublish-endpoint',
         relativePath,
         preconditions,
@@ -374,7 +381,7 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
     validateBody(endpointAccessSchema),
     asyncHandler(async (req, res) => {
       const { relativePath, access, preconditions } = req.body as z.infer<typeof endpointAccessSchema>;
-      const project = await executeWorkflowPublicationCommandWithBackend({
+      const project = await executeWorkflowPublicationCommand({
         kind: 'set-endpoint-access',
         relativePath,
         access,

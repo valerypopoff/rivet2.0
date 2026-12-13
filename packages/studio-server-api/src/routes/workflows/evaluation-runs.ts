@@ -477,12 +477,7 @@ evaluationRunsRouter.delete(
     if (String(req.params.runId ?? '') !== runId)
       throw badRequest('The evaluation run ID must match the request path.');
     const hostedCoordinator = await getHostedEvaluationCoordinator();
-    if (hostedCoordinator) {
-      await hostedCoordinator.deleteRun({ projectId: projectId as ProjectId, runId });
-      res.status(204).end();
-      return;
-    }
-    await (await getEvaluationStore()).delete({ projectId: projectId as ProjectId, runId });
+    await hostedCoordinator.deleteRun({ projectId: projectId as ProjectId, runId });
     res.status(204).end();
   }),
 );

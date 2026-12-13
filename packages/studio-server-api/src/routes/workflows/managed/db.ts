@@ -117,7 +117,6 @@ export async function queryOne<T extends QueryResultRow>(
 
 export type ManagedWorkflowQueries = {
   listFolderRows(client?: ManagedWorkflowDbClient): Promise<FolderRow[]>;
-  listWorkflowRows(client?: ManagedWorkflowDbClient): Promise<WorkflowRow[]>;
   getWorkflowByRelativePath(
     client: ManagedWorkflowDbClient,
     relativePath: string,
@@ -207,17 +206,6 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
       return queryRows<FolderRow>(
         client,
         'SELECT relative_path, name, parent_relative_path, updated_at, bundle_id, namespace_id FROM workflow_folders ORDER BY relative_path ASC',
-      );
-    },
-
-    async listWorkflowRows(client: ManagedWorkflowDbClient = pool): Promise<WorkflowRow[]> {
-      return queryRows<WorkflowRow>(
-        client,
-        `
-        SELECT ${WORKFLOW_COLUMNS}
-        FROM workflows
-        ORDER BY relative_path ASC
-      `,
       );
     },
 

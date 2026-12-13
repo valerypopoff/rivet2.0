@@ -11,11 +11,8 @@ import {
   type HostedRuntimeInput,
   type HostedRuntimeDependencies,
 } from './hosted-runtime-policy.js';
-import {
-  createExecutionProjectReferenceLoader,
-  createExecutionSubgraphProjectLoader,
-  getLLMProfileHealthStore,
-} from './storage-backend.js';
+import { createExecutionProjectReferenceLoader, createExecutionSubgraphProjectLoader } from './execution-storage.js';
+import { getLLMProfileHealthStore } from './storage-backend.js';
 import { getWorkflowExecutionRecorderOptions } from './recordings-config.js';
 import { enqueueSubgraphProjectRecording } from './subgraph-recordings.js';
 import type { HostedRunServices } from '../../hosted-execution/run-services.js';

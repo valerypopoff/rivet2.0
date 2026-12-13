@@ -6,23 +6,16 @@ export function managedFixtureRuntime(events: string[] = []): ManagedFixtureRunt
     throw Error('Unexpected application operation in a fixture lifecycle test');
   };
   return {
-    workflowStorageBackend: {
+    storage: {
       initializeWorkflowStorage: unexpected,
       disposeWorkflowStorage: async () => {
         events.push('storage-disposed');
       },
-      createWorkflowProjectItemWithBackend: unexpected,
-      publishWorkflowProjectItemWithBackend: unexpected,
-      listWorkflowRecordingWorkflowsWithBackend: unexpected,
-      listWorkflowRecordingRunsPageWithBackend: unexpected,
-      readWorkflowRecordingArtifactWithBackend: unexpected,
-    },
-    workflowExecution: {},
-    persistence: {
       flushWorkflowExecutionRecordingPersistence: async () => {
         events.push('recordings-flushed');
       },
     },
+    workflowExecution: {},
     runtimeLibraries: {
       disposeRuntimeLibrariesBackend: async () => {
         events.push('libraries-disposed');

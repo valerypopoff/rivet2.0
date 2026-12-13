@@ -38,17 +38,6 @@ test('catalog adapters reject invalid runtime path/name types before opening a t
   }
 });
 
-// Tree metadata is captured in one read-only transaction; blob-backed legacy
-// stats must remain outside it so a slow object read cannot pin the snapshot.
-const treeReadClient = {
-  query: async (sql: string) => {
-    assert.equal(sql, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-  },
-};
-async function withTreeRead<T>(run: (client: typeof treeReadClient) => Promise<T>): Promise<T> {
-  return run(treeReadClient);
-}
-
 function createWorkflowRow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
   return {
     workflow_id: 'workflow-managed-stats',
@@ -217,108 +206,91 @@ function createCatalogForDeleteGuard(
         run: (transactionClient: typeof client, transactionHooks: typeof hooks) => Promise<T>,
       ) => run(client, hooks),
       db: {
-        queryOne: async () => null,
-        queryRows: async () =>
-          options.allowDeletion ? [] : Promise.reject(new Error('Unexpected queryRows after delete guard')),
-        isUniqueViolation: () => false,
-        withManagedDbRetry: async <T>(_scope: string, run: () => Promise<T>) => run(),
-        getManagedDbConnectionConfig: () => ({}),
-        getManagedDbPoolConfig: () => ({}),
-      },
-      queries: {
-        listFolderRows: async () => [],
-        listWorkflowRows: async () => [],
-        getWorkflowByRelativePath: async () => workflowRow,
-        getWorkflowById: async () => null,
-        getRevision: async () => null,
-        getCurrentDraftWorkflowRevision: async () => null,
-        ensureFolderChain: async () => {},
-        assertFolderExists: async () => {},
-        resolveExecutionPointerFromDatabase: async () => null,
-      },
-      revisions: {
-        readRevisionProjectContents: async () => {
-          throw new Error('Unexpected project blob read');
+        queryRows: async () => {
+          assert.ok(options.allowDeletion, 'A blocked deletion must not fetch artifacts');
+          return [];
         },
-        readRevisionContents: async () => {
-          throw new Error('Unexpected revision read');
-        },
-        deleteBlobKeysBestEffort: async () => {},
       },
-      endpointSync: {
-        syncWorkflowEndpointRows: async () => {},
-      },
+      queries: { getWorkflowByRelativePath: async () => workflowRow },
+      revisions: {},
       mappers: managedMappers,
-      blobStore: {
-        getText: async () => {
-          throw new Error('Unexpected blob store access');
-        },
-      },
-      executionCache: {} as never,
       executionInvalidationController: {
         queueCatalogInvalidation: async () => {},
         queueWorkflowInvalidation: async () => {},
-        queueGlobalInvalidation: async () => {},
       },
       maintenance: {
         enqueueObjectDeletions: async (_client: unknown, domain: string) => {
           options.enqueuedDeletionDomains?.push(domain);
         },
       },
-      dispose: async () => {},
     } as never,
   });
 }
 
-test('managed reference catalog and snapshots read active project revisions only and deduplicate shared blobs', async () => {
-  const workflow = createWorkflowRow({ published_revision_id: 'published', published_endpoint_name: 'live' });
-  const apps = [createWebAppPublicationRow(workflow.workflow_id, 'published', 'ui')];
-  const revisions = new Map(
-    [workflow.current_draft_revision_id, 'published'].map((id) => [id, createRevisionRow(workflow.workflow_id, id)]),
-  );
+// Record backfill work outside the stubs. getTree intentionally catches storage
+// failures, so assertions thrown by an artifact read could otherwise go unnoticed.
+async function readTree(
+  rows: ReturnType<typeof createTreeRow>[],
+  options: { webApps?: WebAppPublicationRow[]; legacyContents?: string } = {},
+) {
+  const pool = {};
+  const events: string[] = [];
   const reads: string[] = [];
-  const context = {
-    pool: {},
-    initialize: async () => {},
-    db: { queryRows: async () => apps },
-    queries: {
-      listWorkflowRows: async () => [workflow],
-      getWorkflowByRelativePath: async () => workflow,
-      getRevision: async (_pool: unknown, id: string) => revisions.get(id),
-    },
-    revisions: {
-      readRevisionProjectContents: async (revision: RevisionRow) => {
-        reads.push(revision.revision_id);
-        return `contents:${revision.revision_id}`;
-      },
-      readRevisionContents: async () => {
-        throw new Error('Datasets must not be read');
-      },
-    },
-    mappers: managedMappers,
-    blobStore: {},
-    maintenance: {},
-    executionInvalidationController: {
-      queueCatalogInvalidation: async () => {},
-      queueWorkflowInvalidation: async () => {},
-      queueGlobalInvalidation: async () => {},
+  const updates: unknown[][] = [];
+  const client = {
+    query: async (sql: string) => {
+      assert.equal(sql, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+      events.push('snapshot');
     },
   };
   const catalog = createManagedWorkflowCatalogService({
-    context: context as never,
+    context: {
+      pool,
+      initialize: async () => {},
+      withTransaction: async <T>(run: (connection: typeof client) => Promise<T>) => {
+        const result = await run(client);
+        assert.deepEqual(reads.sort(), ['apps', 'folders', 'workflows']);
+        events.push('released');
+        return result;
+      },
+      db: {
+        queryRows: async (connection: unknown, sql: string, params: unknown[]) => {
+          if (sql.includes('UPDATE workflow_revisions')) {
+            events.push(connection === pool ? 'backfill' : 'unexpected transaction write');
+            updates.push(params);
+            return [];
+          }
+          assert.equal(connection, client);
+          if (sql.includes('FROM workflows w')) {
+            reads.push('workflows');
+            return rows;
+          }
+          assert.match(sql, /FROM workflow_web_apps/);
+          reads.push('apps');
+          return options.webApps ?? [];
+        },
+      },
+      queries: {
+        listFolderRows: async (connection: unknown) => {
+          assert.equal(connection, client);
+          reads.push('folders');
+          return [];
+        },
+      },
+      revisions: {
+        readRevisionProjectContents: async () => {
+          events.push('read blob');
+          return options.legacyContents;
+        },
+      },
+      mappers: managedMappers,
+      executionInvalidationController: { queueCatalogInvalidation: () => assert.fail('Unexpected tree mutation') },
+    } as never,
   });
-  const entries = await catalog.listWorkflowProjectReferenceCatalog();
-  assert.equal(reads.length, 0);
-  assert.equal(entries[0]?.projectMetadataId, workflow.workflow_id);
-  assert.deepEqual(await catalog.readWorkflowProjectReferenceSnapshots(workflow.relative_path), [
-    { source: { kind: 'saved-latest' }, contents: `contents:${workflow.current_draft_revision_id}` },
-    { source: { kind: 'published-endpoint', label: 'live' }, contents: 'contents:published' },
-    { source: { kind: 'published-web-app', label: 'ui' }, contents: 'contents:published' },
-  ]);
-  assert.deepEqual(reads, [workflow.current_draft_revision_id, 'published']);
-  revisions.set('published', createRevisionRow('wrong-workflow', 'published'));
-  await assert.rejects(catalog.readWorkflowProjectReferenceSnapshots(workflow.relative_path), { status: 409 });
-});
+  const tree = await catalog.getTree();
+  assert.deepEqual(events, ['snapshot', 'released', ...(options.legacyContents ? ['read blob', 'backfill'] : [])]);
+  return { tree, updates };
+}
 
 test('managed workflow tree bulk-joins revision stats without per-project queries or blob reads', async () => {
   const workflowRow = createWorkflowRow();
@@ -329,81 +301,8 @@ test('managed workflow tree bulk-joins revision stats without per-project querie
       revisionRow,
     ),
   );
-  let sqlQueries = 0;
-
-  const catalog = createManagedWorkflowCatalogService({
-    context: {
-      pool: {} as never,
-      initialize: async () => {},
-      withTransaction: withTreeRead,
-      db: {
-        queryOne: async () => null,
-        queryRows: async (client: unknown, sql: string) => {
-          assert.equal(client, treeReadClient);
-          sqlQueries++;
-          return sql.includes('FROM workflows w') ? treeRows : [];
-        },
-        isUniqueViolation: () => false,
-        withManagedDbRetry: async <T>(_scope: string, run: () => Promise<T>) => run(),
-        getManagedDbConnectionConfig: () => ({}),
-        getManagedDbPoolConfig: () => ({}),
-      },
-      queries: {
-        listFolderRows: async (client: unknown) => {
-          assert.equal(client, treeReadClient);
-          return [];
-        },
-        listWorkflowRows: async () => [workflowRow],
-        getWorkflowByRelativePath: async () => null,
-        getWorkflowById: async () => null,
-        getRevision: async () => {
-          throw new Error('Tree must not query individual revisions');
-        },
-        getCurrentDraftWorkflowRevision: async () => null,
-        ensureFolderChain: async () => {},
-        assertFolderExists: async () => {},
-        resolveExecutionPointerFromDatabase: async () => null,
-      },
-      revisions: {
-        readRevisionProjectContents: async () => {
-          throw new Error('Unexpected project blob read');
-        },
-        readRevisionContents: async () => ({
-          contents: '',
-          datasetsContents: null,
-        }),
-        deleteBlobKeysBestEffort: async () => {},
-      },
-      endpointSync: {
-        syncWorkflowEndpointRows: async () => {},
-      },
-      mappers: managedMappers,
-      blobStore: {
-        getText: async () => {
-          throw new Error('Unexpected blob store access');
-        },
-      },
-      executionCache: {} as never,
-      executionInvalidationController: {
-        queueCatalogInvalidation: async () => {},
-        queueWorkflowInvalidation: async () => {},
-        queueGlobalInvalidation: async () => {},
-      },
-      maintenance: {
-        enqueueObjectDeletions: async () => {},
-      },
-      dispose: async () => {},
-    } as never,
-  });
-
-  const tree = await catalog.getTree();
-
-  assert.equal(tree.projects.length, 500);
-  assert.equal(
-    sqlQueries,
-    2,
-    'One workflow/revision join and one publication summary query, independent of project count',
-  );
+  const { tree } = await readTree(treeRows);
+  assert.equal(tree.projects.length, treeRows.length);
   assert.equal(tree.projects[0]?.projectMetadataId, 'workflow-0');
   assert.equal(tree.projects[0]?.stats?.graphCount, 1);
   assert.equal(tree.projects[0]?.stats?.totalNodeCount, 2);
@@ -428,16 +327,9 @@ test('managed workflow tree exposes aggregate endpoint and web app publication s
     published_endpoint_name: 'web-app-stale',
     endpoint_name: 'web-app-stale',
   });
-  const revisions = new Map([
-    [
-      webAppPublishedWorkflow.current_draft_revision_id,
-      createRevisionRow(webAppPublishedWorkflow.workflow_id, webAppPublishedWorkflow.current_draft_revision_id),
-    ],
-    [
-      staleWebAppWorkflow.current_draft_revision_id,
-      createRevisionRow(staleWebAppWorkflow.workflow_id, staleWebAppWorkflow.current_draft_revision_id),
-    ],
-  ]);
+  const rows = [webAppPublishedWorkflow, staleWebAppWorkflow].map((workflow) =>
+    createTreeRow(workflow, createRevisionRow(workflow.workflow_id, workflow.current_draft_revision_id)),
+  );
   const webAppRows = [
     createWebAppPublicationRow(
       webAppPublishedWorkflow.workflow_id,
@@ -447,69 +339,7 @@ test('managed workflow tree exposes aggregate endpoint and web app publication s
     createWebAppPublicationRow(staleWebAppWorkflow.workflow_id, 'revision-managed-web-app-old', 'stale-web-app'),
   ];
 
-  const catalog = createManagedWorkflowCatalogService({
-    context: {
-      pool: {} as never,
-      initialize: async () => {},
-      withTransaction: withTreeRead,
-      db: {
-        queryOne: async () => null,
-        queryRows: async (_client: unknown, sql: string) =>
-          sql.includes('FROM workflows w')
-            ? [webAppPublishedWorkflow, staleWebAppWorkflow].map((workflow) =>
-                createTreeRow(workflow, revisions.get(workflow.current_draft_revision_id) ?? null),
-              )
-            : webAppRows,
-        isUniqueViolation: () => false,
-        withManagedDbRetry: async <T>(_scope: string, run: () => Promise<T>) => run(),
-        getManagedDbConnectionConfig: () => ({}),
-        getManagedDbPoolConfig: () => ({}),
-      },
-      queries: {
-        listFolderRows: async () => [],
-        listWorkflowRows: async () => [webAppPublishedWorkflow, staleWebAppWorkflow],
-        getWorkflowByRelativePath: async () => null,
-        getWorkflowById: async () => null,
-        getRevision: async (_client: unknown, revisionId: string | null | undefined) =>
-          revisionId ? revisions.get(revisionId) ?? null : null,
-        getCurrentDraftWorkflowRevision: async () => null,
-        ensureFolderChain: async () => {},
-        assertFolderExists: async () => {},
-        resolveExecutionPointerFromDatabase: async () => null,
-      },
-      revisions: {
-        readRevisionProjectContents: async () => {
-          throw new Error('Unexpected project blob read');
-        },
-        readRevisionContents: async () => ({
-          contents: '',
-          datasetsContents: null,
-        }),
-        deleteBlobKeysBestEffort: async () => {},
-      },
-      endpointSync: {
-        syncWorkflowEndpointRows: async () => {},
-      },
-      mappers: managedMappers,
-      blobStore: {
-        getText: async () => {
-          throw new Error('Unexpected blob store access');
-        },
-      },
-      executionCache: {} as never,
-      executionInvalidationController: {
-        queueCatalogInvalidation: async () => {},
-        queueWorkflowInvalidation: async () => {},
-        queueGlobalInvalidation: async () => {},
-      },
-      maintenance: {
-        enqueueObjectDeletions: async () => {},
-      },
-      dispose: async () => {},
-    } as never,
-  });
-
-  const tree = await catalog.getTree();
+  const { tree } = await readTree(rows, { webApps: webAppRows });
   const byId = new Map(tree.projects.map((project) => [project.id, project]));
 
   assert.equal(byId.get(webAppPublishedWorkflow.workflow_id)?.settings.status, 'unpublished');
@@ -568,7 +398,6 @@ test('managed workflow deletion removes project health in the same transaction b
 });
 
 test('managed workflow tree backfills legacy revision stats when metadata is missing', async () => {
-  let treeSnapshotOpen = false;
   const workflowRow = createWorkflowRow({
     workflow_id: 'workflow-managed-legacy-stats',
     current_draft_revision_id: 'revision-managed-legacy-stats',
@@ -577,7 +406,6 @@ test('managed workflow tree backfills legacy revision stats when metadata is mis
   revisionRow.stats_graph_count = null;
   revisionRow.stats_total_node_count = null;
   revisionRow.stats_web_app_count = null;
-  const updateQueries: Array<{ sql: string; params: unknown[] }> = [];
   const projectContents = [
     'version: 4',
     'data:',
@@ -607,87 +435,13 @@ test('managed workflow tree backfills legacy revision stats when metadata is mis
     '',
   ].join('\n');
 
-  const catalog = createManagedWorkflowCatalogService({
-    context: {
-      pool: {} as never,
-      initialize: async () => {},
-      withTransaction: async <T>(run: (client: typeof treeReadClient) => Promise<T>) => {
-        treeSnapshotOpen = true;
-        try {
-          return await withTreeRead(run);
-        } finally {
-          treeSnapshotOpen = false;
-        }
-      },
-      db: {
-        queryOne: async () => null,
-        queryRows: async (client: unknown, sql: string, params: unknown[] = []) => {
-          if (/UPDATE workflow_revisions/.test(sql)) {
-            assert.equal(treeSnapshotOpen, false, 'Backfill writes cannot run inside the read-only snapshot');
-            assert.notEqual(client, treeReadClient);
-            updateQueries.push({ sql, params });
-          }
-          if (sql.includes('FROM workflows w')) return [createTreeRow(workflowRow, revisionRow)];
-          return [];
-        },
-        isUniqueViolation: () => false,
-        withManagedDbRetry: async <T>(_scope: string, run: () => Promise<T>) => run(),
-        getManagedDbConnectionConfig: () => ({}),
-        getManagedDbPoolConfig: () => ({}),
-      },
-      queries: {
-        listFolderRows: async () => [],
-        listWorkflowRows: async () => [workflowRow],
-        getWorkflowByRelativePath: async () => null,
-        getWorkflowById: async () => null,
-        getRevision: async (_client: unknown, revisionId: string | null | undefined) =>
-          revisionId === revisionRow.revision_id ? revisionRow : null,
-        getCurrentDraftWorkflowRevision: async () => null,
-        ensureFolderChain: async () => {},
-        assertFolderExists: async () => {},
-        resolveExecutionPointerFromDatabase: async () => null,
-      },
-      revisions: {
-        readRevisionProjectContents: async () => {
-          assert.equal(treeSnapshotOpen, false, 'Release the tree snapshot before object-storage reads');
-          return projectContents;
-        },
-        readRevisionContents: async () => ({
-          contents: projectContents,
-          datasetsContents: null,
-        }),
-        deleteBlobKeysBestEffort: async () => {},
-      },
-      endpointSync: {
-        syncWorkflowEndpointRows: async () => {},
-      },
-      mappers: managedMappers,
-      blobStore: {
-        getText: async () => {
-          throw new Error('Unexpected blob store access');
-        },
-      },
-      executionCache: {} as never,
-      executionInvalidationController: {
-        queueCatalogInvalidation: async () => {},
-        queueWorkflowInvalidation: async () => {},
-        queueGlobalInvalidation: async () => {},
-      },
-      maintenance: {
-        enqueueObjectDeletions: async () => {},
-      },
-      dispose: async () => {},
-    } as never,
+  const { tree, updates } = await readTree([createTreeRow(workflowRow, revisionRow)], {
+    legacyContents: projectContents,
   });
-
-  const tree = await catalog.getTree();
-
   assert.equal(tree.projects[0]?.stats?.graphCount, 1);
   assert.equal(tree.projects[0]?.stats?.totalNodeCount, 1);
   assert.equal(tree.projects[0]?.stats?.webAppCount, 1);
-  assert.equal(updateQueries.length, 1);
-  assert.match(updateQueries[0]!.sql, /UPDATE workflow_revisions/);
-  assert.deepEqual(updateQueries[0]!.params, [revisionRow.revision_id, 1, 1, 1]);
+  assert.deepEqual(updates, [[revisionRow.revision_id, 1, 1, 1]]);
 });
 
 test('managed workflow tree falls back to zero stats when the draft revision is missing', async () => {
@@ -696,64 +450,7 @@ test('managed workflow tree falls back to zero stats when the draft revision is 
     current_draft_revision_id: 'revision-managed-stats-fallback',
   });
 
-  const catalog = createManagedWorkflowCatalogService({
-    context: {
-      pool: {} as never,
-      initialize: async () => {},
-      withTransaction: withTreeRead,
-      db: {
-        queryOne: async () => null,
-        queryRows: async (_client: unknown, sql: string) =>
-          sql.includes('FROM workflows w') ? [createTreeRow(workflowRow, null)] : [],
-        isUniqueViolation: () => false,
-        withManagedDbRetry: async <T>(_scope: string, run: () => Promise<T>) => run(),
-        getManagedDbConnectionConfig: () => ({}),
-        getManagedDbPoolConfig: () => ({}),
-      },
-      queries: {
-        listFolderRows: async () => [],
-        listWorkflowRows: async () => [workflowRow],
-        getWorkflowByRelativePath: async () => null,
-        getWorkflowById: async () => null,
-        getRevision: async () => null,
-        getCurrentDraftWorkflowRevision: async () => null,
-        ensureFolderChain: async () => {},
-        assertFolderExists: async () => {},
-        resolveExecutionPointerFromDatabase: async () => null,
-      },
-      revisions: {
-        readRevisionProjectContents: async () => {
-          throw new Error('blob read failed');
-        },
-        readRevisionContents: async () => {
-          throw new Error('Unexpected full revision read');
-        },
-        deleteBlobKeysBestEffort: async () => {},
-      },
-      endpointSync: {
-        syncWorkflowEndpointRows: async () => {},
-      },
-      mappers: managedMappers,
-      blobStore: {
-        getText: async () => {
-          throw new Error('Unexpected blob store access');
-        },
-      },
-      executionCache: {} as never,
-      executionInvalidationController: {
-        queueCatalogInvalidation: async () => {},
-        queueWorkflowInvalidation: async () => {},
-        queueGlobalInvalidation: async () => {},
-      },
-      maintenance: {
-        enqueueObjectDeletions: async () => {},
-      },
-      dispose: async () => {},
-    } as never,
-  });
-
-  const tree = await catalog.getTree();
-
+  const { tree } = await readTree([createTreeRow(workflowRow, null)]);
   assert.equal(tree.projects.length, 1);
   assert.deepEqual(tree.projects[0]?.stats, {
     graphCount: 0,

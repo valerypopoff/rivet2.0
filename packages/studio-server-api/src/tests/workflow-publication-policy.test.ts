@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  normalizeWebAppAccessDrafts,
+  normalizeWebAppPublicationDrafts,
+} from '../routes/workflows/web-app-publication-drafts.js';
+import {
   assertPublicationPreconditions,
   assertEndpointAccess,
   createEndpointPublication,
@@ -60,4 +64,20 @@ test('publication identity and version policy keep normalized endpoints and exac
   assert.equal(first.endpointName, 'hello');
   assert.notEqual(first.versionId, second.versionId);
   assert.ok(Number.isFinite(Date.parse(first.publishedAt)));
+});
+
+test('web app access keeps the distinction between omitted, empty and normalized email lists', () => {
+  const draft = { uiGraphId: 'main', slug: 'home' };
+  assert.equal(normalizeWebAppPublicationDrafts([draft])[0]!.allowedEmails, undefined);
+  assert.deepEqual(normalizeWebAppPublicationDrafts([{ ...draft, allowedEmails: [] }])[0]!.allowedEmails, []);
+  const expected = ['first@example.com', 'second@example.com'];
+  const emails = ' First@Example.com ;second@example.com,\nFIRST@example.com ';
+  assert.deepEqual(normalizeWebAppPublicationDrafts([{ ...draft, allowedEmails: emails }])[0]!.allowedEmails, expected);
+  assert.deepEqual(
+    normalizeWebAppAccessDrafts([
+      { ...draft, allowedEmails: [' FIRST@example.com ', 'second@example.com', 'first@EXAMPLE.com'] },
+    ])[0]!.allowedEmails,
+    expected,
+  );
+  assert.throws(() => normalizeWebAppAccessDrafts([{ ...draft, allowedEmails: 'invalid' }]), { status: 400 });
 });

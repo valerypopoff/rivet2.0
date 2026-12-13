@@ -1417,15 +1417,15 @@ async function main() {
     console.log('Disabling recording preserves accepted capture and prevents new recording admission.');
 
     catalogBackend = new ManagedWorkflowBackend(config, undefined, { migrationMode: 'verify' });
-    const catalogBefore = await catalogBackend.listWorkflowRecordingWorkflows(true);
-    const catalogProject = await catalogBackend.createWorkflowProjectItem('', 'Pending-only recordings');
+    const catalogBefore = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
+    const catalogProject = await catalogBackend.projects.createWorkflowProjectItem('', 'Pending-only recordings');
     assert.ok(catalogProject.projectMetadataId);
     const identity = {
       surface: 'editor_local' as const,
       graphId: 'main',
       correlationId: 'rvt-catalog-' + randomUUID(),
     };
-    const catalogHandle = await catalogBackend.evidence.begin({
+    const catalogHandle = await catalogBackend.recordings.evidence.begin({
       ...input,
       projectId: catalogProject.projectMetadataId,
       sourceProjectName: catalogProject.name,
@@ -1433,20 +1433,20 @@ async function main() {
       runKind: 'editor',
       executionIdentity: identity,
     });
-    const pendingCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    const pendingCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       pendingCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.totalRuns,
       1,
     );
     assert.equal(pendingCatalog.totals!.totalRuns, catalogBefore.totals!.totalRuns + 1);
     assert.ok(
-      !(await catalogBackend.listWorkflowRecordingWorkflows()).workflows.some(
+      !(await catalogBackend.recordings.listWorkflowRecordingWorkflows()).workflows.some(
         (item) => item.workflowId === catalogProject.projectMetadataId,
       ),
     );
-    await catalogBackend.evidence.outcome(catalogHandle, { state: 'failed', durationMs: 1 });
-    await catalogBackend.evidence.unavailable(catalogHandle, 'serialization_failed');
-    const unavailableCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    await catalogBackend.recordings.evidence.outcome(catalogHandle, { state: 'failed', durationMs: 1 });
+    await catalogBackend.recordings.evidence.unavailable(catalogHandle, 'serialization_failed');
+    const unavailableCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       unavailableCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.failedRuns,
       1,
@@ -1455,7 +1455,7 @@ async function main() {
       ...project,
       metadata: { ...project.metadata, id: catalogProject.projectMetadataId as Project['metadata']['id'] },
     };
-    await catalogBackend.evidence.persist(
+    await catalogBackend.recordings.evidence.persist(
       {
         ...recording,
         sourceProject: replayProject,
@@ -1466,15 +1466,15 @@ async function main() {
       },
       catalogHandle,
     );
-    const savedCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    const savedCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.equal(
       savedCatalog.workflows.find((item) => item.workflowId === catalogProject.projectMetadataId)?.totalRuns,
       1,
     );
     assert.equal(savedCatalog.totals!.totalRuns, pendingCatalog.totals!.totalRuns);
     assert.equal(savedCatalog.totals!.failedRuns, catalogBefore.totals!.failedRuns + 1);
-    await catalogBackend.deleteWorkflowRecording(catalogHandle.id);
-    const deletedCatalog = await catalogBackend.listWorkflowRecordingWorkflows(true);
+    await catalogBackend.recordings.deleteWorkflowRecording(catalogHandle.id);
+    const deletedCatalog = await catalogBackend.recordings.listWorkflowRecordingWorkflows(true);
     assert.ok(!deletedCatalog.workflows.some((item) => item.workflowId === catalogProject.projectMetadataId));
     assert.equal(deletedCatalog.totals!.totalRuns, catalogBefore.totals!.totalRuns);
     console.log('Catalog shows first pending/unavailable runs and counts publication/deletion exactly once.');

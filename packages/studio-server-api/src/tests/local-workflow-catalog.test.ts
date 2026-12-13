@@ -91,6 +91,22 @@ function project(overrides: Partial<LocalWorkflowCatalogSnapshot> = {}): LocalWo
   };
 }
 
+function otherDraft(endpointName = '') {
+  return project({
+    workflowId: 'other',
+    relativePath: 'folder/other.rivet-project',
+    endpointName,
+    publishedEndpointName: '',
+    publishedContents: null,
+    publishedDatasetsContents: null,
+    publishedVersionId: null,
+    lastPublishedAt: null,
+    endpointStatus: 'unpublished',
+    publishedVersions: [],
+    publishedWebApps: [],
+  });
+}
+
 function recording(overrides: Partial<LocalRecordingCatalogSnapshot> = {}): LocalRecordingCatalogSnapshot {
   return {
     recordingId: 'run-1',
@@ -297,50 +313,13 @@ test('recording picker counts and owner metadata share one snapshot under a comp
   });
 });
 
-test('reference scans read only current draft and active publications, not datasets or archived history', async () => {
-  await fixture(async (catalog, root) => {
-    const source = project();
-    await catalog.importProject(source);
-    const catalogBefore = catalog.listProjectReferenceCatalog();
-    // Removing unrelated payloads proves this read does not materialize them.
-    for (const contents of [
-      source.datasetsContents!,
-      source.publishedWebApps[0]!.datasetsContents!,
-      source.publishedVersions[0]!.contents,
-    ]) {
-      const hash = createHash('sha256').update(contents).digest('hex');
-      await fs.rm(path.join(root, 'objects', hash.slice(0, 2), hash), { force: true });
-    }
-    assert.deepEqual(await catalog.readProjectReferenceSnapshots(source.relativePath), [
-      { source: { kind: 'saved-latest' }, contents: source.contents },
-      { source: { kind: 'published-endpoint', label: 'story' }, contents: source.publishedContents },
-      { source: { kind: 'published-web-app', label: 'story-ui' }, contents: source.publishedWebApps[0]!.contents },
-    ]);
-    assert.deepEqual(catalog.listProjectReferenceCatalog(), catalogBefore);
-  });
-});
-
 test('local catalog moves preserve recording rows and reject structural phantom writes', async () => {
   await fixture(async (catalog) => {
     catalog.importFolder('folder');
     const before = project();
     await catalog.importProject(before);
     await catalog.importRecording(recording());
-    const other = project({
-      workflowId: 'other',
-      relativePath: 'folder/other.rivet-project',
-      fileName: 'other.rivet-project',
-      name: 'other',
-      endpointName: '',
-      publishedEndpointName: '',
-      publishedContents: null,
-      publishedDatasetsContents: null,
-      publishedVersionId: null,
-      lastPublishedAt: null,
-      endpointStatus: 'unpublished',
-      publishedVersions: [],
-      publishedWebApps: [],
-    });
+    const other = otherDraft();
     await catalog.importProject(other);
     await assert.rejects(
       catalog.applyChanges({
@@ -401,21 +380,7 @@ test('local catalog late route failure rolls back folder and project changes tog
     catalog.importFolder('folder');
     const before = project();
     await catalog.importProject(before);
-    const other = project({
-      workflowId: 'other',
-      relativePath: 'folder/other.rivet-project',
-      fileName: 'other.rivet-project',
-      name: 'other',
-      endpointName: 'other',
-      publishedEndpointName: '',
-      publishedContents: null,
-      publishedDatasetsContents: null,
-      publishedVersionId: null,
-      lastPublishedAt: null,
-      endpointStatus: 'unpublished',
-      publishedVersions: [],
-      publishedWebApps: [],
-    });
+    const other = otherDraft('other');
     await catalog.importProject(other);
     await assert.rejects(
       catalog.applyChanges({
@@ -711,23 +676,7 @@ test('compressed recording references reject invalid encoding, corrupt gzip and 
 test('local recording byte quotas count only rows retained by age and per-workflow policy', async () => {
   await fixture(async (catalog) => {
     await catalog.importProject(project());
-    await catalog.importProject(
-      project({
-        workflowId: 'other',
-        relativePath: 'folder/other.rivet-project',
-        name: 'other',
-        fileName: 'other.rivet-project',
-        endpointName: '',
-        publishedEndpointName: '',
-        publishedContents: null,
-        publishedDatasetsContents: null,
-        publishedVersionId: null,
-        lastPublishedAt: null,
-        endpointStatus: 'unpublished',
-        publishedVersions: [],
-        publishedWebApps: [],
-      }),
-    );
+    await catalog.importProject(otherDraft());
     await catalog.importRecording(recording({ recordingId: 'newest', createdAt: '2026-01-04T00:00:00.000Z' }));
     await catalog.importRecording(
       recording({

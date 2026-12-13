@@ -1,7 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readScheduledRecordingFields, readWorkflowRunCost } from '../../../../studio-server-shared/workflow-recording-types.js';
+import {
+  readScheduledRecordingFields,
+  readWorkflowRunCost,
+} from '../../../../studio-server-shared/workflow-recording-types.js';
 
 import { getAppDataRoot } from '../../security.js';
 import type {
@@ -389,14 +392,6 @@ async function getDatabase(): Promise<DatabaseSync> {
   return databasePromise;
 }
 
-export async function getWorkflowRecordingStorageState(key: string): Promise<string | null> {
-  const db = await getDatabase();
-  const row = db
-    .prepare('SELECT value AS value FROM recording_storage_state WHERE key = ?')
-    .get<{ value: string }>(key);
-  return row?.value ?? null;
-}
-
 export async function setWorkflowRecordingStorageState(key: string, value: string): Promise<void> {
   const db = await getDatabase();
   db.prepare(
@@ -532,25 +527,6 @@ export async function listWorkflowRecordingWorkflowStatsRows(): Promise<Workflow
   }));
 }
 
-export async function listWorkflowRecordingRunRowsByWorkflowId(
-  workflowId: string,
-  options: {
-    page: number;
-    pageSize: number;
-    statusFilter: WorkflowRecordingFilterStatus;
-    includeSubgraphRuns?: boolean;
-    runScope?: RecordingRunScope;
-  },
-): Promise<WorkflowRecordingRunRow[]> {
-  return listWorkflowRecordingRunRowsForWorkflowWindow(workflowId, {
-    statusFilter: options.statusFilter,
-    limit: options.pageSize,
-    offset: (options.page - 1) * options.pageSize,
-    includeSubgraphRuns: options.includeSubgraphRuns,
-    runScope: options.runScope,
-  });
-}
-
 /**
  * Reads only a bounded newest-first metadata window. Input filtering uses this
  * rather than loading every historical run before it can inspect an artifact.
@@ -612,38 +588,6 @@ function buildRecordingWindowQuery(
     LIMIT ? OFFSET ?
   `;
   return { sql, parameters };
-}
-
-export async function countWorkflowRecordingRuns(
-  workflowId: string,
-  statusFilter: WorkflowRecordingFilterStatus,
-  includeSubgraphRuns = false,
-  runScope: RecordingRunScope = 'all',
-): Promise<number> {
-  const db = await getDatabase();
-  const whereClause = buildRunFilterClause(workflowId, statusFilter, includeSubgraphRuns, runScope);
-  const row = db
-    .prepare(`SELECT COUNT(id) AS count FROM recording_runs ${whereClause}`)
-    .get<{ count: number | bigint }>(...(workflowId ? [workflowId] : []));
-
-  return toNumber(row?.count ?? 0);
-}
-
-export async function getWorkflowRecordingScopeCounts(workflowId: string, runScope: RecordingRunScope = 'all') {
-  const db = await getDatabase();
-  const row = db
-    .prepare(
-      `SELECT COUNT(*) AS totalRuns,
-    COALESCE(SUM(status = 'failed'), 0) AS failedRuns,
-    COALESCE(SUM(status = 'suspicious'), 0) AS suspiciousRuns
-    FROM recording_runs WHERE ${recordingWorkflowScopeClause(workflowId, true, 'filesystem', 1, runScope)}`,
-    )
-    .get<{ totalRuns: number; failedRuns: number; suspiciousRuns: number }>(...(workflowId ? [workflowId] : []))!;
-  return {
-    totalRuns: toNumber(row.totalRuns),
-    failedRuns: toNumber(row.failedRuns),
-    suspiciousRuns: toNumber(row.suspiciousRuns),
-  };
 }
 
 export async function getWorkflowRecordingRunRow(recordingId: string): Promise<WorkflowRecordingRunRow | null> {
@@ -778,37 +722,6 @@ export async function listWorkflowRecordingBundlePaths(): Promise<string[]> {
     .all<{ bundlePath: string }>();
 
   return rows.map((row) => String(row.bundlePath ?? ''));
-}
-
-export async function getWorkflowRecordingWorkflowRowsBySourceProjectPath(
-  sourceProjectPath: string,
-  sourceProjectRelativePath: string,
-): Promise<WorkflowRecordingWorkflowRow[]> {
-  const db = await getDatabase();
-  const rows = db
-    .prepare(
-      `
-    SELECT
-      workflow_id AS workflowId,
-      source_project_metadata_id AS sourceProjectMetadataId,
-      source_project_path AS sourceProjectPath,
-      source_project_relative_path AS sourceProjectRelativePath,
-      source_project_name AS sourceProjectName,
-      updated_at AS updatedAt
-    FROM recording_workflows
-    WHERE source_project_path = ? OR source_project_relative_path = ?
-  `,
-    )
-    .all<Record<string, unknown>>(sourceProjectPath, sourceProjectRelativePath);
-
-  return rows.map((row) => ({
-    workflowId: String(row.workflowId ?? ''),
-    sourceProjectMetadataId: String(row.sourceProjectMetadataId ?? ''),
-    sourceProjectPath: String(row.sourceProjectPath ?? ''),
-    sourceProjectRelativePath: String(row.sourceProjectRelativePath ?? ''),
-    sourceProjectName: String(row.sourceProjectName ?? ''),
-    updatedAt: String(row.updatedAt ?? ''),
-  }));
 }
 
 export async function deleteWorkflowRecordingRunRow(recordingId: string): Promise<void> {

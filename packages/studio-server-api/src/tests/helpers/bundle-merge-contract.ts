@@ -28,15 +28,15 @@ export async function verifyBundleMergeContract(
   http: { baseUrl: string; headers: Record<string, string> },
 ) {
   const original = await backend.bundles.create(`Merge A ${randomUUID()}`, '');
-  const a = await backend.createWorkflowProjectItem(original.relativePath, 'A');
-  const b = await backend.createWorkflowProjectItem(original.relativePath, 'B');
-  const x = await backend.createWorkflowProjectItem(original.relativePath, 'X');
-  const unrelated = await backend.createWorkflowProjectItem(original.relativePath, 'Unrelated');
+  const a = await backend.projects.createWorkflowProjectItem(original.relativePath, 'A');
+  const b = await backend.projects.createWorkflowProjectItem(original.relativePath, 'B');
+  const x = await backend.projects.createWorkflowProjectItem(original.relativePath, 'X');
+  const unrelated = await backend.projects.createWorkflowProjectItem(original.relativePath, 'Unrelated');
   const fixture = projectBundleFixture();
   const save = async (item: WorkflowProjectItem, project: Project, datasetsContents: string | null = null) => {
-    const loaded = await backend.loadHostedProject(item.absolutePath);
+    const loaded = await backend.projects.loadHostedProject(item.absolutePath);
     project.metadata.title = item.name;
-    return backend.saveHostedProject({
+    return backend.projects.saveHostedProject({
       projectPath: item.absolutePath,
       projectId: item.projectMetadataId,
       expectedRevisionId: loaded.revisionId,
@@ -66,8 +66,8 @@ export async function verifyBundleMergeContract(
   const child = structuredClone(fixture.child.project);
   remapBundleProject(child, new Map([['bundle-child', x.projectMetadataId! as ProjectId]]));
   await save(x, child);
-  const publication = await backend.listWorkflowProjectWebApps(a.relativePath);
-  await backend.publishWorkflowProjectItem(
+  const publication = await backend.publications.listWorkflowProjectWebApps(a.relativePath);
+  await backend.publications.publishWorkflowProjectItem(
     a.relativePath,
     { endpointName: `merge-${randomUUID()}` },
     {
@@ -83,7 +83,7 @@ export async function verifyBundleMergeContract(
     )
   ).rows[0];
   const copy = await backend.bundles.duplicate(original.bundleId!, { automatic: true });
-  const tree = await backend.getTree();
+  const tree = await backend.projects.getTree();
   const copied = tree.folders.find((folder) => folder.bundleId === copy.bundleId)!;
   const a1 = copied.projects.find((item) => item.name === 'A')!;
   const b1 = copied.projects.find((item) => item.name === 'B')!;
@@ -107,17 +107,21 @@ export async function verifyBundleMergeContract(
   );
   assert.equal(comparisonResponse.status, 200);
   assert.deepEqual((await comparisonResponse.json()).suggestions, unchangedCopy.suggestions);
-  const c1 = await backend.createWorkflowProjectItem(copied.relativePath, 'C');
+  const c1 = await backend.projects.createWorkflowProjectItem(copied.relativePath, 'C');
   const added = structuredClone(fixture.child.project);
   remapBundleProject(added, new Map([['bundle-child', c1.projectMetadataId! as ProjectId]]));
   const text = Object.values(added.graphs)[0]!.nodes.find((node) => node.type === 'text')!;
   (text.data as { text: string }).text = 'merged-new-project';
   await save(c1, added);
-  const forkOnly = loadProjectAndAttachedDataFromString((await backend.loadHostedProject(x1.absolutePath)).contents)[0];
+  const forkOnly = loadProjectAndAttachedDataFromString(
+    (await backend.projects.loadHostedProject(x1.absolutePath)).contents,
+  )[0];
   (Object.values(forkOnly.graphs)[0]!.nodes.find((node) => node.type === 'text')!.data as { text: string }).text =
     'must-not-import';
   await save(x1, forkOnly);
-  const nextA = loadProjectAndAttachedDataFromString((await backend.loadHostedProject(a1.absolutePath)).contents)[0];
+  const nextA = loadProjectAndAttachedDataFromString(
+    (await backend.projects.loadHostedProject(a1.absolutePath)).contents,
+  )[0];
   const call = Object.values(nextA.graphs)[0]!.nodes.find((node) => node.type === 'subGraph') as SubGraphNode;
   call.data.targetProjectId = c1.projectMetadataId as ProjectId;
   call.data.targetBoundary = getGraphBoundary(added, call.data.graphId)!;
@@ -152,7 +156,7 @@ export async function verifyBundleMergeContract(
   });
   // Inactive configurations retain their mapping without turning graph warnings into blockers.
   const originalB = loadProjectAndAttachedDataFromString(
-    (await backend.loadHostedProject(b1.absolutePath)).contents,
+    (await backend.projects.loadHostedProject(b1.absolutePath)).contents,
   )[0];
   const variantB = structuredClone(originalB);
   const variantCall = Object.values(variantB.graphs)[0]!.nodes.find((node) => node.type === 'subGraph') as SubGraphNode;
@@ -167,7 +171,7 @@ export async function verifyBundleMergeContract(
   await save(b1, originalB);
 
   // A different graph identity needs an explicit, wire-compatible correspondence.
-  const counterpartItem = await backend.createWorkflowProjectItem(original.relativePath, 'Different graph');
+  const counterpartItem = await backend.projects.createWorkflowProjectItem(original.relativePath, 'Different graph');
   const counterpart = structuredClone(child);
   remapBundleProject(counterpart, new Map([[x.projectMetadataId!, counterpartItem.projectMetadataId! as ProjectId]]));
   const counterpartGraph = Object.values(counterpart.graphs)[0]!;
@@ -220,7 +224,9 @@ export async function verifyBundleMergeContract(
   );
   assert.deepEqual(reviewed.blockers, []);
   assert.ok(reviewed.fingerprint);
-  const sourceBefore = await Promise.all([a1, b1, x1, c1].map((item) => backend.loadHostedProject(item.absolutePath)));
+  const sourceBefore = await Promise.all(
+    [a1, b1, x1, c1].map((item) => backend.projects.loadHostedProject(item.absolutePath)),
+  );
   const guard = () => ({
     operationId: randomUUID(),
     expiresAt: new Date(Date.now() + 600_000).toISOString(),
@@ -287,7 +293,7 @@ export async function verifyBundleMergeContract(
 
   // A save of unrelated content must not invalidate this review.
   const unrelatedProject = loadProjectAndAttachedDataFromString(
-    (await backend.loadHostedProject(unrelated.absolutePath)).contents,
+    (await backend.projects.loadHostedProject(unrelated.absolutePath)).contents,
   )[0];
   unrelatedProject.metadata.description = 'unrelated edit';
   await save(unrelated, unrelatedProject);
@@ -349,14 +355,14 @@ export async function verifyBundleMergeContract(
     published,
   );
   assert.deepEqual(
-    await Promise.all([a1, b1, x1, c1].map((item) => backend.loadHostedProject(item.absolutePath))),
+    await Promise.all([a1, b1, x1, c1].map((item) => backend.projects.loadHostedProject(item.absolutePath))),
     sourceBefore,
   );
   for (const [item, expected] of [
     [a, 'merged-new-project'],
     [b, 'child-result'],
   ] as const) {
-    const saved = await backend.loadHostedProject(item.absolutePath);
+    const saved = await backend.projects.loadHostedProject(item.absolutePath);
     const definition = loadProjectAndAttachedDataFromString(saved.contents)[0];
     assert.equal(definition.metadata.id, item.projectMetadataId);
     assert.equal(definition.metadata.title, item.name);
@@ -366,7 +372,7 @@ export async function verifyBundleMergeContract(
       ),
     );
     const processor = createProcessor(definition, {
-      subgraphProjectLoader: { loadTarget: (target) => backend.loadSubgraphTarget(target) },
+      subgraphProjectLoader: { loadTarget: (target) => backend.execution.loadSubgraphTarget(target) },
     });
     try {
       assert.equal((await processor.run())['result']?.value, expected);
@@ -374,14 +380,14 @@ export async function verifyBundleMergeContract(
       processor.dispose();
     }
   }
-  const mergedData = deserializeDatasets((await backend.loadHostedProject(a.absolutePath)).datasetsContents!);
+  const mergedData = deserializeDatasets((await backend.projects.loadHostedProject(a.absolutePath)).datasetsContents!);
   assert.deepEqual(
     mergedData.map((value) => value.meta.id),
     ['new-data'],
   );
   assert.equal(mergedData[0]!.meta.projectId, a.projectMetadataId);
   assert.equal(
-    (await backend.loadHostedProject(b.absolutePath)).datasetsContents,
+    (await backend.projects.loadHostedProject(b.absolutePath)).datasetsContents,
     null,
     'Replacing with no sidecar removes the destination draft datasets',
   );
@@ -494,7 +500,7 @@ export async function verifyBundleMergeContract(
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     const current = loadProjectAndAttachedDataFromString(
-      (await backend.loadHostedProject(a1.absolutePath)).contents,
+      (await backend.projects.loadHostedProject(a1.absolutePath)).contents,
     )[0];
     current.metadata.description = 'edited during merge preparation';
     await save(a1, current, datasets(a1.projectMetadataId!, 'new-data'));
@@ -512,7 +518,7 @@ export async function verifyBundleMergeContract(
   ]);
   const oppositeProjects: WorkflowProjectItem[] = [];
   for (const bundle of oppositeBundles) {
-    const item = await backend.createWorkflowProjectItem(bundle.relativePath, 'Project');
+    const item = await backend.projects.createWorkflowProjectItem(bundle.relativePath, 'Project');
     const definition = structuredClone(fixture.child.project);
     remapBundleProject(definition, new Map([['bundle-child', item.projectMetadataId! as ProjectId]]));
     await save(item, definition);
@@ -563,8 +569,8 @@ export async function verifyBundleMergeContract(
 
   // An already-authored binding to a destination member keeps its Published
   // semantics even when the same merge replaces that member's latest draft.
-  const xPublication = await backend.listWorkflowProjectWebApps(x.relativePath);
-  await backend.publishWorkflowProjectItem(
+  const xPublication = await backend.publications.listWorkflowProjectWebApps(x.relativePath);
+  await backend.publications.publishWorkflowProjectItem(
     x.relativePath,
     { endpointName: `merge-pinned-${randomUUID()}` },
     {
@@ -610,7 +616,7 @@ export async function verifyBundleMergeContract(
     guard(),
   );
   const pinnedResult = loadProjectAndAttachedDataFromString(
-    (await backend.loadHostedProject(a.absolutePath)).contents,
+    (await backend.projects.loadHostedProject(a.absolutePath)).contents,
   )[0];
   const savedPinnedCall = Object.values(pinnedResult.graphs)[0]!.nodes.find(
     (node) => node.type === 'subGraph',
@@ -623,7 +629,7 @@ export async function verifyBundleMergeContract(
     pinnedRevision,
   );
   const pinnedProcessor = createProcessor(pinnedResult, {
-    subgraphProjectLoader: { loadTarget: (target) => backend.loadSubgraphTarget(target) },
+    subgraphProjectLoader: { loadTarget: (target) => backend.execution.loadSubgraphTarget(target) },
   });
   try {
     assert.equal((await pinnedProcessor.run())['result']?.value, 'child-result');

@@ -26,35 +26,32 @@ import { withAsyncDeadline } from './helpers/workflow-async-process.js';
 
 test('scheduled root uses real cross-project execution and root/child recording wiring', async (t) => {
   const keys = [
-    'RIVET_WORKSPACE_ROOT',
-    'RIVET_WORKFLOWS_ROOT',
-    'RIVET_APP_DATA_ROOT',
-    'RIVET_WORKFLOW_RECORDINGS_ROOT',
-    'RIVET_RUNTIME_LIBRARIES_ROOT',
     'RIVET_RECORDINGS_ENABLED',
     'RIVET_RECORDINGS_DATASET_MODE',
-    'RIVET_STORAGE_MODE',
     'RIVET_LOCAL_METADATA_CONTROL_ROOT',
     'RIVET_KEY',
   ];
   const previous = keys.map((k) => process.env[k]);
   const suite = await createManagedWorkflowSuiteHarness();
-  const root = suite.tempRoot;
+  const { appDataRoot, storage } = suite;
+  t.after(async () => {
+    try {
+      await suite.cleanupWorkflowSuite();
+    } finally {
+      for (const [index, key] of keys.entries()) {
+        if (previous[index] === undefined) delete process.env[key];
+        else process.env[key] = previous[index];
+      }
+    }
+  });
   delete process.env.RIVET_LOCAL_METADATA_CONTROL_ROOT;
   process.env.RIVET_KEY = 'scheduled-http-fixture-only';
-  process.env.RIVET_WORKSPACE_ROOT = root;
-  process.env.RIVET_WORKFLOWS_ROOT = path.join(root, 'workflows');
-  process.env.RIVET_APP_DATA_ROOT = path.join(root, 'app-data');
-  process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = suite.recordingsRoot;
-  process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
   process.env.RIVET_RECORDINGS_ENABLED = 'true';
   process.env.RIVET_RECORDINGS_DATASET_MODE = 'none';
   await suite.initialize();
   const fixture = projectBundleFixture();
-  const storage = await import('../routes/workflows/storage-backend.js');
-  const recordings = await import('../routes/workflows/recording-persistence.js');
-  const parent = await storage.createWorkflowProjectItemWithBackend('', 'root');
-  const child = await storage.createWorkflowProjectItemWithBackend('', 'child');
+  const parent = await storage.createWorkflowProjectItem('', 'root');
+  const child = await storage.createWorkflowProjectItem('', 'child');
   const ids = new Map([
     [fixture.root.project.metadata.id, parent.projectMetadataId! as typeof fixture.root.project.metadata.id],
     [fixture.child.project.metadata.id, child.projectMetadataId! as typeof fixture.child.project.metadata.id],
@@ -77,7 +74,6 @@ test('scheduled root uses real cross-project execution and root/child recording 
     new Pool({ connectionString: getManagedWorkflowStorageConfig().databaseUrl }),
   );
   try {
-    await storage.initializeWorkflowStorage();
     const schedule = await store.save({
       name: 'Root plus child',
       description: '',
@@ -102,8 +98,8 @@ test('scheduled root uses real cross-project execution and root/child recording 
     assert.equal(result.recordingStatus, 'saved');
     assert.ok(result.recordingId);
     await store.finish(job.occurrence.id, 'worker', result);
-    await recordings.flushWorkflowExecutionRecordingPersistence();
-    const page = await storage.listWorkflowRecordingRunsPageWithBackend({ workflowId: '', page: 1, pageSize: 20 });
+    await storage.flushWorkflowExecutionRecordingPersistence();
+    const page = await storage.listWorkflowRecordingRunsPage({ workflowId: '', page: 1, pageSize: 20 });
     assert.equal(page.runs.length, 2);
     const primary = page.runs.find((r) => r.executionIdentity?.surface === 'scheduled')!;
     assert.equal(primary.executionIdentity?.scheduleName, schedule.name);
@@ -122,9 +118,9 @@ test('scheduled root uses real cross-project execution and root/child recording 
     assert.equal(outcome.status, 'succeeded');
     assert.equal(outcome.recordingStatus, 'off');
     await store.finish(second.occurrence.id, 'worker', outcome);
-    await recordings.flushWorkflowExecutionRecordingPersistence();
+    await storage.flushWorkflowExecutionRecordingPersistence();
     assert.equal(
-      (await storage.listWorkflowRecordingRunsPageWithBackend({ workflowId: '', page: 1, pageSize: 20 })).runs.length,
+      (await storage.listWorkflowRecordingRunsPage({ workflowId: '', page: 1, pageSize: 20 })).runs.length,
       2,
     );
     const recordingFailure = await store.save({ ...disabled, record: true }, disabled.id, disabled.revision);
@@ -144,7 +140,7 @@ test('scheduled root uses real cross-project execution and root/child recording 
       assert.equal(failedRun.startedAt, undefined); // No processor invocation was accepted.
       assert.equal(failedRun.status, 'failed');
       assert.equal(
-        (await storage.listWorkflowRecordingRunsPageWithBackend({ workflowId: '', page: 1, pageSize: 20 })).runs.length,
+        (await storage.listWorkflowRecordingRunsPage({ workflowId: '', page: 1, pageSize: 20 })).runs.length,
         2,
       );
     } finally {
@@ -168,10 +164,9 @@ test('scheduled root uses real cross-project execution and root/child recording 
         await store.finish(failedAcceptance.occurrence.id, 'worker', failure);
         const failedRun = (await store.list()).history.find((run) => run.id === failedAcceptance.occurrence.id)!;
         assert.equal(failedRun.startedAt !== undefined, committed);
-        await recordings.flushWorkflowExecutionRecordingPersistence();
+        await storage.flushWorkflowExecutionRecordingPersistence();
         assert.equal(
-          (await storage.listWorkflowRecordingRunsPageWithBackend({ workflowId: '', page: 1, pageSize: 20 })).runs
-            .length,
+          (await storage.listWorkflowRecordingRunsPage({ workflowId: '', page: 1, pageSize: 20 })).runs.length,
           2,
         );
       } finally {
@@ -234,7 +229,7 @@ test('scheduled root uses real cross-project execution and root/child recording 
       const warning = await runScheduledGraph(warningJob, store, 'worker', new AbortController().signal);
       assert.equal(warning.status, 'succeeded');
       assert.equal(warning.recordingStatus, 'saved');
-      const warningPage = await storage.listWorkflowRecordingRunsPageWithBackend({
+      const warningPage = await storage.listWorkflowRecordingRunsPage({
         workflowId: '',
         page: 1,
         pageSize: 20,
@@ -248,11 +243,11 @@ test('scheduled root uses real cross-project execution and root/child recording 
         datasetsContents: null,
       });
     }
-    const marker = path.join(root, 'app-data', 'vm-migration-maintenance.json');
+    const marker = path.join(appDataRoot, 'vm-migration-maintenance.json');
     await fs.writeFile(marker, JSON.stringify({ version: 1, enteredAt: new Date().toISOString() }));
     await runtime.initializeScheduledRuns();
     assert.throws(() => runtime.getScheduledRunService(), /unavailable/);
-    await assert.rejects(() => fs.stat(path.join(root, 'app-data', 'scheduled-runs.sqlite')), { code: 'ENOENT' });
+    await assert.rejects(() => fs.stat(path.join(appDataRoot, 'scheduled-runs.sqlite')), { code: 'ENOENT' });
     await fs.unlink(marker);
     const deadline = Date.now() + 5000;
     for (;;) {
@@ -406,11 +401,5 @@ test('scheduled root uses real cross-project execution and root/child recording 
   } finally {
     await runtime.stopScheduledRuns(0);
     await store.close();
-    await suite.cleanupWorkflowSuite();
-    for (let i = 0; i < keys.length; i++) {
-      if (previous[i] === undefined) delete process.env[keys[i]!];
-      else process.env[keys[i]!] = previous[i];
-    }
-    await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

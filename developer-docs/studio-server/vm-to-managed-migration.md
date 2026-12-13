@@ -66,6 +66,14 @@ or uses entirely default settings, respectively.
 
 ### File-backed source
 
+Recordings follow the saved workflow ID when a project moves. A replacement
+at the old path cannot claim those runs. Copy and verification read the same
+pages of up to 100 runs, including failures and called projects. Verification
+also compares the indexed run count with the independent preflight inventory.
+If the counts differ, a page disagrees with its catalog, or a recording owner
+is missing, check the frozen source project IDs and recording metadata before
+retrying.
+
 Check the OS, CPU, Node ABI and package runtime before setting
 `RIVET_MIGRATION_RUNTIME_PLATFORM_ACK=1` for installed libraries. Resolve a
 legacy or inconsistent runtime layout on the old installation before freezing
@@ -149,4 +157,7 @@ writes, returning to the old installation requires coordinated recovery.
 
 The managed integration fixture is
 `yarn workspace @valerypopoff/rivet-studio-server-api run test:migration-managed`.
-Use disposable storage for it.
+Use disposable storage for it. It exercises the public migration commands
+against filesystem and live SQLite sources. After repairing a target mismatch,
+verification must reopen the serving gate and a second audit of the same
+snapshot must leave the gate open.

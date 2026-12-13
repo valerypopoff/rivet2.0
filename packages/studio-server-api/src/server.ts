@@ -504,7 +504,7 @@ async function startServer(): Promise<void> {
       if (getHostedEvaluationsCoordinatorConfig().workerEnabled) {
         const coordinator = await getHostedEvaluationCoordinator();
         assertStartupActive();
-        coordinator?.start();
+        coordinator.start();
       }
       assertStartupActive();
     });

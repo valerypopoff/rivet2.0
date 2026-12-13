@@ -114,6 +114,17 @@ function createExecutionServiceFixture(options: {
     dataset_blob_key: null,
     created_at: new Date(),
   };
+  function lookup(overrides: Partial<ManagedExecutionPointerLookupResult['pointer']> = {}) {
+    return {
+      pointer: {
+        workflowId: workflow.workflow_id,
+        relativePath: workflow.relative_path,
+        revisionId: revision.revision_id,
+        ...overrides,
+      },
+      revision,
+    };
+  }
   let resolveCount = 0;
   let resolveWebAppAccessPolicyCount = 0;
   let readRevisionContentsCount = 0;
@@ -146,15 +157,7 @@ function createExecutionServiceFixture(options: {
         resolveCount += 1;
         return options.resolveExecutionPointerFromDatabase
           ? options.resolveExecutionPointerFromDatabase(runKind, lookupName, batchPublicLookup)
-          : {
-              pointer: {
-                workflowId: workflow.workflow_id,
-                relativePath: workflow.relative_path,
-                revisionId: revision.revision_id,
-                webAppAllowedEmails: options.webAppAllowedEmails,
-              },
-              revision,
-            };
+          : lookup({ webAppAllowedEmails: options.webAppAllowedEmails });
       },
       resolveWebAppAccessPolicyFromDatabase: async (_client, lookupName) => {
         resolveWebAppAccessPolicyCount += 1;
@@ -193,6 +196,7 @@ function createExecutionServiceFixture(options: {
     service,
     workflow,
     revision,
+    lookup,
     projectContents,
     get resolveCount() {
       return resolveCount;
@@ -212,7 +216,28 @@ function createExecutionServiceFixture(options: {
   };
 }
 
-type ManagedWorkflowExecutionContextFixture = ConstructorParameters<typeof ManagedWorkflowExecutionService>[0]['context'];
+type ManagedWorkflowExecutionContextFixture = ConstructorParameters<
+  typeof ManagedWorkflowExecutionService
+>[0]['context'];
+
+test('deferred published loads respect shutdown before reading an artifact', async (t) => {
+  const fixture = createExecutionServiceFixture({});
+  await fixture.controller.initialize();
+  t.after(() => fixture.controller.dispose());
+  let closed = false;
+  const service = new ManagedWorkflowExecutionService({
+    context: fixture.context,
+    async initialize() {
+      if (closed) throw new Error('Storage closed');
+    },
+  });
+  const target = await service.resolvePublishedExecutionTarget('hello-world', true);
+  assert.ok(target);
+  closed = true;
+  await assert.rejects(target.load(), /Storage closed/);
+  assert.equal(fixture.readRevisionContentsCount, 0);
+  assert.equal(fixture.resolveCount, 1);
+});
 
 test('published admission lookup defers cold reads and warm clones without a second DB lookup on load', async (t) => {
   const fixture = createExecutionServiceFixture({});
@@ -229,8 +254,9 @@ test('published admission lookup defers cold reads and warm clones without a sec
   assert.equal(fixture.readRevisionContentsCount, 1);
   assert.equal(materialize.mock.callCount(), 1);
 
-  const warm = await Promise.all(Array.from({ length: 64 }, () =>
-    fixture.service.resolvePublishedExecutionTarget('hello-world', true)));
+  const warm = await Promise.all(
+    Array.from({ length: 64 }, () => fixture.service.resolvePublishedExecutionTarget('hello-world', true)),
+  );
   assert.ok(warm.every(Boolean));
   assert.equal(fixture.resolveCount, 65, 'Each public lookup checks current committed access.');
   assert.equal(fixture.readRevisionContentsCount, 1);
@@ -243,13 +269,8 @@ test('published admission lookup defers cold reads and warm clones without a sec
 test('published admission lookup checks private and missing endpoints without loading artifacts', async (t) => {
   let exists = true;
   const fixture = createExecutionServiceFixture({
-    resolveExecutionPointerFromDatabase: async () => exists ? {
-      pointer: {
-        workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project',
-        revisionId: 'revision-a', endpointAccess: 'internal', releaseId: 'captured-release',
-      },
-      revision: fixture.revision,
-    } : null,
+    resolveExecutionPointerFromDatabase: async () =>
+      exists ? fixture.lookup({ endpointAccess: 'internal', releaseId: 'captured-release' }) : null,
   });
   await fixture.controller.initialize();
   t.after(() => fixture.controller.dispose());
@@ -269,13 +290,10 @@ test('publication/access invalidation between admission lookup and load is reche
   for (const changed of ['private', 'unpublished'] as const) {
     let invalidated = false;
     const fixture = createExecutionServiceFixture({
-      resolveExecutionPointerFromDatabase: async () => invalidated && changed === 'unpublished' ? null : {
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a',
-          endpointAccess: invalidated ? 'internal' : 'public',
-        },
-        revision: fixture.revision,
-      },
+      resolveExecutionPointerFromDatabase: async () =>
+        invalidated && changed === 'unpublished'
+          ? null
+          : fixture.lookup({ endpointAccess: invalidated ? 'internal' : 'public' }),
     });
     await fixture.controller.initialize();
     t.after(() => fixture.controller.dispose());
@@ -300,7 +318,9 @@ test('a republished public target waits for a cold reader and independently rech
       if (name === 'updated') batching.push(batch === true);
       return {
         pointer: {
-          workflowId: name, relativePath: name, revisionId: 'revision-a',
+          workflowId: name,
+          relativePath: name,
+          revisionId: 'revision-a',
           releaseId: name === 'updated' && republished ? 'replacement' : name,
         },
         revision: fixture.revision,
@@ -317,20 +337,25 @@ test('a republished public target waits for a cold reader and independently rech
       throw unavailable;
     },
   });
-  const service = new ManagedWorkflowExecutionService({ context: {
-    ...fixture.context, pool, blobStore: new InMemoryManagedWorkflowBlobStore(),
-  } });
+  const service = new ManagedWorkflowExecutionService({
+    context: {
+      ...fixture.context,
+      pool,
+      blobStore: new InMemoryManagedWorkflowBlobStore(),
+    },
+  });
   await fixture.controller.initialize();
   t.after(() => fixture.controller.dispose());
-  const targets = await Promise.all(['a', 'b', 'c', 'd', 'updated'].map(name =>
-    service.resolvePublishedExecutionTarget(name, true)));
-  const active = targets.slice(0, 4).map(target => assert.rejects(target!.load(), unavailable));
+  const targets = await Promise.all(
+    ['a', 'b', 'c', 'd', 'updated'].map((name) => service.resolvePublishedExecutionTarget(name, true)),
+  );
+  const active = targets.slice(0, 4).map((target) => assert.rejects(target!.load(), unavailable));
   try {
     await withAsyncDeadline(saturated.promise, 'four frozen release readers');
     republished = true;
     fixture.controller.markWorkflowChanged('updated');
     const result = Promise.allSettled([targets[4]!.load()]);
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(reads.length, 4);
     held.resolve();
     assert.deepEqual(await result, [{ status: 'rejected', reason: unavailable }]);
@@ -349,18 +374,15 @@ test('invalidation during admission lookup retries metadata only', async (t) => 
       const stale = first;
       first = false;
       if (stale) fixture.controller.markWorkflowChanged('workflow-a');
-      return {
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a',
-          endpointAccess: stale ? 'public' : 'internal',
-        },
-        revision: fixture.revision,
-      };
+      return fixture.lookup({ endpointAccess: stale ? 'public' : 'internal' });
     },
   });
   await fixture.controller.initialize();
   t.after(() => fixture.controller.dispose());
-  assert.equal((await fixture.service.resolvePublishedExecutionTarget('hello-world', true))?.endpointAccess, 'internal');
+  assert.equal(
+    (await fixture.service.resolvePublishedExecutionTarget('hello-world', true))?.endpointAccess,
+    'internal',
+  );
   assert.equal(fixture.resolveCount, 2);
   assert.equal(fixture.readRevisionContentsCount, 0);
 });
@@ -377,7 +399,8 @@ test('cacheable admission lookups share a cold metadata read without starting ar
   } finally {
     resolved.resolve({
       pointer: {
-        workflowId: fixture.workflow.workflow_id, relativePath: fixture.workflow.relative_path,
+        workflowId: fixture.workflow.workflow_id,
+        relativePath: fixture.workflow.relative_path,
         revisionId: fixture.revision.revision_id,
       },
       revision: fixture.revision,
@@ -391,40 +414,33 @@ test('cacheable admission lookups share a cold metadata read without starting ar
   }
 });
 
-test('deferred lookup sharing respects fresh access and invalidation generations', async (t) => {
+for (const method of ['resolvePublishedExecutionTarget', 'loadPublishedExecutionProject'] as const) {
   for (const fresh of [false, true]) {
-    const firstLookup = createDeferred<ManagedExecutionPointerLookupResult>();
-    let invocation = 0;
-    const fixture = createExecutionServiceFixture({
-      resolveExecutionPointerFromDatabase: () => ++invocation === 1 ? firstLookup.promise : Promise.resolve({
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a', endpointAccess: 'internal',
-        },
-        revision: fixture.revision,
-      }),
-    });
-    await fixture.controller.initialize();
-    t.after(() => fixture.controller.dispose());
-    const earlier = fixture.service.resolvePublishedExecutionTarget('hello-world');
-    try {
-      if (!fresh) fixture.controller.markWorkflowChanged('workflow-a');
-      const current = fixture.service.resolvePublishedExecutionTarget('hello-world', fresh);
-      assert.equal(fixture.resolveCount, 2);
-      assert.equal((await current)?.endpointAccess, 'internal');
-    } finally {
-      firstLookup.resolve({
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a', endpointAccess: 'public',
-        },
-        revision: fixture.revision,
+    const change = fresh ? 'a fresh access check' : 'invalidation';
+    test(`${method} avoids joining an in-flight lookup after ${change}`, async (t) => {
+      const firstLookup = createDeferred<ManagedExecutionPointerLookupResult>();
+      const fixture = createExecutionServiceFixture({
+        resolveExecutionPointerFromDatabase: async () =>
+          fixture.resolveCount === 1 ? firstLookup.promise : fixture.lookup({ endpointAccess: 'internal' }),
       });
+      await fixture.controller.initialize();
+      t.after(() => fixture.controller.dispose());
+      const earlier = fixture.service[method]('hello-world', fresh && method === 'loadPublishedExecutionProject');
+      try {
+        assert.equal(fixture.resolveCount, 1);
+        if (!fresh) fixture.controller.markWorkflowChanged('workflow-a');
+        const current = fixture.service[method]('hello-world', fresh);
+        assert.equal(fixture.resolveCount, 2);
+        assert.equal((await current)?.endpointAccess, 'internal');
+      } finally {
+        firstLookup.resolve(fixture.lookup({ endpointAccess: 'public' }));
+      }
       assert.equal((await earlier)?.endpointAccess, fresh ? 'public' : 'internal');
-    }
-    assert.equal(fixture.readRevisionContentsCount, 0);
+      assert.equal(fixture.readRevisionContentsCount, method === 'resolvePublishedExecutionTarget' ? 0 : 1);
+      if (fresh) assert.equal(fixture.resolveCount, 2);
+    });
   }
-});
+}
 
 test('a failed shared metadata lookup is released without replaying it', async (t) => {
   const failure = new Error('Metadata temporarily unavailable');
@@ -432,18 +448,14 @@ test('a failed shared metadata lookup is released without replaying it', async (
   const fixture = createExecutionServiceFixture({
     resolveExecutionPointerFromDatabase: async () => {
       if (++invocation === 1) throw failure;
-      return {
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a',
-        },
-        revision: fixture.revision,
-      };
+      return fixture.lookup();
     },
   });
   await fixture.controller.initialize();
   t.after(() => fixture.controller.dispose());
-  const pending = Promise.allSettled(Array.from({ length: 2 }, () =>
-    fixture.service.resolvePublishedExecutionTarget('hello-world')));
+  const pending = Promise.allSettled(
+    Array.from({ length: 2 }, () => fixture.service.resolvePublishedExecutionTarget('hello-world')),
+  );
   for (const result of await pending) {
     assert.equal(result.status, 'rejected');
     if (result.status === 'rejected') assert.equal(result.reason, failure);
@@ -461,13 +473,8 @@ test('shared admission targets retain source-load sharing across an access-chang
     const finishRead = createDeferred<void>();
     let changed = false;
     const fixture = createExecutionServiceFixture({
-      resolveExecutionPointerFromDatabase: async () => ({
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a',
-          endpointAccess: changed ? 'internal' : 'public',
-        },
-        revision: fixture.revision,
-      }),
+      resolveExecutionPointerFromDatabase: async () =>
+        fixture.lookup({ endpointAccess: changed ? 'internal' : 'public' }),
       readRevisionContents: async () => {
         readStarted.resolve();
         await finishRead.promise;
@@ -481,8 +488,9 @@ test('shared admission targets retain source-load sharing across an access-chang
       if (mode === 'full') {
         loads.push(...Array.from({ length: 32 }, () => fixture.service.loadPublishedExecutionProject('hello-world')));
       } else if (mode === 'deferred') {
-        const targets = await Promise.all(Array.from({ length: 32 }, () =>
-          fixture.service.resolvePublishedExecutionTarget('hello-world')));
+        const targets = await Promise.all(
+          Array.from({ length: 32 }, () => fixture.service.resolvePublishedExecutionTarget('hello-world')),
+        );
         loads.push(...targets.map((target) => target!.load()));
       } else {
         // Later requests reach separate metadata targets while the first read
@@ -520,19 +528,17 @@ test('unpublishing during a revision or frozen manifest read supersedes its stor
       throw Error('Retired artifact');
     };
     const fixture = createExecutionServiceFixture({
-      resolveExecutionPointerFromDatabase: async () => unpublished ? null : {
-        pointer: {
-          workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a', releaseId,
-        },
-        revision: fixture.revision,
-      },
+      resolveExecutionPointerFromDatabase: async () => (unpublished ? null : fixture.lookup({ releaseId })),
       readRevisionContents: retire,
     });
     const manifestRead = t.mock.fn(retire);
-    const service = new ManagedWorkflowExecutionService({ context: {
-      ...fixture.context, pool: Object.assign(fixture.context.pool, { query: manifestRead }),
-      blobStore: new InMemoryManagedWorkflowBlobStore(),
-    } });
+    const service = new ManagedWorkflowExecutionService({
+      context: {
+        ...fixture.context,
+        pool: Object.assign(fixture.context.pool, { query: manifestRead }),
+        blobStore: new InMemoryManagedWorkflowBlobStore(),
+      },
+    });
     await fixture.controller.initialize();
     t.after(() => fixture.controller.dispose());
     const target = await service.resolvePublishedExecutionTarget('hello-world', true);
@@ -549,13 +555,8 @@ test('shared target loading releases failures and rechecks later changes', async
   let failing = true;
   let changed = false;
   const fixture = createExecutionServiceFixture({
-    resolveExecutionPointerFromDatabase: async () => ({
-      pointer: {
-        workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: 'revision-a',
-        endpointAccess: changed ? 'internal' : 'public',
-      },
-      revision: fixture.revision,
-    }),
+    resolveExecutionPointerFromDatabase: async () =>
+      fixture.lookup({ endpointAccess: changed ? 'internal' : 'public' }),
     readRevisionContents: async () => {
       if (failing) throw failure;
       return { contents: fixture.projectContents, datasetsContents: null };
@@ -589,7 +590,9 @@ test('a fresh admission target cannot join an older source load before notificat
   const fixture = createExecutionServiceFixture({
     resolveExecutionPointerFromDatabase: async () => ({
       pointer: {
-        workflowId: 'workflow-a', relativePath: 'Managed Cache.rivet-project', revisionId: currentRevision,
+        workflowId: 'workflow-a',
+        relativePath: 'Managed Cache.rivet-project',
+        revisionId: currentRevision,
       },
       revision: { ...fixture.revision, revision_id: currentRevision },
     }),
@@ -622,19 +625,6 @@ test('a fresh admission target cannot join an older source load before notificat
     finishOldRead.resolve();
     assert.equal((await older)?.project.metadata.title, 'Managed Cache');
   }
-});
-
-test('warm pointer hit does not re-run joined DB resolution', async () => {
-  const fixture = createExecutionServiceFixture({});
-  await fixture.controller.initialize();
-
-  const first = await fixture.service.loadPublishedExecutionProject('hello-world');
-  const second = await fixture.service.loadPublishedExecutionProject('hello-world');
-
-  assert.ok(first);
-  assert.ok(second);
-  assert.equal(fixture.resolveCount, 1);
-  assert.equal(fixture.readRevisionContentsCount, 1);
 });
 
 test('different routes share a revision read failure without caching it or automatically replaying it', async () => {
@@ -712,6 +702,8 @@ for (const method of [
     assert.equal(fixture.readRevisionContentsCount, 1, 'concurrent object reads remain coalesced');
     const third = await fixture.service[method]('same-route');
     assert.equal(third?.project.metadata.title, 'Managed Cache');
+    assert.equal(fixture.resolveCount, 1, 'warm pointer hit avoids another lookup');
+    assert.equal(fixture.readRevisionContentsCount, 1, 'warm revision hit avoids another read');
     assert.deepEqual(third?.webAppAllowedEmails, ['reader@example.test']);
     assert.equal(await third?.datasetProvider.getDatasetMetadata(datasetId), undefined);
   });
@@ -729,21 +721,7 @@ for (const method of [
 test('public workflow lookup sees committed access changes before cache invalidation arrives', async () => {
   let access: 'public' | 'internal' = 'public';
   const fixture = createExecutionServiceFixture({
-    resolveExecutionPointerFromDatabase: async () => ({
-      pointer: {
-        workflowId: 'workflow-a',
-        relativePath: 'Managed Cache.rivet-project',
-        revisionId: 'revision-a',
-        endpointAccess: access,
-      },
-      revision: {
-        revision_id: 'revision-a',
-        workflow_id: 'workflow-a',
-        project_blob_key: 'project-blob',
-        dataset_blob_key: null,
-        created_at: new Date(),
-      },
-    }),
+    resolveExecutionPointerFromDatabase: async () => fixture.lookup({ endpointAccess: access }),
   });
   await fixture.controller.initialize();
 
@@ -756,42 +734,6 @@ test('public workflow lookup sees committed access changes before cache invalida
   assert.equal((await fixture.service.loadLatestExecutionProject('hello-world', true))?.endpointAccess, 'internal');
   assert.equal(fixture.resolveCount, 4);
   assert.equal(fixture.readRevisionContentsCount, 1);
-});
-
-test('fresh public lookups do not join a pre-change lookup still in flight', async () => {
-  const oldLookup = createDeferred<ManagedExecutionPointerLookupResult>();
-  let lookupCount = 0;
-  const fixture = createExecutionServiceFixture({
-    resolveExecutionPointerFromDatabase: async () => {
-      lookupCount += 1;
-      if (lookupCount === 1) return oldLookup.promise;
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-          endpointAccess: 'internal',
-        },
-        revision: fixture.revision,
-      };
-    },
-  });
-  await fixture.controller.initialize();
-
-  const beforeChange = fixture.service.loadPublishedExecutionProject('hello-world', true);
-  const afterChange = fixture.service.loadPublishedExecutionProject('hello-world', true);
-  assert.equal((await afterChange)?.endpointAccess, 'internal');
-  oldLookup.resolve({
-    pointer: {
-      workflowId: 'workflow-a',
-      relativePath: 'Managed Cache.rivet-project',
-      revisionId: 'revision-a',
-      endpointAccess: 'public',
-    },
-    revision: fixture.revision,
-  });
-  assert.equal((await beforeChange)?.endpointAccess, 'public');
-  assert.equal(lookupCount, 2);
 });
 
 test('reads current web app access policy without loading an executable revision', async () => {
@@ -816,22 +758,10 @@ test('service forwards the correct run kind for workflow and web app endpoint re
   const fixture = createExecutionServiceFixture({
     resolveExecutionPointerFromDatabase: async (runKind, lookupName) => {
       observedCalls.push({ runKind, lookupName });
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-          webAppUiGraphId: runKind === 'web-app' || runKind === 'latest-web-app' ? 'ui-graph-a' : undefined,
-          webAppId: runKind === 'web-app' || runKind === 'latest-web-app' ? 'published-app-a' : undefined,
-        },
-        revision: {
-          revision_id: 'revision-a',
-          workflow_id: 'workflow-a',
-          project_blob_key: 'project-blob',
-          dataset_blob_key: null,
-          created_at: new Date(),
-        },
-      };
+      return fixture.lookup({
+        webAppUiGraphId: runKind === 'web-app' || runKind === 'latest-web-app' ? 'ui-graph-a' : undefined,
+        webAppId: runKind === 'web-app' || runKind === 'latest-web-app' ? 'published-app-a' : undefined,
+      });
     },
   });
   await fixture.controller.initialize();
@@ -866,20 +796,7 @@ test('pointer misses are not cached as null', async () => {
         return null;
       }
 
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-        },
-        revision: {
-          revision_id: 'revision-a',
-          workflow_id: 'workflow-a',
-          project_blob_key: 'project-blob',
-          dataset_blob_key: null,
-          created_at: new Date(),
-        },
-      };
+      return fixture.lookup();
     },
   });
   await fixture.controller.initialize();
@@ -889,48 +806,9 @@ test('pointer misses are not cached as null', async () => {
   assert.equal(callCount, 2);
 });
 
-test('post-invalidation requests do not join a pre-invalidation endpoint miss', async () => {
-  const firstResolve = createDeferred<ManagedExecutionPointerLookupResult>();
-  let resolveInvocation = 0;
-  const fixture = createExecutionServiceFixture({
-    resolveExecutionPointerFromDatabase: async () => {
-      resolveInvocation += 1;
-      if (resolveInvocation === 1) {
-        return firstResolve.promise;
-      }
-
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-        },
-        revision: fixture.revision,
-      };
-    },
-  });
-  await fixture.controller.initialize();
-
-  const firstLoad = fixture.service.loadPublishedExecutionProject('hello-world');
-  fixture.controller.markWorkflowChanged('workflow-a');
-  const secondLoad = fixture.service.loadPublishedExecutionProject('hello-world');
-
-  firstResolve.resolve({
-    pointer: {
-      workflowId: 'workflow-a',
-      relativePath: 'Managed Cache.rivet-project',
-      revisionId: 'revision-a',
-    },
-    revision: fixture.revision,
-  });
-
-  await Promise.allSettled([firstLoad, secondLoad]);
-  assert.equal(resolveInvocation >= 2, true);
-});
-
 test('unrelated workflow churn does not force retry after the workflow id is already known', async () => {
   const fixture = createExecutionServiceFixture({
-    readRevisionContents: async (revision) => {
+    readRevisionContents: async () => {
       fixture.controller.markWorkflowChanged('workflow-b');
       return {
         contents: fixture.projectContents,
@@ -954,14 +832,7 @@ test('same-workflow change during resolve retries correctly', async () => {
         fixture.controller.markWorkflowChanged('workflow-a');
       }
 
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-        },
-        revision: fixture.revision,
-      };
+      return fixture.lookup();
     },
   });
   await fixture.controller.initialize();
@@ -997,14 +868,7 @@ test('repeated same-workflow races eventually fail instead of returning stale da
   const fixture = createExecutionServiceFixture({
     resolveExecutionPointerFromDatabase: async () => {
       fixture.controller.markWorkflowChanged('workflow-a');
-      return {
-        pointer: {
-          workflowId: 'workflow-a',
-          relativePath: 'Managed Cache.rivet-project',
-          revisionId: 'revision-a',
-        },
-        revision: fixture.revision,
-      };
+      return fixture.lookup();
     },
   });
   await fixture.controller.initialize();

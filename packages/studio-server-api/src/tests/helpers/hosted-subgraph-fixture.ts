@@ -9,17 +9,16 @@ import {
   type SubGraphNode,
   type TextNode,
 } from '@valerypopoff/rivet2-node';
-import * as storage from '../../routes/workflows/storage-backend.js';
+import * as storage from './workflow-storage.js';
 import { projectBundleFixture } from './project-bundle-fixture.js';
 import { remapBundleProject } from '../../routes/workflows/remap-bundle-project.js';
 
 /** Pure, test-owned projects: two different graphs of one explicit bundle sibling. */
 export async function seedHostedSubgraphFixture() {
-  const bundles = await storage.getExplicitBundleService();
-  const bundle = await bundles.create('Hosted Subgraph fixture', '');
-  const foreign = await bundles.create('Foreign fixture', '');
-  const caller = await storage.createWorkflowProjectItemWithBackend(bundle.relativePath, 'Hosted caller');
-  const target = await storage.createWorkflowProjectItemWithBackend(bundle.relativePath, 'Hosted target');
+  const bundle = await storage.createFixtureBundle('Hosted Subgraph fixture');
+  const foreign = await storage.createFixtureBundle('Foreign fixture');
+  const caller = await storage.createWorkflowProjectItem(bundle.relativePath, 'Hosted caller');
+  const target = await storage.createWorkflowProjectItem(bundle.relativePath, 'Hosted target');
   const fixture = projectBundleFixture();
   const ids = new Map([
     ['bundle-root', caller.projectMetadataId! as ProjectId],

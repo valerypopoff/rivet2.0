@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createRequire } from 'node:module';
 import * as tar from 'tar';
 
@@ -19,139 +19,105 @@ import {
   readSourceManifest,
 } from '../scripts/migrate-runtime-libraries.js';
 
-test('frozen VM source manifest detects owned-file drift but ignores the migration job marker', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-migration-manifest-'));
-  const roots = {
+async function tempRoot(t: TestContext) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-migration-'));
+  t.after(async () => {
+    assert.equal(path.dirname(root), os.tmpdir());
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+function sourcePaths(root: string) {
+  return {
     workflows: path.join(root, 'workflows'),
     recordings: path.join(root, 'recordings'),
     appData: path.join(root, 'app-data'),
     runtimeLibraries: path.join(root, 'runtime-libraries'),
   };
+}
+
+async function link(t: TestContext, target: string, file: string, type: 'file' | 'dir') {
   try {
-    for (const directory of Object.values(roots)) await fs.mkdir(directory);
-    await fs.mkdir(path.join(roots.appData, 'settings'));
-    await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project'), 'draft A');
-    const initial = await fingerprintVmMigrationSource(roots);
-    await fs.writeFile(path.join(roots.appData, 'vm-migration-job.json'), '{"phase":"verifying"}');
-    assert.equal(await fingerprintVmMigrationSource(roots), initial);
-    await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project.wrapper-stats.json'), '{"derived":true}');
-    assert.equal(await fingerprintVmMigrationSource(roots), initial);
-    await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project'), 'draft B');
-    assert.notEqual(await fingerprintVmMigrationSource(roots), initial);
-  } finally {
-    assert.equal(path.dirname(root), os.tmpdir());
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.symlink(target, file, type);
+    return true;
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    t.skip('Windows symlink creation is unavailable on this host');
+    return false;
   }
+}
+
+test('frozen VM source manifest detects owned-file drift but ignores the migration job marker', async (t) => {
+  const root = await tempRoot(t);
+  const roots = sourcePaths(root);
+  for (const directory of Object.values(roots)) await fs.mkdir(directory);
+  await fs.mkdir(path.join(roots.appData, 'settings'));
+  await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project'), 'draft A');
+  const initial = await fingerprintVmMigrationSource(roots);
+  await fs.writeFile(path.join(roots.appData, 'vm-migration-job.json'), '{"phase":"verifying"}');
+  assert.equal(await fingerprintVmMigrationSource(roots), initial);
+  await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project.wrapper-stats.json'), '{"derived":true}');
+  assert.equal(await fingerprintVmMigrationSource(roots), initial);
+  await fs.writeFile(path.join(roots.workflows, 'draft.rivet-project'), 'draft B');
+  assert.notEqual(await fingerprintVmMigrationSource(roots), initial);
 });
 
 test('runtime-library source fingerprint accepts internal npm links but rejects escaping links', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-links-'));
-  const roots = {
-    workflows: path.join(root, 'workflows'),
-    recordings: path.join(root, 'recordings'),
-    appData: path.join(root, 'app-data'),
-    runtimeLibraries: path.join(root, 'runtime-libraries'),
-  };
-  try {
-    for (const directory of Object.values(roots)) await fs.mkdir(directory);
-    await fs.mkdir(path.join(roots.appData, 'settings'));
-    const bin = path.join(roots.runtimeLibraries, 'node_modules', '.bin');
-    await fs.mkdir(bin, { recursive: true });
-    await fs.writeFile(path.join(bin, 'command.js'), 'first');
-    try {
-      await fs.symlink('command.js', path.join(bin, 'command'), 'file');
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        t.skip('Windows symlink creation is unavailable on this host');
-        return;
-      }
-      throw error;
-    }
-    const first = await fingerprintVmMigrationSource(roots);
-    await fs.writeFile(path.join(bin, 'command.js'), 'second');
-    assert.notEqual(await fingerprintVmMigrationSource(roots), first);
-    await fs.symlink(path.join(root, 'outside'), path.join(bin, 'escaping'), 'file');
-    await fs.writeFile(path.join(root, 'outside'), 'outside');
-    await assert.rejects(fingerprintVmMigrationSource(roots), /escapes its root/);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  const root = await tempRoot(t);
+  const roots = sourcePaths(root);
+  for (const directory of Object.values(roots)) await fs.mkdir(directory);
+  await fs.mkdir(path.join(roots.appData, 'settings'));
+  const bin = path.join(roots.runtimeLibraries, 'node_modules', '.bin');
+  await fs.mkdir(bin, { recursive: true });
+  await fs.writeFile(path.join(bin, 'command.js'), 'first');
+  if (!(await link(t, 'command.js', path.join(bin, 'command'), 'file'))) return;
+  const first = await fingerprintVmMigrationSource(roots);
+  await fs.writeFile(path.join(bin, 'command.js'), 'second');
+  assert.notEqual(await fingerprintVmMigrationSource(roots), first);
+  await fs.symlink(path.join(root, 'outside'), path.join(bin, 'escaping'), 'file');
+  await fs.writeFile(path.join(root, 'outside'), 'outside');
+  await assert.rejects(fingerprintVmMigrationSource(roots), /escapes its root/);
 });
 
 test('runtime-library archive rejects links to unarchived siblings even inside the overall source root', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-archive-boundary-'));
-  try {
-    const modules = path.join(root, 'current', 'node_modules');
-    await fs.mkdir(modules, { recursive: true });
-    await fs.writeFile(path.join(root, 'current', 'package.json'), '{}');
-    await fs.writeFile(path.join(root, 'shared.js'), 'module.exports = 1;');
-    try {
-      await fs.symlink('../../shared.js', path.join(modules, 'linked.js'), 'file');
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        t.skip('Windows symlink creation is unavailable on this host');
-        return;
-      }
-      throw error;
-    }
-    await assert.rejects(createRuntimeLibraryDirectoryArchive(path.join(root, 'current')), /escapes.*archived release/);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  const root = await tempRoot(t);
+  const modules = path.join(root, 'current', 'node_modules');
+  await fs.mkdir(modules, { recursive: true });
+  await fs.writeFile(path.join(root, 'current', 'package.json'), '{}');
+  await fs.writeFile(path.join(root, 'shared.js'), 'module.exports = 1;');
+  if (!(await link(t, '../../shared.js', path.join(modules, 'linked.js'), 'file'))) return;
+  await assert.rejects(createRuntimeLibraryDirectoryArchive(path.join(root, 'current')), /escapes.*archived release/);
 });
 
 test('runtime-library archive remains loadable after relocation with internal npm links', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-archive-relocate-'));
-  try {
-    const source = path.join(root, 'source');
-    const packageRoot = path.join(source, 'current', 'node_modules', 'example');
-    await fs.mkdir(packageRoot, { recursive: true });
-    await fs.writeFile(
-      path.join(source, 'manifest.json'),
-      JSON.stringify({ packages: { example: { name: 'example', version: '1.0.0' } } }),
-    );
-    await fs.writeFile(path.join(source, 'current', 'package.json'), '{}');
-    await fs.writeFile(path.join(packageRoot, 'value.cjs'), 'module.exports = 42;', { mode: 0o755 });
-    try {
-      await fs.symlink('value.cjs', path.join(packageRoot, 'index.js'), 'file');
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        t.skip('Windows symlink creation is unavailable on this host');
-        return;
-      }
-      throw error;
-    }
-    const archivePath = path.join(root, 'release.tar');
-    await fs.writeFile(archivePath, await createSourceArchive(source));
-    const destination = path.join(root, 'destination');
-    await fs.mkdir(destination);
-    await tar.x({ file: archivePath, cwd: destination, strict: true });
-    await fs.rm(source, { recursive: true, force: true });
-    assert.equal(createRequire(import.meta.url)(path.join(destination, 'node_modules', 'example', 'index.js')), 42);
-    if (process.platform !== 'win32') {
-      assert.equal((await fs.stat(path.join(destination, 'node_modules', 'example', 'value.cjs'))).mode & 0o777, 0o755);
-    }
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
+  const root = await tempRoot(t);
+  const source = path.join(root, 'source');
+  const packageRoot = path.join(source, 'current', 'node_modules', 'example');
+  await fs.mkdir(packageRoot, { recursive: true });
+  await fs.writeFile(
+    path.join(source, 'manifest.json'),
+    JSON.stringify({ packages: { example: { name: 'example', version: '1.0.0' } } }),
+  );
+  await fs.writeFile(path.join(source, 'current', 'package.json'), '{}');
+  await fs.writeFile(path.join(packageRoot, 'value.cjs'), 'module.exports = 42;', { mode: 0o755 });
+  if (!(await link(t, 'value.cjs', path.join(packageRoot, 'index.js'), 'file'))) return;
+  const archivePath = path.join(root, 'release.tar');
+  await fs.writeFile(archivePath, await createSourceArchive(source));
+  const destination = path.join(root, 'destination');
+  await fs.mkdir(destination);
+  await tar.x({ file: archivePath, cwd: destination, strict: true });
+  await fs.rm(source, { recursive: true, force: true });
+  assert.equal(createRequire(import.meta.url)(path.join(destination, 'node_modules', 'example', 'index.js')), 42);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(path.join(destination, 'node_modules', 'example', 'value.cjs'))).mode & 0o777, 0o755);
   }
 });
 
 test('runtime-library source inspection rejects a dangling legacy release instead of treating it as empty', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-legacy-link-'));
-  try {
-    try {
-      await fs.symlink('missing-release', path.join(root, 'active-release'), 'dir');
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        t.skip('Windows symlink creation is unavailable on this host');
-        return;
-      }
-      throw error;
-    }
-    await assert.rejects(readSourceManifest(root), /legacy.*reconciliation/);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  const root = await tempRoot(t);
+  if (!(await link(t, 'missing-release', path.join(root, 'active-release'), 'dir'))) return;
+  await assert.rejects(readSourceManifest(root), /legacy.*reconciliation/);
 });
 
 test('runtime-library fingerprint includes permissions that the portable archive preserves', async (t) => {
@@ -159,59 +125,33 @@ test('runtime-library fingerprint includes permissions that the portable archive
     t.skip('Executable permission changes require a POSIX filesystem');
     return;
   }
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-mode-'));
-  const roots = {
-    workflows: path.join(root, 'workflows'),
-    recordings: path.join(root, 'recordings'),
-    appData: path.join(root, 'app-data'),
-    runtimeLibraries: path.join(root, 'runtime-libraries'),
-  };
-  try {
-    for (const directory of Object.values(roots)) await fs.mkdir(directory);
-    const script = path.join(roots.runtimeLibraries, 'command');
-    await fs.writeFile(script, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
-    const initial = await fingerprintVmMigrationSource(roots);
-    await fs.chmod(script, 0o755);
-    assert.notEqual(await fingerprintVmMigrationSource(roots), initial);
-    const executable = await fingerprintVmMigrationSource(roots);
-    await fs.chmod(roots.runtimeLibraries, 0o750);
-    assert.notEqual(await fingerprintVmMigrationSource(roots), executable);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  const root = await tempRoot(t);
+  const roots = sourcePaths(root);
+  for (const directory of Object.values(roots)) await fs.mkdir(directory);
+  const script = path.join(roots.runtimeLibraries, 'command');
+  await fs.writeFile(script, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+  const initial = await fingerprintVmMigrationSource(roots);
+  await fs.chmod(script, 0o755);
+  assert.notEqual(await fingerprintVmMigrationSource(roots), initial);
+  const executable = await fingerprintVmMigrationSource(roots);
+  await fs.chmod(roots.runtimeLibraries, 0o750);
+  assert.notEqual(await fingerprintVmMigrationSource(roots), executable);
 });
 
 test('runtime-library source roots cannot be symlinks that hide installed-file drift', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-root-link-'));
+  const root = await tempRoot(t);
   const actualRoot = path.join(root, 'actual');
   const linkedRoot = path.join(root, 'linked');
-  try {
-    await fs.mkdir(actualRoot);
-    try {
-      await fs.symlink('actual', linkedRoot, 'dir');
-    } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-        t.skip('Windows symlink creation is unavailable on this host');
-        return;
-      }
-      throw error;
-    }
-    const roots = {
-      workflows: path.join(root, 'workflows'),
-      recordings: path.join(root, 'recordings'),
-      appData: path.join(root, 'app-data'),
-      runtimeLibraries: linkedRoot,
-    };
-    await assert.rejects(fingerprintVmMigrationSource(roots), /source contains a symlink/);
-    await assert.rejects(readSourceManifest(linkedRoot), /must be a real directory/);
-    await assert.rejects(createSourceArchive(linkedRoot), /must be a real directory/);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  await fs.mkdir(actualRoot);
+  if (!(await link(t, 'actual', linkedRoot, 'dir'))) return;
+  const roots = { ...sourcePaths(root), runtimeLibraries: linkedRoot };
+  await assert.rejects(fingerprintVmMigrationSource(roots), /source contains a symlink/);
+  await assert.rejects(readSourceManifest(linkedRoot), /must be a real directory/);
+  await assert.rejects(createSourceArchive(linkedRoot), /must be a real directory/);
 });
 
 test('runtime-library inspection does not interpret denied source access as an empty installation', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-runtime-access-denied-'));
+  const root = await tempRoot(t);
   const originalStat = fs.lstat.bind(fs);
   const intercepted = t.mock.method(fs, 'lstat', async (...args: Parameters<typeof fs.lstat>) => {
     if (args[0] === path.join(root, 'active-release')) {
@@ -219,12 +159,8 @@ test('runtime-library inspection does not interpret denied source access as an e
     }
     return originalStat(...args);
   });
-  try {
-    await assert.rejects(readSourceManifest(root), { code: 'EACCES' });
-  } finally {
-    intercepted.mock.restore();
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  await assert.rejects(readSourceManifest(root), { code: 'EACCES' });
+  intercepted.mock.restore();
 });
 
 test('migration target is configured independently from active filesystem storage', () => {
@@ -333,6 +269,7 @@ test('migration fingerprint includes historical publication bytes and access pol
 
 test('verifyMigrationState accepts only matching folders, projects, and recording summaries', () => {
   const summary = verifyMigrationState({
+    sourceRecordingCount: 2,
     sourceFolderPaths: ['alpha', 'alpha/nested'],
     targetFolderPaths: ['alpha', 'alpha/nested'],
     sourceProjectState: [
@@ -389,6 +326,7 @@ test('verifyMigrationState reports missing folders, mismatched projects, and reg
         targetFolderPaths: ['alpha'],
         sourceProjectState: [],
         targetProjectState: [],
+        sourceRecordingCount: 0,
         sourceRecordingState: [],
         targetRecordingState: [],
       }),
@@ -416,6 +354,7 @@ test('verifyMigrationState reports missing folders, mismatched projects, and reg
             status: 'published',
           },
         ],
+        sourceRecordingCount: 0,
         sourceRecordingState: [],
         targetRecordingState: [],
       }),
@@ -429,6 +368,7 @@ test('verifyMigrationState reports missing folders, mismatched projects, and reg
         targetFolderPaths: ['alpha'],
         sourceProjectState: [],
         targetProjectState: [],
+        sourceRecordingCount: 2,
         sourceRecordingState: [
           {
             relativePath: 'alpha/hello.rivet-project',
@@ -452,13 +392,18 @@ test('verifyMigrationState reports missing folders, mismatched projects, and reg
   );
 });
 
-test('verifyMigrationState rejects unexpected target data', () => {
+test('verifyMigrationState rejects incomplete source indexes and unexpected target data', () => {
   const empty = {
     sourceFolderPaths: [],
     sourceProjectState: [],
+    sourceRecordingCount: 0,
     sourceRecordingState: [],
     targetRecordingState: [],
   };
+  assert.throws(
+    () => verifyMigrationState({ ...empty, sourceRecordingCount: 1, targetFolderPaths: [], targetProjectState: [] }),
+    /Source recording index covers 0 runs, preflight found 1/,
+  );
   assert.throws(
     () => verifyMigrationState({ ...empty, targetFolderPaths: ['extra'], targetProjectState: [] }),
     /Unexpected managed workflow folder: extra/,

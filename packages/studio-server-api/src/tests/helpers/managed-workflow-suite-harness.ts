@@ -10,39 +10,28 @@ import {
 } from '../../app-settings/settings-repository.js';
 import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
-import { createReviewedBackendPublicationFixtures } from './reviewed-publication.js';
 import { seedDeploymentStorageSettings } from './seed-deployment-storage.js';
 import { createWorkflowTestRoots } from './workflow-fixtures.js';
 import { runtimeTestRepo } from './runtime-test-entry.js';
 import { waitForManagedStorage } from './managed-storage-readiness.js';
 
 async function loadManagedSuiteRuntime() {
-  const workflowStorageBackend = createReviewedBackendPublicationFixtures(
-    await import('../../routes/workflows/storage-backend.js'),
-  );
+  const storage = await import('./workflow-storage.js');
   const workflowExecution = await import('../../routes/workflows/execution.js');
   await import('../../routes/workflows/index.js');
   await import('../../routes/projects.js');
-  const persistence = await import('../../routes/workflows/recording-persistence.js');
   const runtimeLibraries = await import('../../runtime-libraries/backend.js');
   const rivetNode = await import('@valerypopoff/rivet2-node');
-  return { workflowStorageBackend, workflowExecution, persistence, runtimeLibraries, rivetNode };
+  return { storage, workflowExecution, runtimeLibraries, rivetNode };
 }
 
 type ApplicationRuntime = Awaited<ReturnType<typeof loadManagedSuiteRuntime>>;
 export type ManagedFixtureRuntime = {
-  workflowStorageBackend: Pick<
-    ApplicationRuntime['workflowStorageBackend'],
-    | 'initializeWorkflowStorage'
-    | 'disposeWorkflowStorage'
-    | 'createWorkflowProjectItemWithBackend'
-    | 'publishWorkflowProjectItemWithBackend'
-    | 'listWorkflowRecordingWorkflowsWithBackend'
-    | 'listWorkflowRecordingRunsPageWithBackend'
-    | 'readWorkflowRecordingArtifactWithBackend'
+  storage: Pick<
+    ApplicationRuntime['storage'],
+    'initializeWorkflowStorage' | 'disposeWorkflowStorage' | 'flushWorkflowExecutionRecordingPersistence'
   >;
   workflowExecution: object;
-  persistence: Pick<ApplicationRuntime['persistence'], 'flushWorkflowExecutionRecordingPersistence'>;
   runtimeLibraries: Pick<ApplicationRuntime['runtimeLibraries'], 'disposeRuntimeLibrariesBackend'>;
   rivetNode: object;
 };
@@ -122,7 +111,7 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
   });
   async function initialize() {
     assertOpen();
-    const { workflowStorageBackend } = requireRuntime();
+    const { storage } = requireRuntime();
     if (initialization) return initialization;
     const started = performance.now();
     work = Promise.resolve().then(async () => {
@@ -208,7 +197,7 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
       assertOpen();
       await initializeAppSettingsRepositories();
       assertOpen();
-      await workflowStorageBackend.initializeWorkflowStorage();
+      await storage.initializeWorkflowStorage();
       assertOpen();
     });
     work = work.finally(() => {
@@ -273,8 +262,8 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
       await bounded(() => work?.catch(() => {}) ?? Promise.resolve());
       if (runtime) {
         for (const cleanup of [
-          () => requireRuntime().persistence.flushWorkflowExecutionRecordingPersistence(),
-          () => requireRuntime().workflowStorageBackend.disposeWorkflowStorage(),
+          () => requireRuntime().storage.flushWorkflowExecutionRecordingPersistence(),
+          () => requireRuntime().storage.disposeWorkflowStorage(),
           () => requireRuntime().runtimeLibraries.disposeRuntimeLibrariesBackend(),
           () => configureAppSettingsBackendForTests(null),
         ]) {
@@ -320,6 +309,8 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
       assertOpen();
       roots = await createWorkflowTestRoots('rivet-managed-workflows-');
       const env = {
+        RIVET_WORKSPACE_ROOT: roots.tempRoot,
+        RIVET_WORKFLOW_RECORDINGS_ROOT: roots.recordingsRoot,
         RIVET_APP_DATA_ROOT: roots.appDataRoot,
         RIVET_WORKFLOWS_ROOT: roots.workflowsRoot,
         RIVET_RUNTIME_LIBRARIES_ROOT: roots.runtimeLibrariesRoot,
@@ -350,10 +341,8 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
     if (!roots) throw Error('Managed fixture roots are unavailable');
     const readyRoots = roots;
     const loaded = requireRuntime();
-    const { workflowStorageBackend } = loaded;
-    const runtimePersistence: Runtime['persistence'] = loaded.persistence;
-    const exposed: Pick<Runtime, 'workflowStorageBackend' | 'workflowExecution' | 'rivetNode'> = {
-      workflowStorageBackend: loaded.workflowStorageBackend,
+    const exposed: Pick<Runtime, 'storage' | 'workflowExecution' | 'rivetNode'> = {
+      storage: loaded.storage,
       workflowExecution: loaded.workflowExecution,
       rivetNode: loaded.rivetNode,
     };
@@ -363,45 +352,6 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
       timings,
       initialize,
       cleanupWorkflowSuite,
-      workflowMutations: {
-        createWorkflowProjectItem: workflowStorageBackend.createWorkflowProjectItemWithBackend,
-        publishWorkflowProjectItem: workflowStorageBackend.publishWorkflowProjectItemWithBackend,
-      },
-      workflowRecordings: {
-        ...runtimePersistence,
-        listWorkflowRecordingWorkflows: (_root: string) =>
-          workflowStorageBackend.listWorkflowRecordingWorkflowsWithBackend(),
-        listWorkflowRecordingRunsPage: (
-          _root: string,
-          workflowId: string,
-          page: number,
-          pageSize: number,
-          statusFilter: 'all' | 'failed' = 'all',
-          inputFilter:
-            | import('@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js').WorkflowRecordingInputFilter
-            | null = null,
-          inputCursor = 0,
-          signal?: AbortSignal,
-          inputAfter?: string,
-          includeSubgraphRuns = false,
-        ) =>
-          workflowStorageBackend.listWorkflowRecordingRunsPageWithBackend({
-            workflowId,
-            page,
-            pageSize,
-            statusFilter,
-            inputFilter,
-            inputCursor,
-            signal,
-            inputAfter,
-            includeSubgraphRuns,
-          }),
-        readWorkflowRecordingArtifact: (
-          _root: string,
-          id: string,
-          kind: 'recording' | 'replay-project' | 'replay-dataset',
-        ) => workflowStorageBackend.readWorkflowRecordingArtifactWithBackend(id, kind),
-      },
     };
   } catch (error) {
     const secondary: unknown[] = [];

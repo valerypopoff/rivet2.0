@@ -5,10 +5,7 @@ import { minimatch } from 'minimatch';
 
 import { getAppDataRoot, validatePath } from '../security.js';
 import { badRequest } from '../utils/httpError.js';
-import {
-  readManagedHostedRelativeProject,
-  readManagedHostedText,
-} from './workflows/storage-backend.js';
+import { getWorkflowProjects } from './workflows/project-storage.js';
 import {
   isManagedRelativeVirtualPath,
   isManagedVirtualPath,
@@ -107,7 +104,7 @@ export async function listNativeDirectory(dirPath: string, baseDir: NativeBaseDi
 
 export async function readNativeText(filePath: string, baseDir?: NativeBaseDir): Promise<string> {
   if (isManagedVirtualPath(filePath, baseDir)) {
-    return readManagedHostedText(filePath);
+    return (await getWorkflowProjects()).readHostedText(filePath);
   }
 
   return fs.readFile(resolveNativePath(filePath, baseDir), 'utf-8');
@@ -115,7 +112,8 @@ export async function readNativeText(filePath: string, baseDir?: NativeBaseDir):
 
 export async function readNativeBinary(filePath: string, baseDir?: NativeBaseDir): Promise<string> {
   if (isManagedVirtualPath(filePath, baseDir)) {
-    const contents = await readManagedHostedText(filePath);
+    const projects = await getWorkflowProjects();
+    const contents = await projects.readHostedText(filePath);
     return Buffer.from(contents, 'utf8').toString('base64');
   }
 
@@ -178,7 +176,7 @@ export async function removeNativeFile(filePath: string, baseDir?: NativeBaseDir
 
 export async function readNativeRelative(relativeFrom: string, projectFilePath: string): Promise<string> {
   if (isManagedRelativeVirtualPath(relativeFrom)) {
-    return readManagedHostedRelativeProject(relativeFrom, projectFilePath);
+    return (await getWorkflowProjects()).resolveManagedRelativeProjectText(relativeFrom, projectFilePath);
   }
 
   const fullPath = path.resolve(path.dirname(relativeFrom), projectFilePath);

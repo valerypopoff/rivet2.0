@@ -9,11 +9,6 @@ import {
   getWorkflowProjectIndexDataFromContents,
   type WorkflowProjectIndexData,
 } from './project-index.js';
-export {
-  getFilesystemProjectRevisionId,
-  getWorkflowProjectIndexDataFromContents,
-  type WorkflowProjectIndexData,
-} from './project-index.js';
 
 const WORKFLOW_PROJECT_STATS_CACHE_SCHEMA_VERSION = 5;
 
@@ -117,27 +112,22 @@ function normalizeStatsCache(value: unknown): WorkflowProjectStatsCache | null {
   };
 }
 
-export function getWorkflowProjectStatsFromContents(contents: string): WorkflowProjectStats {
-  return getWorkflowProjectIndexDataFromContents(contents).stats;
-}
-
 async function writeWorkflowProjectIndexCache(
   filePath: string,
   indexData: WorkflowProjectIndexData,
-  fileStats?: FileStats,
-  datasetFileStats?: FileStats | null,
+  fileStats: FileStats,
+  datasetFileStats: FileStats | null,
 ): Promise<void> {
   try {
-    const resolvedFileStats = fileStats ?? (await fs.stat(filePath));
-    const resolvedDatasetFileStats = datasetFileStats ?? (await getDatasetFileStats(filePath));
+    datasetFileStats ??= await getDatasetFileStats(filePath);
     const cache: WorkflowProjectStatsCache = {
       schemaVersion: WORKFLOW_PROJECT_STATS_CACHE_SCHEMA_VERSION,
-      fileSize: resolvedFileStats.size,
-      fileMtimeMs: resolvedFileStats.mtimeMs,
-      fileCtimeMs: resolvedFileStats.ctimeMs,
-      datasetFileSize: resolvedDatasetFileStats?.size ?? null,
-      datasetFileMtimeMs: resolvedDatasetFileStats?.mtimeMs ?? null,
-      datasetFileCtimeMs: resolvedDatasetFileStats?.ctimeMs ?? null,
+      fileSize: fileStats.size,
+      fileMtimeMs: fileStats.mtimeMs,
+      fileCtimeMs: fileStats.ctimeMs,
+      datasetFileSize: datasetFileStats?.size ?? null,
+      datasetFileMtimeMs: datasetFileStats?.mtimeMs ?? null,
+      datasetFileCtimeMs: datasetFileStats?.ctimeMs ?? null,
       stats: indexData.stats,
       projectMetadataId: indexData.projectMetadataId ?? null,
       revisionId: indexData.revisionId,
@@ -201,17 +191,6 @@ async function readDatasetContents(filePath: string): Promise<string | null> {
   }
 }
 
-export async function writeWorkflowProjectStatsCacheFromContents(
-  filePath: string,
-  contents: string,
-  datasetsContents: string | null = null,
-  fileStats?: FileStats,
-): Promise<WorkflowProjectStats> {
-  const indexData = getWorkflowProjectIndexDataFromContents(contents, datasetsContents);
-  await writeWorkflowProjectIndexCache(filePath, indexData, fileStats);
-  return indexData.stats;
-}
-
 export async function getWorkflowProjectIndexDataFromFileCached(filePath: string): Promise<WorkflowProjectIndexData> {
   try {
     const fileStats = await fs.stat(filePath);
@@ -232,8 +211,4 @@ export async function getWorkflowProjectIndexDataFromFileCached(filePath: string
       revisionId: getFilesystemProjectRevisionId('', null),
     };
   }
-}
-
-export async function getWorkflowProjectStatsFromFileCached(filePath: string): Promise<WorkflowProjectStats> {
-  return (await getWorkflowProjectIndexDataFromFileCached(filePath)).stats;
 }

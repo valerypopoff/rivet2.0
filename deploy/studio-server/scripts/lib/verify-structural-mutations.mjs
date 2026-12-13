@@ -8,12 +8,10 @@ import { createManagedWorkflowCatalogService } from '../../../../packages/studio
 import { createManagedWorkflowRevisionFactory } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/revision-factory.js';
 import { createManagedWorkflowRevisionService } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/revisions.js';
 import { createManagedBundleService } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/bundles.js';
-import { importManagedProjectBundle } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/bundle-import.js';
 import { createBlankProjectFile } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/fs-helpers.js';
 import { recoverMutationReceipt } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/namespace-receipts.js';
 import { createManagedWorkflowTransactionRunner } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/transactions.js';
 import { collectProjectBundle } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/project-bundle.js';
-import { prepareProjectBundleImport } from '../../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/project-bundle-import.js';
 import {
   auditManagedDatasetOwnership,
   repairManagedDatasetOwnership,
@@ -217,6 +215,7 @@ export async function verifyStructuralMutations(base) {
   assert.deepEqual(await createManagedProject(context, uploadCommand, uploadReceipt), uploaded);
   assert.ok(cleanup.length, 'Unused prepared objects are queued for reference-aware cleanup.');
 
+  await catalog.createWorkflowFolderItem('Nested', parent.relativePath);
   const kindReceipt = admission({ expectedSource: { id: parent.namespaceId } });
   const converted = await bundles.setKind(parent.relativePath, true, parent.namespaceId, kindReceipt);
   assert.deepEqual(await bundles.setKind(parent.relativePath, true, parent.namespaceId, kindReceipt), converted);
@@ -275,7 +274,16 @@ export async function verifyStructuralMutations(base) {
     writeFile: async (path, contents) => files.push({ path, contents }),
   });
   await portable.verify();
-  const roundtrip = await importManagedProjectBundle(context, '', prepareProjectBundleImport(files));
+  const importReceipt = admission({ expectedDestinationId: null });
+  const roundtrip = await bundles.importFiles('', files, importReceipt);
+  assert.ok(roundtrip.folder.namespaceId);
+  assert.ok(roundtrip.folder.folders[0].namespaceId);
+  assert.deepEqual(await bundles.importFiles('', files, importReceipt), roundtrip);
+  const importCommand = { operation: 'import-bundle', input: { parentRelativePath: '', files } };
+  assert.deepEqual(await recoverMutationReceipt(base.pool, importReceipt, importCommand), {
+    state: 'committed',
+    result: roundtrip,
+  });
   assert.equal(roundtrip.projects.length, 2);
   for (const member of roundtrip.projects) {
     const workflow = await context.queries.getWorkflowById(base.pool, member.projectMetadataId);
@@ -655,26 +663,6 @@ export async function verifyStructuralMutations(base) {
     (await context.queries.getWorkflowById(base.pool, malformed.projectMetadataId)).published_revision_id,
     malformed.revisionId,
   );
-
-  const importId = randomUUID();
-  const [importProject, attached] = loadProjectAndAttachedDataFromString(originalContents);
-  importProject.metadata.id = importId;
-  const importedContents = serializeProject(importProject, attached);
-  const prepared = {
-    folderName: 'Imported structural bundle',
-    rootProjectId: importId,
-    folders: ['Nested'],
-    projects: [{ id: importId, name: 'Member', folder: 'Nested', contents: importedContents, datasetsContents: null }],
-  };
-  const importReceipt = admission({ expectedDestinationId: null });
-  const payload = {
-    operation: 'import-bundle',
-    input: { parentRelativePath: '', files: [{ path: 'fixture', contents: importedContents }] },
-  };
-  const imported = await importManagedProjectBundle(context, '', prepared, importReceipt, payload);
-  assert.ok(imported.folder.namespaceId);
-  assert.ok(imported.folder.folders[0].namespaceId);
-  assert.deepEqual(await importManagedProjectBundle(context, '', prepared, importReceipt, payload), imported);
 
   const blank = createBlankProjectFile('Save As');
   const [blankProject] = loadProjectAndAttachedDataFromString(blank);

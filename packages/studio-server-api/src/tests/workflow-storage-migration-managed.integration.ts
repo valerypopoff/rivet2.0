@@ -475,7 +475,6 @@ fixture: try {
   await assert.rejects(() => assertVmMigrationTargetMayServe(pool!), /migration target is incomplete/i);
   await fs.rm(driftFile);
   run('verify');
-  run('verify'); // Auditing the same verified snapshot remains repeatable.
   await assertVmMigrationTargetMayServe(pool!);
   const reportPath = path.join(root, 'verification-report.json');
   const reportContents = await fs.readFile(reportPath, 'utf8');
@@ -499,10 +498,11 @@ fixture: try {
     projectId,
     evaluationRunId,
   ]);
-  run('verify');
-  await assertVmMigrationTargetMayServe(pool!);
-  run('verify');
-  await assertVmMigrationTargetMayServe(pool!);
+  // Reopening the gate after repair and auditing an already verified target must both allow serving.
+  for (let audit = 0; audit < 2; audit++) {
+    run('verify');
+    await assertVmMigrationTargetMayServe(pool!);
+  }
   const emptySourceRoot = path.join(root, 'empty-workflows');
   await fs.mkdir(emptySourceRoot);
   assert.throws(
@@ -520,7 +520,7 @@ fixture: try {
     migrationMode: 'verify',
   });
   try {
-    const filtered = await managed.listWorkflowRecordingRunsPage({
+    const filtered = await managed.recordings.listWorkflowRecordingRunsPage({
       workflowId: projectId,
       page: 1,
       pageSize: 10,
@@ -768,13 +768,17 @@ fixture: try {
     try {
       await target.initialize();
       assert.equal((await target.readWorkflowMigrationSnapshot('fixture.rivet-project'))?.contents, liveContents);
-      assert.equal(await target.readWorkflowRecordingArtifact(recordingId, 'recording'), recordingContents);
-      const migratedRuns = await target.listWorkflowRecordingRunsPage({ workflowId: projectId, page: 1, pageSize: 20 });
+      assert.equal(await target.recordings.readWorkflowRecordingArtifact(recordingId, 'recording'), recordingContents);
+      const migratedRuns = await target.recordings.listWorkflowRecordingRunsPage({
+        workflowId: projectId,
+        page: 1,
+        pageSize: 20,
+      });
       assert.deepEqual(migratedRuns.runs.find((run) => run.id === recordingId)?.cost, {
         status: 'unknown',
         knownCostUsd: null,
       });
-      const migrated = (await target.listWorkflowProjectWebApps('fixture.rivet-project')).project;
+      const migrated = (await target.publications.listWorkflowProjectWebApps('fixture.rivet-project')).project;
       assert.equal(migrated.settings.status, 'unpublished');
       assert.equal(migrated.settings.publicationStatus, 'unpublished_changes');
       assert.equal(migrated.settings.publishedWebApps.length, 1);

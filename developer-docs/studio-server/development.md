@@ -186,8 +186,12 @@ protocol behavior. Run the backend restart browser scenario for recovery of unsa
 
 See [project bundles](project-bundles.md) for the managed container/duplication
 contract (migration 16). Run `test:async-managed` for actual SQL/S3 copy, rollback,
-membership, stale-preview and copied execution coverage. Run the schema/remapping
-API tests, App registry/observation tests and the headless `explicit-bundles.spec.ts`
+membership, stale-preview and copied execution coverage. To check upload retries,
+build the API and run `yarn node deploy/studio-server/scripts/verify-managed-workflow-schema.mjs`
+with Docker available. It imports an exported bundle in disposable PostgreSQL,
+replays the upload and recovers the original result using the submitted files.
+
+Run the schema/remapping API tests, App registry/observation tests and the headless `explicit-bundles.spec.ts`
 and `remote-bundle-observation.spec.ts` through the repository UI runner. No cloud
 deployment or Kubernetes rehearsal is needed. The supported Node 24 toolchain is
 required for release qualification; report local alternate-runtime evidence separately.
@@ -478,87 +482,115 @@ it. This ensures the saved key assertion reads a fresh input. Run the four
 provider cases with `yarn studio-server:ui:observe jev-nodes.spec.ts --grep
 "selection and extraction" --retries=0`.
 
-- Put workflow-facing contracts in `routes/workflows/data-backend.ts`; do not
-  derive another adapter's contract with `Pick<ManagedWorkflowBackend, ...>`.
-  Use its narrow project/publication/execution/recording interfaces for consumers.
-  Untrusted mutation payloads remain `unknown` until adapter-owned normalization;
-  unioning a draft type with `unknown` does not strengthen that boundary.
-- Add common publication rules to `publication-policy.ts`. Supply each adapter's
-  actual project/draft/publication state and recheck inside its commit boundary.
-  Preserve adapter-specific route ownership, artifact validation and rollback.
-  Endpoint access changes must reject unpublished endpoints, including after
-  unpublish when historical versions still exist.
-  Capture publication preconditions before any asynchronous adapter acquisition,
-  database lock. Do not retain caller-owned reviewed
-  state across an await, including access, unpublish and version-restore commands.
+### Workflow storage and execution
+
+- Choose the [repository that owns the behavior](./architecture.md#workflow-repositories-and-serving-composition).
+  Define its contract in `routes/workflows/data-backend.ts` and implement it in
+  the corresponding `managed/` service. Use the domain entry point for shared
+  request policy. A simple read can call the repository directly. Adding an
+  operation to an existing service needs no forwarding method on
+  `ManagedWorkflowBackend`. Keep the serving interfaces independent of the
+  concrete factories so that maintenance methods stay private. Use public
+  shared-package imports in new modules.
+- Use `getWorkflowRecordingReader()` for the workflow catalog, statistics,
+  summaries and replay artifacts. Use `listWorkflowRecordingRunsPage()` for
+  history so filters are captured before storage acquisition. In serving code,
+  keep writes in `persistWorkflowExecutionRecording()` for dataset retention
+  and memory admission. Use `deleteWorkflowRecording()` so profile health
+  reflects deleted evidence. These functions live in `recording-storage.ts`.
+- Keep publication selection callback-based in `publication-storage.ts`.
+  Snapshot the reviewed command and reject unknown kinds before acquisition.
+  Put common validation in `publication-policy.ts` and recheck the reviewed
+  project, draft and publication state inside the transaction. Endpoint access
+  changes require an active endpoint even when historical versions remain.
 - Construct serving resources in `storage-composition.ts` under one
-  `WorkflowStorageServices` owner. Never add independent module-global stores or
-  timers. Do not release an owner on an unknown cleanup outcome. Accepted recording
-  tasks may use existing stores during drain, but may not create new resources.
-  Obtain health/Evaluation stores from the owner rather than repeating mode
-  dispatch in consumers; managed owners must never create their local counterparts.
-- PostgreSQL and object storage own every serving project and recording operation.
-  Legacy file readers are offline import tools, never a serving fallback.
-  Capture hosted-save options at the facade entry point, before backend
-  acquisition. A caller changing its object during IO must not change submitted
-  bytes or produce a revision for unsaved edits.
-  Published/latest web-app loaders select the executable project and its dataset
-  together; keep their source path and app binding tied to the saved project.
-  The facade's hosted-IO compatibility types in `data-backend.ts` preserve legacy
-  nulls and branded IDs without widening SQL repository results.
-  When changing SQL routing, run `test:storage-managed` through the actual facade
-  on disposable PostgreSQL and MinIO, as well as direct repository contracts.
-- Keep publication selection callback-based. Snapshot the command, reject unknown
-  kinds before storage acquisition. Do not replace short explicit project/recording dispatch with
-  a generic registry. New files use public shared-package type imports rather
-  than adding deep-relative import allowances.
+  `WorkflowStorageServices` owner. Obtain health and Evaluation stores from
+  that owner. Accepted recording tasks can use existing stores during drain.
+  Prevent new construction and keep the owner attached if cleanup fails.
+  Run `managed-operations.test.ts` and `workflow-storage-services.test.ts` for
+  initialization failures, queued recording registration and shutdown ordering.
+- Call `requireStructuralMutation` before acquiring storage for folder creation,
+  project creation, copy, upload, Save As and bundle import. Pass an explicit
+  save intent to `saveHostedProject`. Save As requires the reviewed mutation
+  receipt. In-place saves use the existing project identity. Use the project repository's
+  `createWorkflowFolderItem` or `createProject` for folders and individual projects.
+  Send uploaded bundle files to `bundles.importFiles`. Keep direct catalog writes
+  and prepared imports in trusted setup and migration code.
+- Capture mutable request data before waiting for storage. Preserve the original
+  cancellation signal when copying recording and reference queries.
+  Keep web-app executable projects paired with their selected datasets and
+  resolve the source path and app binding against the saved project.
+- PostgreSQL and object storage own the serving workflow data. Keep file and
+  SQLite readers on the offline import and recovery paths.
 - Extend `hosted-runtime-policy.ts` when adding execution dependencies. Supply
   explicit loaders for hosted Evaluation execution as well as serving runs.
   Keep transport credentials and request-context filtering in their owning
-  transport; keep durable scheduler/trial acceptance outside processor setup.
+  transport. Keep durable scheduler and trial acceptance outside processor setup.
 - Use `ExecutionSession` for one processor run. Attach surface-specific listeners
   before running it, await its full terminal, and leave recording persistence to
   the caller. Prepared but unaccepted scheduled processors still need disposal.
-  A delivered HTTP response is not evidence that background execution finished.
-  Evaluation recording should use the session's recorder, not allocate a second
-  placeholder recorder during preparation; failed preparation has no run to record.
+  A response can reach the caller while background execution continues.
+  Use the session's recorder for Evaluations. Failed preparation has no run
+  to record.
 
-Regression coverage for these seams: `workflow-storage-services.test.ts`,
-`workflow-publication-policy.test.ts`, `hosted-runtime-policy.test.ts`,
-`managed-storage-retirement.integration.ts`, `managed-publication-history.test.ts`,
-`workflow-async-managed.integration.ts`, `hosted-evaluation-execution.test.ts`,
-`scheduled-run-execution.test.ts` and `scheduled-runs.test.ts`.
-The storage-owner tests cover single-flight construction, late initialization,
-independent owners, retention drain, evidence ordering and failed cleanup fencing.
-They distinguish deferred construction from an initializer already in progress,
-and require managed producer admission to close before waiting for that initializer.
-The runtime-policy/session tests cover cancellation at preparation boundaries,
-configuration isolation, disconnected foreground delivery and late graph failures.
-They also cover mode-correct operational stores, synchronous close failures,
-recorder-attachment cleanup and preservation of graph outcomes on disposal errors.
-Catalog shutdown must settle accepted operations before closing their health and
-Evaluation stores; unknown SQL termination must keep those dependent stores open.
-Use the owner's `drain()` to settle producer/persistence work without closing its
-stores; `dispose()` shares that same drain and then closes resources. Do not add
-another mode-dispatch or independent shutdown sequence in a feature.
+### Verifying workflow storage changes
 
-`helpers/workflow-publication-contract.ts` is one unchanged behavioral contract
-run by `test:async-managed` against
-real PostgreSQL/MinIO. It covers project/draft/publication preconditions, atomic
+From the repository root, run focused tests with
+`yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/<file>`.
+Use the same workspace prefix for the integration commands below. They start
+disposable services and require Docker.
+
+| Changed behavior | Focused tests under `src/tests/` | Integration command |
+| --- | --- | --- |
+| Repository routing, initialization and shutdown | `workflow-storage-routing.test.ts`, `workflow-storage-services.test.ts`, `managed-operations.test.ts` | `test:storage-managed` |
+| Incoming references, cancellation and recovery | `managed-reference-query.test.ts`, `workflow-storage-routing.test.ts`, `reference-inspector.test.ts` | `test:references-managed` |
+| Structural changes and bundle imports | `structural-receipts.test.ts`, `managed-bundles.test.ts` | `test:async-managed` and the [schema check](#explicit-bundle-changes) |
+| Publication policy, history and execution caches | `workflow-publication-policy.test.ts`, `managed-publication-history.test.ts`, `managed-execution-service.test.ts` | `test:endpoint-releases-managed` |
+| Hosted execution and Evaluations | `hosted-runtime-policy.test.ts`, `hosted-evaluation-execution.test.ts` | `test:async-managed` |
+| Scheduled execution | `scheduled-run-execution.test.ts`, `scheduled-runs.test.ts` | `test:scheduled-managed` |
+| Recording persistence and retention | `recordings-store.test.ts`, `managed-recordings.test.ts`, `recording-durability.test.ts` | `test:recording-durability-managed` |
+| Offline migration | `migrate-workflow-storage.test.ts`, `local-workflow-catalog.test.ts`, `filesystem-recordings-root.test.ts` | `test:migration-managed` |
+
+Exercise shutdown both before construction and during initialization. Close
+producer admission before waiting for initialization. All startup callers must
+observe the same failure and a retry must wait for successful cleanup.
+`drain()` joins producers and flushes persistence. `dispose()` waits for that
+drain before releasing the managed context.
+
+For reference lookups, check the deadline during initialization, pool handoff
+and active SQL. A lost write or commit acknowledgement must discard the
+connection without replaying the write. For migration tests, create temporary
+roots with the historical settings and snapshot sidecars the reader needs.
+
+Use `createWorkflowRecordingQueue` directly for admission, backpressure and
+policy tests. Reserve `createWorkflowRecordingStore` for offline index,
+retention and cleanup behavior. In `recordings-store.test.ts`, hold the first
+write to distinguish queued work from an active writer and await the drain
+before checking the final write order.
+
+Run `yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/workflow-async-process.test.ts`
+for HTTP delivery, replay and process shutdown. The file starts one disposable
+PostgreSQL and MinIO pair on demand. Each API process gets a fresh database,
+bucket and temporary root. Keep the process exit checks before releasing
+storage. A disconnect before startup must work without starting either service.
+
+`test:async-managed` runs `helpers/workflow-publication-contract.ts` against
+PostgreSQL and MinIO. It covers project/draft/publication preconditions, atomic
 route conflicts, access changes after draft edits, endpoint/web-app independence,
 unpublished access rejection, retained history and compact-tree status agreement.
-Extend that contract for shared policy changes rather than copying assertions
-into divergent adapter suites. Adapter-specific races/integrity remain separate.
+Extend the shared contract for policy changes. Test race conditions and
+integrity checks specific to an adapter in that adapter's suite.
 
 Run `test:async-managed` and `test:scheduled-managed` against their disposable
 PostgreSQL/MinIO fixtures when changing managed lifecycle or shared execution.
 For browser-visible execution/recording changes, use the required headless observe
-runner with `workflow-async-recording.spec.ts` (the disposable API serves real
-recordings; the hosted UI may be a local preview). Keep performance workloads
-separate from concurrent builds/tests; passing correctness checks does not measure
-production throughput or latency.
-Run `yarn test:style` separately from runtime/browser suites: its asset checks
-rebuild Core outputs, which runtime fixtures import from `dist`.
+runner with `workflow-async-recording.spec.ts`. The disposable API serves real
+recordings and the hosted UI can run from a local preview.
+
+Finish `yarn test:style` before starting runtime or browser suites. Its asset
+checks rebuild the Core outputs that those fixtures import from `dist`.
+Run throughput and latency measurements separately from builds and other tests
+to avoid resource contention.
 
 ## Recordings architecture and extension points
 
@@ -577,7 +609,7 @@ in [Recording durability](./recording-durability.md).
 | Responsibility                        | Owner                                                                                                                            | Extension rule                                                                                                                                                  |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Capture graph events                  | Core `ExecutionRecorder`, API `ExecutionSession`, and the endpoint/editor/web-app/schedule adapters                              | Reuse the session recorder. Keep storage I/O out of Core and avoid serializing replay payloads on the production response path.                                 |
-| Admit and drain recording work        | `recordings-store.ts`, `recording-evidence-work.ts` and `storage-composition.ts`                                                 | Use the existing bounded queues and storage lifecycle. Drain accepted work before closing evidence heartbeats or stores.                                        |
+| Admit and drain recording work        | `recording-storage.ts`, `recording-evidence-work.ts` and `storage-composition.ts`                                                 | Use the existing bounded queues and storage lifecycle. Drain accepted work before closing evidence heartbeats or stores.                                        |
 | Persist and repair managed recordings | `managed/recordings.ts`, `managed/recording-evidence.ts` and the existing maintenance owner                                      | Keep one stable recording identity. Publish artifacts and evidence together; retry persistence, never execution.                                                |
 | Retain managed recording history      | `managed/recording-retention.ts`; composed and registered by `managed/recordings.ts`                                             | Read current limits each pass. Keep lease fencing, recording deletion and outbox insertion in one transaction; preserve protected evidence and cache ownership. |
 | Browse projects and run history       | `managed/recordings.ts` for the catalog; `managed/recording-history.ts` for history pagination                                   | Count playable recordings and unrepresented attempts once. Include projects with only pending/unavailable runs. Read metadata rather than replay blobs.         |
@@ -624,8 +656,10 @@ Blocked-intent reopening is checked in PostgreSQL, including retry/claim reset
 and immediate readiness; query-text matching is not proof of that SQL behavior.
 The blocked-metrics test uses a deferred result, releases it before disposal and
 has a test-level failure timeout; it does not race an arbitrary one-second delay.
-The native-compression reservation test retains its fresh process and compiled
-imports, without forwarding the parent's test/transpiler arguments.
+In `recording-durability.test.ts`, hold the Brotli workspace while project
+compression fails. Check that persistence remains pending and memory returns
+to baseline after the compressor settles. Run this in the API test process
+so the test exercises the same source or compiled modules as the suite.
 
 Outbox claims check the current maintenance holder, fencing token and expiry in
 the claim statement. A short shared lease-row lock ends before reference checks
@@ -731,7 +765,7 @@ credentials or a storage path.
 
 Focused API tests: `parsed-execution-cache.test.ts`, `catalog-worker.test.ts`,
 `managed-schema-cutover.test.ts`, `release-maintenance.test.ts`, `metrics.test.ts`,
-`sqlite-workflow-backend.test.ts`, `managed-execution-service.test.ts`,
+`local-workflow-catalog.test.ts`, `managed-execution-service.test.ts`,
 `managed-execution-cache.test.ts`, `managed-execution-invalidation.test.ts`,
 `managed-publication-history.test.ts`, `managed-workflow-schema-migrations.test.ts`,
 `hosted-evaluation-coordinator.test.ts` and `evaluation-runs.test.ts`. The real
@@ -1381,8 +1415,8 @@ rows and narrow layouts. Clipboard substitutes are page-local so parallel tests 
 share the operating system clipboard; the Published-items browser case retains
 its real clipboard check for the shared helper.
 
-Filesystem, authoritative SQLite, and managed PostgreSQL apply the same
-metadata-only scope to ordinary counts, status filters and offset pages. Bounded
+The PostgreSQL recording repository uses metadata for ordinary counts,
+status filters and offset pages. Bounded
 input search uses the common root-only predicate and root-only `scopeCounts`, for
 both Any and an individual workflow. Child discovery queries only metadata tied
 to a retained primary ID, never child input artifacts. Deleting a discovered child
@@ -1423,21 +1457,19 @@ Any or their own project, but are no longer discoverable through that root's
 project scope. Listing never infers relationships from names, timestamps or paths.
 
 Regression coverage: `recording-workflow-scope.test.ts`,
-`workflow-recordings-http.test.ts`, `sqlite-workflow-backend.test.ts`, and
+`workflow-storage-routing.test.ts`, `local-workflow-catalog.test.ts`, and
 `managed-recordings.test.ts`. Run the complete headless modal observer with
 `yarn studio-server:ui:observe run-recordings-modal.spec.ts` for durations,
 expanded scopes, bad/input filtering, source labels, parent/child deletion,
 post-delete refresh failures and request races. Set `PLAYWRIGHT_HEADLESS=1` and
 `PLAYWRIGHT_SLOW_MO=0`; set `PLAYWRIGHT_BASE_URL` when not using the default URL.
-For a focused HTTP execution check, run:
+For the root-only predicate and child discovery, exercise the scope tests and
+then the PostgreSQL integration suite with Docker available.
 
 ```sh
-yarn workspace @valerypopoff/rivet-studio-server-api test:files --test-name-pattern="input search matches only roots" src/tests/workflow-recordings-http.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/recording-workflow-scope.test.ts src/tests/managed-recordings.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api test:statistics-managed
 ```
-
-The managed service test mocks query execution; `recording-workflow-scope.test.ts`
-executes the equivalent predicate in SQLite. These are not live PostgreSQL
-integration tests.
 
 ## Recording input-path history
 
@@ -2217,14 +2249,8 @@ lifecycle events only in the selected run. Run it with
 `yarn workspace @valerypopoff/rivet-app-executor test`. This catches upload/cache
 regressions but still does not prove freshness of an existing Docker image.
 
-`workflow-recordings-http.test.ts` covers the separate headless HTTP path using
-temporary filesystem workflow/recording roots and a local test server. Concurrent
-published/latest requests invoke an opted-in Subgraph in both many-parallel and
-many-sequential modes. The test reads the persisted recording and replay-project
-artifacts, replays them, and checks ordered results, omitted node events, excluded
-caller outputs, and distinct per-request/per-item execution identities. It uses
-only Graph Input/Output and Text nodes, with no model calls or production writes.
-Run `yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/workflow-recordings-http.test.ts`
+For published/latest HTTP execution and recording persistence, run
+`yarn workspace @valerypopoff/rivet-studio-server-api test:async-managed`
 after building Core and Node. For loops, processor reuse, and the CLI path, also
 run Node's `outputSelectionRepeatedCalls.test.ts` and `yarn test:cli`.
 
@@ -2345,7 +2371,7 @@ When adding new code, keep the post-refactor ownership seams explicit instead of
 - managed runtime-library orchestration goes under `packages/studio-server-api/src/runtime-libraries/managed/`
   - keep `backend.ts` as the facade
   - keep job persistence, SSE streaming, worker flow, process tracking, and replica cleanup in their focused modules
-- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` has one managed backend
+- `packages/studio-server-api/src/routes/workflows/storage-composition.ts` creates one owner for the managed workflow repositories
   - legacy file/SQLite readers belong in explicit offline import/recovery paths, never a serving fallback
 - wrapper-owned app settings use `packages/studio-server-api/src/app-settings/settings-repository.ts`
   - add a domain descriptor for defaults, parsing, schema version/migrations, serialization, and any deliberate fail-closed recovery; do not add another request-path `readFileSync` cache
@@ -2562,15 +2588,16 @@ when changing packaging, images or installation policy.
 
 - If the full API suite fails with `ERR_MODULE_NOT_FOUND`, distinguish missing dependencies from missing compiled workspace exports. For missing packages, run `yarn install --immutable` and confirm the importing workspace declares the package directly. For missing `packages/{core,node,evaluations}/dist` exports or the executor bundle, run `yarn studio-server:build:dependencies`, then `yarn check:compiled-workspace-exports` before rerunning. Source-level tests can pass without these artifacts, while API subprocess tests require them. Do not run local API suites concurrently with workspace builds (including the Core rebuild inside `yarn test:style`): cleaning `dist` during a test can produce false module-load failures. CI uses isolated jobs and restores/verifies the artifacts before each consumer starts; do not rebuild silently or weaken checks to hide a broken artifact handoff.
 - Core and Node share `packages/core/bundle.esbuild.cjs`, executed from each workspace's directory. Optional Core-only entrypoints (including `serialization`) must be included only when their source exists in that workspace. `packages/core/test/build/cjs.test.ts` runs the real builder against isolated workspaces with and without serialization and loads the generated CJS exports. Verify changes with both `yarn studio-server:build:dependencies` and `yarn check:compiled-workspace-exports`; a Core-only build does not exercise Node's invocation.
-- API workflow tests reuse the HTTP, recording and reviewed-publication helpers under `packages/studio-server-api/src/tests/helpers/`. Use `managed-workflow-suite-harness.ts` for a disposable PostgreSQL/MinIO lifecycle; local file roots are only explicit offline-format fixtures.
+- Use `packages/studio-server-api/src/tests/helpers/managed-workflow-suite-harness.ts` for disposable PostgreSQL and MinIO. The harness owns the temporary roots, sets and restores the corresponding environment variables, and removes its roots on cleanup. Register cleanup before seeding projects. Its `suite.storage` and the async server share `helpers/workflow-storage.ts`. Pass recording filters in one query object. Publication setup reads a fresh project, draft and publication version for each write. Tests of stale reviews supply their own preconditions to the production command.
+- Reserve local file roots for offline formats. Reset those roots before initializing in-memory settings, since resetting roots invalidates the settings cache. In `filesystem-recordings-root.test.ts`, await `flushWorkflowRecordingMaintenanceForTests()` before inspecting background repair or retention. Serving tests drain `recording-persistence.ts` separately.
 - Multi-process fixtures use `allocateDistinctTestPorts` from `http-server-harness.ts` to reserve their complete loopback port set before releasing any socket. Independently binding and closing three ephemeral listeners can return the same port more than once; the supervisor correctly rejects such configurations. Bind failures reject promptly and release earlier reservations. This prevents reuse within one set, not an atomic socket handoff to child processes; an unrelated process can still claim a released port. Keep the supervisor's distinct-port and startup checks intact rather than hiding collisions with unbounded retries. Keep direct allocator coverage for reuse, real bindings and partial-allocation cleanup; do not recreate the retired local-upgrade runtime suite.
 - Offline legacy-file transaction changes retain `filesystem-project-transactions.test.ts` recovery coverage. Live saves use the managed transaction/catalog tests and must preserve atomic project/dataset updates and cache invalidation.
 - The canonical default API file list lives in `deploy/studio-server/scripts/api-test-files.mjs`. `yarn workspace @valerypopoff/rivet-studio-server-api run test` executes that complete manifest serially. CI uses `run-api-tests.mjs --shard-index N --shard-count 4` to divide the same sorted list across isolated runners while preserving `--test-concurrency=1` inside each shard. To run only specific files, use `yarn workspace @valerypopoff/rivet-studio-server-api run test:files -- src/tests/example.test.ts`.
 - The API runner invokes the checked-in Yarn release through the current Node executable, without a shell or global/Corepack shim. App and API CLIs share the strict parser/selection in `scripts/ci/test-shard-options.mjs`; both reject unknown/repeated options, missing or non-integer values, invalid shard coordinates and empty selections, including in `--check` mode. Discovery covers nested `.test`/`.spec` files with `.ts`, `.mts`, `.cts` and `.tsx` suffixes: newly added tests must enter the manifest rather than silently escaping CI. `node --test scripts/ci/api-test-shards.test.mjs scripts/ci/app-test-shards.test.mjs` verifies exact-once coverage, discovery, both real Yarn CLI entrypoints, and a behavioral API shard invocation with a deliberately broken global Yarn on PATH.
 - Use root `yarn test:app` for the complete local App suite: the runner explicitly discovers every supported test suffix and executes batches of at most 32 files, just like CI shards. `scripts/ci/app-test-shards.test.mjs` checks exact-once selection and bounded invocation for both modes. Calling the App workspace's bare `test` script relies on Node/tsx implicit discovery instead and does not guarantee the complete React hook/component and spec coverage.
 - Persistence concurrency tests must keep real-time leases long enough to survive normal runner scheduling and database commits. Test short lease expiry in the clock-controlled health-state tests instead; a short wall-clock lease makes a two-call concurrency assertion nondeterministic without exercising a different production invariant.
-- Workflow tree, publication, execution and recording behavior belong in the corresponding managed suites (`managed-catalog`, `managed-publication-history`, `managed-execution-service`, `managed-recordings`) and real PostgreSQL integration tests. Do not restore the deleted filesystem-serving suites. Project moves use `moveWorkflowItemWithBackend(...)`, the same cache-invalidating boundary used by the route.
-- The old mixed `managed-backend-sql.test.ts` suite has been split. Put managed schema, folder-move SQL, and execution lookup query contracts in `managed-workflow-schema.test.ts`; put managed publication history, restore, star persistence, and save-target behavior in `managed-publication-history.test.ts`. Schema tests should import the exported SQL string, not read `schema.ts` as source text, so escaping regressions are tested against what the app actually sends to Postgres.
+- Workflow tree, publication, execution and recording behavior belong in the corresponding managed suites (`managed-catalog`, `managed-publication-history`, `managed-execution-service`, `managed-recordings`) and real PostgreSQL integration tests. Do not restore the deleted filesystem-serving suites. Exercise project moves through `/workflows/namespace/mutate` with a reviewed mutation. Direct catalog moves are for fixture setup.
+- Put managed schema, folder-move SQL, and execution lookup query contracts in `managed-workflow-schema.test.ts`; put managed publication history, restore, star persistence, and save-target behavior in `managed-publication-history.test.ts`. Schema tests should import the exported SQL string, not read `schema.ts` as source text, so escaping regressions are tested against what the app actually sends to Postgres.
 - The old broad `phase4-static-contract.test.ts` suite has been split. Put proxy, Docker image, CI image, and production launcher contracts in `proxy-image-contract.test.ts`; hosted editor wrapper/upstream seam guardrails in `hosted-editor-seams.test.ts`; and Helm/chart topology assertions in `kubernetes-contract.test.ts`.
 - Keep `hosted-editor-seams.test.ts` focused on wrapper ownership. Recording activation, executor preservation, and tab-path cleanup are exercised by the web recording/command behavior tests. Save-shortcut classification and evaluation suppression are exercised by `editor-bridge-focus.test.ts` and `editor-bridge-contract.test.ts`; app hotkey tests cover editor repeat suppression, and `evaluation-save-shortcut.spec.ts` verifies dashboard and iframe ownership in the browser. The separate dashboard save listener retains a narrow source guard for repeat suppression and its required `shortcut` argument until hook-level coverage replaces it. That source is intentional: Evaluations uses it to suppress project saves.
 - The hosted seam guard follows wrapper-owned integration points rather than obsolete implementation locations: dependency-light `entry.tsx` awaits `bootstrapApp.tsx`, which loads hosted CSS and React; `useOpenWorkflowProject` activates existing tabs through `RivetWorkspaceHost` instead of reading snapshots itself; `providers.projectActivation` supplies caching/executor policy to App's shared activation owner; and hosted tab synchronization delegates dirty-state observation to App's `useSyncProjectDirtyState`. It must not read the shared App hooks' implementation files or expand the upstream-source allowlist. App's `useLoadProject.test.tsx` owns behavioral coverage for cancellation, snapshot activation, saved baselines and conservative dirty state. Run the focused hosted seam test plus `yarn workspace @valerypopoff/rivet-app run test:files -- src/hooks/useLoadProject.test.tsx` after ownership refactors, then API shard 3/4 (`--shard-index 2 --shard-count 4`) before handoff. Root `yarn test:style` also executes the actual Studio Server style-policy CLI through `scripts/ci/studio-server-test-style.test.mjs`; use `yarn studio-server:verify:test-style` for the focused check and the independent Studio Server CI gate. Architectural guards supplement, rather than replace, behavioral editor and browser regressions.

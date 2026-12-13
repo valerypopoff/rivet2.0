@@ -241,7 +241,7 @@ try {
       Number(
         (
           await pool!.query(
-            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO public.workflow_event_run_results%'",
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO workflow_event_run_results%'",
           )
         ).rows[0].count,
       ) === 1,

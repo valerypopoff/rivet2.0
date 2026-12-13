@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import type { ProjectReferenceQuery } from '../data-backend.js';
 import type { ProjectGraphCallSite } from '@valerypopoff/rivet2-core';
 import type {
   WorkflowProjectReferencesResponse,
@@ -6,14 +7,7 @@ import type {
 } from '../../../../../studio-server-shared/workflow-types.js';
 import { createHttpError } from '../../../utils/httpError.js';
 import { PROJECT_REFERENCE_SUMMARY_VERSION, type ProjectReferenceTarget } from '../project-reference-summary.js';
-import { queryReferences } from './reference-query.js';
-
-export type ProjectReferenceQuery = {
-  relativePath?: string;
-  expectedProjectId?: string;
-  graphIds?: readonly string[];
-  signal: AbortSignal;
-};
+import { queryReferences, remainingReferenceTime } from './reference-query.js';
 
 /** Active pointers only: historic revisions are intentionally excluded. */
 export const ACTIVE_REFERENCE_REVISIONS_SQL = `
@@ -117,6 +111,7 @@ export async function readIndexedProjectReferences(
       PROJECT_REFERENCE_SUMMARY_VERSION,
     ],
     options.signal,
+    options.deadline === undefined ? undefined : { timeoutMs: remainingReferenceTime(options.deadline) },
   );
   if (!row?.target) throw createHttpError(404, 'Project not found');
   if (options.expectedProjectId && row.target.workflow_id !== options.expectedProjectId)

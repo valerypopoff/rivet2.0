@@ -105,7 +105,7 @@ try {
   const { ManagedWorkflowBackend } = await import(`${prefix}/routes/workflows/managed/backend.js`);
   backend = new ManagedWorkflowBackend(target, undefined, { migrationMode: 'verify' });
   const bundle = await backend.bundles.create(`Handover ${randomUUID()}`, '');
-  const savedProject = await backend.createWorkflowProjectItem(bundle.relativePath, 'Preserved project');
+  const savedProject = await backend.projects.createWorkflowProjectItem(bundle.relativePath, 'Preserved project');
   const make = (port) =>
     createHousekeepingSupervisor({
       env: {

@@ -16,7 +16,7 @@ import {
   rootRunEvidence,
   unavailableRunEvidence,
 } from './run-evidence.js';
-import { persistWorkflowExecutionRecordingWithBackend } from './storage-backend.js';
+import { persistWorkflowExecutionRecording } from './recording-storage.js';
 
 export type EncodedSubgraphProjectRun = Omit<SubgraphProjectRun, 'recorder' | 'resolved'> & {
   recorder: EncodedRecordingCapture;
@@ -96,7 +96,7 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | Encode
           await root.repository!.outcome(evidenceHandle, { state: status, durationMs });
         }
         diagnostic.phase = 'persistence';
-        await persistWorkflowExecutionRecordingWithBackend(
+        await persistWorkflowExecutionRecording(
           {
             evidenceHandle,
             createdAt,

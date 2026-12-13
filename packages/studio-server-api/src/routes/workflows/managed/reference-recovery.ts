@@ -12,6 +12,7 @@ import { MANAGED_WORKFLOW_EXECUTION_INVALIDATION_CHANNEL } from './execution-inv
 import {
   ReferenceInspectionTimeout,
   ReferenceInspector,
+  ReferenceInspectorUnavailable,
   ReferenceWorkerHeapUnavailable,
 } from '../reference-inspector.js';
 import type { ReferenceInspection } from '../reference-inspection.js';
@@ -21,6 +22,7 @@ import {
   readRecoveryBindings,
   readRecoveryCatalogIssues,
   repairRecoverySummary,
+  tryAcquireRecoverySession,
   type RecoveryQuery,
 } from './reference-recovery-queries.js';
 
@@ -38,6 +40,21 @@ export class ReferenceRecoveryAdmission {
 }
 const admission = new ReferenceRecoveryAdmission();
 type Cached = { value: ReferenceInspection; expires: number; bytes: number };
+
+export function createRecoveryClient(config: Pick<ManagedWorkflowStorageConfig, 'databaseUrl' | 'databaseSslMode'>) {
+  const settings = {
+    connectionTimeoutMillis: limits.connectMs,
+    statement_timeout: limits.statementMs,
+    query_timeout: limits.queryMs,
+    lock_timeout: limits.lockMs,
+    application_name: 'rivet-reference-recovery',
+  };
+  // pg parses the connection string last. Keep the pass's deadlines and
+  // identity authoritative without changing the shared pool's connection URL.
+  const url = new URL(config.databaseUrl);
+  for (const key of Object.keys(settings)) url.searchParams.delete(key);
+  return new Client({ ...getManagedDbConnectionConfig({ ...config, databaseUrl: url.href }), ...settings });
+}
 
 export class ManagedReferenceRecovery {
   readonly #config: ManagedWorkflowStorageConfig;
@@ -77,7 +94,11 @@ export class ManagedReferenceRecovery {
     const done = this.#run(scope, signal, authorized, result);
     this.#active = { abort, done };
     try {
-      return await done;
+      const response = await done;
+      // Cancellation or revocation can race the final query and worker shutdown.
+      signal.throwIfAborted();
+      if (!authorized()) throw new Error('Reference inspection is no longer authorized');
+      return response;
     } finally {
       admission.active = false;
       this.#active = undefined;
@@ -90,45 +111,33 @@ export class ManagedReferenceRecovery {
     authorized: () => boolean,
     result: WorkflowReferenceRecoveryResponse,
   ): Promise<WorkflowReferenceRecoveryResponse> {
-    const client = new Client({
-      ...getManagedDbConnectionConfig(this.#config),
-      connectionTimeoutMillis: limits.connectMs,
-      statement_timeout: limits.statementMs,
-      query_timeout: limits.queryMs,
-      lock_timeout: limits.lockMs,
-      application_name: 'rivet-reference-recovery',
-    });
+    const client = createRecoveryClient(this.#config);
     // Reserve final metadata checks within the overall deadline. An exhausted
     // parser budget can then return earlier facts without opening a new session.
     const workSignal = AbortSignal.any([signal, AbortSignal.timeout(limits.passMs - 2 * limits.queryMs)]);
     let inspector: ReferenceInspector | undefined;
-    let failed = false;
+    let disconnected = false;
     const check = () => {
       signal.throwIfAborted();
-      if (failed || !authorized()) throw new Error('Reference inspection is unavailable');
+      if (disconnected || !authorized()) throw new Error('Reference inspection is unavailable');
     };
-    const abortClient = () => {
-      failed = true;
-      // Retain the installation lock until local artifact work has settled.
-      void (async () => {
-        await inspector?.dispose();
-        await client.end().catch(() => undefined);
-      })();
-    };
+    // Cancellation and normal cleanup share one shutdown. Keep the installation
+    // lock until the worker and its storage request have retired.
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= shutdown());
+    async function shutdown() {
+      await inspector?.dispose();
+      await client.end().catch(() => undefined);
+    }
     const lost = () => {
-      failed = true;
+      disconnected = true;
       void inspector?.dispose();
     };
     client.on('error', lost);
-    signal.addEventListener('abort', abortClient, { once: true });
+    signal.addEventListener('abort', close, { once: true });
     const query: RecoveryQuery = async (sql, values) => {
       check();
-      try {
-        return (await client.query(sql, values)).rows;
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
+      return (await client.query(sql, values)).rows;
     };
     const attempted: string[] = [];
     let metadataBytes = 0,
@@ -141,10 +150,7 @@ export class ManagedReferenceRecovery {
     let pendingSource: WorkflowReferenceRecoverySource | undefined;
     try {
       await client.connect();
-      check();
-      await query(`SET lock_timeout = '${limits.lockMs}ms'`);
-      const [lock] = await query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(8071,24028) AS acquired');
-      if (!lock?.acquired) return { ...result, status: 'busy', retryAfterSeconds: 60 };
+      if (!(await tryAcquireRecoverySession(query))) return { ...result, status: 'busy', retryAfterSeconds: 60 };
       binding = await readRecoveryBindings(query, scope);
       if (!binding) return { ...result, status: 'changed' };
       for (let round = 0; round < limits.rounds; round++) {
@@ -339,11 +345,13 @@ export class ManagedReferenceRecovery {
         this.#heapUnavailable = true;
         result.status = 'unavailable';
       }
-      // Earlier accepted facts survive a later source failure, but never revoked
-      // access or an unverifiable scope. A SQL error ends the owned session.
       if (signal.aborted || !authorized())
         throw signal.reason ?? new Error('Reference inspection is no longer authorized');
-      if (failed || !binding) return { ...result, sources: [], status: 'unavailable' };
+      // Only an inspection failure permits a partial result. A failed query,
+      // including an unconfirmed write, ends the session without further SQL.
+      const inspectionFailed =
+        error instanceof ReferenceInspectorUnavailable || (workSignal.aborted && error === workSignal.reason);
+      if (disconnected || !binding || !inspectionFailed) return { ...result, sources: [], status: 'unavailable' };
       try {
         if ((await readRecoveryBindings(query, scope)) !== binding)
           return { ...result, sources: [], status: 'changed' };
@@ -381,10 +389,8 @@ export class ManagedReferenceRecovery {
       }
       return { ...result, status: this.#heapUnavailable ? 'unavailable' : 'partial' };
     } finally {
-      // Session lock and local admission survive until the parser/I/O have exited.
-      await inspector?.dispose();
-      signal.removeEventListener('abort', abortClient);
-      await client.end().catch(() => undefined);
+      signal.removeEventListener('abort', close);
+      await close();
       client.off('error', lost);
     }
   }

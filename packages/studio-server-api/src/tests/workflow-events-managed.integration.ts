@@ -34,6 +34,7 @@ import {
   verifyManagedWorkflowSchema,
 } from '../routes/workflows/managed/schema-migrations.js';
 import { createWorkflowEventRetention } from '../workflow-events/retention.js';
+import { workflowEventReaderConfig } from '../workflow-events/config.js';
 import { allocateDistinctTestPorts, listenTestServer } from './helpers/http-server-harness.js';
 import { RunServices } from '../hosted-execution/run-services.js';
 import { childRuntimeServices } from '../hosted-execution/child-services.js';
@@ -138,13 +139,7 @@ try {
   const config = { connectionString: `postgresql://postgres@127.0.0.1:${port}/events`, connectionTimeoutMillis: 1000 };
   admin = new Pool({ ...config, max: 2 });
   writer = new Pool({ ...config, max: 4, statement_timeout: 2000, query_timeout: 2500 });
-  reader = new Pool({
-    ...config,
-    max: 1,
-    statement_timeout: 5000,
-    query_timeout: 6000,
-    options: '-c default_transaction_read_only=on -c work_mem=4096',
-  });
+  reader = new Pool(workflowEventReaderConfig({ ...config, max: 1 }));
   for (const pool of [admin, writer, reader]) pool.on('error', () => {});
   const readyBy = Date.now() + 45000;
   for (;;) {
@@ -645,6 +640,38 @@ try {
     { enabled: false, retentionDays: 7 },
     workflowEventSettingsRepository.readSync().revision,
   );
+  // The installation holding the lease may only clean its own event tables.
+  await admin.query(`CREATE SCHEMA isolated;
+    CREATE TABLE isolated.workflow_events (LIKE workflow_events INCLUDING ALL);
+    CREATE TABLE isolated.workflow_event_run_results (LIKE workflow_event_run_results INCLUDING ALL)`);
+  const url = new URL(config.connectionString);
+  url.searchParams.set('options', '-c search_path=isolated -c work_mem=8192');
+  const isolatedConfig = { ...config, max: 1, connectionString: url.href };
+  const isolated = new Pool(isolatedConfig);
+  const isolatedReader = new Pool(workflowEventReaderConfig(isolatedConfig));
+  try {
+    const scoped = new WorkflowEventStore(isolated, isolatedReader);
+    const settings = await isolatedReader.query(`SELECT current_schema() AS schema,
+      current_setting('transaction_read_only') AS readonly, current_setting('work_mem') AS memory`);
+    assert.deepEqual(settings.rows, [{ schema: 'isolated', readonly: 'on', memory: '4MB' }]);
+    const receipt = await scoped.append(event('isolated'), 'test');
+    assert.equal(receipt.error, null);
+    const events = await scoped.query({ ...range(), includeRunMetadata: true });
+    assert.deepEqual(
+      events.rows.map((row) => row.eventId),
+      [receipt.eventId],
+    );
+    const aged = await isolated.query("UPDATE workflow_events SET recorded_at=now()-interval '31 days'");
+    assert.equal(aged.rowCount, 1);
+    await createWorkflowEventRetention(isolated)(lease);
+    assert.equal((await isolated.query('SELECT 1 FROM workflow_events')).rowCount, 0);
+    assert.equal(
+      (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
+      10001,
+    );
+  } finally {
+    await Promise.all([isolated.end(), isolatedReader.end()]);
+  }
   await assert.rejects(
     retention({
       assertCurrent: async () => {
@@ -657,11 +684,7 @@ try {
     (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
     10001,
   );
-  await retention({
-    assertCurrent: async (client: Pool) => {
-      await client.query('SELECT 1');
-    },
-  } as never);
+  await retention(lease);
   assert.equal(
     (await admin.query("SELECT count(*)::int AS n FROM workflow_events WHERE event_name='old'")).rows[0].n,
     1,

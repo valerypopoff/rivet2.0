@@ -23,20 +23,18 @@ const responses: unknown[] = [];
 const completions: unknown[] = [];
 try {
   await suite.initialize();
-  const created = await suite.workflowMutations.createWorkflowProjectItem('', 'isolated-web-app');
-  const loaded = await suite.workflowStorageBackend.loadHostedProject(created.absolutePath);
+  const created = await suite.storage.createWorkflowProjectItem('', 'isolated-web-app');
+  const loaded = await suite.storage.loadHostedProject(created.absolutePath);
   const project = isolationFixture(IDENTITY_CODE);
   project.metadata.id = suite.rivetNode.loadProjectFromString(loaded.contents).metadata.id;
   addIsolationStoredValue(project, project.metadata.mainGraphId!);
-  await suite.workflowStorageBackend.saveHostedProject({
+  await suite.storage.saveHostedProject({
     projectPath: created.absolutePath,
     contents: serializeProject(project) as string,
     datasetsContents: loaded.datasetsContents,
   });
   const uiGraphId = Object.values(project.uiGraphs!)[0]!.id;
-  await suite.workflowStorageBackend.publishWorkflowProjectWebAppsWithBackend(created.relativePath, [
-    { uiGraphId, slug: 'isolated-web-app' },
-  ]);
+  await suite.storage.publishWorkflowProjectWebApps(created.relativePath, [{ uiGraphId, slug: 'isolated-web-app' }]);
   await runtime.prepare();
   const { workflowsRouter, publishedWebAppsRouter, latestWebAppsRouter } = await import(
     '../../routes/workflows/index.js'
@@ -44,7 +42,7 @@ try {
   for (const isolated of [false, true]) {
     console.log(JSON.stringify({ phase: 'web-app-parity', isolated }));
     const server = createWorkflowExecutionServerHarness({
-      initializeWorkflowStorage: suite.workflowStorageBackend.initializeWorkflowStorage,
+      initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
       initializeWebAppActionWebSockets: (server) =>
         initializeWebAppActionWebSockets(server, isolated ? runtime : undefined),
       workflowsRouter,
@@ -98,26 +96,21 @@ try {
     assert.ok(performance.now() < deadline);
     await delay(5);
   }
-  await suite.workflowRecordings.flushWorkflowExecutionRecordingPersistence();
-  const catalog = await suite.workflowRecordings.listWorkflowRecordingWorkflows(suite.workflowsRoot);
+  await suite.storage.flushWorkflowExecutionRecordingPersistence();
+  const catalog = await suite.storage.listWorkflowRecordingWorkflows();
   assert.equal(
     catalog.workflows.reduce((count, workflow) => count + workflow.totalRuns, 0),
     4,
   );
   for (const workflow of catalog.workflows) {
-    const page = await suite.workflowRecordings.listWorkflowRecordingRunsPage(
-      suite.workflowsRoot,
-      workflow.workflowId,
-      1,
-      20,
-      'all',
-    );
+    const page = await suite.storage.listWorkflowRecordingRunsPage({
+      workflowId: workflow.workflowId,
+      page: 1,
+      pageSize: 20,
+      statusFilter: 'all',
+    });
     for (const run of page.runs) {
-      const raw = await suite.workflowRecordings.readWorkflowRecordingArtifact(
-        suite.workflowsRoot,
-        run.id,
-        'recording',
-      );
+      const raw = await suite.storage.readWorkflowRecordingArtifact(run.id, 'recording');
       assert.ok(suite.rivetNode.ExecutionRecorder.deserializeFromString(raw).events.length);
     }
   }

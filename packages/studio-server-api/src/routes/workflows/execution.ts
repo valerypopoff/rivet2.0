@@ -13,7 +13,7 @@ import { getRequestCorrelationId } from '../../request-correlation.js';
 import { parseLatestEndpointSegment } from '@valerypopoff/rivet2-core';
 import { readWorkflowEndpointAuthSettingsSync } from '../../workflow-endpoint-auth-settings.js';
 import { isWorkflowCapacityCapabilityValid } from '../../workflow-capacity-capability.js';
-import { resolveLatestExecutionProject, resolvePublishedExecutionTarget } from './storage-backend.js';
+import { getWorkflowExecutionSources, resolvePublishedExecutionTarget } from './execution-storage.js';
 import { getWorkflowExecutionRecorderOptions, isWorkflowRecordingEnabled } from './recordings-config.js';
 import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
 import { createHostedProcessor, type HostedProcessorInput } from './hosted-processor.js';
@@ -363,7 +363,8 @@ async function handleLatestWorkflowRequest(
       throw badRequest('Endpoint name is required');
     }
 
-    const executionProject = await resolveLatestExecutionProject(endpointName, !internalRoute);
+    const sources = await getWorkflowExecutionSources();
+    const executionProject = await sources.loadLatestExecutionProject(endpointName, !internalRoute);
     if (!executionProject || (!internalRoute && executionProject.endpointAccess === 'internal')) {
       sendJsonWithDuration(res, 404, { error: 'Latest workflow not found' }, requestStartedAt);
       return;

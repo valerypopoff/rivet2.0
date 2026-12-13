@@ -34,7 +34,7 @@ function parameters() {
 export function candidateProbe(selector: CombineSelector, from: string, to: string, limit: number) {
   const [column, value] = scopeColumn(selector);
   return {
-    text: `SELECT event_id FROM public.workflow_events WHERE ${column}=$1 AND recorded_at >= $2::timestamptz AND recorded_at < $3::timestamptz ORDER BY recorded_at DESC,event_id DESC LIMIT $4`,
+    text: `SELECT event_id FROM workflow_events WHERE ${column}=$1 AND recorded_at >= $2::timestamptz AND recorded_at < $3::timestamptz ORDER BY recorded_at DESC,event_id DESC LIMIT $4`,
     values: [value, from, to, limit],
   };
 }
@@ -42,10 +42,10 @@ const runField = (f: CombineField) => f.kind === 'metadata' && isWorkflowEventRu
 // A primary-key lookup for one admitted identity. LIMIT 1 keeps PostgreSQL from
 // flattening this into a hash of the entire retained event table.
 const eventLookup = (id: string, alias: string) =>
-  `LATERAL (SELECT * FROM public.workflow_events WHERE event_id=${id} LIMIT 1) ${alias}`;
+  `LATERAL (SELECT * FROM workflow_events WHERE event_id=${id} LIMIT 1) ${alias}`;
 // The same bound applies to the completion ledger when a report uses run results or duration.
 const outcomeJoin = (alias: string) =>
-  ` LEFT JOIN LATERAL (SELECT result,duration_ms FROM public.workflow_event_run_results WHERE source=${alias}.source AND root_project_id=${alias}.root_project_id AND root_run_id=${alias}.metadata->>'rootRunId' LIMIT 1) o${alias} ON true`;
+  ` LEFT JOIN LATERAL (SELECT result,duration_ms FROM workflow_event_run_results WHERE source=${alias}.source AND root_project_id=${alias}.root_project_id AND root_run_id=${alias}.metadata->>'rootRunId' LIMIT 1) o${alias} ON true`;
 function field(f: CombineField, alias: string, p: (v: unknown) => string, count?: string): string {
   if (f.kind === 'matchCount') return `to_jsonb(${count!})`;
   if (f.kind === 'time') return `to_jsonb(${eventTimeSql.replace('recorded_at', alias + '.recorded_at')})`;

@@ -1299,8 +1299,8 @@ crash or unavailable cleanup queue can leave orphaned objects; existing managed
 reconciliation inventories them conservatively. No write is automatically replayed
 to resolve uncertainty. Ordinary content-only saves retain their existing path,
 conflict handling and lock scope while benefiting from the same retention rule.
-The unused `importProjectBundleWithBackend` facade was removed; managed import
-still uses its existing owner and routes, with unchanged portable formats.
+The project bundle route validates the destination and structural mutation,
+then passes the uploaded files to the bundle repository's `importFiles` method.
 
 Structural completion queues `useWorkflowLibraryTreeSync` through the existing
 tree owner. Sidebar refresh does not depend on editor readiness. When available,
@@ -1387,14 +1387,10 @@ These checks do not qualify a deployed provider or apply the schema upgrade to
 an existing installation. Schema-17 adoption still follows the documented
 maintenance and recovery procedure; no audit or repair runs automatically.
 
-The compatibility gate also runs `project-bundle.test.ts`,
-`project-bundle-sqlite.test.ts` and `sqlite-workflow-backend.test.ts`, plus the
-desktop `TauriIOProvider`, workspace-save and load-project suites. The filesystem
-HTTP fixture distinguishes an unguarded import (428, refresh/admission required)
-from an admitted import on an unsupported backend (409, managed storage required).
-It must not weaken the admission guard to reach the old unsupported-backend
-assertion. Ordinary filesystem/SQLite exports, range downloads, project saves,
-moves and desktop provider behavior retain their compatibility coverage.
+Run `project-bundle.test.ts` and `project-bundle-import.test.ts` for the
+portable format. Use `test:async-managed` for the managed upload and export
+routes, receipt handling and rollback. The desktop `TauriIOProvider`,
+workspace-save and load-project suites cover local files.
 
 Local verification does not constitute a production audit, schema-17 adoption or
 provider qualification. Production adoption and any reviewed historical repair
@@ -1568,6 +1564,12 @@ import does not parse the same large sidecar twice.
 Legacy bundles containing multiple versions of the same project require re-export
 with one bundle-wide version selection; import never arbitrarily picks a version.
 
+The route validates the structural mutation and passes the destination and files
+to `bundles.importFiles`. The receipt hash covers the submitted command before
+preparation generates project IDs. A matching committed retry returns the original
+result without parsing the bundle again. The repository rechecks for a concurrent
+commit after preparation, before uploading revisions, and inside the transaction.
+
 Preparation gives each project a fresh metadata ID, retaining graph/node/port IDs,
 wires and attached data. It remaps cross-project Subgraphs (including prefab source
 nodes and saved node variants), legacy references/aliases and dataset ownership to the new group; obsolete
@@ -1634,8 +1636,8 @@ through the normal recording API before later recording contracts run.
   missing portable target bindings retain the same caller location. Library errors
   point to the graph-local instance ID, not the Library definition's source node.
 - API `routes/workflows/project-bundle.ts` collects all graphs, not only Main.
-  It reuses the execution snapshot resolver for filesystem, SQLite and managed
-  storage, including the datasets belonging to the selected revision. Raw project
+  It uses the execution repository to resolve project snapshots and the
+  datasets belonging to the selected revision. Raw project
   bytes, project/graph/node IDs and attached data are preserved; no graph flattening
   or reference rewriting is performed.
 - The dialog selects **Published** or **Saved latest** for the entire closure,
@@ -1994,26 +1996,20 @@ none of these checks restrict editing extracted bundle files.
 
 ### Storage-backend contract
 
-The serving backend, not the presence of a project path on the VM, selects the
-source reader. Bundle preparation uses the same saved-version resolver as execution:
+Bundle preparation uses the project repository for the saved source and the
+execution repository to resolve referenced projects and matching datasets.
+PostgreSQL selects each revision. The API reads its blobs from object storage.
+The bundle repository supplies explicit membership and checks its fingerprint
+again before the export completes. Source changes reject publication.
 
-| Source setup            | Project and dataset snapshot authority                                                          | Downloadable ZIP                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------- |
-| Legacy VM files         | Saved project/sidecar files or the selected published snapshot, under the filesystem read fence | Private API disk scratch         |
-| Local SQLite            | Catalog-selected immutable local artifacts; virtual project paths need not exist as files       | Private API disk scratch         |
-| S3 + managed PostgreSQL | PostgreSQL selects the revision; S3 supplies that revision's project and matching dataset blobs | Private control-API disk scratch |
+The UI selection **Published** or **Saved latest** applies to every project and
+its matching datasets. Older clients without a policy retain per-call versions
+and separate datasets. Authenticated ZIP download and Range resume use private
+control-API disk scratch. The browser receives no object storage URL.
 
-Managed mode never reconstructs project files in the legacy workflows directory
-or hands the browser an S3 object URL. Authenticated ZIP download and Range resume
-are identical across the three setups, independent of bucket prefixes or virtual
-project paths. UI **Published**/**Saved latest** applies to every project and its
-matching datasets. Legacy clients without a policy retain per-call versions and
-separate datasets. Source changes reject publication.
-
-All setups still require writable export scratch and enough space for compressed
-output plus headroom. Managed source storage does not eliminate that requirement.
-Compose supplies the same disk volume for local and managed VM deployments; Helm
-routes `/api/*` to the singleton control backend with its dedicated export volume.
+Reserve enough writable space for compressed output plus headroom. Compose
+supplies an export volume. Helm routes `/api/*` to the singleton control backend
+with its dedicated export volume.
 Custom launchers must provide private writable scratch. Source credentials and
 database connection/SSL configuration remain the normal storage prerequisites;
 export creates neither database migrations nor new bucket permissions.
@@ -2221,7 +2217,7 @@ yarn workspace @valerypopoff/rivet2-node exec tsx --test test/projectBundle.test
 yarn workspace @valerypopoff/rivet-app test:files src/io/DesktopProjectBundle.test.ts src/io/TauriIOProvider.test.ts src/hooks/useLoadProject.test.tsx
 yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts bin/executor.outputSelection.test.mts
 cargo test --manifest-path packages/app/src-tauri/Cargo.toml --offline project_bundle --no-default-features
-yarn workspace @valerypopoff/rivet-studio-server-api exec tsx --test src/tests/project-bundle.test.ts src/tests/project-bundle-sqlite.test.ts src/tests/sqlite-workflow-backend.test.ts src/tests/managed-execution-service.test.ts
+yarn workspace @valerypopoff/rivet-studio-server-api exec tsx --test src/tests/project-bundle.test.ts src/tests/project-bundle-import.test.ts src/tests/managed-bundles.test.ts src/tests/managed-execution-service.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/kubernetes-contract.test.ts src/tests/proxy-image-contract.test.ts
 node --test deploy/studio-server/scripts/staging-docker.test.mjs
 node --test scripts/ci/api-test-shards.test.mjs

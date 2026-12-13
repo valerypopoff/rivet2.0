@@ -55,7 +55,7 @@ Shared runtime foundation for the entire repo.
 
 ### Package metadata
 
-- Version: `2.30.0`
+- Version: `2.38.0`
 - Main: `dist/cjs/bundle.cjs`
 - Module: `dist/esm/index.js`
 - Types: `dist/types/index.d.ts`
@@ -95,7 +95,7 @@ Node runtime wrapper around core.
 
 ### Package metadata
 
-- Version: `2.30.0`
+- Version: `2.38.0`
 - Main: `dist/cjs/bundle.cjs`
 - Module: `dist/esm/index.js`
 - Types: `dist/types/index.d.ts`
@@ -561,7 +561,7 @@ Desktop IDE frontend plus Tauri app packaging layer.
 
 ### Package metadata
 
-- Version: `2.36.1`
+- Version: `2.44.0`
 - Private: yes
 
 ### Runtime shape
@@ -626,7 +626,7 @@ Node sidecar process used by the desktop app for Node-capable execution.
 
 ### Package metadata
 
-- Version: `2.22.0`
+- Version: `2.27.0`
 - Bin: `./bin/executor-bundle.cjs`
 
 ### Main behavior
@@ -731,7 +731,7 @@ Operational CLI for running or serving Rivet graphs.
 
 ### Package metadata
 
-- Version: `2.30.0`
+- Version: `2.38.0`
 - Source entry: `src/cli.ts`
 - Published bin mapping: `rivet -> bin/cli.js`
 - Types: `dist/types/cli.d.ts`
@@ -855,7 +855,7 @@ Portable, executor-agnostic evaluation engine shared by the app, CLI, and host i
 
 ### Package metadata
 
-- Version: `2.30.0`
+- Version: `2.38.0`
 - Main: `dist/cjs/bundle.cjs`
 - Module: `dist/esm/index.js`
 - Types: `dist/types/index.d.ts`
@@ -887,7 +887,7 @@ a crawler, credentials, or a server-side search API.
 
 ### Package metadata
 
-- Version: `2.28.1`
+- Version: `2.34.2`
 - Private: yes
 
 ### Script surface
