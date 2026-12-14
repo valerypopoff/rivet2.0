@@ -62,6 +62,7 @@ The Docker dev and production stacks expose these route families through nginx:
 | `POST /__rivet_auth` and `/__rivet_auth/oauth/*`                       | control-plane `api` (`/ui-auth`) | Server UI key/OAuth exchange                                                                          |
 | `/api/*`                                                               | control-plane `api`              | Wrapper API surface                                                                                   |
 | `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/:endpointName`     | execution-plane `api`            | Execute frozen published workflow snapshot                                                            |
+| `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/-/release-echo`    | execution-plane `api`            | Run the [built-in release check](release.md#production-execution-smoke)                               |
 | `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug`                       | execution-plane `api`            | Serve one published declarative Rivet web app from its frozen project snapshot                        |
 | `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/actions/ws`            | execution-plane `api`            | Resumable WebSocket transport for published web-app graph actions                                     |
 | `${RIVET_LATEST_WORKFLOWS_BASE_PATH:-/workflows-latest}/:endpointName` | control-plane `api`              | Execute the latest live draft for a still-published workflow, keyed by the current draft endpoint     |
@@ -109,6 +110,7 @@ This is the ownership boundary to preserve when adding a body-consuming route. D
 | `/api/workflows/local-editor-recordings`                                                                                                             | JSON                       | Trusted proxy/operator authentication at `/api`                                         | `48 MiB`                                          |
 | `/api/workflows/evaluation-runs` recording submission                                                                                                | JSON                       | Trusted proxy/operator authentication at `/api`                                         | `24 MiB`                                          |
 | Published and latest workflow `POST /:endpointName`                                                                                                  | JSON, including primitives | Published/latest bearer or trusted-client policy                                        | `100 MiB`                                         |
+| Published workflow `POST /-/release-echo`                                                                                                            | JSON object                | Shared bearer key required even for trusted clients                                     | `128 bytes`                                       |
 | `/internal/workflows/:endpointName`                                                                                                                  | JSON, including primitives | Network-isolated internal route; no bearer check                                        | `100 MiB`                                         |
 | Published/latest web-app `/:slug/actions/run`                                                                                                        | JSON object                | Gate/session/origin, project resolution, and project OAuth allowlist; bounded preflight | Saved web-app button-data limit (`1 MiB`–`1 GiB`) |
 | `/ui-auth` and dummy OAuth credential posts                                                                                                          | JSON or URL-encoded form   | Intentionally unauthenticated credential exchange                                       | `64 KiB`                                          |
@@ -582,9 +584,10 @@ Auth follows the persisted `Settings` -> `Web apps` -> `Auth` mode:
 
 ## Workflow execution contract
 
-All three workflow execution handlers are `POST`-only:
+Workflow execution handlers accept only `POST` requests.
 
 - `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/:endpointName`
+- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/-/release-echo`
 - `${RIVET_LATEST_WORKFLOWS_BASE_PATH:-/workflows-latest}/:endpointName`
 - `/internal/workflows/:endpointName`
 - `/internal/workflows-latest/:endpointName`
@@ -595,7 +598,8 @@ Public route exposure rules:
 - The internal routes have no bearer check because network isolation is their security boundary. The embedded proxy returns 404 for `/internal` and `/internal/*`; an external Kubernetes gateway must do the same. In Kubernetes, ClusterIP means cluster-internal, not restricted to a particular Pod or namespace; apply NetworkPolicy when other cluster workloads must not call these routes. The per-workflow access setting is enforced by both filesystem and managed execution lookups, not by a browser-only switch.
 - Managed public workflow requests re-read the endpoint pointer from PostgreSQL before admission and do not join an older in-flight pointer lookup, so an execution replica cannot keep serving a newly internal-only endpoint while its cross-replica cache notification is in flight. Private routes continue using the cached pointer; immutable revision payloads remain cached on both paths. Requests already admitted before the access update may finish.
 
-- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}` resolves only the actively published endpoint identity
+- `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}/:endpointName` resolves only the actively published endpoint identity
+- The separate two-segment `/-/release-echo` route always requires `Authorization: Bearer <RIVET_KEY>`, regardless of endpoint settings or trusted networks. It accepts only `{"input":"smoke-<UUID>"}` and runs a fixed graph without a project lookup.
 - `${RIVET_PUBLISHED_APPS_BASE_PATH}` resolves only actively published web-app slugs and serves their pinned UI graph from the frozen project snapshot/revision
 - `${RIVET_LATEST_WORKFLOWS_BASE_PATH}` resolves the current draft endpoint identity only while the workflow still has active published lineage
 - `${RIVET_LATEST_APPS_BASE_PATH}` resolves only actively published web-app slugs and serves the matching UI graph from the latest saved draft/current server-side project

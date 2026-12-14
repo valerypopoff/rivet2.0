@@ -367,6 +367,13 @@ jobs:
           deploy/studio-server/images/lib/prepare-runtime-packages.test.mjs
       - name: Test the proxy image and Docker launcher
         run: node deploy/studio-server/scripts/run-api-tests.mjs --deploy-tooling
+      # The Studio API suite already runs this test on application and mixed PRs.
+      - name: Verify release smoke against disposable PostgreSQL and MinIO
+        if: needs.changes.outputs.studio == 'false'
+        run: |
+          yarn build:runtime
+          yarn workspace @valerypopoff/rivet2-evaluations run build
+          yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/release-smoke.test.ts
 
   build:
     if: always() && !(github.event_name == 'push' && github.ref == 'refs/heads/develop')

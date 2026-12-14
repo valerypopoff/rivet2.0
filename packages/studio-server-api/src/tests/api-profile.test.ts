@@ -660,6 +660,7 @@ test('route exposure stays stable across API runtime profiles', () => {
   ];
   const published = [
     '/workflows/:endpointName',
+    '/workflows/-/release-echo',
     '/apps/:slug',
     '/apps/:slug/actions/ws',
     '/internal/workflows/:endpointName',
@@ -884,6 +885,7 @@ test('large uploads retain authentication and missing-app responses before body 
     try {
       for (const [pathname, headers, status] of [
         ['/workflows/missing', {}, 401],
+        ['/workflows/-/release-echo', operator, 401],
         ['/workflows-latest/missing', {}, 401],
         ['/api/workflows/move', {}, 403],
         ['/apps/missing/actions/run', {}, 401],

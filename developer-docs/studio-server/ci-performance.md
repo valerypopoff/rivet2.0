@@ -14,9 +14,9 @@ so each successful image run provides the SHA-specific release manifest.
 
 ## Branch verification
 
-Develop pushes keep the applicable compilation, desktop frontend, lint and
-static checks. Developer desktop builds can publish before PR tests finish.
-The push skips test suites, dependency audits and the PR summary.
+Ordinary `develop` pushes keep applicable compilation, desktop frontend,
+lint and static checks. They skip test suites, dependency audits and the
+PR summary. Developer desktop builds can publish before PR tests finish.
 
 Main pushes retain the summary. A depth-two checkout lets Build compare the
 merge with both parents locally. The previous main SHA must be the first
@@ -31,7 +31,10 @@ Only a newer PR run cancels an earlier run for that PR.
 
 Build selects `deploy-tooling` independently of the application suite.
 A deployment-only PR runs classification, static validation, deployment tests
-and the required `build` summary.
+and the required `build` summary. When `studio` is false, the deployment job
+builds Core, Node and Evaluations for the [release smoke](release.md#pull-request-verification).
+When both suites run, the API suite already covers it. This keeps Docker
+and the smoke test out of desktop compilation.
 
 Static validation keeps dependency-map, repository and workflow policy on
 deployment changes. Run the standalone policy with
@@ -48,11 +51,13 @@ The [classifier](../../scripts/ci/ci-change-policy.mjs) ignores developer
 Markdown and requires every other path to be one of the following.
 
 - `deploy/studio-server/{deploy,smoke,images}.mjs` or its `.test.mjs` file
-- `deploy/studio-server/installations/` or `deploy/studio-server/fixtures/`
+- `deploy/studio-server/installations/`
 - `.github/workflows/deploy-studio-server.yml` or `studio-server-images.yml`
 
 A mixed release PR, empty diff or manual full run retains both dependency
 audits and both application suites. Changes to the Build workflow and classifier
-receive full PR verification. Image scanning still runs on main.
+receive full PR verification. The bundled release echo graph is shared by
+the API and the deployment client, so changes to it run both sets of tests.
+Image scanning still runs on main.
 
 The deployment tests run from a clean checkout. Create temporary fixtures in the system temp directory. Do not assume an existing `artifacts/` directory.

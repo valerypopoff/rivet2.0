@@ -135,6 +135,7 @@ export const defaultApiTestFiles = [
   'src/tests/reference-inspector.test.ts',
   'src/tests/reference-recovery-http.test.ts',
   'src/tests/release-maintenance.test.ts',
+  'src/tests/release-smoke.test.ts',
   'src/tests/remap-bundle-project.test.ts',
   'src/tests/request-correlation.test.ts',
   'src/tests/resource-monitoring.test.ts',
