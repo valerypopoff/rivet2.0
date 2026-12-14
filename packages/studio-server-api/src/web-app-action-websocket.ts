@@ -52,7 +52,12 @@ import {
   isWorkflowRecordingEnabled,
 } from './routes/workflows/recordings-config.js';
 import { readRuntimeLimitSettingsSync } from './runtime-limit-settings.js';
-import { getApiRuntimeProfile, type ApiRuntimeProfile } from './runtime-profile.js';
+import {
+  getApiRuntimeProfile,
+  isControlPlaneApiProfile,
+  isPublishedExecutionApiProfile,
+  type ApiRuntimeProfile,
+} from './runtime-profile.js';
 import { finalizeExecutionRecordingAfterSettlement } from './routes/workflows/execution-session.js';
 import { PostgresRivetWebAppRunCoordinator } from './web-app-action-coordinator.js';
 import { createPostgresRivetWebAppRunStore } from './web-app-action-run-store.js';
@@ -448,9 +453,7 @@ export function isWebAppSocketRouteEnabled(
   routeKind: WebAppRouteKind,
   profile: ApiRuntimeProfile = getApiRuntimeProfile(),
 ): boolean {
-  return routeKind === 'published'
-    ? profile === 'combined' || profile === 'execution'
-    : profile === 'combined' || profile === 'control';
+  return routeKind === 'published' ? isPublishedExecutionApiProfile(profile) : isControlPlaneApiProfile(profile);
 }
 
 function isWebAppSocketUpgradePath(req: IncomingMessage): boolean {

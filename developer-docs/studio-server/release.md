@@ -25,9 +25,11 @@
 
 The Studio API suite runs the release smoke. Deployment-only PRs run it
 in `deploy-tooling` instead. Ordinary `develop` pushes skip it.
-The test uses separate execution and control HTTP routes, disposable
-PostgreSQL and MinIO. It checks both recording histories and verifies
-that the library stays unchanged after staging setup.
+The test starts separate control and execution APIs with disposable
+PostgreSQL and MinIO. It isolates deployment settings and mounts published
+workflows at `/smoke-workflows` so the client must discover the path from
+`/api/config`. It checks both recording histories and verifies that the
+library stays unchanged after staging setup.
 
 To reproduce it locally with Docker running and the workspace installed, run
 `yarn build:runtime`, `yarn workspace @valerypopoff/rivet2-evaluations run build`, then

@@ -4,24 +4,26 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { getActiveHttpExecutionCount } from '../../active-http-executions.js';
 import { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
 import { recordingMemory } from '../../routes/workflows/recording-memory.js';
-import { createWebAppRouters } from '../../routes/workflows/web-app-http.js';
 import { createManagedWorkflowSuiteHarness } from '../../tests/helpers/managed-workflow-suite-harness.js';
 import { closeWebSocket, connectWebSocket, waitForWebSocketMessages } from '../../tests/helpers/websocket-harness.js';
-import { createWorkflowExecutionServerHarness } from '../../tests/helpers/workflow-api-harness.js';
 import { extractWebAppRevisionKey } from '../../tests/helpers/workflow-web-app-fixtures.js';
-import { initializeWebAppActionWebSockets } from '../../web-app-action-websocket.js';
+import { initializeWebAppActionWebSockets, type WebAppActionWebSocketRuntime } from '../../web-app-action-websocket.js';
+import { getPublishedWebAppsBasePath } from '../../workflowEndpointPaths.js';
 import { IDENTITY_CODE, addIsolationStoredValue, isolationFixture } from './fixtures.js';
 
+process.env.RIVET_API_PROFILE = 'combined';
+process.env.RIVET_SERVER_UI_AUTH_MODE = 'key';
 process.env.RIVET_PUBLISHED_EXECUTION_ADMISSION_MODE = 'enforce';
 process.env.RIVET_PUBLISHED_EXECUTION_MAX_ACTIVE_RUNS = '1';
 process.env.RIVET_RECORDINGS_ENABLED = 'true';
 process.env.RIVET_KEY = 'local-owned-web-app-contract';
 const suite = await createManagedWorkflowSuiteHarness();
-process.env.RIVET_RUNTIME_LIBRARIES_ROOT = suite.runtimeLibrariesRoot;
 const runtime = new HostedExecutionRuntime('combined', 1);
 const responses: unknown[] = [];
 const completions: unknown[] = [];
 try {
+  // Load the real API after the fixture owns its roots, before settings are initialized.
+  const { operatorSessionHeaders, startServer } = await import('../../tests/helpers/api-routing.js');
   await suite.initialize();
   const created = await suite.storage.createWorkflowProjectItem('', 'isolated-web-app');
   const loaded = await suite.storage.loadHostedProject(created.absolutePath);
@@ -36,26 +38,33 @@ try {
   const uiGraphId = Object.values(project.uiGraphs!)[0]!.id;
   await suite.storage.publishWorkflowProjectWebApps(created.relativePath, [{ uiGraphId, slug: 'isolated-web-app' }]);
   await runtime.prepare();
-  const { workflowsRouter, publishedWebAppsRouter, latestWebAppsRouter } = await import(
-    '../../routes/workflows/index.js'
-  );
-  for (const isolated of [false, true]) {
+  // Both transports see the same browser origin through the trusted proxy.
+  const headers = {
+    ...operatorSessionHeaders(),
+    origin: 'https://rivet.example.test',
+    'x-forwarded-host': 'rivet.example.test',
+    'x-forwarded-proto': 'https',
+  };
+  for (const executionRuntime of [undefined, runtime]) {
+    const isolated = executionRuntime !== undefined;
     console.log(JSON.stringify({ phase: 'web-app-parity', isolated }));
-    const server = createWorkflowExecutionServerHarness({
-      initializeWorkflowStorage: suite.storage.initializeWorkflowStorage,
-      initializeWebAppActionWebSockets: (server) =>
-        initializeWebAppActionWebSockets(server, isolated ? runtime : undefined),
-      workflowsRouter,
-      ...(isolated ? createWebAppRouters(runtime) : { publishedWebAppsRouter, latestWebAppsRouter }),
-      ...suite.workflowExecution.createWorkflowExecutionRouters(isolated ? runtime.sessionFactory : undefined),
-    });
-    await server(async ({ webAppsBaseUrl }) => {
-      const html = await (await fetch(`${webAppsBaseUrl}/isolated-web-app`)).text();
-      const revisionKey = extractWebAppRevisionKey(html);
+    const app = await startServer('combined', { executionRuntime });
+    let sockets: WebAppActionWebSocketRuntime | undefined;
+    try {
+      sockets = await initializeWebAppActionWebSockets(app.server, executionRuntime);
+      const webAppsBaseUrl = app.baseUrl + getPublishedWebAppsBasePath();
+      const html = await fetch(`${webAppsBaseUrl}/isolated-web-app`, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      assert.equal(html.status, 200);
+      const revisionKey = extractWebAppRevisionKey(await html.text());
       const body = { componentId: 'run', revisionKey, state: { input: { value: 'from-http' } }, storage: {} };
       const response = await fetch(`${webAppsBaseUrl}/isolated-web-app/actions/run`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        redirect: 'error',
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(10000),
       });
@@ -65,7 +74,7 @@ try {
       delete value.durationMs;
       responses.push(value);
       const socket = await connectWebSocket(`${webAppsBaseUrl.replace(/^http/, 'ws')}/isolated-web-app/actions/ws`, {
-        headers: { origin: webAppsBaseUrl },
+        headers,
       });
       const parser = (raw: import('ws').RawData) => {
         const data = JSON.parse(raw.toString()) as Record<string, unknown>;
@@ -87,7 +96,13 @@ try {
       } finally {
         closeWebSocket(socket);
       }
-    });
+    } finally {
+      try {
+        await sockets?.dispose({ interrupt: true });
+      } finally {
+        await app.close();
+      }
+    }
   }
   assert.deepEqual(responses[1], responses[0]);
   assert.deepEqual(completions[1], completions[0]);
@@ -125,6 +140,9 @@ try {
     }),
   );
 } finally {
-  await runtime.close();
-  await suite.cleanupWorkflowSuite();
+  try {
+    await runtime.close();
+  } finally {
+    await suite.cleanupWorkflowSuite();
+  }
 }

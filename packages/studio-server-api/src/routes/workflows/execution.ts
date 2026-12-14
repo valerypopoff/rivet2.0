@@ -45,24 +45,6 @@ import {
   acquirePublishedExecutionPermit,
 } from './execution-http-support.js';
 
-export {
-  type WorkflowExecutionProject,
-  normalizeWorkflowRequestHeadersForContext,
-  getWorkflowRecordingStatusFromOutputs,
-  getWorkflowErrorMessage,
-  type WebAppRouteKind,
-  getWebAppBasePath,
-  resolveWebAppUiGraph,
-  awaitWebAppActionPreflight,
-  type WebAppSocketExecutionResolution,
-  type WebAppSocketAuthorizationStatus,
-  resolveWebAppSocketExecution,
-  createWebAppSocketFetchRequest,
-  createWebAppProcessorOptions,
-  enqueueWebAppActionRecording,
-  createWebAppActionRecordingIdentity,
-} from './web-app-execution.js';
-
 /** Server composition selects the isolated session. Explicit library/test
  * callers may use the direct session; requests cannot select an implementation. */
 export type WorkflowEndpointSessionFactory = (
@@ -475,12 +457,3 @@ export function createWorkflowExecutionRouters(createSession?: WorkflowEndpointS
     internalLatestWorkflowsRouter,
   };
 }
-
-export const {
-  publishedWorkflowsRouter,
-  internalPublishedWorkflowsRouter,
-  latestWorkflowsRouter,
-  internalLatestWorkflowsRouter,
-} = createWorkflowExecutionRouters();
-
-export { publishedWebAppsRouter, latestWebAppsRouter } from './web-app-http.js';

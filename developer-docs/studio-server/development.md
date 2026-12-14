@@ -573,6 +573,9 @@ for HTTP delivery, replay and process shutdown. The file starts one disposable
 PostgreSQL and MinIO pair on demand. Each API process gets a fresh database,
 bucket and temporary root. Keep the process exit checks before releasing
 storage. A disconnect before startup must work without starting either service.
+For concurrent requests, finish one at a time in reverse order and associate
+each new recording ID with the request just released. Verify replay output by
+ID so a swapped result fails regardless of the order returned by storage.
 
 `test:async-managed` runs `helpers/workflow-publication-contract.ts` against
 PostgreSQL and MinIO. It covers project/draft/publication preconditions, atomic
@@ -2375,12 +2378,12 @@ When adding new code, keep the post-refactor ownership seams explicit instead of
   - legacy file/SQLite readers belong in explicit offline import/recovery paths, never a serving fallback
 - wrapper-owned app settings use `packages/studio-server-api/src/app-settings/settings-repository.ts`
   - add a domain descriptor for defaults, parsing, schema version/migrations, serialization, and any deliberate fail-closed recovery; do not add another request-path `readFileSync` cache
-  - keep reusable primitive validation in `packages/studio-server-api/src/app-settings/schema.ts`; it is a Zod-backed helper layer, not a replacement for domain policy. Domain modules still own their exact fallback, partial-update, stored-file, secret-retention, and fail-closed behavior. Numeric helpers intentionally accept only numbers and numeric strings, never JavaScript-coercible booleans or objects.
+  - keep reusable primitive validation in `packages/studio-server-api/src/app-settings/schema.ts`; it is a Zod-backed helper layer, not a replacement for domain policy. Domain modules still own their exact fallback, partial-update, stored-value, secret-retention, and fail-closed behavior. Numeric helpers intentionally accept only numbers and numeric strings, never JavaScript-coercible booleans or objects.
   - initialize repositories before API startup and read runtime values through the domain's cached synchronous accessor
-  - `captureAppSettingsSnapshot` captures execution-dependent settings domains at request entry, so request code must not bypass the repository and reread settings files midway through a request. Control-only domains can declare `capturePerRequest: false`; live published concurrency uses this because its committed subscription updates the shared admission counter, without adding a settings read to graph requests.
-  - async refreshes, external-file polling, and writes are serialized per settings path; keep writes and poller refreshes on the repository operation queue so an older disk read cannot replace a newly saved cache entry
+  - `captureAppSettingsSnapshot` captures execution-dependent settings domains at request entry, so request code must not bypass the repository and reread the database midway through a request. Control-only domains can declare `capturePerRequest: false`; live published concurrency uses this because its committed subscription updates the shared admission counter, without adding a settings read to graph requests.
+  - serialize refreshes and writes on the repository operation queue. PostgreSQL notifications trigger refreshes and revision polling catches missed changes. An older read must never replace a newer committed snapshot
   - App Settings HTTP resources use `ETag` and `If-Match`; domain writers must merge scoped PATCH drafts into the repository's current value so independent tabs and concurrent browser sessions do not lose unrelated fields
-  - missing files mean first-run defaults, schema upgrades require explicit migrations, writes remain atomic owner-only JSON files, and the repository poller is the compatibility path for external proxy/bootstrap writers
+  - initialize a missing row from the domain bootstrap value or defaults, using a conditional insert. If another replica inserts first, refresh from the winning row. Schema upgrades require explicit migrations
 - dashboard controllers belong in `packages/studio-server-web/dashboard/`
   - editor startup/loading feedback belongs in the editor area, not the project tree. Keep the tree's own folder-loading/error states and editor-readiness interaction guards, but do not duplicate "Loading editor" above the rows, in their filename tooltips, or on sidebar action labels/tooltips. Save keeps its stable name while disabled before readiness. `hosted-dashboard-contracts.spec.ts` holds editor startup to check this boundary before and after readiness.
   - `useWorkflowLibraryController.ts`, `useRunRecordingsController.ts`, `useProjectSettingsActions.ts`, `useDashboardSidebar.ts`, and `useEditorBridgeEvents.ts` are composition/orchestration seams; tree fetching, selection/preview debounce, drag/drop, project/folder mutations, version actions, and retained recording-modal state stay in their focused hooks instead of returning to the workflow controller

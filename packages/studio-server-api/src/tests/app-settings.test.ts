@@ -1,38 +1,23 @@
 import assert from 'node:assert/strict';
-import { runWithAppSettingsSnapshot, VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import * as deploymentSettings from '../deployment-storage-settings.js';
-import * as environmentSettings from '../environment-variable-settings.js';
-import * as executorSettings from '../executor-url-override-settings.js';
-import * as proxySettings from '../node-executor-proxy-settings.js';
-import * as routeSettings from '../public-route-settings.js';
-import * as recordingSettings from '../routes/workflows/recordings-config.js';
-import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
-import * as limitSettings from '../runtime-limit-settings.js';
-import * as trustSettings from '../trusted-client-settings.js';
-import * as webAuthSettings from '../web-app-auth-settings.js';
-import * as endpointSettings from '../workflow-endpoint-auth-settings.js';
-import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
-import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
-import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
-// test-style: fixture-read: reads serialized project fixtures and test-owned persisted artifacts, never implementation source.
-import { once } from 'node:events';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { runWithAppSettingsSnapshot, type VersionedSettingsRepository } from '../app-settings/settings-repository.js';
+import { nodeExecutorProxySettingsRepository } from '../node-executor-proxy-settings.js';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
-
-import { createApiApp } from '../app.js';
-import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
+import { apiRoutingEnvKeys, putSettings, startServer, trustedProxyHeaders } from './helpers/api-routing.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
+import { getExpectedExecutorAuthToken } from '../auth.js';
 import {
-  getDeploymentStorageSettingsPath,
-  readDeploymentStorageRuntimeSettingsSync,
-  type DeploymentStorageRuntimeSettings,
+  deploymentStorageSettingsRepository,
   readDeploymentStorageSettings,
   writeDeploymentStorageSettings,
 } from '../deployment-storage-settings.js';
 import {
+  environmentVariableSettingsRepository,
   getEnvironmentVariableSettingsPath,
   readEnvironmentVariableSettings,
   readExecutionEnvironmentVariables,
@@ -42,11 +27,10 @@ import {
   writeExecutorUrlOverrideSettings,
 } from '../executor-url-override-settings.js';
 import {
-  getPublicRouteSettingsPath,
+  publicRouteSettingsRepository,
   readPublicRouteSettings,
   readWebAppRouteSettings,
   writePublicRouteSettings,
-  writeWebAppRouteSettings,
 } from '../public-route-settings.js';
 import { createPublishedExecutionAdmission } from '../published-execution-admission.js';
 import {
@@ -62,22 +46,21 @@ import {
   writeNodeExecutorProxySettings,
   writeRunRecordingsSettings,
 } from '../routes/app-settings.js';
-import { getRunRecordingsSettingsPath, getWorkflowRecordingConfig } from '../routes/workflows/recordings-config.js';
+import { runRecordingsSettingsRepository, getWorkflowRecordingConfig } from '../routes/workflows/recordings-config.js';
 import { getManagedWorkflowStorageConfig, getWorkflowStorageBackendMode } from '../routes/workflows/storage-config.js';
 import {
-  getRuntimeLimitSettingsPath,
+  runtimeLimitSettingsRepository,
   readRuntimeLimitSettings,
   writeRuntimeLimitSettings,
 } from '../runtime-limit-settings.js';
 import { getCommandTimeout, getMaxOutputBytes } from '../security.js';
-import { writePrivateJsonSettingsFile } from '../settings-file-writer.js';
 import {
-  getTrustedClientSettingsPath,
+  trustedClientSettingsRepository,
   readTrustedClientSettings,
   writeTrustedClientSettings,
 } from '../trusted-client-settings.js';
 import {
-  getWebAppAuthSettingsPath,
+  webAppAuthSettingsRepository,
   readWebAppAuthSettings,
   readWebAppAuthSettingsSync,
   writeWebAppAuthSettings,
@@ -87,16 +70,6 @@ import {
   readWorkflowEndpointAuthSettings,
   writeWorkflowEndpointAuthSettings,
 } from '../workflow-endpoint-auth-settings.js';
-
-const managedFixture = await createManagedWorkflowSuiteHarness();
-let fixtureStorage: DeploymentStorageRuntimeSettings;
-test.before(async () => {
-  await managedFixture.initialize();
-  fixtureStorage = readDeploymentStorageRuntimeSettingsSync();
-});
-test.after(async () => {
-  await managedFixture.cleanupWorkflowSuite();
-});
 
 const relevantEnvKeys = [
   'RIVET_DEPLOYMENT_PUBLISHED_EXECUTION_DEFAULTS',
@@ -122,12 +95,7 @@ const relevantEnvKeys = [
   'RIVET_STORAGE_BACKEND',
   'RIVET_WORKFLOWS_STORAGE_BACKEND',
   'RIVET_DATABASE_URL',
-  'RIVET_PUBLISHED_WORKFLOWS_BASE_PATH',
-  'RIVET_LATEST_WORKFLOWS_BASE_PATH',
-  'RIVET_PUBLISHED_APPS_BASE_PATH',
-  'RIVET_LATEST_APPS_BASE_PATH',
-  'RIVET_WEB_APPS_BASE_PATH',
-  'RIVET_LATEST_WEB_APPS_BASE_PATH',
+  ...apiRoutingEnvKeys,
   'RIVET_WEB_APPS_AUTH_MODE',
   'OAUTH_AUTHORIZE_URL',
   'OAUTH_TOKEN_URL',
@@ -155,100 +123,58 @@ const relevantEnvKeys = [
   'UI_MANAGED_ENVIRONMENT_VARIABLE_TEST',
 ] as const;
 
-let settingsBackend: InMemoryAppSettingsBackend;
-const settingsModules = [
-  proxySettings,
-  executorSettings,
-  limitSettings,
-  trustSettings,
-  endpointSettings,
-  environmentSettings,
-  webAuthSettings,
-  routeSettings,
-  recordingSettings,
-  deploymentSettings,
-];
-function fixtureRepository(file: string): VersionedSettingsRepository<unknown> {
-  for (const module of settingsModules)
-    for (const value of Object.values(module))
-      if (value instanceof VersionedSettingsRepository && value.descriptor.getPath() === file)
-        return value as VersionedSettingsRepository<unknown>;
-  throw new Error('Unknown settings fixture domain');
-}
-function readFixtureSettings(file: string): any {
-  return structuredClone(settingsBackend.records.get(fixtureRepository(file).descriptor.key)!.value);
-}
-async function writeFixtureSettings(file: string, serialized: string, _options?: unknown): Promise<void> {
-  const repository = fixtureRepository(file),
-    key = repository.descriptor.key;
-  let value: Record<string, unknown>;
-  try {
-    value = JSON.parse(serialized);
-  } catch {
-    value = { version: 999 };
-  }
-  await settingsBackend.write({
+// Simulate a second writer using the same revision check as a managed settings save.
+async function replaceSettingsRow<T>(
+  backend: InMemoryAppSettingsBackend,
+  repository: VersionedSettingsRepository<T>,
+  value: unknown,
+) {
+  const { key, currentVersion } = repository.descriptor;
+  const row = await backend.read(key);
+  assert.ok(row, key);
+  const saved = await backend.write({
     key,
-    expectedRevision: settingsBackend.records.get(key)!.revision,
-    schemaVersion: 1,
-    value,
+    expectedRevision: row.revision,
+    schemaVersion: currentVersion,
+    // Invalid persisted shapes deliberately enter through the storage boundary.
+    value: value as Record<string, unknown>,
   });
-  await repository.refresh().catch(() => {});
+  assert.ok(saved, `Concurrent change to ${key}`);
 }
 
-async function withAppSettingsEnv(run: (tempRoot: string) => Promise<void> | void) {
-  const previous = new Map<string, string | undefined>();
-  for (const key of relevantEnvKeys) {
-    previous.set(key, process.env[key]);
-    delete process.env[key];
-  }
-
+async function withAppSettingsEnv(run: (backend: InMemoryAppSettingsBackend) => Promise<void>) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-app-settings-'));
-  process.env.RIVET_APP_DATA_ROOT = path.join(tempRoot, 'app-data');
-  process.env.RIVET_KEY = 'app-settings-test-key';
-
-  await disposeWorkflowStorage();
   try {
-    await withMemoryAppSettings(async (backend) => {
-      settingsBackend = backend;
-      await run(tempRoot);
-    }, fixtureStorage);
+    await withScopedEnv(
+      relevantEnvKeys,
+      { RIVET_APP_DATA_ROOT: path.join(tempRoot, 'app-data'), RIVET_KEY: 'app-settings-test-key' },
+      () => withMemoryAppSettings(run),
+    );
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
-    for (const key of relevantEnvKeys) {
-      const value = previous.get(key);
-      if (value == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
+  }
+}
+
+async function withSettingsApi(run: (baseUrl: string, backend: InMemoryAppSettingsBackend) => Promise<void>) {
+  await withAppSettingsEnv(async (backend) => {
+    const server = await startServer();
+    try {
+      await run(server.baseUrl, backend);
+    } finally {
+      await server.close();
     }
-  }
+  });
 }
 
-async function startServer(profile: Parameters<typeof createApiApp>[0] = 'control') {
-  const app = createApiApp(profile);
-  const server = http.createServer(app);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Failed to bind test server');
-  }
-
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    async close() {
-      server.close();
-      await once(server, 'close');
-    },
-  };
-}
-
-function trustedProxyHeaders(): Record<string, string> {
-  return {
-    'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
-  };
+async function saveAndReadSettings(baseUrl: string, resource: string, draft: Record<string, unknown>) {
+  const saved = await putSettings(baseUrl, resource, draft);
+  const response = await fetch(`${baseUrl}/api/app-settings/${resource}`, {
+    headers: trustedProxyHeaders(),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 200, resource);
+  assert.deepEqual(await response.json(), saved, resource);
+  return saved;
 }
 
 void test('execution-only workers honor declared capacity even when admission is disabled', () => {
@@ -431,32 +357,18 @@ test('Node executor proxy settings API saves and returns persisted values', asyn
     let server: Awaited<ReturnType<typeof startServer>> | undefined;
     try {
       server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          httpProxy: ' http://172.17.0.1:3128 ',
-          httpsProxy: 'http://172.17.0.1:3128',
-          noProxy: 'localhost,127.0.0.1,::1,api,web,executor,proxy,172.17.0.1',
-        }),
+      const url = server.baseUrl + '/api/app-settings/node-executor-proxy';
+      const anonymous = await fetch(url);
+      assert.equal(anonymous.status, 403);
+      assert.deepEqual(await anonymous.json(), { error: 'Forbidden' });
+      const saved = await saveAndReadSettings(server.baseUrl, 'node-executor-proxy', {
+        httpProxy: ' http://172.17.0.1:3128 ',
+        httpsProxy: 'http://172.17.0.1:3128',
+        noProxy: 'localhost,127.0.0.1,::1,api,web,executor,proxy,172.17.0.1',
       });
-
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
       assert.equal(saved.httpProxy, 'http://172.17.0.1:3128');
-
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const settings = (await readResponse.json()) as Record<string, unknown>;
-      assert.equal(settings.httpProxy, 'http://172.17.0.1:3128');
-      assert.equal(settings.httpsProxy, 'http://172.17.0.1:3128');
-      assert.equal(settings.noProxy, 'localhost,127.0.0.1,::1,api,web,executor,proxy,172.17.0.1');
+      assert.equal(saved.httpsProxy, 'http://172.17.0.1:3128');
+      assert.equal(saved.noProxy, 'localhost,127.0.0.1,::1,api,web,executor,proxy,172.17.0.1');
       assert.equal(reloadCalls, 1);
     } finally {
       setNodeExecutorProxySettingsReloaderForTest(undefined);
@@ -466,45 +378,40 @@ test('Node executor proxy settings API saves and returns persisted values', asyn
 });
 
 test('App settings API supports revisioned partial updates without lost writes', async () => {
-  await withAppSettingsEnv(async () => {
-    const server = await startServer();
-    try {
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const originalRevision = readResponse.headers.get('etag');
-      assert.ok(originalRevision);
+  await withSettingsApi(async (baseUrl) => {
+    const readResponse = await fetch(`${baseUrl}/api/app-settings/node-executor-proxy`, {
+      headers: trustedProxyHeaders(),
+    });
+    assert.equal(readResponse.status, 200);
+    const originalRevision = readResponse.headers.get('etag');
+    assert.ok(originalRevision);
 
-      const firstUpdate = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`, {
-        method: 'PATCH',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-          'if-match': originalRevision,
-        },
-        body: JSON.stringify({ httpProxy: 'http://first-proxy.local:3128' }),
-      });
-      assert.equal(firstUpdate.status, 200);
-      assert.notEqual(firstUpdate.headers.get('etag'), originalRevision);
+    const firstUpdate = await fetch(`${baseUrl}/api/app-settings/node-executor-proxy`, {
+      method: 'PATCH',
+      headers: {
+        ...trustedProxyHeaders(),
+        'content-type': 'application/json',
+        'if-match': originalRevision,
+      },
+      body: JSON.stringify({ httpProxy: 'http://first-proxy.local:3128' }),
+    });
+    assert.equal(firstUpdate.status, 200);
+    assert.notEqual(firstUpdate.headers.get('etag'), originalRevision);
 
-      const staleUpdate = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`, {
-        method: 'PATCH',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-          'if-match': originalRevision,
-        },
-        body: JSON.stringify({ httpsProxy: 'http://stale-proxy.local:3128' }),
-      });
-      assert.equal(staleUpdate.status, 409);
+    const staleUpdate = await fetch(`${baseUrl}/api/app-settings/node-executor-proxy`, {
+      method: 'PATCH',
+      headers: {
+        ...trustedProxyHeaders(),
+        'content-type': 'application/json',
+        'if-match': originalRevision,
+      },
+      body: JSON.stringify({ httpsProxy: 'http://stale-proxy.local:3128' }),
+    });
+    assert.equal(staleUpdate.status, 409);
 
-      const saved = await readNodeExecutorProxySettings();
-      assert.equal(saved.httpProxy, 'http://first-proxy.local:3128');
-      assert.equal(saved.httpsProxy, '');
-    } finally {
-      await server.close();
-    }
+    const saved = await readNodeExecutorProxySettings();
+    assert.equal(saved.httpProxy, 'http://first-proxy.local:3128');
+    assert.equal(saved.httpsProxy, '');
   });
 });
 
@@ -518,9 +425,8 @@ test('Executor URL override settings ignore environment values until saved', asy
     assert.equal(defaultSettings.executorWsUrl, '');
     assert.equal(defaultSettings.remoteDebuggerDefaultWs, '');
 
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    const server = await startServer();
     try {
-      server = await startServer();
       const configResponse = await fetch(`${server.baseUrl}/api/config`, {
         headers: {
           ...trustedProxyHeaders(),
@@ -535,7 +441,7 @@ test('Executor URL override settings ignore environment values until saved', asy
       assert.equal(config.remoteDebuggerDefaultWs, 'wss://derived.example.test/ws/latest-debugger');
       assert.equal(config.remoteDebuggerDefaultWsIsOverride, false);
     } finally {
-      await server?.close();
+      await server.close();
     }
 
     const savedSettings = await writeExecutorUrlOverrideSettings({
@@ -553,76 +459,27 @@ test('Executor URL override settings ignore environment values until saved', asy
 });
 
 test('Executor URL override settings API saves and config returns persisted overrides', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/executor-url-overrides`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          executorWsUrl: 'wss://override.example.test/ws/executor/internal',
-          remoteDebuggerDefaultWs: 'wss://override.example.test/ws/latest-debugger',
-        }),
-      });
+  await withSettingsApi(async (baseUrl) => {
+    const saved = await saveAndReadSettings(baseUrl, 'executor-url-overrides', {
+      executorWsUrl: 'wss://override.example.test/ws/executor/internal',
+      remoteDebuggerDefaultWs: 'wss://override.example.test/ws/latest-debugger',
+    });
+    assert.equal(saved.executorWsUrl, 'wss://override.example.test/ws/executor/internal');
+    assert.equal(saved.remoteDebuggerDefaultWs, 'wss://override.example.test/ws/latest-debugger');
 
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
-      assert.equal(saved.executorWsUrl, 'wss://override.example.test/ws/executor/internal');
-
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/executor-url-overrides`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const settings = (await readResponse.json()) as Record<string, unknown>;
-      assert.equal(settings.executorWsUrl, 'wss://override.example.test/ws/executor/internal');
-      assert.equal(settings.remoteDebuggerDefaultWs, 'wss://override.example.test/ws/latest-debugger');
-
-      const configResponse = await fetch(`${server.baseUrl}/api/config`, {
-        headers: {
-          ...trustedProxyHeaders(),
-          'x-forwarded-host': 'derived.example.test',
-          'x-forwarded-proto': 'https',
-        },
-      });
-      assert.equal(configResponse.status, 200);
-      const config = (await configResponse.json()) as Record<string, unknown>;
-      assert.equal(config.executorWsUrl, 'wss://override.example.test/ws/executor/internal');
-      assert.equal(config.executorWsUrlIsOverride, true);
-      assert.equal(config.remoteDebuggerDefaultWs, 'wss://override.example.test/ws/latest-debugger');
-      assert.equal(config.remoteDebuggerDefaultWsIsOverride, true);
-    } finally {
-      await server?.close();
-    }
-  });
-});
-
-test('Executor URL override settings reject non-websocket URLs', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/executor-url-overrides`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          executorWsUrl: 'https://not-websocket.example.test/ws/executor',
-          remoteDebuggerDefaultWs: '',
-        }),
-      });
-
-      assert.equal(saveResponse.status, 400);
-      assert.match(((await saveResponse.json()) as { error: string }).error, /must use ws or wss/);
-    } finally {
-      await server?.close();
-    }
+    const configResponse = await fetch(`${baseUrl}/api/config`, {
+      headers: {
+        ...trustedProxyHeaders(),
+        'x-forwarded-host': 'derived.example.test',
+        'x-forwarded-proto': 'https',
+      },
+    });
+    assert.equal(configResponse.status, 200);
+    const config = (await configResponse.json()) as Record<string, unknown>;
+    assert.equal(config.executorWsUrl, 'wss://override.example.test/ws/executor/internal');
+    assert.equal(config.executorWsUrlIsOverride, true);
+    assert.equal(config.remoteDebuggerDefaultWs, 'wss://override.example.test/ws/latest-debugger');
+    assert.equal(config.remoteDebuggerDefaultWsIsOverride, true);
   });
 });
 
@@ -647,68 +504,41 @@ test('Workflow endpoint auth settings default to requiring bearer auth and ignor
 });
 
 test('Workflow endpoint auth settings API saves and returns persisted values', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const defaultResponse = await fetch(`${server.baseUrl}/api/app-settings/workflow-endpoint-auth`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(defaultResponse.status, 200);
-      const defaultSettings = (await defaultResponse.json()) as Record<string, unknown>;
-      assert.equal(defaultSettings.source, 'app-settings');
-      assert.equal(defaultSettings.requireBearerAuth, true);
+  await withSettingsApi(async (baseUrl) => {
+    const defaultResponse = await fetch(`${baseUrl}/api/app-settings/workflow-endpoint-auth`, {
+      headers: trustedProxyHeaders(),
+    });
+    assert.equal(defaultResponse.status, 200);
+    const defaultSettings = (await defaultResponse.json()) as Record<string, unknown>;
+    assert.equal(defaultSettings.source, 'app-settings');
+    assert.equal(defaultSettings.requireBearerAuth, true);
 
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/workflow-endpoint-auth`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          requireBearerAuth: false,
-        }),
-      });
-      assert.equal(saveResponse.status, 200);
-      const savedSettings = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(savedSettings.source, 'app-settings');
-      assert.equal(savedSettings.requireBearerAuth, false);
-
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/workflow-endpoint-auth`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const readSettings = (await readResponse.json()) as Record<string, unknown>;
-      assert.equal(readSettings.requireBearerAuth, false);
-    } finally {
-      await server?.close();
-    }
+    const saved = await saveAndReadSettings(baseUrl, 'workflow-endpoint-auth', { requireBearerAuth: false });
+    assert.equal(saved.requireBearerAuth, false);
   });
 });
 
-test('Workflow endpoint auth settings reject non-boolean values', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/workflow-endpoint-auth`, {
+for (const [resource, draft, error] of [
+  [
+    'executor-url-overrides',
+    { executorWsUrl: 'https://not-websocket.example.test/ws/executor', remoteDebuggerDefaultWs: '' },
+    /must use ws or wss/,
+  ],
+  ['workflow-endpoint-auth', { requireBearerAuth: 'false' }, /must be true or false/],
+] as const) {
+  test(`${resource} rejects invalid settings over HTTP`, async () => {
+    await withSettingsApi(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/app-settings/${resource}`, {
         method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          requireBearerAuth: 'false',
-        }),
+        headers: { ...trustedProxyHeaders(), 'content-type': 'application/json' },
+        body: JSON.stringify(draft),
+        signal: AbortSignal.timeout(5000),
       });
-
-      assert.equal(saveResponse.status, 400);
-      assert.match(((await saveResponse.json()) as { error: string }).error, /must be true or false/);
-    } finally {
-      await server?.close();
-    }
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, error);
+    });
   });
-});
+}
 
 test('Trusted client settings default empty and ignore environment values', async () => {
   await withAppSettingsEnv(async () => {
@@ -731,38 +561,13 @@ test('Trusted client settings default empty and ignore environment values', asyn
 });
 
 test('Trusted client settings API saves and returns persisted hosts', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/trusted-clients`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          trustedClients: ['10.20.0.0/16', '127.0.0.1', '::1'],
-        }),
-      });
-      assert.equal(saveResponse.status, 200);
-      const savedSettings = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(savedSettings.source, 'app-settings');
-      assert.deepEqual(savedSettings.trustedClients, ['10.20.0.0/16', '127.0.0.1', '::1']);
+  await withSettingsApi(async (baseUrl, backend) => {
+    const clients = ['10.20.0.0/16', '127.0.0.1', '::1'];
+    const savedSettings = await saveAndReadSettings(baseUrl, 'trusted-clients', { trustedClients: clients });
+    assert.deepEqual(savedSettings.trustedClients, clients);
 
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/trusted-clients`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const readSettings = (await readResponse.json()) as Record<string, unknown>;
-      assert.deepEqual(readSettings.trustedClients, savedSettings.trustedClients);
-
-      const settingsPath = getTrustedClientSettingsPath();
-      const raw = readFixtureSettings(settingsPath) as Record<string, unknown>;
-      assert.deepEqual(raw.trustedClients, savedSettings.trustedClients);
-    } finally {
-      await server?.close();
-    }
+    const row = await backend.read(trustedClientSettingsRepository.descriptor.key);
+    assert.deepEqual(row?.value.trustedClients, savedSettings.trustedClients);
   });
 });
 
@@ -784,42 +589,6 @@ test('Trusted client settings reject unsafe host values', async () => {
       }),
       /at most 100/,
     );
-  });
-});
-
-test('App settings failed writes clean up temporary files', async () => {
-  await withAppSettingsEnv(async (tempRoot) => {
-    const directoryTarget = path.join(tempRoot, 'settings-target-directory');
-    fs.mkdirSync(directoryTarget);
-
-    await assert.rejects(
-      writePrivateJsonSettingsFile(directoryTarget, { secret: 'temporary-secret' }),
-      /EEXIST|EPERM|EISDIR|ENOTEMPTY/,
-    );
-
-    const leftoverTempFiles = fs.readdirSync(tempRoot).filter((fileName) => fileName.includes('.tmp'));
-    assert.deepEqual(leftoverTempFiles, []);
-  });
-});
-
-test('Node executor proxy settings API stays behind trusted proxy auth', async () => {
-  await withAppSettingsEnv(async () => {
-    const server = await startServer();
-    const originalConsoleError = console.error;
-    console.error = (...args: unknown[]) => {
-      if (String(args[1]).includes('Forbidden')) {
-        return;
-      }
-      originalConsoleError(...args);
-    };
-
-    try {
-      const response = await fetch(`${server.baseUrl}/api/app-settings/node-executor-proxy`);
-      assert.equal(response.status, 403);
-    } finally {
-      console.error = originalConsoleError;
-      await server.close();
-    }
   });
 });
 
@@ -857,11 +626,8 @@ test('Node executor proxy settings reject unsafe proxy values', async () => {
 });
 
 test('Node executor proxy settings fail loudly when saved fields have invalid types', async () => {
-  await withAppSettingsEnv(async () => {
-    const settingsPath = path.join(process.env.RIVET_APP_DATA_ROOT!, 'settings', 'node-executor-proxy.json');
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, httpProxy: 123 }), 'utf8');
-
+  await withAppSettingsEnv(async (backend) => {
+    await replaceSettingsRow(backend, nodeExecutorProxySettingsRepository, { version: 1, httpProxy: 123 });
     await assert.rejects(readNodeExecutorProxySettings(), /HTTP_PROXY must be a string/);
   });
 });
@@ -899,41 +665,15 @@ test('Run recordings settings ignore environment values until saved', async () =
 });
 
 test('Run recordings settings API saves and returns persisted values', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/run-recordings`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          maxPendingWrites: '80',
-          maxRunsPerEndpoint: '2000',
-          retentionDays: '0',
-        }),
-      });
-
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
-      assert.equal(saved.maxPendingWrites, 80);
-      assert.equal(saved.maxRunsPerEndpoint, 2000);
-      assert.equal(saved.retentionDays, 0);
-
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/run-recordings`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const settings = (await readResponse.json()) as Record<string, unknown>;
-      assert.equal(settings.maxPendingWrites, 80);
-      assert.equal(settings.maxRunsPerEndpoint, 2000);
-      assert.equal(settings.retentionDays, 0);
-    } finally {
-      await server?.close();
-    }
+  await withSettingsApi(async (baseUrl) => {
+    const saved = await saveAndReadSettings(baseUrl, 'run-recordings', {
+      maxPendingWrites: '80',
+      maxRunsPerEndpoint: '2000',
+      retentionDays: '0',
+    });
+    assert.equal(saved.maxPendingWrites, 80);
+    assert.equal(saved.maxRunsPerEndpoint, 2000);
+    assert.equal(saved.retentionDays, 0);
   });
 });
 
@@ -951,15 +691,16 @@ test('Run recordings settings reject invalid numbers', async () => {
 });
 
 test('Run recordings runtime settings fail loudly when the stored settings row is invalid', async () => {
-  await withAppSettingsEnv(async () => {
-    const settingsPath = getRunRecordingsSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
+  await withAppSettingsEnv(async (backend) => {
+    await replaceSettingsRow(backend, runRecordingsSettingsRepository, { version: 999 });
 
     await assert.rejects(readRunRecordingsSettings(), /newer than supported/);
     assert.throws(() => getWorkflowRecordingConfig(), /newer than supported/);
 
-    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, maxPendingWrites: 'not-a-number' }), 'utf8');
+    await replaceSettingsRow(backend, runRecordingsSettingsRepository, {
+      version: 1,
+      maxPendingWrites: 'not-a-number',
+    });
     await assert.rejects(readRunRecordingsSettings(), /Queued recording writes/);
     assert.throws(() => getWorkflowRecordingConfig(), /Queued recording writes/);
   });
@@ -1003,124 +744,31 @@ test('Runtime limit settings ignore environment values until saved', async () =>
 });
 
 test('Runtime limit settings API saves and returns persisted values', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/runtime-limits`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          commandTimeoutSeconds: '60',
-          maxOutputBytes: String(20 * 1024 * 1024),
-          proxyReadTimeoutSeconds: '300',
-          webAppActionRequestLimitBytes: String(150 * 1024 * 1024),
-          dockerWaitTimeoutSeconds: '1800',
-        }),
-      });
-
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
-      assert.equal(saved.commandTimeoutSeconds, 60);
-      assert.equal(saved.maxOutputBytes, 20 * 1024 * 1024);
-      assert.equal(saved.proxyReadTimeoutSeconds, 300);
-      assert.equal(saved.webAppActionRequestLimitBytes, 150 * 1024 * 1024);
-      assert.equal(saved.dockerWaitTimeoutSeconds, 1800);
-
-      const readResponse = await fetch(`${server.baseUrl}/api/app-settings/runtime-limits`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(readResponse.status, 200);
-      const settings = (await readResponse.json()) as Record<string, unknown>;
-      assert.equal(settings.commandTimeoutSeconds, 60);
-      assert.equal(settings.maxOutputBytes, 20 * 1024 * 1024);
-      assert.equal(settings.proxyReadTimeoutSeconds, 300);
-      assert.equal(settings.webAppActionRequestLimitBytes, 150 * 1024 * 1024);
-      assert.equal(settings.dockerWaitTimeoutSeconds, 1800);
-
-      const partialSaveResponse = await fetch(`${server.baseUrl}/api/app-settings/runtime-limits`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          proxyReadTimeoutSeconds: '360',
-        }),
-      });
-      assert.equal(partialSaveResponse.status, 200);
-      const partiallySaved = (await partialSaveResponse.json()) as Record<string, unknown>;
-      assert.equal(partiallySaved.commandTimeoutSeconds, 60);
-      assert.equal(partiallySaved.maxOutputBytes, 20 * 1024 * 1024);
-      assert.equal(partiallySaved.proxyReadTimeoutSeconds, 360);
-      assert.equal(partiallySaved.webAppActionRequestLimitBytes, 150 * 1024 * 1024);
-      assert.equal(partiallySaved.dockerWaitTimeoutSeconds, 1800);
-    } finally {
-      await server?.close();
-    }
-  });
-});
-
-test('web-app action route preflight runs before a declared payload limit is evaluated', async () => {
-  await withAppSettingsEnv(async () => {
-    await writeRuntimeLimitSettings({
-      webAppActionRequestLimitBytes: 1024 * 1024,
+  await withSettingsApi(async (baseUrl) => {
+    const saved = await saveAndReadSettings(baseUrl, 'runtime-limits', {
+      commandTimeoutSeconds: '60',
+      maxOutputBytes: String(20 * 1024 * 1024),
+      proxyReadTimeoutSeconds: '300',
+      webAppActionRequestLimitBytes: String(150 * 1024 * 1024),
+      dockerWaitTimeoutSeconds: '1800',
     });
+    assert.equal(saved.commandTimeoutSeconds, 60);
+    assert.equal(saved.maxOutputBytes, 20 * 1024 * 1024);
+    assert.equal(saved.proxyReadTimeoutSeconds, 300);
+    assert.equal(saved.webAppActionRequestLimitBytes, 150 * 1024 * 1024);
+    assert.equal(saved.dockerWaitTimeoutSeconds, 1800);
 
-    const server = await startServer('combined');
-    try {
-      await writePublicRouteSettings({
-        publishedWorkflowsBasePath: '/workflows',
-        latestWorkflowsBasePath: '/workflows-latest',
-        publishedAppsBasePath: '/published-apps',
-        latestAppsBasePath: '/latest-apps',
-      });
-
-      for (const route of [
-        '/published-apps/example/actions/run',
-        '/published-apps/example/actions/run/',
-        '/latest-apps/example/actions/run',
-        '/latest-apps/example/actions/run/',
-      ]) {
-        // Send only the declared size. A streaming fetch body races the
-        // intentional early connection close and obscures the status under test.
-        const status = await new Promise<number | undefined>((resolve, reject) => {
-          const request = http.request(
-            `${server.baseUrl}${route}`,
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', 'content-length': String(1024 * 1024 + 20) },
-            },
-            (response) => {
-              response.resume();
-              response.once('end', () => {
-                resolve(response.statusCode);
-                request.destroy();
-              });
-            },
-          );
-          request.once('error', reject);
-          request.setTimeout(5_000, () => request.destroy(new Error('Preflight did not reject before body receipt')));
-          request.flushHeaders();
-        });
-
-        // A missing app must be rejected before the parser examines its
-        // declared size. This prevents the action-size setting from becoming
-        // an unauthenticated preflight oracle.
-        assert.equal(status, 404, route);
-      }
-    } finally {
-      await server.close();
-    }
+    const partial = await putSettings(baseUrl, 'runtime-limits', { proxyReadTimeoutSeconds: '360' });
+    assert.equal(partial.commandTimeoutSeconds, saved.commandTimeoutSeconds);
+    assert.equal(partial.maxOutputBytes, saved.maxOutputBytes);
+    assert.equal(partial.proxyReadTimeoutSeconds, 360);
+    assert.equal(partial.webAppActionRequestLimitBytes, saved.webAppActionRequestLimitBytes);
+    assert.equal(partial.dockerWaitTimeoutSeconds, saved.dockerWaitTimeoutSeconds);
   });
 });
 
 test('Runtime limit settings reject invalid values and fail loudly when stored settings row is invalid', async () => {
-  await withAppSettingsEnv(async () => {
+  await withAppSettingsEnv(async (backend) => {
     await assert.rejects(
       writeRuntimeLimitSettings({
         commandTimeoutSeconds: 0,
@@ -1142,24 +790,21 @@ test('Runtime limit settings reject invalid values and fail loudly when stored s
       /Web app button data limit must be at least 1 MiB/,
     );
 
-    const settingsPath = getRuntimeLimitSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
+    await replaceSettingsRow(backend, runtimeLimitSettingsRepository, { version: 999 });
 
     await assert.rejects(readRuntimeLimitSettings(), /newer than supported/);
     assert.throws(() => getCommandTimeout(), /newer than supported/);
 
-    await writeFixtureSettings(
-      settingsPath,
-      JSON.stringify({ version: 1, proxyReadTimeoutSeconds: 'not-a-number' }),
-      'utf8',
-    );
+    await replaceSettingsRow(backend, runtimeLimitSettingsRepository, {
+      version: 1,
+      proxyReadTimeoutSeconds: 'not-a-number',
+    });
     await assert.rejects(readRuntimeLimitSettings(), /Proxy read timeout/);
 
-    await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, proxyReadTimeoutSeconds: null }), 'utf8');
+    await replaceSettingsRow(backend, runtimeLimitSettingsRepository, { version: 1, proxyReadTimeoutSeconds: null });
     await assert.rejects(readRuntimeLimitSettings(), /Proxy read timeout/);
 
-    await writeFixtureSettings(settingsPath, JSON.stringify([]), 'utf8');
+    await replaceSettingsRow(backend, runtimeLimitSettingsRepository, []);
     await assert.rejects(readRuntimeLimitSettings(), /Runtime limit settings must be an object/);
   });
 });
@@ -1199,30 +844,18 @@ test('Deployment storage settings API updates existing managed config and hides 
       storageAccessKeyId: 'saved-key-id',
       storageAccessKey: 'saved-secret',
     });
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    const server = await startServer();
     try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/deployment-storage`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          storageMode: 'managed',
-          artifactsHostPath: '../artifacts',
-          databaseMode: 'managed',
-          databaseSslMode: 'verify-full',
-          databaseConnectionString: 'postgresql://db-user:db-pass@example-db:5432/rivet',
-          storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
-          storageAccessKeyId: 'saved-key-id',
-          storageAccessKey: 'saved-secret',
-        }),
+      const saved = await putSettings(server.baseUrl, 'deployment-storage', {
+        storageMode: 'managed',
+        artifactsHostPath: '../artifacts',
+        databaseMode: 'managed',
+        databaseSslMode: 'verify-full',
+        databaseConnectionString: 'postgresql://db-user:db-pass@example-db:5432/rivet',
+        storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
+        storageAccessKeyId: 'saved-key-id',
+        storageAccessKey: 'saved-secret',
       });
-
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
       assert.equal(saved.storageMode, 'managed');
       assert.match(String(saved.storageModeChangeBlockedReason), /verified operator migration/);
       assert.equal(saved.databaseConnectionStringConfigured, true);
@@ -1238,26 +871,16 @@ test('Deployment storage settings API updates existing managed config and hides 
       assert.equal(config.objectStorageAccessKeyId, 'saved-key-id');
       assert.equal(config.objectStorageSecretAccessKey, 'saved-secret');
 
-      const rotateResponse = await fetch(`${server.baseUrl}/api/app-settings/deployment-storage`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          storageMode: 'managed',
-          artifactsHostPath: '../artifacts',
-          databaseMode: 'managed',
-          databaseSslMode: 'require',
-          databaseConnectionString: '',
-          storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
-          storageAccessKeyId: 'saved-key-id-2',
-          storageAccessKey: '',
-        }),
+      const rotated = await putSettings(server.baseUrl, 'deployment-storage', {
+        storageMode: 'managed',
+        artifactsHostPath: '../artifacts',
+        databaseMode: 'managed',
+        databaseSslMode: 'require',
+        databaseConnectionString: '',
+        storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
+        storageAccessKeyId: 'saved-key-id-2',
+        storageAccessKey: '',
       });
-
-      assert.equal(rotateResponse.status, 200);
-      const rotated = (await rotateResponse.json()) as Record<string, unknown>;
       assert.equal(rotated.databaseConnectionStringConfigured, true);
       assert.equal(rotated.storageAccessKeyConfigured, true);
       assert.equal(getManagedWorkflowStorageConfig().objectStorageAccessKeyId, 'saved-key-id-2');
@@ -1272,7 +895,7 @@ test('Deployment storage settings API updates existing managed config and hides 
       assert.match(await switchResponse.text(), /verified operator migration/);
       assert.deepEqual(await readDeploymentStorageSettings(), beforeSwitch);
     } finally {
-      await server?.close();
+      await server.close();
     }
   });
 });
@@ -1350,287 +973,88 @@ test('Deployment storage settings preserve secrets and reject an unverified mana
 });
 
 test('Deployment storage settings fail loudly when the stored settings row is invalid', async () => {
-  await withAppSettingsEnv(async () => {
-    const settingsPath = getDeploymentStorageSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
+  await withAppSettingsEnv(async (backend) => {
+    await replaceSettingsRow(backend, deploymentStorageSettingsRepository, { version: 999 });
 
     await assert.rejects(readDeploymentStorageSettings(), /newer than supported/);
     assert.throws(() => getWorkflowStorageBackendMode(), /newer than supported/);
   });
 });
 
-test('Public route settings use deployment defaults until saved', async () => {
+test('public routes retain initialized and saved paths when deployment defaults change', async () => {
   await withAppSettingsEnv(async () => {
     process.env.RIVET_PUBLISHED_WORKFLOWS_BASE_PATH = '/env-workflows';
     process.env.RIVET_LATEST_WORKFLOWS_BASE_PATH = '/env-workflows-latest';
     process.env.RIVET_PUBLISHED_APPS_BASE_PATH = '/env-apps';
     process.env.RIVET_LATEST_APPS_BASE_PATH = '/env-apps-latest';
+    const defaults = await readPublicRouteSettings();
+    assert.equal(defaults.source, 'app-settings');
+    assert.equal(defaults.publishedWorkflowsBasePath, '/workflows');
+    assert.equal(defaults.latestWorkflowsBasePath, '/workflows-latest');
+    assert.equal(defaults.publishedAppsBasePath, '/apps');
+    assert.equal(defaults.latestAppsBasePath, '/apps-latest');
 
-    const defaultSettings = await readPublicRouteSettings();
-    assert.equal(defaultSettings.source, 'app-settings');
-    assert.equal(defaultSettings.publishedWorkflowsBasePath, '/workflows');
-    assert.equal(defaultSettings.latestWorkflowsBasePath, '/workflows-latest');
-    assert.equal(defaultSettings.publishedAppsBasePath, '/apps');
-    assert.equal(defaultSettings.latestAppsBasePath, '/apps-latest');
-
-    const savedSettings = await writePublicRouteSettings({
+    const saved = await writePublicRouteSettings({
       publishedWorkflowsBasePath: 'public-workflows',
       latestWorkflowsBasePath: '/draft-workflows/',
       publishedAppsBasePath: 'public-tools',
       latestAppsBasePath: '/draft-tools/',
     });
-    assert.equal(savedSettings.source, 'app-settings');
-    assert.equal(savedSettings.publishedWorkflowsBasePath, '/public-workflows');
-    assert.equal(savedSettings.latestWorkflowsBasePath, '/draft-workflows');
-    assert.equal(savedSettings.publishedAppsBasePath, '/public-tools');
-    assert.equal(savedSettings.latestAppsBasePath, '/draft-tools');
+    assert.equal(saved.source, 'app-settings');
+    assert.equal(saved.publishedWorkflowsBasePath, '/public-workflows');
+    assert.equal(saved.latestWorkflowsBasePath, '/draft-workflows');
+    assert.equal(saved.publishedAppsBasePath, '/public-tools');
+    assert.equal(saved.latestAppsBasePath, '/draft-tools');
 
     process.env.RIVET_PUBLISHED_WORKFLOWS_BASE_PATH = '/ignored-workflows';
     process.env.RIVET_LATEST_WORKFLOWS_BASE_PATH = '/ignored-latest-workflows';
     process.env.RIVET_PUBLISHED_APPS_BASE_PATH = '/ignored-apps';
     process.env.RIVET_LATEST_APPS_BASE_PATH = '/ignored-latest-apps';
-
-    const nextSettings = await readPublicRouteSettings();
-    assert.equal(nextSettings.source, 'app-settings');
-    assert.equal(nextSettings.publishedWorkflowsBasePath, '/public-workflows');
-    assert.equal(nextSettings.latestWorkflowsBasePath, '/draft-workflows');
-    assert.equal(nextSettings.publishedAppsBasePath, '/public-tools');
-    assert.equal(nextSettings.latestAppsBasePath, '/draft-tools');
+    assert.deepEqual(await readPublicRouteSettings(), saved);
   });
 });
 
-test('Public route settings API saves and returns persisted values', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/public-routes`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          publishedWorkflowsBasePath: 'published-workflows',
-          latestWorkflowsBasePath: 'latest-workflows',
-          publishedAppsBasePath: 'published-apps',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      });
-
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
-      assert.equal(saved.publishedWorkflowsBasePath, '/published-workflows');
-      assert.equal(saved.latestWorkflowsBasePath, '/latest-workflows');
-      assert.equal(saved.publishedAppsBasePath, '/published-apps');
-      assert.equal(saved.latestAppsBasePath, '/latest-apps');
-
-      const configResponse = await fetch(`${server.baseUrl}/api/config`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(configResponse.status, 200);
-      const config = (await configResponse.json()) as Record<string, unknown>;
-      assert.equal(config.publishedWorkflowsBasePath, '/published-workflows');
-      assert.equal(config.latestWorkflowsBasePath, '/latest-workflows');
-      assert.equal(config.publishedAppsBasePath, '/published-apps');
-      assert.equal(config.latestAppsBasePath, '/latest-apps');
-
-      const settingsPath = getPublicRouteSettingsPath();
-      const raw = readFixtureSettings(settingsPath) as Record<string, unknown>;
-      assert.equal(raw.publishedWorkflowsBasePath, '/published-workflows');
-      assert.equal(raw.latestWorkflowsBasePath, '/latest-workflows');
-      assert.equal(raw.publishedAppsBasePath, '/published-apps');
-      assert.equal(raw.latestAppsBasePath, '/latest-apps');
-    } finally {
-      await server?.close();
-    }
-  });
-});
-
-test('Public route settings move workflow and web-app dispatch without recreating the API app', async () => {
-  await withAppSettingsEnv(async () => {
-    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
-    await writeWebAppAuthSettings({ mode: 'none' });
-
-    const readError = async (response: Response): Promise<string> => {
-      const body = (await response.json()) as { error?: unknown };
-      return String(body.error ?? '');
-    };
-
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer('combined');
-
-      const defaultWorkflowResponse = await fetch(`${server.baseUrl}/workflows/missing-endpoint`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(defaultWorkflowResponse.status, 404);
-      assert.notEqual(await readError(defaultWorkflowResponse), 'Not found');
-
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/public-routes`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          publishedWorkflowsBasePath: 'published-workflows',
-          latestWorkflowsBasePath: 'draft-workflows',
-          publishedAppsBasePath: 'published-apps',
-          latestAppsBasePath: 'draft-apps',
-        }),
-      });
-      assert.equal(saveResponse.status, 200);
-
-      const staleWorkflowResponse = await fetch(`${server.baseUrl}/workflows/missing-endpoint`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(staleWorkflowResponse.status, 404);
-      assert.equal(await readError(staleWorkflowResponse), 'Not found');
-
-      const movedWorkflowResponse = await fetch(`${server.baseUrl}/published-workflows/missing-endpoint`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(movedWorkflowResponse.status, 404);
-      assert.notEqual(await readError(movedWorkflowResponse), 'Not found');
-
-      const movedLatestWorkflowResponse = await fetch(`${server.baseUrl}/draft-workflows/missing-endpoint`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(movedLatestWorkflowResponse.status, 404);
-      assert.notEqual(await readError(movedLatestWorkflowResponse), 'Not found');
-
-      const staleWebAppResponse = await fetch(`${server.baseUrl}/apps/missing-app`);
-      assert.equal(staleWebAppResponse.status, 404);
-      assert.equal(await readError(staleWebAppResponse), 'Not found');
-
-      const movedWebAppResponse = await fetch(`${server.baseUrl}/published-apps/missing-app`);
-      assert.equal(movedWebAppResponse.status, 404);
-      assert.notEqual(await readError(movedWebAppResponse), 'Not found');
-
-      const movedLatestWebAppResponse = await fetch(`${server.baseUrl}/draft-apps/missing-app`);
-      assert.equal(movedLatestWebAppResponse.status, 404);
-      assert.notEqual(await readError(movedLatestWebAppResponse), 'Not found');
-    } finally {
-      await server?.close();
-    }
-  });
-});
-
-test('Public route settings keep the legacy web-app route endpoint compatible', async () => {
-  await withAppSettingsEnv(async () => {
-    await writePublicRouteSettings({
-      publishedWorkflowsBasePath: 'workflows',
-      latestWorkflowsBasePath: 'workflows-latest',
-      publishedAppsBasePath: 'apps',
-      latestAppsBasePath: 'apps-latest',
+test('legacy web-app route updates preserve both custom workflow paths', async () => {
+  await withSettingsApi(async (baseUrl) => {
+    await putSettings(baseUrl, 'public-routes', {
+      publishedWorkflowsBasePath: 'public-runs',
+      latestWorkflowsBasePath: 'draft-runs',
     });
-
-    const settings = await writeWebAppRouteSettings({
+    const apps = await putSettings(baseUrl, 'web-app-routes', {
       publishedAppsBasePath: 'tools',
       latestAppsBasePath: 'tools-latest',
     });
-    assert.equal(settings.publishedAppsBasePath, '/tools');
-    assert.equal(settings.latestAppsBasePath, '/tools-latest');
-
-    const publicSettings = await readPublicRouteSettings();
-    assert.equal(publicSettings.publishedWorkflowsBasePath, '/workflows');
-    assert.equal(publicSettings.latestWorkflowsBasePath, '/workflows-latest');
-    assert.equal(publicSettings.publishedAppsBasePath, '/tools');
-    assert.equal(publicSettings.latestAppsBasePath, '/tools-latest');
-
-    const legacyRead = await readWebAppRouteSettings();
-    assert.equal(legacyRead.publishedAppsBasePath, '/tools');
-    assert.equal(legacyRead.latestAppsBasePath, '/tools-latest');
+    assert.equal(apps.publishedAppsBasePath, '/tools');
+    assert.equal(apps.latestAppsBasePath, '/tools-latest');
+    assert.deepEqual(await readWebAppRouteSettings(), apps);
+    assert.deepEqual(await readPublicRouteSettings(), {
+      ...apps,
+      publishedWorkflowsBasePath: '/public-runs',
+      latestWorkflowsBasePath: '/draft-runs',
+    });
   });
 });
 
-test('Public route settings reject invalid or conflicting slugs', async () => {
+test('public routes reject reserved, nested and conflicting slugs without changing the stored paths', async () => {
   await withAppSettingsEnv(async () => {
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'api',
-          latestWorkflowsBasePath: 'latest-workflows',
-          publishedAppsBasePath: 'apps',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      /reserved "api" route/,
-    );
-
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'workflows',
-          latestWorkflowsBasePath: 'workflows-latest',
-          publishedAppsBasePath: 'workflows',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      /must be different/,
-    );
-
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'workflows',
-          latestWorkflowsBasePath: 'ui-auth',
-          publishedAppsBasePath: 'apps',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      /reserved "ui-auth" route/,
-    );
-
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'workflows',
-          latestWorkflowsBasePath: 'workflows-latest',
-          publishedAppsBasePath: 'assets',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      /reserved "assets" route/,
-    );
-
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'workflows',
-          latestWorkflowsBasePath: 'workflows-latest',
-          publishedAppsBasePath: 'nested/apps',
-          latestAppsBasePath: 'latest-apps',
-        }),
-      /single URL path segment/,
-    );
-
-    await assert.rejects(
-      () =>
-        writePublicRouteSettings({
-          publishedWorkflowsBasePath: 'workflows',
-          latestWorkflowsBasePath: 'workflows-latest',
-          publishedAppsBasePath: 'apps',
-          latestAppsBasePath: 'apps',
-        }),
-      /must be different/,
-    );
+    const original = await readPublicRouteSettings();
+    for (const [field, slug, error] of [
+      ['publishedWorkflowsBasePath', 'api', /reserved "api" route/],
+      ['latestWorkflowsBasePath', 'ui-auth', /reserved "ui-auth" route/],
+      ['publishedAppsBasePath', 'assets', /reserved "assets" route/],
+      ['publishedAppsBasePath', 'nested/apps', /single URL path segment/],
+      ['publishedAppsBasePath', 'workflows', /must be different/],
+      ['latestAppsBasePath', '/apps/', /must be different/],
+    ] as const) {
+      await assert.rejects(writePublicRouteSettings({ [field]: slug }), error, `${field}=${slug}`);
+    }
+    assert.deepEqual(await readPublicRouteSettings(), original);
   });
 });
 
-test('Public route settings fail loudly when the stored settings row is invalid', async () => {
-  await withAppSettingsEnv(async () => {
-    const settingsPath = getPublicRouteSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    await writeFixtureSettings(settingsPath, '{bad json', 'utf8');
-
+test('public routes reject a newer stored settings version', async () => {
+  await withAppSettingsEnv(async (backend) => {
+    await replaceSettingsRow(backend, publicRouteSettingsRepository, { version: 999 });
     await assert.rejects(readPublicRouteSettings(), /newer than supported/);
   });
 });
@@ -1663,109 +1087,89 @@ test('Web app auth settings ignore environment values until saved', async () => 
 });
 
 test('Web app auth settings fail closed when the stored settings row is invalid', async () => {
-  await withAppSettingsEnv(async () => {
-    const settingsPath = getWebAppAuthSettingsPath();
-    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
-    const originalConsoleError = console.error;
-    console.error = (...args: unknown[]) => {
-      if (String(args[0]).includes('[web-app-auth] Failed to read web-app auth app settings')) {
-        return;
-      }
-      originalConsoleError(...args);
-    };
+  await withAppSettingsEnv(async (backend) => {
+    await replaceSettingsRow(backend, webAppAuthSettingsRepository, { version: 999 });
+    await assert.rejects(readWebAppAuthSettings(), /newer than supported/);
+    assert.throws(() => getWebAppAuthMode(), /newer than supported/);
 
-    try {
-      await writeFixtureSettings(settingsPath, '{not json', 'utf8');
-
-      await assert.rejects(readWebAppAuthSettings());
-      assert.throws(() => getWebAppAuthMode());
-
-      await writeFixtureSettings(settingsPath, JSON.stringify({ version: 1, mode: 'surprise' }), 'utf8');
-      assert.equal(getWebAppAuthMode(), 'oauth');
-    } finally {
-      console.error = originalConsoleError;
-    }
+    await replaceSettingsRow(backend, webAppAuthSettingsRepository, { version: 1, mode: 'surprise' });
+    assert.equal((await readWebAppAuthSettings()).mode, 'oauth');
+    assert.equal(getWebAppAuthMode(), 'oauth');
   });
 });
 
 test('Web app auth settings API saves and hides secrets', async () => {
-  await withAppSettingsEnv(async () => {
-    let server: Awaited<ReturnType<typeof startServer>> | undefined;
-    try {
-      server = await startServer();
-      const saveResponse = await fetch(`${server.baseUrl}/api/app-settings/web-app-auth`, {
-        method: 'PUT',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          mode: 'oauth',
-          provider: 'external',
-          authorizeUrl: 'https://oauth.example.test/authorize',
-          tokenUrl: 'https://oauth.example.test/token',
-          userUrl: 'https://oauth.example.test/profile',
-          clientId: 'client-id',
-          clientSecret: 'client-secret',
-          callbackUrl: 'https://rivet.example.test/apps/auth/callback',
-          scopes: 'email',
-          emailClaim: 'data.email',
-          sessionSecret: 'session-secret',
-          sessionTtlSeconds: '7200',
-          clientAuthMethod: 'basic',
-          debugLogProfile: true,
-          serverUiAdminEmails: ['Admin@Example.test', 'editor@example.test', 'admin@example.test'],
-        }),
-      });
+  await withSettingsApi(async (baseUrl) => {
+    const saveResponse = await fetch(`${baseUrl}/api/app-settings/web-app-auth`, {
+      method: 'PUT',
+      headers: {
+        ...trustedProxyHeaders(),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        mode: 'oauth',
+        provider: 'external',
+        authorizeUrl: 'https://oauth.example.test/authorize',
+        tokenUrl: 'https://oauth.example.test/token',
+        userUrl: 'https://oauth.example.test/profile',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+        callbackUrl: 'https://rivet.example.test/apps/auth/callback',
+        scopes: 'email',
+        emailClaim: 'data.email',
+        sessionSecret: 'session-secret',
+        sessionTtlSeconds: '7200',
+        clientAuthMethod: 'basic',
+        debugLogProfile: true,
+        serverUiAdminEmails: ['Admin@Example.test', 'editor@example.test', 'admin@example.test'],
+      }),
+    });
 
-      assert.equal(saveResponse.status, 200);
-      const saved = (await saveResponse.json()) as Record<string, unknown>;
-      assert.equal(saved.source, 'app-settings');
-      assert.equal(saved.mode, 'oauth');
-      assert.equal(saved.clientSecretConfigured, true);
-      assert.equal(saved.sessionSecretConfigured, true);
-      assert.equal(saved.clientSecret, undefined);
-      assert.equal(saved.sessionSecret, undefined);
-      assert.equal(saved.emailClaim, 'data.email');
-      assert.equal(saved.clientAuthMethod, 'basic');
-      assert.deepEqual(saved.serverUiAdminEmails, ['admin@example.test', 'editor@example.test']);
-      const savedRevision = saveResponse.headers.get('etag');
-      assert.ok(savedRevision);
+    assert.equal(saveResponse.status, 200);
+    const saved = (await saveResponse.json()) as Record<string, unknown>;
+    assert.equal(saved.source, 'app-settings');
+    assert.equal(saved.mode, 'oauth');
+    assert.equal(saved.clientSecretConfigured, true);
+    assert.equal(saved.sessionSecretConfigured, true);
+    assert.equal(saved.clientSecret, undefined);
+    assert.equal(saved.sessionSecret, undefined);
+    assert.equal(saved.emailClaim, 'data.email');
+    assert.equal(saved.clientAuthMethod, 'basic');
+    assert.deepEqual(saved.serverUiAdminEmails, ['admin@example.test', 'editor@example.test']);
+    const savedRevision = saveResponse.headers.get('etag');
+    assert.ok(savedRevision);
 
-      const rotateResponse = await fetch(`${server.baseUrl}/api/app-settings/web-app-auth`, {
-        method: 'PATCH',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-          'if-match': savedRevision,
-        },
-        body: JSON.stringify({
-          clientSecret: '',
-          scopes: 'profile email',
-          sessionSecret: '',
-          clientAuthMethod: 'body',
-          debugLogProfile: false,
-          serverUiAdminEmails: ['editor@example.test'],
-        }),
-      });
+    const rotateResponse = await fetch(`${baseUrl}/api/app-settings/web-app-auth`, {
+      method: 'PATCH',
+      headers: {
+        ...trustedProxyHeaders(),
+        'content-type': 'application/json',
+        'if-match': savedRevision,
+      },
+      body: JSON.stringify({
+        clientSecret: '',
+        scopes: 'profile email',
+        sessionSecret: '',
+        clientAuthMethod: 'body',
+        debugLogProfile: false,
+        serverUiAdminEmails: ['editor@example.test'],
+      }),
+    });
 
-      assert.equal(rotateResponse.status, 200);
-      const rotated = (await rotateResponse.json()) as Record<string, unknown>;
-      assert.equal(rotated.clientSecretConfigured, true);
-      assert.equal(rotated.sessionSecretConfigured, true);
-      assert.equal(rotated.scopes, 'profile email');
-      assert.equal(rotated.clientAuthMethod, 'body');
-      assert.deepEqual(rotated.serverUiAdminEmails, ['editor@example.test']);
+    assert.equal(rotateResponse.status, 200);
+    const rotated = (await rotateResponse.json()) as Record<string, unknown>;
+    assert.equal(rotated.clientSecretConfigured, true);
+    assert.equal(rotated.sessionSecretConfigured, true);
+    assert.equal(rotated.scopes, 'profile email');
+    assert.equal(rotated.clientAuthMethod, 'body');
+    assert.deepEqual(rotated.serverUiAdminEmails, ['editor@example.test']);
 
-      const runtime = readWebAppAuthSettingsSync();
-      assert.equal(runtime.mode, 'oauth');
-      assert.equal(runtime.authorizeUrl, 'https://oauth.example.test/authorize');
-      assert.equal(runtime.clientSecret, 'client-secret');
-      assert.equal(runtime.sessionSecret, 'session-secret');
-      assert.equal(runtime.sessionTtlSeconds, 7200);
-    } finally {
-      await server?.close();
-    }
+    const runtime = readWebAppAuthSettingsSync();
+    assert.equal(runtime.mode, 'oauth');
+    assert.equal(runtime.authorizeUrl, 'https://oauth.example.test/authorize');
+    assert.equal(runtime.clientSecret, 'client-secret');
+    assert.equal(runtime.sessionSecret, 'session-secret');
+    assert.equal(runtime.sessionTtlSeconds, 7200);
   });
 });
 
@@ -1817,7 +1221,7 @@ test('Web app auth settings reject incomplete server UI OAuth preparation', asyn
 });
 
 test('UI-managed environment variables override runtime values while list and browser execution stay secret-safe', async () => {
-  await withAppSettingsEnv(async () => {
+  await withAppSettingsEnv(async (backend) => {
     process.env.OPENAI_API_KEY = 'physical-openai-key';
     process.env.UI_MANAGED_ENVIRONMENT_VARIABLE_TEST = 'physical-value';
     const server = await startServer();
@@ -1903,8 +1307,9 @@ test('UI-managed environment variables override runtime values while list and br
 
       // Simulate another database writer. The browser
       // route must not wait for its background settings poll.
-      const storedSettingsPath = getEnvironmentVariableSettingsPath();
-      const storedSettings = readFixtureSettings(storedSettingsPath) as {
+      const row = await backend.read(environmentVariableSettingsRepository.descriptor.key);
+      assert.ok(row);
+      const storedSettings = row.value as {
         variables: Array<{ name: string; value: string }>;
       };
       const storedManagedEntry = storedSettings.variables.find(
@@ -1912,9 +1317,7 @@ test('UI-managed environment variables override runtime values while list and br
       );
       assert.ok(storedManagedEntry);
       storedManagedEntry.value = 'ui-value-from-another-replica';
-      await writeFixtureSettings(storedSettingsPath, JSON.stringify(storedSettings), {
-        mode: 0o600,
-      });
+      await replaceSettingsRow(backend, environmentVariableSettingsRepository, storedSettings);
 
       const refreshedBrowserManagedResponse = await fetch(
         `${server.baseUrl}/api/config/env/UI_MANAGED_ENVIRONMENT_VARIABLE_TEST`,

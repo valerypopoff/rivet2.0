@@ -9,7 +9,6 @@ import { createProcessRetirementRouter } from './process-retirement-http.js';
 import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
 import { createRequestWorkBarrier } from './request-work.js';
 import { createWorkflowExecutionRouters, type WorkflowEndpointSessionFactory } from './routes/workflows/execution.js';
-import { releaseEchoPath } from './routes/workflows/release-echo.js';
 import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
 import { createWebAppRouters } from './routes/workflows/web-app-http.js';
 import { asyncHandler } from './utils/asyncHandler.js';
@@ -53,15 +52,7 @@ import { projectsRouter } from './routes/projects.js';
 import { runtimeLibrariesRouter } from './routes/runtime-libraries.js';
 import { shellRouter } from './routes/shell.js';
 import { uiAuthRouter } from './routes/ui-auth.js';
-import {
-  internalLatestWorkflowsRouter,
-  internalPublishedWorkflowsRouter,
-  latestWebAppsRouter,
-  latestWorkflowsRouter,
-  publishedWebAppsRouter,
-  publishedWorkflowsRouter,
-  workflowsRouter,
-} from './routes/workflows/index.js';
+import { workflowsRouter } from './routes/workflows/index.js';
 import { getWorkflowExecutionRecordingPersistenceMetrics } from './routes/workflows/recording-persistence.js';
 import { getWorkflowStorageBackendMode } from './routes/workflows/storage-config.js';
 import type { RuntimeHealthReader } from './runtime-health.js';
@@ -242,58 +233,6 @@ function createCorsOptions(req: Request) {
   };
 }
 
-export function getApiRouteExposureMatrix(profile = getApiRuntimeProfile()): string[] {
-  if (isMaintenanceOnlyApiProfile(profile)) return ['/api/workflows/*'];
-  const surfaces: string[] = [];
-  const publishedAppsBasePath = getPublishedWebAppsBasePath();
-  const latestAppsBasePath = getLatestWebAppsBasePath();
-  const publishedWorkflowsBasePath = getPublishedWorkflowsBasePath();
-  const latestWorkflowsBasePath = getLatestWorkflowsBasePath();
-
-  if (isControlPlaneApiProfile(profile)) {
-    surfaces.push(
-      '/ui-auth',
-      '/ui-auth/check',
-      '/ui-auth/prompt',
-      '/ui-auth/oauth/*',
-      `${publishedAppsBasePath}/auth/callback`,
-      `${publishedAppsBasePath}/auth/dummy`,
-      `${publishedAppsBasePath}/auth/logout`,
-      `${latestWorkflowsBasePath}/:endpointName`,
-      '/internal/workflows-latest/:endpointName',
-      `${latestAppsBasePath}/:slug`,
-      `${latestAppsBasePath}/:slug/actions/ws`,
-      '/api/native/*',
-      '/api/shell/*',
-      '/api/plugins/*',
-      '/api/projects/*',
-      '/api/workflows/*',
-      '/api/runtime-libraries/*',
-      '/api/deployment-status/*',
-      '/api/app-settings/*',
-      '/api/config*',
-      '/internal/app-settings/proxy-config',
-    );
-  }
-
-  if (isPublishedExecutionApiProfile(profile)) {
-    surfaces.push(
-      `${publishedAppsBasePath}/auth/callback`,
-      `${publishedAppsBasePath}/auth/dummy`,
-      `${publishedAppsBasePath}/auth/logout`,
-      `${publishedWorkflowsBasePath}/:endpointName`,
-      `${publishedWorkflowsBasePath}${releaseEchoPath}`,
-      `${publishedAppsBasePath}/:slug`,
-      `${publishedAppsBasePath}/:slug/actions/ws`,
-      '/internal/workflows/:endpointName',
-    );
-  }
-
-  if (!isControlPlaneApiProfile(profile) && isPublishedExecutionApiProfile(profile))
-    surfaces.push('/internal/app-settings/proxy-config');
-  return [...new Set(surfaces)];
-}
-
 export function assertApiRuntimeProfileStartupPreconditions(profile = getApiRuntimeProfile()): void {
   // Validate topology during startup rather than deferring a deployment typo
   // until an operator happens to open Settings -> Deployment.
@@ -334,8 +273,8 @@ function mountControlPlaneRoutes(
   app: Express,
   profile: ApiRuntimeProfile,
   health: RuntimeHealthReader,
-  executionRouters?: ReturnType<typeof createWorkflowExecutionRouters>,
-  webAppRouters?: ReturnType<typeof createWebAppRouters>,
+  executionRouters: ReturnType<typeof createWorkflowExecutionRouters>,
+  webAppRouters: ReturnType<typeof createWebAppRouters>,
 ): void {
   app.use('/internal/resource-monitoring', createResourceReportRouter());
   app.use('/internal/workflow-events', createInternalWorkflowEventsRouter());
@@ -375,17 +314,9 @@ function mountControlPlaneRoutes(
     });
   });
   app.use('/', uiAuthRouter);
-  app.use(
-    dispatchDynamicBasePath(
-      getLatestWorkflowsBasePath,
-      executionRouters?.latestWorkflowsRouter ?? latestWorkflowsRouter,
-    ),
-  );
-  app.use(
-    '/internal/workflows-latest',
-    executionRouters?.internalLatestWorkflowsRouter ?? internalLatestWorkflowsRouter,
-  );
-  app.use(dispatchDynamicBasePath(getLatestWebAppsBasePath, webAppRouters?.latestWebAppsRouter ?? latestWebAppsRouter));
+  app.use(dispatchDynamicBasePath(getLatestWorkflowsBasePath, executionRouters.latestWorkflowsRouter));
+  app.use('/internal/workflows-latest', executionRouters.internalLatestWorkflowsRouter);
+  app.use(dispatchDynamicBasePath(getLatestWebAppsBasePath, webAppRouters.latestWebAppsRouter));
   // Authenticate the control-plane boundary before individual routers parse
   // their own request bodies. Unknown routes and unsupported methods never
   // enter a body parser.
@@ -418,25 +349,12 @@ function mountControlPlaneRoutes(
 
 function mountPublishedExecutionRoutes(
   app: Express,
-  executionRouters?: ReturnType<typeof createWorkflowExecutionRouters>,
-  webAppRouters?: ReturnType<typeof createWebAppRouters>,
+  executionRouters: ReturnType<typeof createWorkflowExecutionRouters>,
+  webAppRouters: ReturnType<typeof createWebAppRouters>,
 ): void {
-  app.use(
-    dispatchDynamicBasePath(
-      getPublishedWorkflowsBasePath,
-      executionRouters?.publishedWorkflowsRouter ?? publishedWorkflowsRouter,
-    ),
-  );
-  app.use(
-    dispatchDynamicBasePath(
-      getPublishedWebAppsBasePath,
-      webAppRouters?.publishedWebAppsRouter ?? publishedWebAppsRouter,
-    ),
-  );
-  app.use(
-    '/internal/workflows',
-    executionRouters?.internalPublishedWorkflowsRouter ?? internalPublishedWorkflowsRouter,
-  );
+  app.use(dispatchDynamicBasePath(getPublishedWorkflowsBasePath, executionRouters.publishedWorkflowsRouter));
+  app.use(dispatchDynamicBasePath(getPublishedWebAppsBasePath, webAppRouters.publishedWebAppsRouter));
+  app.use('/internal/workflows', executionRouters.internalPublishedWorkflowsRouter);
 }
 
 export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOptions = {}): Express {
@@ -523,8 +441,8 @@ export function createApiApp(profile = getApiRuntimeProfile(), options: ApiAppOp
     app.use('/api/workflows', requireOperatorAuth, requireHousekeepingIncarnation, workflowsRouter);
   } else if (profile !== 'evaluation') {
     const sessionFactory = options.executionRuntime?.sessionFactory ?? options.workflowSessionFactory;
-    const executionRouters = sessionFactory ? createWorkflowExecutionRouters(sessionFactory) : undefined;
-    const webAppRouters = options.executionRuntime ? createWebAppRouters(options.executionRuntime) : undefined;
+    const executionRouters = createWorkflowExecutionRouters(sessionFactory);
+    const webAppRouters = createWebAppRouters(options.executionRuntime);
     // Published execution must cold-start without the developer API.
     app.get('/internal/app-settings/proxy-config', requireAuth, (_req, res) => {
       res.set('Cache-Control', 'no-store');

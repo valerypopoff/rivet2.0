@@ -82,10 +82,6 @@ import {
   acquirePublishedExecutionPermit,
 } from './execution-http-support.js';
 
-export const publishedWebAppsRouter = Router();
-
-export const latestWebAppsRouter = Router();
-
 const MAX_CONCURRENT_WEB_APP_ACTION_PREFLIGHTS = 16;
 
 let activeWebAppActionPreflights = 0;
@@ -848,12 +844,11 @@ function mountWebAppRoutes(router: Router, kind: WebAppRouteKind, runtime?: Host
     }),
   );
 }
-export function createWebAppRouters(runtime: HostedExecutionRuntime) {
+
+export function createWebAppRouters(runtime?: HostedExecutionRuntime) {
   const publishedWebAppsRouter = Router(),
     latestWebAppsRouter = Router();
   mountWebAppRoutes(publishedWebAppsRouter, 'published', runtime);
   mountWebAppRoutes(latestWebAppsRouter, 'latest', runtime);
   return { publishedWebAppsRouter, latestWebAppsRouter };
 }
-mountWebAppRoutes(publishedWebAppsRouter, 'published');
-mountWebAppRoutes(latestWebAppsRouter, 'latest');

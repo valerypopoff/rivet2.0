@@ -3182,7 +3182,9 @@
         {
           "path": "packages/studio-server-api/src/settings-file-writer.ts",
           "migrationMode": "100644",
-          "migrationBlob": "6751911a44fbd2ce43e45092dd5ee3e99247fa28"
+          "migrationBlob": "6751911a44fbd2ce43e45092dd5ee3e99247fa28",
+          "currentPath": "packages/studio-server-api/src/app-settings/managed-settings-store.ts",
+          "currentReason": "SQLite and file serving were retired; PostgreSQL and object storage now own this runtime responsibility or its behavior checks."
         }
       ]
     },

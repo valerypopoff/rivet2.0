@@ -1,28 +1,31 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { createApiApp } from '../app.js';
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
 import { releaseEchoId, releaseEchoTarget } from '../routes/workflows/release-echo.js';
 import { writeWorkflowEndpointAuthSettings } from '../workflow-endpoint-auth-settings.js';
-import { listenTestServer } from './helpers/http-server-harness.js';
+import { apiRoutingEnvKeys, startServer } from './helpers/api-routing.js';
 import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import { runtimeTestRepo } from './helpers/runtime-test-entry.js';
 
 const { smoke } = await import(pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/smoke.mjs')).href);
 const env = process.env;
 const key = randomUUID();
-process.env = {
-  ...env,
+// A non-default mount proves the release client discovers the published base through /api/config.
+const publishedBase = '/smoke-workflows';
+process.env = { ...env };
+for (const name of apiRoutingEnvKeys) delete process.env[name];
+Object.assign(process.env, {
   RIVET_KEY: key,
   RIVET_SERVER_UI_AUTH_MODE: 'key',
+  RIVET_PUBLISHED_WORKFLOWS_BASE_PATH: publishedBase,
   RIVET_RECORDINGS_ENABLED: 'true',
   RIVET_RECORDINGS_MAX_TOTAL_BYTES: '0',
-};
+});
 const fixture = await createManagedWorkflowSuiteHarness();
 test.before(async () => {
   // Never run an edited fixture containing code, external calls or dependencies.
@@ -49,35 +52,37 @@ test.after(async () => {
 
 test('the release endpoint requires a key, a synthetic input and isolated retention', async (t) => {
   await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
-  const worker = await listenTestServer(http.createServer(createApiApp('execution')));
+  const worker = await startServer('execution');
   t.after(worker.close);
-  const probe = (body: unknown, token: string = key) =>
-    fetch(worker.baseUrl + '/workflows/-/release-echo', {
+  const probe = async (body: unknown, token: string = key) => {
+    const response = await fetch(worker.baseUrl + publishedBase + '/-/release-echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
     });
+    await response.arrayBuffer();
+    return response.status;
+  };
   const payload = { input: 'smoke-' + randomUUID() };
-  assert.equal((await probe(payload, 'wrong-key')).status, 401);
-  assert.equal((await probe({ input: 'caller data' })).status, 400);
-  assert.equal((await probe({ ...payload, endpoint: 'other' })).status, 400);
-  assert.equal((await probe({ input: 'x'.repeat(128) })).status, 413);
-  const previous = process.env;
-  try {
-    process.env = { ...previous, RIVET_RECORDINGS_MAX_TOTAL_BYTES: '4096' };
-    assert.equal((await probe(payload)).status, 409);
-    process.env = { ...previous, RIVET_RECORDINGS_ENABLED: 'false' };
-    assert.equal((await probe(payload)).status, 409);
-  } finally {
-    process.env = previous;
+  assert.equal(await probe(payload, 'wrong-key'), 401);
+  assert.equal(await probe({ input: 'caller data' }), 400);
+  assert.equal(await probe({ ...payload, endpoint: 'other' }), 400);
+  assert.equal(await probe({ input: 'x'.repeat(128) }), 413);
+  for (const [name, value] of [
+    ['RIVET_RECORDINGS_MAX_TOTAL_BYTES', '4096'],
+    ['RIVET_RECORDINGS_ENABLED', 'false'],
+  ] as const) {
+    const status = await withScopedEnv([name], { [name]: value }, () => probe(payload));
+    assert.equal(status, 409, name);
   }
 });
 
 test('staging and production smoke execute and read back their own recordings', async (t) => {
   await writeWorkflowEndpointAuthSettings({ requireBearerAuth: true });
-  const control = await listenTestServer(http.createServer(createApiApp('control')));
+  const control = await startServer('control');
   t.after(control.close);
-  const worker = await listenTestServer(http.createServer(createApiApp('execution')));
+  const worker = await startServer('execution');
   t.after(worker.close);
   const proxyToken = getExpectedProxyAuthToken();
   const options = {

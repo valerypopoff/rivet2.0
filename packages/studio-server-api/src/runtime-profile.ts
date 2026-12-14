@@ -29,10 +29,6 @@ export function getApiRuntimeProfile(): ApiRuntimeProfile {
   );
 }
 
-export function isExecutionOnlyApiProfile(profile = getApiRuntimeProfile()): boolean {
-  return profile === 'execution' || profile === 'evaluation';
-}
-
 export function isControlPlaneApiProfile(profile = getApiRuntimeProfile()): boolean {
   return profile === 'control' || profile === 'combined';
 }

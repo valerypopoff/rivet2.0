@@ -1,8 +1,4 @@
-import path from 'node:path';
-
-const legacyRoot = process.env.RIVET_APP_SETTINGS_LEGACY_ROOT?.trim();
-
-await import('../app.js');
+import '../app.js';
 const { COMBINE_QUALIFIED } = await import('../workflow-events/combine-release.js');
 const { getApiRuntimeProfile, isControlPlaneApiProfile } = await import('../runtime-profile.js');
 if (COMBINE_QUALIFIED && isControlPlaneApiProfile(getApiRuntimeProfile())) {
@@ -14,11 +10,13 @@ const { disposeAppSettingsRepositories, initializeAppSettingsRepositories } = aw
 );
 
 try {
+  if (process.env.RIVET_APP_SETTINGS_LEGACY_ROOT?.trim()) {
+    console.warn(
+      '[app-settings] Initialization does not import RIVET_APP_SETTINGS_LEGACY_ROOT. Use the offline migration procedure to transfer legacy settings.',
+    );
+  }
   await initializeAppSettingsRepositories();
-  console.log(
-    '[app-settings] Managed settings are initialized' +
-      (legacyRoot ? ` with per-domain legacy fallback from ${path.resolve(legacyRoot)}.` : '.'),
-  );
+  console.log('[app-settings] Managed settings are initialized.');
 } finally {
   await disposeAppSettingsRepositories();
 }

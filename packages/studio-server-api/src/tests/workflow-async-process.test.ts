@@ -289,26 +289,31 @@ test(
     while (pending.size !== 2 && Date.now() < deadline) await delay(10);
     assert.equal(pending.size, 2);
     assert.equal((await api.command<{ active: number }>('snapshot')).active, 2);
-    assert.equal((await fetch(`${api.baseUrl}/healthz`)).status, 200);
-    pending.get('/two')!.end('two');
-    let recordings: { runs: Array<{ id: string }> };
-    do {
-      recordings = await api.command('recordings');
-      if (Date.now() > deadline) assert.fail('second recording did not persist');
-      if (!recordings.runs.length) await delay(10);
-    } while (!recordings.runs.length);
-    assert.equal(recordings.runs.length, 1);
-    assert.equal((await api.command<{ active: number }>('snapshot')).active, 1);
-    pending.get('/one')!.end('one');
-    do {
-      recordings = await api.command('recordings');
-      if (Date.now() > deadline) assert.fail('first recording did not persist');
-      if (recordings.runs.length < 2) await delay(10);
-    } while (recordings.runs.length < 2);
-    assert.equal(new Set(recordings.runs.map((run) => run.id)).size, 2);
-    assert.equal((await api.command<{ active: number }>('snapshot')).active, 0);
-    const replays = await api.command<Array<{ outputs: { output: { value: string } }; tails: unknown[] }>>('replay');
-    assert.deepEqual(replays.map((run) => run.outputs.output.value).sort(), values.slice().sort());
-    assert.ok(replays.every((run) => run.tails.length === 1));
+    const health = await fetch(`${api.baseUrl}/healthz`, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(health.status, 200);
+    await health.arrayBuffer();
+
+    // Finish in reverse order. Match each new recording to its request even if listing order changes.
+    const expected = new Map<string, string>();
+    for (const suffix of ['/two', '/one']) {
+      pending.get(suffix)!.end(suffix.slice(1));
+      const count = expected.size + 1;
+      let recordings: { runs: Array<{ id: string }> };
+      do {
+        recordings = await api.command('recordings');
+        if (Date.now() > deadline) assert.fail(`${suffix} recording did not persist`);
+        if (recordings.runs.length < count) await delay(10);
+      } while (recordings.runs.length < count);
+      assert.equal(recordings.runs.length, count);
+      const added = recordings.runs.filter((run) => !expected.has(run.id));
+      assert.equal(added.length, 1, suffix);
+      expected.set(added[0].id, tail.baseUrl + suffix);
+      assert.equal((await api.command<{ active: number }>('snapshot')).active, values.length - count);
+    }
+    const replays =
+      await api.command<Array<{ id: string; outputs: { output: { value: string } }; tails: unknown[] }>>('replay');
+    assert.equal(replays.length, values.length);
+    assert.deepEqual(new Map(replays.map((run) => [run.id, run.outputs.output.value])), expected);
+    for (const run of replays) assert.equal(run.tails.length, 1, run.id);
   },
 );
