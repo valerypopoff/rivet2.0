@@ -10,7 +10,6 @@ const isDeveloperDoc = (file) => /^(?:developer-docs\/.+|AGENTS|README)\.md$/.te
 const isDeployOnly = (file) =>
   /^deploy\/studio-server\/(?:deploy|smoke|images)(?:\.test)?\.mjs$/.test(file) ||
   file.startsWith('deploy/studio-server/installations/') ||
-  file.startsWith('deploy/studio-server/fixtures/') ||
   file === '.github/workflows/deploy-studio-server.yml' ||
   file === '.github/workflows/studio-server-images.yml';
 
@@ -39,6 +38,7 @@ function needsDeployTests(files) {
       file.startsWith('deploy/') ||
       file.startsWith('.github/') ||
       file.startsWith('scripts/ci/') ||
+      file === 'packages/studio-server-api/src/routes/workflows/release-echo.json' ||
       file.startsWith('scripts/checks/check-ci-workflows.') ||
       file.startsWith('scripts/checks/check-rollout-entrypoints.') ||
       file.endsWith('/schema-migrations.ts')
@@ -127,7 +127,8 @@ export function selectBuildJobs(files, { eventName, ref, range, full = false, cw
   const verifiedMerge = main && !full && range && matchesMergedHead(range, cwd);
   const all = full || !files.length || (main && !verifiedMerge);
   const selected = buildSelection(files, all);
-  const light = !all && (verifiedMerge || (push && ref === 'refs/heads/develop'));
+  const develop = push && ref === 'refs/heads/develop';
+  const light = !all && (verifiedMerge || develop);
   return {
     ...selected,
     tests: !light && selected.workspace,

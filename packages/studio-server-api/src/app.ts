@@ -9,6 +9,7 @@ import { createProcessRetirementRouter } from './process-retirement-http.js';
 import { getPublicEndpointLookups } from './public-endpoint-lookups.js';
 import { createRequestWorkBarrier } from './request-work.js';
 import { createWorkflowExecutionRouters, type WorkflowEndpointSessionFactory } from './routes/workflows/execution.js';
+import { releaseEchoPath } from './routes/workflows/release-echo.js';
 import { projectBundleJobs } from './routes/workflows/project-bundle-jobs.js';
 import { createWebAppRouters } from './routes/workflows/web-app-http.js';
 import { asyncHandler } from './utils/asyncHandler.js';
@@ -281,6 +282,7 @@ export function getApiRouteExposureMatrix(profile = getApiRuntimeProfile()): str
       `${publishedAppsBasePath}/auth/dummy`,
       `${publishedAppsBasePath}/auth/logout`,
       `${publishedWorkflowsBasePath}/:endpointName`,
+      `${publishedWorkflowsBasePath}${releaseEchoPath}`,
       `${publishedAppsBasePath}/:slug`,
       `${publishedAppsBasePath}/:slug/actions/ws`,
       '/internal/workflows/:endpointName',

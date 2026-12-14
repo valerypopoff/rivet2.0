@@ -298,11 +298,14 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     }
     return '';
   };
-  const smokeTest = async ({ key, seed, readinessTimeoutMs }) => {
+  const original = { id: 'staging-project', version: '1' };
+  const smokeTest = async ({ key, seed, publication, verifyEcho, readinessTimeoutMs }) => {
     assert.equal(key, 'fixture');
-    assert.equal(seed, cluster === 'rivet-staging');
+    assert.equal(Boolean(seed), events.at(-1) === 'predecessor');
+    assert.deepEqual(publication, !seed && cluster === 'rivet-staging' ? original : undefined);
     assert.equal(readinessTimeoutMs, 300_000);
-    events.push(cluster + ' smoke');
+    events.push(cluster + (verifyEcho ? ' smoke with echo' : ' smoke'));
+    if (seed) return { publication: original };
   };
   const options = { sha, command, test: smokeTest };
   const staged = await deploy({ ...options, environment: 'staging', env: workflowEnv });
@@ -322,10 +325,10 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     'predecessor',
     'rivet-staging smoke',
     'rivet-staging upgrade',
-    'rivet-staging smoke',
+    'rivet-staging smoke with echo',
     'backup',
     'rivet-cluster upgrade',
-    'rivet-cluster smoke',
+    'rivet-cluster smoke with echo',
   ]);
 });
 

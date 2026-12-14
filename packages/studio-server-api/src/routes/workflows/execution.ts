@@ -1,20 +1,27 @@
 import { performance } from 'node:perf_hooks';
 import { setImmediate as yieldToIo } from 'node:timers/promises';
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
 import { registerActiveHttpExecution } from '../../active-http-executions.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { badRequest, createHttpError } from '../../utils/httpError.js';
 import { sendRejectedBodyResponse } from '../../middleware/body-admission.js';
 import { createJsonBodyParser } from '../../middleware/body-parsers.js';
+import { validateBody } from '../../middleware/validate.js';
 import { normalizeStoredEndpointName } from './endpoint-names.js';
 import { createManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
-import { isTrustedClientRequest } from '../../auth.js';
+import { isTrustedClientRequest, isValidSharedKey } from '../../auth.js';
 import { getRequestCorrelationId } from '../../request-correlation.js';
 import { parseLatestEndpointSegment } from '@valerypopoff/rivet2-core';
 import { readWorkflowEndpointAuthSettingsSync } from '../../workflow-endpoint-auth-settings.js';
 import { isWorkflowCapacityCapabilityValid } from '../../workflow-capacity-capability.js';
 import { getWorkflowExecutionSources, resolvePublishedExecutionTarget } from './execution-storage.js';
-import { getWorkflowExecutionRecorderOptions, isWorkflowRecordingEnabled } from './recordings-config.js';
+import {
+  getWorkflowExecutionRecorderOptions,
+  getWorkflowRecordingRuntimeConfig,
+  isWorkflowRecordingEnabled,
+} from './recordings-config.js';
+import { releaseEchoId, releaseEchoPath, releaseEchoTarget } from './release-echo.js';
 import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
 import { createHostedProcessor, type HostedProcessorInput } from './hosted-processor.js';
 import { ExecutionSession } from './execution-session.js';
@@ -294,21 +301,26 @@ async function executeWorkflowEndpoint(
 async function handlePublishedWorkflowRequest(
   req: Request,
   res: Response,
-  options: { internalRoute: boolean },
+  route: 'public' | 'internal' | 'release-echo',
   createSession?: WorkflowEndpointSessionFactory,
 ): Promise<void> {
   const requestStartedAt = performance.now();
 
   try {
-    const endpointName = normalizeStoredEndpointName(String(req.params.endpointName ?? ''));
+    const internal = route === 'internal';
+    const endpointName =
+      route === 'release-echo' ? releaseEchoId : normalizeStoredEndpointName(String(req.params.endpointName ?? ''));
     if (!endpointName) {
       throw badRequest('Endpoint name is required');
     }
     // Public access must reflect the committed policy even before another replica
     // receives its asynchronous cache invalidation notification.
-    const target = await resolvePublishedExecutionTarget(endpointName, !options.internalRoute, res);
-    if (!options.internalRoute && res.destroyed) return;
-    if (!target || (!options.internalRoute && target.endpointAccess === 'internal')) {
+    const target =
+      route === 'release-echo'
+        ? releaseEchoTarget
+        : await resolvePublishedExecutionTarget(endpointName, !internal, res);
+    if (!internal && res.destroyed) return;
+    if (!target || (!internal && target.endpointAccess === 'internal')) {
       sendJsonWithDuration(res, 404, { error: 'Published workflow not found' }, requestStartedAt);
       return;
     }
@@ -320,7 +332,7 @@ async function handlePublishedWorkflowRequest(
         const executionProject = await target.load();
         // Loading can retry after a publication/access change. Never execute a
         // target that disappeared or became private during preparation.
-        if (!executionProject || (!options.internalRoute && executionProject.endpointAccess === 'internal')) {
+        if (!executionProject || (!internal && executionProject.endpointAccess === 'internal')) {
           sendJsonWithDuration(res, 404, { error: 'Published workflow not found' }, requestStartedAt);
           return;
         }
@@ -414,15 +426,36 @@ export function createWorkflowExecutionRouters(createSession?: WorkflowEndpointS
   const latestWorkflowsRouter = Router();
   const internalLatestWorkflowsRouter = Router();
   publishedWorkflowsRouter.post(
+    releaseEchoPath,
+    (req, res, next) => {
+      // Neither an open endpoint policy nor a trusted network authorizes an operator probe.
+      if (!isValidSharedKey(getBearerToken(req))) {
+        sendRejectedBodyResponse(req, res, () => res.status(401).json({ error: 'Unauthorized' }));
+        return;
+      }
+      next();
+    },
+    createJsonBodyParser(() => 128),
+    validateBody(z.strictObject({ input: z.templateLiteral(['smoke-', z.uuidv4()]) })),
+    asyncHandler(async (req, res) => {
+      const recording = getWorkflowRecordingRuntimeConfig();
+      // Under a global byte cap even a tiny new recording could evict another workflow's history.
+      if (!recording.enabled || recording.maxTotalBytes > 0) {
+        throw createHttpError(409, 'Release echo requires recording without a global byte cap');
+      }
+      await handlePublishedWorkflowRequest(req, res, 'release-echo', createSession);
+    }),
+  );
+  publishedWorkflowsRouter.post(
     '/:endpointName',
     authorizePublishedWorkflowBeforeBody,
     createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, { internalRoute: false }, createSession)),
+    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, 'public', createSession)),
   );
   internalPublishedWorkflowsRouter.post(
     '/:endpointName',
     createJsonBodyParser(() => WORKFLOW_JSON_BODY_LIMIT_BYTES),
-    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, { internalRoute: true }, createSession)),
+    asyncHandler(async (req, res) => handlePublishedWorkflowRequest(req, res, 'internal', createSession)),
   );
   latestWorkflowsRouter.post(
     '/:endpointName',

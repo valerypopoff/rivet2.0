@@ -50,7 +50,6 @@ test('release orchestration alone runs static validation and independent deploy 
       `deploy/studio-server/${name}.test.mjs`,
     ]),
     'deploy/studio-server/installations/staging-support.yaml',
-    'deploy/studio-server/fixtures/ci-smoke.rivet-project',
     '.github/workflows/deploy-studio-server.yml',
     '.github/workflows/studio-server-images.yml',
   ];
@@ -77,28 +76,59 @@ test('a mixed release diff, forced run or empty diff keeps all checks', () => {
   assert.deepEqual(buildSelection([]), all);
 });
 
-test('only develop pushes can skip tests without a matching merge', () => {
+const fullBuild = {
+  product: true,
+  workspace: true,
+  studio: true,
+  tests: true,
+  audits: true,
+  deploy_tooling: true,
+};
+
+test('ordinary develop pushes skip test suites and only compile workspace changes', () => {
   const files = ['scripts/ci/ci-change-policy.mjs'];
   const develop = { eventName: 'push', ref: 'refs/heads/develop' };
-  const light = selectBuildJobs(files, develop);
-  assert.deepEqual(light, {
+  const light = {
     product: true,
     workspace: true,
     studio: false,
     tests: false,
     audits: false,
     deploy_tooling: false,
-  });
+  };
+  assert.deepEqual(selectBuildJobs(files, develop), light);
+  for (const file of [
+    'packages/studio-server-api/src/routes/workflows/execution.ts',
+    'deploy/studio-server/deploy.mjs',
+    'deploy/studio-server/smoke.mjs',
+  ]) {
+    assert.deepEqual(selectBuildJobs([file], develop), { ...light, workspace: false }, file);
+  }
+  assert.equal(selectBuildJobs(['developer-docs/studio-server/release.md'], develop).product, false);
   for (const options of [
     { ...develop, eventName: 'pull_request' },
     { ...develop, eventName: 'workflow_dispatch', full: true },
     { ...develop, ref: 'refs/heads/main' },
     { ...develop, full: true },
   ])
-    assert.ok(Object.values(selectBuildJobs(files, options)).every(Boolean));
-  const deploy = ['deploy/studio-server/deploy.mjs'];
-  assert.equal(selectBuildJobs(deploy, develop).deploy_tooling, false);
-  assert.equal(selectBuildJobs(deploy, { eventName: 'pull_request' }).deploy_tooling, true);
+    assert.deepEqual(selectBuildJobs(files, options), fullBuild);
+});
+
+test('release smoke runs in the API suite or falls back to deploy tooling on deployment-only PRs', () => {
+  const api = 'packages/studio-server-api/src/routes/workflows';
+  const client = 'deploy/studio-server/smoke.mjs';
+  for (const [files, studio, tooling] of [
+    [[client], false, true],
+    [['deploy/studio-server/deploy.mjs'], false, true],
+    [[`${api}/release-echo.ts`], true, false],
+    [[`${api}/execution.ts`, client], true, true],
+    [[`${api}/release-echo.json`], true, true],
+    [['packages/core/src/recording/ExecutionRecorder.ts'], true, false],
+    [['developer-docs/studio-server/release.md'], false, false],
+  ]) {
+    const jobs = selectBuildJobs(files, { eventName: 'pull_request' });
+    assert.deepEqual([jobs.studio, jobs.deploy_tooling], [studio, tooling], files.join(', '));
+  }
 });
 
 test('main verifies direct, squash, changed, missing-parent and multi-commit pushes in full', () => {
@@ -129,9 +159,9 @@ test('main verifies direct, squash, changed, missing-parent and multi-commit pus
         cwd,
       });
     for (const selected of [select(head), select(changed), select(merge, head), select('0'.repeat(40))])
-      assert.ok(Object.values(selected).every(Boolean));
+      assert.deepEqual(selected, fullBuild);
     git('clone', '--quiet', '--no-local', '--depth=1', pathToFileURL(origin).href, checkout);
-    assert.ok(Object.values(select(merge, base, checkout)).every(Boolean));
+    assert.deepEqual(select(merge, base, checkout), fullBuild);
     git('-C', checkout, 'fetch', '--quiet', '--depth=2', 'origin');
     assert.deepEqual(select(merge, base, checkout), {
       product: true,
@@ -149,6 +179,7 @@ test('main verifies direct, squash, changed, missing-parent and multi-commit pus
 test('deployment changes include CI helpers and the schema manifest source', () => {
   for (const file of [
     'deploy/studio-server/smoke.mjs',
+    'packages/studio-server-api/src/routes/workflows/release-echo.json',
     './deploy/studio-server/kubernetes-test/local-dependencies.yaml',
     '.github/workflows/build.yml',
     'scripts/ci/install-native-provider-tools.sh',

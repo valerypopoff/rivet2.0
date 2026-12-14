@@ -430,7 +430,8 @@ export async function deploy({ sha, environment, preflight = false, command = ru
     let context = productionContext;
     let previousRevision = current.revision;
     let key;
-    const check = () => test({ baseUrl: config.url, key, seed: staging, readinessTimeoutMs: 300_000 });
+    let publication;
+    const check = (options) => test({ baseUrl: config.url, key, readinessTimeoutMs: 300_000, ...options });
     if (environment === 'production') {
       const protection = json(command, 'gh', ['api', `repos/${repository}/environments/${config.githubEnvironment}`]);
       assert.ok(
@@ -514,10 +515,12 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         { timeout: helmDeadline(minutes, 2) },
       );
       key = smokeKey(config, context, command);
-      await check();
+      // Carry the predecessor's publication through every upgrade in this job.
+      ({ publication } = await check({ seed: true }));
+      assert.ok(publication?.id && publication.version, 'Missing staging publication identity');
       previousRevision = 1;
     }
-    const upgrade = (values) =>
+    const upgrade = (values, { verifyEcho }) =>
       upgradeAndSmoke({
         command,
         release: config.release,
@@ -527,14 +530,14 @@ export async function deploy({ sha, environment, preflight = false, command = ru
         values,
         previousRevision,
         minutes,
-        test: check,
+        test: () => check({ publication, verifyEcho }),
       });
     if (baseline) {
       console.log('Preparing a rollback revision for the schema expansion.');
-      await upgrade(baselineFile);
+      await upgrade(baselineFile, { verifyEcho: false });
       previousRevision = installed(config, context, command).revision;
     }
-    await upgrade(valuesFile);
+    await upgrade(valuesFile, { verifyEcho: true });
     console.log(
       `Healthy ${environment} deployment of ${sha}. Verify Helm history before retrying if Actions loses this result.`,
     );

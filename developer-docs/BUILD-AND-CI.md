@@ -1110,9 +1110,13 @@ The shared compiler supplies Core, Node, Evaluations and the executor bundle
 once. Studio Server consumes the same-run artifact before building its own
 services. Studio-only and manual verification build their dependencies directly.
 The classifier selects deployment tests for `deploy/`, `.github/`, `scripts/ci/`,
-the workflow and entry-point validators, and the managed schema version source.
+the workflow and entry-point validators, the bundled release graph and the
+managed schema version source.
 This lane owns `yarn test:ci-tooling`, native Helm renders, smoke, packaging,
-proxy and Docker launcher tests. The root style suite keeps the policy checks.
+proxy and Docker launcher tests. When the Studio suite is skipped, this job
+also runs the [release smoke](studio-server/release.md#pull-request-verification)
+against disposable storage. Otherwise the API suite runs it once.
+The root style suite keeps the policy checks.
 
 The four API shards run the default product tests. The API manifest separately
 tracks three deploy tests and three local Kubernetes tests. Use the Node 24

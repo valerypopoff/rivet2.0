@@ -4,8 +4,6 @@ These are open questions. Verify current behavior and ownership before starting 
 
 ## Operations
 
-- Add [production execution smoke](release.md#production-execution-smoke)
-  with one dedicated, permanently published echo workflow.
 - Separate Docker manifest readers and supervisor tests from historical release
   evidence before removing the remaining execution controller bundle from the API
   image. Preserve local launchers, manifest compatibility and recording readers.
