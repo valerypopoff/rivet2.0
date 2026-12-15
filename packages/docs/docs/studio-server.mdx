@@ -65,13 +65,37 @@ the project tree and open **Workflow events** to filter stored observations, bro
 events or count distinct values such as user IDs. Summary results can be grouped
 by up to two fields. No database schema setup is needed for your event fields.
 
+Choose the time period beside **Run query** or **Run report**, just above the
+results. Select **Last** and enter a number of hours, days, weeks or months. For
+example, **Last 7 days** covers the 168 hours leading up to each run or export.
+Choose **Exact dates** for fixed local start and end times. The end time is
+exclusive. Switching back to **Last** restores the amount and unit you entered.
+Saved queries and reports remember the active period. Results show
+timestamps in UTC to the minute. CSV exports retain the full timestamps.
+
+To compare periods, choose **Split by time** and select **Minute**, **Hour**,
+**Day**, **Week**, **Month** or **Year**. Run the query or report again.
+For example, choose **Last 1 month** and **Week** to get weekly event counts
+in Summary. Weeks start on Monday in your local time zone. Only events within
+the selected range contribute, so the first and last weeks can be partial.
+For the same reason, **Last 24 days** ending at noon can show 25 calendar
+dates when split by day. The daily event counts still add up to the total.
+Choose **No split** to return to one result for the whole period.
+
+Each bucket repeats the calculation independently. In Entity analytics,
+each player can contribute once per week to a weekly average. Intervals
+and Combine matches stay within one bucket. Raw Events adds the bucket
+to each row. Saved queries, reports and CSV exports keep the selected split
+and time zone.
+
 Fields marked **Data:** come from the recorded payload. For example,
 **Data: projectId** can differ from Rivet's **projectId**. A numeric field
 still supports comparisons such as **greater than** if some events contain
 null. If a field mixes numbers and text, set its type under **Custom fields**
 or in the relevant Combine source.
 
-Use **Columns** to choose multiple data or metadata fields for the events table.
+Click the **Choose columns** icon at the left of the Events table header to
+show or hide the column picker. Select fields and drag them to reorder the table.
 You can also hide Time, Event or Project. Event details remain available with
 any column selection, and saved queries remember your selected columns.
 
@@ -83,8 +107,8 @@ You can filter and group by these fields; duration filters and CSV use milliseco
 Select **Run query** again to see newly completed runs. Existing pages and one CSV
 export keep a consistent view of these results. Older events may remain unknown.
 
-Select **Download CSV** to export all events matching the current query with
-your selected columns, or the Group and Count table in Summary mode. The button
+Select the **Download CSV** arrow beside **Run query** to export all events matching the current query with
+your selected columns, or the displayed time, group and count columns in Summary mode. The button
 shows a loading indicator and downloads the file automatically when ready.
 Closing the explorer cancels the export. Large exports are limited to 32 MiB
 and two minutes; incomplete exports produce an error instead of a partial file.
@@ -94,8 +118,7 @@ To reuse a query, enter a **Query name** and select **Save query**. It is saved
 on this Rivet Server and remains available after refreshing or returning from
 another browser. Select it under **Saved queries**, then select **Run query**
 to fetch results. You can update or delete a saved query; deleting it does not
-delete events. The saved date range stays fixed, so adjust it when you want a
-new period. Select **Unsaved query** to save the current form as another query.
+delete events. Select **Unsaved query** to save the current form as another query.
 If someone else changed the same query, select it again to load their version
 or choose **Unsaved query** to keep your edits as a separate copy.
 
@@ -110,11 +133,11 @@ includes earlier attempts. Choose **One row per match** to see each payment, or
 **Require a match** to omit orders with no payment. A source condition decides
 which events can match. A result condition filters the resulting rows.
 An empty match means no qualifying event was *recorded* in that date range.
-Payload cells use JSON notation so you can distinguish `"false"` (text) from
-`false` (a boolean). **No match** means the source had no matching event.
+Hover over a payload value to check its type. For example, text and boolean
+values can both appear as `false`. **No match** means the source had no matching event.
 **Missing** means the event matched but did not have that field.
 
-Saving a Combine query preserves its definition and dates. **Run query** reads
+Saving a Combine query preserves its definition and time period. **Run query** reads
 the current data. **Download CSV** makes one fresh read and exports every
 matching row, including later display pages. If the server asks you to narrow
 a query, reduce the date range or choose a more specific event source.
@@ -138,6 +161,14 @@ and Story uses `story.id`, you can build this sentence.
 Select **Overall** to choose a grouping. Change **player** to a session
 entity to count each attempt separately. Select **Run report** to see the
 results. Entity definitions and saved reports are shared on the server.
+
+Use **Choose columns** at the left of the report table to hide or reorder
+the grouping, measurement and number of contributions. Drag a column to
+move it. The CSV follows the visible columns in order. Save or update the
+report to keep this layout. If the calculation adds or removes a column or
+you switch between entities, events and intervals, the report shows all
+available columns. Undoing that change brings back
+your previous layout unless you've already chosen a new one.
 
 Opening a saved report suggests fields from its event name and time range
 without running the report. **Find fields** refreshes the suggestions from

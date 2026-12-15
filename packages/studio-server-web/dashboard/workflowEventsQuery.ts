@@ -2,6 +2,8 @@ import type { ScalarType, TypedField } from '../../studio-server-shared/workflow
 import type { CombineConditions } from '../../studio-server-shared/workflow-events-combine';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import type {
+  EventLookback,
+  EventTimeBucket,
   WorkflowEventField,
   WorkflowEventFilter,
   WorkflowEventRule,
@@ -11,6 +13,7 @@ import type {
 } from '../../studio-server-shared/workflow-events-types';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  eventLookbackStart,
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRunField,
@@ -224,9 +227,16 @@ export function toTypedEventFilter<F>(
   };
 }
 
-export type WorkflowEventQueryDraft = {
+export type EventPeriod = {
   from: string;
   to: string;
+  last?: EventLookback;
+  timeBucket?: EventTimeBucket;
+  // Remember the inactive choice while editing exact dates. Never sent or saved.
+  previousLast?: EventLookback;
+};
+
+export type WorkflowEventQueryDraft = EventPeriod & {
   eventName: string;
   source: string;
   projectId: string;
@@ -275,17 +285,30 @@ export function parseWorkflowEventRange(from: string, to: string) {
   return range;
 }
 
-export type EventFieldSource = Pick<WorkflowEventQuery, 'from' | 'to' | 'eventName'>;
+export function resolveEventPeriod(period: EventPeriod, now = Date.now()) {
+  if (!period.last) return parseWorkflowEventRange(period.from, period.to);
+  const start = eventLookbackStart(period.last, now);
+  if (!start) throw new Error('Enter a positive whole number for the period. The range must start in year 1 or later.');
+  return { from: start.toISOString(), to: new Date(now).toISOString() };
+}
+
+// Compare the selected period, independent of the instant a rolling query ran.
+export function periodIdentity<T extends { from: string; to: string }>(query: T, last?: EventLookback) {
+  return last ? { ...query, from: undefined, to: undefined, last } : query;
+}
+
+export type EventFieldSource = EventPeriod & { eventName?: string };
 
 // Local inputs, saved reports and queries can spell the same instant differently.
 // Keep sub-millisecond digits, which Date alone would discard.
-export function eventFieldSource({ from, to, eventName }: EventFieldSource): EventFieldSource {
-  const range = parseWorkflowEventRange(from, to);
+export function eventFieldSource(draft: EventFieldSource): EventFieldSource {
+  const { eventName, last } = draft;
+  const range = resolveEventPeriod(draft);
   const utc = (value: string) => {
     const fraction = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(value)?.[1]?.replace(/0+$/, '');
     return new Date(value).toISOString().replace(/\.\d{3}Z$/, fraction ? `.${fraction}Z` : 'Z');
   };
-  return { from: utc(range.from), to: utc(range.to), ...(eventName ? { eventName } : {}) };
+  return { from: utc(range.from), to: utc(range.to), ...(eventName ? { eventName } : {}), ...(last && { last }) };
 }
 
 export function columnsNeedRunMetadata(columns: string[]) {
@@ -313,7 +336,7 @@ export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
   types: ReadonlyMap<string, string>,
 ): WorkflowEventQuery {
-  const range = parseWorkflowEventRange(draft.from, draft.to);
+  const range = resolveEventPeriod(draft);
   const filter = toEventFilter(scopedEventConditions(draft), types);
   return {
     ...(draft.mode === 'events' && draft.columns && columnsNeedRunMetadata(draft.columns)
@@ -321,6 +344,7 @@ export function buildWorkflowEventQuery(
       : {}),
     ...range,
     mode: draft.mode,
+    ...(draft.timeBucket && { timeBucket: draft.timeBucket }),
     ...(draft.eventName ? { eventName: draft.eventName } : {}),
     ...(filter ? { filter } : {}),
     ...(draft.mode === 'summary'
@@ -333,9 +357,9 @@ export function buildWorkflowEventQuery(
   };
 }
 
-export function workflowEventQueryIdentity(query: WorkflowEventQuery): string {
+export function workflowEventQueryIdentity(query: WorkflowEventQuery, last?: EventLookback): string {
   return JSON.stringify({
-    ...query,
+    ...periodIdentity(query, last),
     cursor: undefined,
     limit: undefined,
     outcomeView: undefined,
@@ -385,6 +409,7 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
   const draft: WorkflowEventQueryDraft & { columns: string[] } = {
     from: query.from,
     to: query.to,
+    ...(query.timeBucket && { timeBucket: query.timeBucket }),
     eventName: query.eventName ?? '',
     source: definition.source,
     projectId: definition.projectId,
@@ -420,6 +445,11 @@ export function restoreEventFilter<F>(
   const operator = Object.entries(operators).find(([, v]) => v === filter.operator)?.[0];
   if (!operator) throw new Error('Unsupported saved query operator.');
   return { field: encode(filter.field), operator, value: filter.value ?? '' };
+}
+
+export function eventTimeMinute(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : value;
 }
 
 export const localTime = (value: string) => {

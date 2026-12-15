@@ -34,14 +34,12 @@
   border: 0;
   border-top: 1px solid #444;
 }
-.entity-analytics .workflow-events-controls > label {
+.analytics-identity > label,
+.analytics-source > label {
   flex: 1 1 150px;
 }
 .entity-analytics .workflow-event-select {
   min-width: 0;
-}
-.entity-analytics .analytics-source label:has(input[type='datetime-local']) {
-  flex-basis: 222px;
 }
 .entity-analytics .analytics-source input {
   width: 100%;
@@ -115,12 +113,6 @@
 .entity-analytics .analytics-help:last-child {
   margin: 12px 0 0;
 }
-.analytics-extra {
-  margin-top: 12px;
-}
-.analytics-extra summary {
-  cursor: pointer;
-}
 .analytics-entities {
   display: flex;
   flex-wrap: wrap;
@@ -176,6 +168,7 @@
   min-width: 0;
 }
 .workflow-events-controls > input,
+.workflow-events-date-range input,
 .workflow-events-controls label > input,
 .workflow-events-controls > button,
 .workflow-events input.rule-value,
@@ -234,16 +227,77 @@
 .workflow-events-panel-content > .workflow-events-controls + .workflow-events-controls {
   margin-top: 12px;
 }
-.workflow-events-filters,
-.workflow-events-date-range {
+.workflow-events-filters {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.workflow-events-date-range {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.workflow-events-view {
+  align-items: center;
+  flex-wrap: nowrap;
+  margin: 24px 0;
 }
-.workflow-events-filters input,
-.workflow-events-date-range input {
+.workflow-events-view::before,
+.workflow-events-view::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid #444;
+}
+.workflow-events-results-bar {
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.workflow-events-actions {
+  flex-wrap: nowrap;
+  gap: 8px;
+  margin: 0 0 0 auto;
+}
+.workflow-events-actions .workflow-events-download {
+  width: 40px;
+}
+.workflow-events-download > span > svg {
+  display: block;
+  margin: auto;
+  width: 24px;
+  height: 24px;
+}
+.workflow-events-result-status {
+  text-align: right;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--grey-light);
+  margin: 0 0 12px;
+}
+.workflow-events-result-status:empty {
+  margin: 0;
+}
+.workflow-events-warning {
+  color: #ffbf47;
+}
+.workflow-events-date-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 10px;
+}
+.workflow-events-lookback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workflow-events-lookback > input {
+  box-sizing: border-box;
+  height: var(--workflow-event-control-height);
+  width: 90px;
+}
+.workflow-events-lookback .workflow-event-select {
+  min-width: 110px;
+}
+.workflow-events-results-bar .workflow-events-split {
+  min-width: 136px;
+}
+.workflow-events-filters input {
   width: 100%;
   min-width: 0;
 }
@@ -295,14 +349,10 @@
 }
 .workflow-events-saved label {
   width: 200px;
+  max-width: 100%;
 }
 .workflow-events-columns {
-  flex: 1 1 300px;
-  min-width: 0;
-}
-.workflow-events-columns > label {
-  display: block;
-  margin-bottom: 5px;
+  margin: 12px 0 8px;
 }
 .workflow-event-column-handle {
   display: block;
@@ -464,6 +514,15 @@
   text-align: left;
   padding: 8px;
   border-bottom: 1px solid #444;
+}
+.workflow-events th {
+  vertical-align: middle;
+}
+.workflow-events-results td {
+  vertical-align: top;
+}
+.workflow-events-results tbody tr:hover {
+  background-color: rgba(255, 255, 255, 0.055);
 }
 .workflow-events [role='alert'] {
   color: #ffaaaa;

@@ -361,10 +361,12 @@ try {
   const capabilities = (await (await fetch(`${http.baseUrl}/api/workflow-events/capabilities`)).json()) as {
     canRecord: boolean;
     canCombine: boolean;
+    canSplitByTime: boolean;
     retentionDays: number;
   };
   assert.equal(capabilities.canRecord, false);
   assert.equal(capabilities.canCombine, true);
+  assert.equal(capabilities.canSplitByTime, true);
   assert.equal(capabilities.retentionDays, 7);
   // Retention controls deletion, not query eligibility, even after a live settings change.
   assert.equal(

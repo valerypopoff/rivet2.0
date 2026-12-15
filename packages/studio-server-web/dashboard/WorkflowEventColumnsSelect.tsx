@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import Button from '@atlaskit/button';
+import ViewColumnsIcon from 'majesticons/line/view-columns-line.svg?react';
 import { components, type MultiValueProps } from '@atlaskit/select';
 import {
   DndContext,
@@ -100,6 +102,23 @@ function SortableColumn(props: MultiValueProps<WorkflowEventOption, true>) {
   );
 }
 
+export function WorkflowEventColumnsToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <Button
+      className="workflow-events-expand"
+      spacing="none"
+      aria-label="Choose columns"
+      aria-expanded={open}
+      aria-controls={open ? 'workflow-event-columns' : undefined}
+      title={open ? 'Hide columns picker' : 'Show columns picker'}
+      isSelected={open}
+      onClick={onToggle}
+    >
+      <ViewColumnsIcon aria-hidden="true" />
+    </Button>
+  );
+}
+
 export function WorkflowEventColumnsSelect({
   options,
   columns,
@@ -118,7 +137,6 @@ export function WorkflowEventColumnsSelect({
   useEffect(() => () => onDraggingChange(false), [onDraggingChange]);
   return (
     <div className="workflow-events-columns">
-      <label htmlFor="workflow-event-columns">Columns</label>
       <DndContext
         sensors={sensors}
         accessibility={{
@@ -144,6 +162,9 @@ export function WorkflowEventColumnsSelect({
         <SortableContext items={ids}>
           <WorkflowEventPicker<true>
             inputId="workflow-event-columns"
+            aria-label="Columns"
+            // Grow the chips toward the table without pushing the open menu down over its toggle.
+            menuPlacement="top"
             components={{ MultiValue: SortableColumn }}
             isMulti
             isSearchable

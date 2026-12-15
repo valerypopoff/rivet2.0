@@ -2,7 +2,13 @@ import Button from '@atlaskit/button';
 import type { useSavedEventDefinitions } from './useSavedWorkflowEventQueries';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 
-export function SavedEventQueries({ saved }: { saved: ReturnType<typeof useSavedEventDefinitions> }) {
+export function SavedEventQueries({
+  saved,
+  canSave,
+}: {
+  saved: ReturnType<typeof useSavedEventDefinitions>;
+  canSave: boolean;
+}) {
   const disabled = saved.disabled || !!saved.conflict;
   return (
     <div className="workflow-events-saved">
@@ -30,7 +36,7 @@ export function SavedEventQueries({ saved }: { saved: ReturnType<typeof useSaved
             disabled={saved.disabled}
           />
         </label>
-        <Button onClick={saved.save} isDisabled={disabled}>
+        <Button onClick={saved.save} isDisabled={disabled || !canSave}>
           {saved.selectedId ? 'Update query' : 'Save query'}
         </Button>
         {saved.selectedId && (

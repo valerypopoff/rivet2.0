@@ -438,7 +438,11 @@ export class WorkflowEventStore {
           const groups: WorkflowEventQueryResult['groups'] = [];
           let bytes = 0;
           for (const row of candidates) {
-            const group = { keys: (q.groupBy ?? []).map((_, i) => row[`g${i}`]), count: row.count };
+            const group = {
+              ...(q.timeBucket && { bucketStart: row.bucketStart }),
+              keys: (q.groupBy ?? []).map((_, i) => row[`g${i}`]),
+              count: row.count,
+            };
             const size = Buffer.byteLength(JSON.stringify(group));
             if (groups.length >= 500 || bytes + size > 4 * 1024 * 1024) break;
             bytes += size;

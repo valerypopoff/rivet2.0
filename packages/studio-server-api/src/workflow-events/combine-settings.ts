@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { SavedCombineQueries } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { EventQueryError, portableString } from './query.js';
+import { EventQueryError, portableString, savedLookback } from './query.js';
 import { parseCombine } from './combine-definition.js';
 const envelope = z.strictObject({
   queries: z
@@ -10,6 +10,7 @@ const envelope = z.strictObject({
       z.strictObject({
         id: z.string().uuid(),
         name: z.string().trim().min(1).max(100).refine(portableString),
+        last: savedLookback,
         definition: z.unknown(),
       }),
     )
@@ -26,12 +27,13 @@ export function parseSavedCombine(input: unknown): SavedCombineQueries {
   const names = new Set<string>(),
     ids = new Set<string>();
   const saved = {
-    queries: result.data.queries.map(({ id, name, definition }) => {
+    queries: result.data.queries.map((item) => {
+      const { id, name, definition } = item;
       if (ids.has(id) || names.has(name.toLowerCase()))
         throw new EventQueryError('Use unique saved query names and IDs.');
       ids.add(id);
       names.add(name.toLowerCase());
-      return { id, name, definition: parseCombine(definition) };
+      return { ...item, definition: parseCombine(definition) };
     }),
   };
   // Inferred field types can enlarge accepted HTTP definitions. A saved row must also be readable on restore.

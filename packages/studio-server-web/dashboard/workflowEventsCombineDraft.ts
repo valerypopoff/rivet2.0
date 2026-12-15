@@ -13,16 +13,15 @@ import {
   workflowEventFields,
   rawEventColumnLabel,
   initialWorkflowEventRange,
-  parseWorkflowEventRange,
+  resolveEventPeriod,
+  type EventPeriod,
   newWorkflowEventQueryId,
   restoreEventFilter,
   toTypedEventFilter,
 } from './workflowEventsQuery';
 export const group = (): RuleGroupType => ({ combinator: 'and', rules: [] });
 type DraftSource = Omit<CombineSource, 'filter' | 'keys'> & { conditions: RuleGroupType; keys: string[] };
-export type CombineDraft = {
-  from: string;
-  to: string;
+export type CombineDraft = EventPeriod & {
   match: 'run' | 'fields';
   sources: DraftSource[];
   columns: Array<{ alias: string; key: string; label: string }>;
@@ -80,7 +79,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   if (names.includes('') || new Set(names).size !== names.length) throw new Error('Give each source a unique name.');
   if (!headings.length || headings.includes('') || new Set(headings).size !== headings.length)
     throw new Error('Choose columns with unique headings.');
-  const range = parseWorkflowEventRange(d.from, d.to);
+  const range = resolveEventPeriod(d);
   const options = resultFields(d),
     byRef = new Map(options.map((o) => [o.name, o]));
   const lookup = (name: string) => {
@@ -111,6 +110,7 @@ export function captureCombine(d: CombineDraft): CombineQuery {
   return {
     mode: 'combine',
     ...range,
+    ...(d.timeBucket && { timeBucket: d.timeBucket }),
     match: d.match,
     sources,
     columns: d.columns.map((c) => ({
@@ -131,6 +131,7 @@ export function restoreCombine(q: CombineQuery): CombineDraft {
   const d = {
     from: q.from,
     to: q.to,
+    ...(q.timeBucket && { timeBucket: q.timeBucket }),
     match: q.match,
     sources: q.sources.map(({ keys, filter, ...s }) => ({
       ...s,

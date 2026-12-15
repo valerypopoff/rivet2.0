@@ -18,6 +18,8 @@ import {
 } from '../../studio-server-shared/workflow-events-types';
 
 const count = z.string().regex(/^\d+$/).max(40);
+const timestamp = z.string().datetime();
+const bucketStart = timestamp.optional();
 const fields = z.union([
   z.object({ kind: z.literal('data'), path: z.array(z.string()).min(1).max(8) }),
   z.object({ kind: z.literal('metadata'), name: z.enum(WORKFLOW_EVENT_METADATA_FIELDS) }),
@@ -29,6 +31,7 @@ const schemas = {
     rows: z
       .array(
         z.object({
+          bucketStart,
           eventId: z.string(),
           recordedAt: z.string().datetime({ offset: true }),
           eventName: z.string(),
@@ -43,6 +46,7 @@ const schemas = {
     groups: z
       .array(
         z.object({
+          bucketStart,
           keys: z
             .array(z.object({ type: z.enum(['missing', 'null', 'string', 'number', 'boolean']), value: z.unknown() }))
             .max(2),
@@ -76,6 +80,7 @@ const schemas = {
     canBrowse: z.boolean(),
     canCombine: z.boolean().optional(),
     canAnalyze: z.boolean().optional(),
+    canSplitByTime: z.boolean().optional(),
     retentionDays: z.number().int().min(1).max(3650),
   }),
 };
@@ -126,6 +131,11 @@ export async function workflowEventsRequest<K extends keyof Responses>(
     }
     const request = body as WorkflowEventQuery;
     if (
+      value.rows.some((r) => !!r.bucketStart !== !!request.timeBucket) ||
+      value.groups.some((g) => !!g.bucketStart !== !!request.timeBucket)
+    )
+      throw createResponseError(response.status, 'The server returned unexpected time buckets.');
+    if (
       needsOutcomeView(request) &&
       (!value.outcomeView || (request.outcomeView && value.outcomeView !== request.outcomeView))
     )
@@ -156,14 +166,13 @@ const scalar = z.union([
   z.boolean(),
   z.string(),
 ]);
-const timestamp = z.string().datetime();
 const analysisResult = z.strictObject({
   mode: z.literal('analytics'),
   queriedAt: timestamp,
   matched: count,
   invalidKeys: count,
   excluded: count,
-  rows: z.array(z.strictObject({ group: scalar.nullable(), value: scalar, count })).max(500),
+  rows: z.array(z.strictObject({ bucketStart, group: scalar.nullable(), value: scalar, count })).max(500),
 });
 export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Promise<AnalysisResult> {
   const { data, response } = await eventRequest('query', q, signal);
@@ -174,19 +183,31 @@ export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Pr
   const counting = q.statistic === 'count' || q.statistic === 'distinct';
   const expected = counting || kind === 'seconds' ? 'number' : kind === 'time' ? 'string' : kind;
   type Row = AnalysisResult['rows'][number];
-  const groups = new Map<Row['group'], Set<Row['value']>>();
+  const groups = new Map<string, Set<Row['value']>>();
   const { rows, matched, invalidKeys, excluded } = parsed.data;
   const available = BigInt(matched) - BigInt(invalidKeys);
   let observations = BigInt(excluded);
-  for (const { group, value, count } of rows) {
-    if (group === '' || (group !== null) !== !!q.breakdown || typeof value !== expected || BigInt(count) === 0n)
+  let emptyPeriods = 0;
+  for (const { bucketStart, group, value, count } of rows) {
+    if (
+      !!bucketStart !== !!q.timeBucket ||
+      group === '' ||
+      (group !== null) !== !!q.breakdown ||
+      typeof value !== expected
+    )
       throw invalid();
-    // SQL emits one row per group, or one row per distinct (group, value) for distributions.
-    const seen = groups.get(group);
-    if (!seen) groups.set(group, new Set([value]));
+    // A group may recur in other periods, and only distributions may repeat it within a period.
+    const key = JSON.stringify([bucketStart && Date.parse(bucketStart), group]);
+    const seen = groups.get(key);
+    if (!seen) groups.set(key, new Set([value]));
     else {
       if (q.statistic !== 'distribution' || seen.has(value)) throw invalid();
       seen.add(value);
+    }
+    if (BigInt(count) === 0n) {
+      if (!q.timeBucket || q.breakdown || !counting || value !== 0) throw invalid();
+      emptyPeriods++;
+      continue;
     }
     if (q.statistic === 'count' && String(value) !== count) throw invalid();
     if (
@@ -201,7 +222,9 @@ export async function requestAnalysis(q: AnalysisQuery, signal: AbortSignal): Pr
   if (
     observations > available ||
     (unit === 'event' && observations !== available) ||
-    (unit === 'interval' && available > 0n && observations + BigInt(Math.max(1, groups.size)) > available)
+    (unit === 'interval' &&
+      available > 0n &&
+      observations + BigInt(Math.max(1, groups.size - emptyPeriods)) > available)
   )
     throw invalid();
   return parsed.data;
@@ -229,6 +252,7 @@ export async function requestCombinedEvents(q: CombineQuery, signal: AbortSignal
     rows: z
       .array(
         z.object({
+          bucketStart: q.timeBucket ? timestamp : z.never().optional(),
           counts: z.array(count).length(q.sources.length),
           cells: z.array(z.array(z.unknown()).max(1)).length(q.columns.length),
         }),

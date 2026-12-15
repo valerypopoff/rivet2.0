@@ -2,7 +2,7 @@ import type { CombineCell, CombineQuery } from '../../studio-server-shared/workf
 import { stringify } from 'csv-stringify/browser/esm/sync';
 import type { WorkflowEventColumn, WorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
-import { workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
+import { summaryTable, timeBucketColumn, workflowEventColumnValue } from './workflowEventColumns';
 import { rawEventColumnLabel } from './workflowEventsQuery';
 import { isWorkflowEventRunField } from '../../studio-server-shared/workflow-events-types';
 
@@ -32,7 +32,8 @@ export async function prepareWorkflowEventsCsv(
       : value === null || typeof value === 'boolean' || typeof value === 'object'
         ? JSON.stringify(value)
         : value;
-  append([query.mode === 'events' ? columns.map(rawEventColumnLabel) : ['Group', 'Count']]);
+  const bucket = query.mode === 'events' ? timeBucketColumn(query.timeBucket) : undefined;
+  if (query.mode === 'events') append([[...(bucket ? [bucket.label] : []), ...columns.map(rawEventColumnLabel)]]);
   let cursor: string | undefined;
   let outcomeView: string | undefined;
   const cursors = new Set<string>();
@@ -42,12 +43,21 @@ export async function prepareWorkflowEventsCsv(
       const page = await workflowEventsRequest('query', { ...query, cursor, outcomeView, limit: 100 }, active);
       outcomeView = page.outcomeView;
       active.throwIfAborted();
-      if (page.truncated) throw new Error('The query has more summary groups than can be exported. Narrow the query.');
+      if (page.truncated)
+        throw new Error(
+          'The query has more summary groups than can be exported. Use larger time buckets or narrow the query.',
+        );
       if (query.mode === 'summary') {
-        append(page.groups.map((group) => [workflowEventGroupLabel(group.keys), group.count]));
+        const table = summaryTable(query, page.groups);
+        append([table.headers, ...table.cells]);
         break;
       }
-      append(page.rows.map((row) => columns.map((column) => cell(workflowEventColumnValue(row, column)))));
+      append(
+        page.rows.map((row) => [
+          ...(bucket ? [bucket.format(row.bucketStart!)] : []),
+          ...columns.map((column) => cell(workflowEventColumnValue(row, column))),
+        ]),
+      );
       cursor = page.nextCursor ?? undefined;
       if (cursor && (!page.rows.length || cursors.has(cursor)))
         throw new Error('CSV pagination did not advance. Try again.');
@@ -96,7 +106,8 @@ export async function prepareCombinedEventsCsv(q: CombineQuery, signal: AbortSig
   const result = await requestCombinedEvents(q, active);
   active.throwIfAborted();
   const writer = csvWriter();
-  writer.append([q.columns.map((c) => c.label)]);
+  const bucket = timeBucketColumn(q.timeBucket);
+  writer.append([[...(bucket ? [bucket.label] : []), ...q.columns.map((c) => c.label)]]);
   const aliases = q.columns.map((c) => q.sources.findIndex((s) => s.id === c.alias));
   for (let i = 0; i < result.rows.length; i += 50) {
     if (i && i % 250 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -104,11 +115,12 @@ export async function prepareCombinedEventsCsv(q: CombineQuery, signal: AbortSig
     writer.append(
       result.rows
         .slice(i, i + 50)
-        .map((r) =>
-          r.cells.map((cell, k) =>
+        .map((r) => [
+          ...(bucket ? [bucket.format(r.bucketStart!)] : []),
+          ...r.cells.map((cell, k) =>
             combinedCellValue(cell, !r.counts[aliases[k]!] && q.columns[k]!.field.kind !== 'matchCount'),
           ),
-        ),
+        ]),
     );
   }
   active.throwIfAborted();

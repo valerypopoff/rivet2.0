@@ -46,6 +46,7 @@ test('analytics limits the source, field types, interval and statistic before ex
   const query = {
     mode: 'analytics',
     source: { from: base.from, to: base.to, eventName: 'a turn' },
+    timeBucket: { unit: 'week', timeZone: 'Asia/Tbilisi' },
     entity: field,
     property: 'max',
     input: { field, type: 'number' },
@@ -56,17 +57,26 @@ test('analytics limits the source, field types, interval and statistic before ex
     reports: [{ name: 'Depth', id: 'ca264d56-60a4-4db2-bde2-98cf1d7e7c66', query, fields: [query.input] }],
   };
   assert.deepEqual(parseAnalysisLibrary(library), library);
+  const withColumns = (columns: string[]) => ({ ...library, reports: [{ ...library.reports[0], columns }] });
+  const reordered = withColumns(['count', 'value']);
+  assert.deepEqual(parseAnalysisLibrary(reordered), reordered);
+  for (const columns of [['group'], ['value', 'value'], ['input']]) {
+    assert.throws(() => parseAnalysisLibrary(withColumns(columns)), { status: 400 });
+  }
   const breakdown = { kind: 'data', path: ['story'] };
   const byStory = { ...library.reports[0], query: { ...query, breakdown } };
   assert.throws(() => parseAnalysisLibrary({ ...library, reports: [byStory] }), /breakdown field/);
   const compiled = compileAnalysis(parseAnalysis(query));
   assert.ok(!compiled.text.includes('field with spaces') && !compiled.text.includes('a turn'));
   assert.ok(compiled.values.includes('a turn'));
+  assert.ok(compiled.values.includes('Asia/Tbilisi'));
   for (const invalid of [
     { entity: undefined },
     { input: { field, type: 'string' } },
     { property: 'changed' },
     { statistic: 'unknown' },
+    { timeBucket: { unit: 'hour', timeZone: 'Unknown/City' } },
+    { timeBucket: { unit: 'second', timeZone: 'UTC' } },
     { gapLimitSeconds: 5 },
     { property: 'elapsed', input: undefined, gapLimitSeconds: 0 },
     { source: { ...query.source, limit: 1 } },
@@ -311,6 +321,8 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
     for (const queries of [
       ...invalidSavedCollections(item),
       [{ ...item, name: ' ' }],
+      [{ ...item, last: { amount: 1, unit: 'fortnights' } }],
+      ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER].map((amount) => [{ ...item, last: { amount, unit: 'hours' } }]),
       [{ ...item, definition: { ...item.definition, columns: ['time', 'time'] } }],
       [
         {

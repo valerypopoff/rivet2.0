@@ -6,8 +6,13 @@ import { eventFieldSource, sampledEventType, type EventFieldSource } from './wor
 type Entry = { source: EventFieldSource; sample: TypedField[]; eventNames: string[] };
 const maxSamples = 8;
 
+function samePeriod(a: EventFieldSource, b: EventFieldSource) {
+  if (a.last || b.last) return a.last?.amount === b.last?.amount && a.last?.unit === b.last?.unit;
+  return a.from === b.from && a.to === b.to;
+}
+
 export function sameFieldSource(a: EventFieldSource, b: EventFieldSource) {
-  return a.from === b.from && a.to === b.to && a.eventName === b.eventName;
+  return samePeriod(a, b) && a.eventName === b.eventName;
 }
 
 // Keep only server suggestions for this modal. Custom fields and pinned
@@ -16,10 +21,12 @@ export function useWorkflowEventDiscovery() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const clear = useCallback(() => setEntries([]), []);
 
-  const refresh = useCallback(async (draft: EventFieldSource, signal: AbortSignal) => {
-    const source = eventFieldSource(draft);
-    const { fields, eventNames } = await workflowEventsRequest('fields', source, signal);
+  const refresh = useCallback(async (draft: EventFieldSource, signal: AbortSignal, last = draft.last) => {
+    // Events passes the already frozen query bounds and the rolling key separately.
+    const { from, to, eventName } = eventFieldSource(draft);
+    const { fields, eventNames } = await workflowEventsRequest('fields', { from, to, eventName }, signal);
     if (signal.aborted) return;
+    const source = { from, to, eventName, last };
     const sample = fields.map(({ field, types }) => ({ field, type: sampledEventType(types) }));
     setEntries((old) =>
       [{ source, sample, eventNames }, ...old.filter((e) => !sameFieldSource(e.source, source))].slice(0, maxSamples),
@@ -34,7 +41,7 @@ export function useWorkflowEventDiscovery() {
       // Date inputs can be incomplete while editing. Validate on explicit requests.
       return { source: undefined, sample: undefined, eventNames: [] };
     }
-    const range = entries.filter((e) => e.source.from === source.from && e.source.to === source.to);
+    const range = entries.filter((e) => samePeriod(e.source, source));
     let sample = range.find((e) => e.source.eventName === source.eventName)?.sample;
     // Events has no separate Find fields action. While narrowing the initial
     // query, keep suggestions if every sampled event had the selected name.

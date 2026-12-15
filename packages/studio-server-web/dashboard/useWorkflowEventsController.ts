@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  type EventLookback,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type SavedWorkflowEventQuery,
@@ -16,14 +17,11 @@ import {
   conditionFields,
   selectedDataFields,
   captureWorkflowEventQuery,
-  columnsNeedRunMetadata,
   restoreWorkflowEventQuery,
-  parseEventDataPath,
   decodeEventColumn,
   encodeEventField,
-  eventScalarType,
-  eventPathLabel,
   initialWorkflowEventRange,
+  resolveEventPeriod,
   removeWorkflowEventField,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
@@ -51,18 +49,33 @@ const initialDraft = (): Draft => ({
   retained: [],
 });
 
-export function useWorkflowEventsController({ open, browsing }: { open: boolean; browsing: boolean }) {
+export function useWorkflowEventsController({
+  open,
+  browsing,
+  canSplitByTime,
+}: {
+  open: boolean;
+  browsing: boolean;
+  canSplitByTime: boolean | null;
+}) {
   const [draft, replaceDraft] = useState(initialDraft);
   const discovery = useWorkflowEventDiscovery();
   const { source, sample, eventNames } = discovery.lookup(draft, { allowNarrowing: true });
   const [manualFields, setManualFields] = useState<TypedField[]>([]);
-  const [result, setResult] = useState<WorkflowEventQueryResult | null>(null);
-  const [applied, setApplied] = useState<WorkflowEventQuery | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    query: WorkflowEventQuery;
+    result: WorkflowEventQueryResult;
+    pages: WorkflowEventQuery[];
+    last?: EventLookback;
+  } | null>(null);
+  const result = snapshot?.result;
+  const applied = snapshot?.query;
+  const pages = snapshot?.pages ?? [];
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
-  const [pages, setPages] = useState<WorkflowEventQuery[]>([]);
+  const metadataRequested = useRef(false);
   const request = useRef<AbortController | null>(null);
   const exportRequest = useRef<AbortController | null>(null);
   const fields = useMemo(
@@ -92,9 +105,12 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     }
   }, [draft, types]);
   const matchesApplied =
-    applied && desired.query && workflowEventQueryIdentity(desired.query) === workflowEventQueryIdentity(applied);
+    snapshot &&
+    desired.query &&
+    workflowEventQueryIdentity(desired.query, draft.last) === workflowEventQueryIdentity(snapshot.query, snapshot.last);
 
   const cancelReads = useCallback(() => {
+    metadataRequested.current = false;
     request.current?.abort();
     setBusy(false);
     exportRequest.current?.abort();
@@ -115,9 +131,7 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     function deny() {
       if (latestOpening.current !== scope) return;
       cancelReads();
-      setResult(null);
-      setApplied(null);
-      setPages([]);
+      setSnapshot(null);
       clear();
       for (const handler of handlers) handler();
     }
@@ -139,7 +153,18 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
   }, [cancelReads, clear, scope]);
   const { clearDeniedResults } = access;
 
-  async function run(query: WorkflowEventQuery, previous: WorkflowEventQuery[], discover = false) {
+  // Re-evaluate rolling periods only for new reads. Pagination and projection
+  // changes must use the bounds of the displayed result.
+  function freshQuery(query: WorkflowEventQuery, last?: EventLookback) {
+    return last ? { ...query, ...resolveEventPeriod({ ...query, last }) } : query;
+  }
+
+  async function run(
+    query: WorkflowEventQuery,
+    last: EventLookback | undefined,
+    previous: WorkflowEventQuery[],
+    discover = false,
+  ) {
     cancelReads();
     setExportError('');
     const owner = new AbortController();
@@ -149,12 +174,15 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     try {
       const next = await workflowEventsRequest('query', query, owner.signal);
       if (owner.signal.aborted) return;
-      setResult(next);
-      setApplied({ ...query, ...(next.outcomeView ? { outcomeView: next.outcomeView } : {}) });
-      setPages(previous);
+      setSnapshot({
+        query: { ...query, outcomeView: next.outcomeView },
+        result: next,
+        pages: previous,
+        last,
+      });
       if (discover) {
         try {
-          await discovery.refresh(query, owner.signal);
+          await discovery.refresh(query, owner.signal, last);
         } catch (e) {
           if (!owner.signal.aborted && clearDeniedResults(e))
             setError(e instanceof Error ? e.message : 'Access denied.');
@@ -170,23 +198,51 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     }
   }
 
+  // Reopening can replay a split from an earlier server. Only those reads
+  // must wait for this opening's capabilities. Ordinary reads start immediately.
+  const queryToRefresh = applied ?? desired.query;
+  const splitBlocked = !!queryToRefresh?.timeBucket && !canSplitByTime;
+  const waitingForSplit = splitBlocked && canSplitByTime === null;
   useEffect(() => {
-    if (!browsing) return;
-    const query = applied ?? desired.query;
-    if (query)
-      void run(
-        query.outcomeView ? { ...query, cursor: undefined, outcomeView: undefined } : query,
-        query.outcomeView ? [] : pages,
-        !discovery.lookup(query).sample,
-      );
-    else setError(desired.error);
+    if (!browsing || waitingForSplit) return;
+    const query = queryToRefresh;
+    if (splitBlocked) {
+      metadataRequested.current = false;
+      setSnapshot(null);
+      setError('');
+      setExportError('');
+      return;
+    }
+    const last = snapshot ? snapshot.last : draft.last;
+    if (query) {
+      const restart = last || query.outcomeView;
+      const current = restart ? { ...freshQuery(query, last), cursor: undefined, outcomeView: undefined } : query;
+      void run(current, last, restart ? [] : pages, !!last || !discovery.lookup(query).sample);
+    } else setError(desired.error);
     return cancelReads;
     // Each visit owns its reads. Drafts and results remain mounted across closes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browsing]);
+  }, [browsing, waitingForSplit]);
+
+  // Adding the first run column must not cancel an export, page read or field lookup.
+  // Consume the request once idle, and only for the result still matching this draft.
+  useEffect(() => {
+    if (!metadataRequested.current || busy || exporting || splitBlocked) return;
+    metadataRequested.current = false;
+    if (
+      matchesApplied &&
+      desired.query?.includeRunMetadata &&
+      !snapshot.query.includeRunMetadata &&
+      !error &&
+      !exportError
+    ) {
+      const { from, to } = snapshot.query;
+      void run({ ...desired.query, from, to }, snapshot.last, []);
+    }
+  });
 
   function submit() {
-    if (desired.query) void run(desired.query, [], true);
+    if (desired.query) void run(freshQuery(desired.query, draft.last), draft.last, [], true);
     else setError(desired.error);
   }
 
@@ -202,7 +258,8 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     setExporting(true);
     const fileName = `workflow-${desired.query.mode}-${new Date().toISOString().replaceAll(':', '-')}.csv`;
     try {
-      const blob = await prepareWorkflowEventsCsv(desired.query, draft.columns.map(decodeEventColumn), owner.signal);
+      const query = freshQuery(desired.query, draft.last);
+      const blob = await prepareWorkflowEventsCsv(query, draft.columns.map(decodeEventColumn), owner.signal);
       if (!owner.signal.aborted && exportRequest.current === owner) triggerBrowserDownload(blob, fileName);
     } catch (e) {
       if (!owner.signal.aborted && exportRequest.current === owner) {
@@ -217,63 +274,32 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
     }
   }
 
-  function addField(pathText: string, type: string) {
-    try {
-      const field = parseEventDataPath(pathText);
-      const name = encodeEventField(field);
-      if (
-        !manualFields.some((item) => encodeEventField(item.field) === name) &&
-        manualFields.filter((item) => item.field.kind === 'data').length >= 256
-      ) {
-        setError('Use at most 256 custom fields. Remove one before adding another.');
-        return false;
-      }
-      setManualFields((previous) => [
-        ...previous.filter((item) => encodeEventField(item.field) !== name),
-        { field, type: eventScalarType(type) },
-      ]);
-      setError('');
-      return true;
-    } catch {
-      setError('Enter a field path, or a JSON array of path segments (at most eight).');
-      return false;
-    }
-  }
   return {
     draft,
+    last: draft.last,
     access,
     setDraft,
     setColumns: (columns: string[]) => {
+      // The rebuilt query tells us whether this edit actually added a run column.
+      if (!desired.query?.includeRunMetadata) metadataRequested.current = true;
       setDraft((previous) => ({ ...previous, columns }));
-      // Only adding the first run column to the displayed query can require another read.
-      if (
-        browsing &&
-        matchesApplied &&
-        desired.query?.mode === 'events' &&
-        !desired.query.includeRunMetadata &&
-        !applied.includeRunMetadata &&
-        columnsNeedRunMetadata(columns)
-      )
-        void run({ ...desired.query, includeRunMetadata: true }, []);
     },
     fields,
-    customFields: manualFields.flatMap(({ field, type }) =>
-      field.kind === 'data' ? [{ field, name: encodeEventField(field), label: eventPathLabel(field.path), type }] : [],
-    ),
+    manualFields,
+    setManualFields,
     discovery,
     // Only hand off a valid source from an active or successfully loaded view.
     eventSource: busy || applied ? source : undefined,
     eventNames,
     result,
     applied,
-    busy,
+    busy: busy || waitingForSplit,
     exporting,
     exportError,
     downloadCsv,
     canExport: Boolean(desired.query && (draft.mode === 'summary' || draft.columns.length)),
     error,
     submit,
-    addField,
     removeField: (name: string) => {
       setManualFields((previous) => previous.filter((item) => encodeEventField(item.field) !== name));
       setDraft((previous) => removeWorkflowEventField(previous, name));
@@ -284,22 +310,23 @@ export function useWorkflowEventsController({ open, browsing }: { open: boolean;
         types,
         manualFields.map(({ field }) => field),
       ),
-    restoreQuery: (definition: SavedWorkflowEventQuery['definition']) => {
+    restoreQuery: (definition: SavedWorkflowEventQuery['definition'], last?: EventLookback) => {
       const restored = restoreWorkflowEventQuery(definition);
       cancelReads();
       setExportError('');
       setError('');
-      replaceDraft({ ...restored.draft, retained: [] });
+      replaceDraft({ ...restored.draft, last, retained: [] });
       setManualFields(restored.fields);
     },
     stale: Boolean(result && (error || !matchesApplied)),
     hasPrevious: pages.length > 0,
     previous: () => {
       const query = pages.at(-1);
-      if (query) void run(query, pages.slice(0, -1));
+      if (query) void run(query, snapshot?.last, pages.slice(0, -1));
     },
     next: () => {
-      if (applied && result?.nextCursor) void run({ ...applied, cursor: result.nextCursor }, [...pages, applied]);
+      if (applied && result?.nextCursor)
+        void run({ ...applied, cursor: result.nextCursor }, snapshot?.last, [...pages, applied]);
     },
   };
 }

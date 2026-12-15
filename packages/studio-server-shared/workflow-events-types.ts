@@ -74,7 +74,10 @@ export type WorkflowEventRule = {
   value?: string | number | boolean | Array<string | number | boolean>;
 };
 export type WorkflowEventFilter = WorkflowEventRule | { combinator: 'and' | 'or'; rules: WorkflowEventFilter[] };
+export const eventBucketUnits = ['minute', 'hour', 'day', 'week', 'month', 'year'] as const;
+export type EventTimeBucket = { unit: (typeof eventBucketUnits)[number]; timeZone: string };
 export type WorkflowEventQuery = {
+  timeBucket?: EventTimeBucket;
   includeRunMetadata?: boolean;
   outcomeView?: string;
   from: string;
@@ -89,6 +92,7 @@ export type WorkflowEventQuery = {
   cursor?: string;
 };
 export type WorkflowEventRow = {
+  bucketStart?: string;
   eventId: string;
   recordedAt: string;
   eventName: string;
@@ -102,7 +106,7 @@ export type WorkflowEventQueryResult = {
   outcomeView?: string;
   queriedAt: string;
   rows: WorkflowEventRow[];
-  groups: Array<{ keys: Array<{ type: string; value: unknown }>; count: string }>;
+  groups: Array<{ bucketStart?: string; keys: Array<{ type: string; value: unknown }>; count: string }>;
   nextCursor: string | null;
   truncated: boolean;
   excludedCount?: string;
@@ -113,6 +117,7 @@ export type WorkflowEventCapabilities = {
   canBrowse: boolean;
   canCombine?: boolean;
   canAnalyze?: boolean;
+  canSplitByTime?: boolean;
   retentionDays: number;
 };
 export type WorkflowEventFields = {
@@ -126,9 +131,30 @@ export type WorkflowEventFields = {
 export type WorkflowEventColumn = 'time' | 'event' | 'project' | WorkflowEventField;
 export const WORKFLOW_EVENT_DEFAULT_COLUMNS = ['time', 'event', 'project'] as const;
 
+// Only saved definitions carry a rolling period. Executable queries use fixed bounds.
+export const eventPeriodUnits = ['hours', 'days', 'weeks', 'months'] as const;
+export type EventLookback = { amount: number; unit: (typeof eventPeriodUnits)[number] };
+
+// Months use local calendar time. Shorter units keep their elapsed duration across clock changes.
+export function eventLookbackStart({ amount, unit }: EventLookback, end: number) {
+  if (!Number.isSafeInteger(amount) || amount < 1) return;
+  const start = new Date(end);
+  if (unit === 'months') {
+    const target = start.getMonth() - amount;
+    const lastDay = new Date(end);
+    lastDay.setMonth(target + 1, 0);
+    start.setMonth(target, Math.min(start.getDate(), lastDay.getDate()));
+  } else {
+    const hours = { hours: 1, days: 24, weeks: 168 }[unit];
+    start.setTime(end - amount * hours * 3600000);
+  }
+  if (start.getUTCFullYear() >= 1) return start;
+}
+
 export type SavedWorkflowEventQuery = {
   id: string;
   name: string;
+  last?: EventLookback;
   definition: {
     query: Omit<WorkflowEventQuery, 'cursor' | 'limit' | 'outcomeView' | 'includeRunMetadata'>;
     source: string;

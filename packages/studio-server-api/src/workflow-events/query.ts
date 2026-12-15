@@ -6,6 +6,10 @@ import {
   needsOutcomeView,
   isWorkflowEventRange,
   isWorkflowEventPathSegment,
+  eventPeriodUnits,
+  eventBucketUnits,
+  type EventTimeBucket,
+  eventLookbackStart,
   WORKFLOW_EVENT_METADATA_FIELDS,
   type WorkflowEventField,
   type WorkflowEventQuery,
@@ -30,6 +34,29 @@ const scalar = z.union([
     .refine((n) => !Number.isInteger(n) || Number.isSafeInteger(n)),
   z.boolean(),
 ]);
+export const savedLookback = z
+  .strictObject({ amount: z.number(), unit: z.enum(eventPeriodUnits) })
+  .refine((last) => !!eventLookbackStart(last, Date.now()))
+  .optional();
+
+export const eventBucketSchema = z
+  .strictObject({
+    unit: z.enum(eventBucketUnits),
+    timeZone: z
+      .string()
+      .max(100)
+      .regex(/^[A-Za-z][A-Za-z0-9_+\-/]*$/)
+      .refine((timeZone) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone });
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+  })
+  .optional();
+
 export const eventFieldSchema = z.union([
   z.strictObject({
     kind: z.literal('data'),
@@ -65,6 +92,7 @@ const filter: z.ZodType<WorkflowEventFilter> = z.lazy(() =>
   ]),
 );
 const schema = z.strictObject({
+  timeBucket: eventBucketSchema,
   includeRunMetadata: z.boolean().optional(),
   outcomeView: z.string().max(3072).optional(),
   from: z.string().datetime({ offset: true }),
@@ -81,7 +109,50 @@ const schema = z.strictObject({
 export class EventQueryError extends Error {
   readonly status = 400;
 }
-export const eventTimeSql = `to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+export const utcTimeSql = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+export const eventTimeSql = utcTimeSql('recorded_at');
+
+// Keep the native timestamp through grouping, joins and ordering. Only format returned rows.
+export function eventBucketSql(bucket: EventTimeBucket | undefined, param: (value: unknown) => string) {
+  if (!bucket) return;
+  const unit = param(bucket.unit);
+  const zone = param(bucket.timeZone);
+  const start = (instant: string) => {
+    const floor = `date_trunc(${unit},${instant},${zone})`;
+    if (bucket.unit !== 'hour') return floor;
+    // PostgreSQL keeps the instant's UTC offset when truncating an hour. If the
+    // offset changed partway through it, the nominal start uses the old offset.
+    // Only in that short hour, find its first minute on the new clock.
+    const local = `(${instant} AT TIME ZONE ${zone})`;
+    return `CASE WHEN (${floor} AT TIME ZONE ${zone}) = date_trunc('hour',${local}) THEN ${floor}
+      ELSE (SELECT min(m) FROM generate_series(${floor},${instant},interval '1 minute') m
+        WHERE (m AT TIME ZONE ${zone}) + (${instant} - m) = ${local}) END`;
+  };
+  return {
+    start,
+    // Generate only ungrouped count rows. Keep the set-returning function in the
+    // SELECT list so LIMIT stops even a centuries-long minute series early.
+    series(from: string, to: string) {
+      // The last included instant can be in the first occurrence of a repeated
+      // midnight. Compare local dates before converting them back to instants.
+      const end = `(${to} - interval '1 microsecond')`;
+      const clock = bucket.unit === 'hour' || bucket.unit === 'minute';
+      const first = clock ? start(from) : `date_trunc(${unit},${from} AT TIME ZONE ${zone})`;
+      const last = clock ? end : `${end} AT TIME ZONE ${zone}`;
+      // Sample quarter hours to catch short hours and realign after offset
+      // changes. Use the same key as the event rows, including repeated hours.
+      const hourly = bucket.unit === 'hour';
+      const step = param(hourly ? '15 minutes' : '1 ' + bucket.unit);
+      const instant = hourly ? start('tick') : clock ? 'tick' : `tick AT TIME ZONE ${zone}`;
+      // A skipped civil date (e.g. Apia in 2011) can consume one probe
+      // before DISTINCT. Always leave room to detect a 501st result.
+      const limit = hourly ? 4 * 501 : bucket.unit === 'day' ? 502 : 501;
+      return `SELECT DISTINCT ${instant} AS period_start FROM (
+        SELECT generate_series(${first},${last},${step}::interval) AS tick LIMIT ${limit}
+      ) AS calendar WHERE ${from} < ${to}`;
+    },
+  };
+}
 export const eventMetadataColumns: Readonly<Record<string, string | undefined>> = {
   eventName: 'event_name',
   source: 'source',
@@ -205,7 +276,10 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
   };
   const field = (f: WorkflowEventField) => sqlEventField(f, param);
   const condition = (f: WorkflowEventFilter) => sqlFilter(f, field, param);
-  const filters = [`recorded_at >= ${param(q.from)}::timestamptz`, `recorded_at < ${param(q.to)}::timestamptz`];
+  const from = `${param(q.from)}::timestamptz`,
+    to = `${param(q.to)}::timestamptz`;
+  const filters = [`recorded_at >= ${from}`, `recorded_at < ${to}`];
+  const time = eventBucketSql(q.timeBucket, param);
   if (q.eventName) filters.push(`event_name = ${param(q.eventName)}`);
   if (q.filter) filters.push(condition(q.filter));
   const fingerprint = eventQueryFingerprint(q);
@@ -243,7 +317,8 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
     const metadata = withOutcomes
       ? `metadata || jsonb_build_object('runResult',__run_result,'runDurationMs',__run_duration)`
       : 'metadata';
-    const projection = `event_id AS "eventId", ${eventTimeSql} AS "recordedAt", event_name AS "eventName", source, project_id AS "projectId", operation_id AS "operationId", ${metadata} AS metadata, payload AS data`;
+    const period = time ? `${utcTimeSql(time.start('recorded_at'))} AS "bucketStart",` : '';
+    const projection = `${period} event_id AS "eventId", ${eventTimeSql} AS "recordedAt", event_name AS "eventName", source, project_id AS "projectId", operation_id AS "operationId", ${metadata} AS metadata, payload AS data`;
     if (withOutcomes && !outcomeFilter(q.filter)) {
       const source = outcomeJoin('selected');
       return {
@@ -266,7 +341,9 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
     (x, i) => `CASE WHEN jsonb_typeof(${x}) IN ('string','number','boolean','null') THEN ${x} ELSE NULL END AS g${i}`,
   );
   const distinct = q.metric === 'distinct' ? field(q.distinctField!) : null;
-  const aliases = groups.map((_, i) => `g${i}`);
+  const fieldAliases = groups.map((_, i) => `g${i}`);
+  const aliases = time ? ['period_start', ...fieldAliases] : fieldAliases;
+  if (time) groups.unshift(`${time.start('recorded_at')} AS period_start`);
   const invalidGroup =
     groupFields.map((x) => `COALESCE(jsonb_typeof(${x}) IN ('array','object'),FALSE)`).join(' OR ') || 'FALSE';
   const usable = `NOT invalid_group${distinct ? ' AND d IS NOT NULL' : ''}`;
@@ -292,12 +369,29 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
     };
   // The small aggregate result is reused for exclusions; distinct aggregation
   // runs once, not again for a grand-total grouping set. This is one snapshot.
-  const display = aliases.map(
+  const grouped = `SELECT ${aliases.join(',')},invalid_group,${metric} AS count,${excluded} AS excluded FROM (${population}) AS selected GROUP BY ${aliases.join(',')},invalid_group`;
+  if (time && !groupFields.length) {
+    return {
+      values,
+      fingerprint,
+      text: `WITH grouped AS (${grouped})
+        SELECT ${utcTimeSql('period_start')} AS "bucketStart", COALESCE(count,0)::text AS count,
+          (SELECT COALESCE(SUM(excluded),0)::text FROM grouped) AS excluded
+        FROM (${time.series(from, to)}) periods FULL JOIN grouped USING (period_start)
+        ORDER BY period_start LIMIT 501`,
+    };
+  }
+  const display = fieldAliases.map(
     (g) => `jsonb_build_object('type',COALESCE(jsonb_typeof(${g}),'missing'),'value',${g}) AS ${g}`,
   );
+  if (time) display.unshift(`${utcTimeSql('period_start')} AS "bucketStart"`);
+  const order = time ? ['"bucketStart"', ...fieldAliases] : fieldAliases;
   return {
     values,
     fingerprint,
-    text: `WITH grouped AS (SELECT ${aliases.join(',')},invalid_group,${metric} AS count,${excluded} AS excluded FROM (${population}) AS selected GROUP BY ${aliases.join(',')},invalid_group) SELECT * FROM (SELECT ${display.join(',')},count::text,'0'::text AS excluded,FALSE AS total FROM grouped WHERE NOT invalid_group UNION ALL SELECT ${aliases.map(() => 'NULL::jsonb').join(',')},'0',COALESCE(SUM(excluded),0)::text,TRUE FROM grouped) AS result ORDER BY total DESC,${aliases.join(',')} LIMIT 502`,
+    text: `WITH grouped AS (${grouped}) SELECT * FROM (
+      SELECT ${display.join(',')},count::text,'0'::text AS excluded,FALSE AS total FROM grouped WHERE NOT invalid_group
+      UNION ALL SELECT ${aliases.map(() => 'NULL').join(',')},'0',COALESCE(SUM(excluded),0)::text,TRUE FROM grouped
+    ) AS result ORDER BY total DESC,${order.join(',')} LIMIT 502`,
   };
 }

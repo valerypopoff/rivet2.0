@@ -6,10 +6,13 @@ import {
 } from '../../../studio-server-shared/workflow-events-types.js';
 import {
   allowedStatistics,
+  analysisColumnKeys,
   properties,
   propertyInfo,
   scalarTypes,
   statistics,
+  validAnalysisColumns,
+  type AnalysisColumn,
   type AnalysisQuery,
   type AnalysisProperty,
   type Statistic,
@@ -17,6 +20,9 @@ import {
 } from '../../../studio-server-shared/workflow-events-analytics.js';
 import {
   eventFieldSchema,
+  eventBucketSchema,
+  eventBucketSql,
+  utcTimeSql,
   EventQueryError,
   eventTimeSql,
   parseEventQueryDefinition,
@@ -25,8 +31,10 @@ import {
 } from './query.js';
 
 export const typedFieldSchema = z.strictObject({ field: eventFieldSchema, type: z.enum(scalarTypes) });
+export const analysisColumnsSchema = z.array(z.enum(analysisColumnKeys)).max(analysisColumnKeys.length);
 const schema = z.strictObject({
   mode: z.literal('analytics'),
+  timeBucket: eventBucketSchema,
   source: z.strictObject({
     from: z.string(),
     to: z.string(),
@@ -41,7 +49,7 @@ const schema = z.strictObject({
   gapLimitSeconds: z.number().min(0.000001).finite().optional(),
 });
 
-export function parseAnalysis(input: unknown): AnalysisQuery {
+export function parseAnalysis(input: unknown, columns?: AnalysisColumn[]): AnalysisQuery {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new EventQueryError('Check the entity, property and report settings.');
   const q = parsed.data;
@@ -57,6 +65,8 @@ export function parseAnalysis(input: unknown): AnalysisQuery {
     throw new EventQueryError('Invalid metadata field type.');
   if (!allowedStatistics(q.property, q.input?.type).includes(q.statistic))
     throw new EventQueryError('Choose a compatible statistic.');
+  if (columns && !validAnalysisColumns(q, columns))
+    throw new EventQueryError('Choose unique columns available in this report.');
   if (!info.usesGaps && q.gapLimitSeconds !== undefined)
     throw new EventQueryError('Only intervals can have a time limit.');
   return { ...q, source };
@@ -84,7 +94,10 @@ export function compileAnalysis(q: AnalysisQuery) {
     FROM workflow_events e LEFT JOIN workflow_event_run_results r
     ON r.source=e.source AND r.root_project_id=e.root_project_id AND r.root_run_id=e.metadata->>'rootRunId') AS entries`
     : 'workflow_events';
-  const where = [`recorded_at >= ${param(source.from)}::timestamptz`, `recorded_at < ${param(source.to)}::timestamptz`];
+  const from = `${param(source.from)}::timestamptz`,
+    to = `${param(source.to)}::timestamptz`;
+  const where = [`recorded_at >= ${from}`, `recorded_at < ${to}`];
+  const time = eventBucketSql(q.timeBucket, param);
   if (source.eventName) where.push(`event_name=${param(source.eventName)}`);
   if (source.filter) where.push(sqlFilter(source.filter, field, param));
   const key = (f?: WorkflowEventField) => (f ? field(f) : "'true'::jsonb");
@@ -96,12 +109,15 @@ export function compileAnalysis(q: AnalysisQuery) {
   const validKey = (name: string) =>
     `jsonb_typeof(${name}) IN ('number','boolean','string') AND ${name} <> '""'::jsonb`;
   const ctes = [
-    `events AS (SELECT event_id,recorded_at,${key(q.entity)} AS subject,${key(q.breakdown)} AS bucket,${value} AS raw_value
+    `events AS (SELECT event_id,recorded_at,${time?.start('recorded_at') ?? 'NULL::timestamptz'} AS period_start,
+      ${key(q.entity)} AS subject,${key(q.breakdown)} AS bucket,${value} AS raw_value
       FROM ${table} WHERE ${where.join(' AND ')})`,
-    `samples AS (SELECT event_id,recorded_at,subject,bucket,${typed} AS reading,
+    `samples AS (SELECT event_id,recorded_at,subject,period_start,bucket,${typed} AS reading,
       (${validKey('subject')} AND ${validKey('bucket')}) AS valid FROM events)`,
   ];
-  const order = 'PARTITION BY bucket,subject ORDER BY recorded_at,event_id';
+  const group = 'period_start,bucket';
+  const history = `${group},subject`;
+  const order = `PARTITION BY ${history} ORDER BY recorded_at,event_id`;
   const gap = seconds('(recorded_at-prior_time)');
   const expressions: Record<AnalysisProperty, string> = {
     events: '1',
@@ -135,20 +151,20 @@ export function compileAnalysis(q: AnalysisQuery) {
   let observation: string;
   if (usesGaps) {
     // Compute adjacency before excluding long pauses or missing values. Never bridge a removed pair.
-    ctes.push(`pairs AS (SELECT bucket,subject,recorded_at,reading,lag(recorded_at) OVER w AS prior_time,
+    ctes.push(`pairs AS (SELECT ${history},recorded_at,reading,lag(recorded_at) OVER w AS prior_time,
       lag(reading) OVER w AS prior FROM samples WHERE valid WINDOW w AS (${order}))`);
     // Match recorded_at precision even when converting fractional minutes leaves floating point noise.
     const cutoff = q.gapLimitSeconds === undefined ? '' : ` AND ${gap} < round(${param(q.gapLimitSeconds)}::numeric,6)`;
     const eligible = `prior_time IS NOT NULL${cutoff}`;
     observation =
       unit === 'interval'
-        ? `SELECT bucket,${expr} AS v FROM pairs WHERE ${eligible}`
-        : `SELECT bucket,${expr} FILTER (WHERE ${eligible}) AS v FROM pairs GROUP BY bucket,subject`;
+        ? `SELECT ${group},${expr} AS v FROM pairs WHERE ${eligible}`
+        : `SELECT ${group},${expr} FILTER (WHERE ${eligible}) AS v FROM pairs GROUP BY ${history}`;
   } else if (property === 'first' || property === 'last' || property === 'change') {
-    observation = `SELECT DISTINCT ON (bucket,subject) bucket,${expr} AS v FROM samples WHERE valid
+    observation = `SELECT DISTINCT ON (${history}) ${group},${expr} AS v FROM samples WHERE valid
       WINDOW w AS (${order} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`;
   } else {
-    observation = `SELECT bucket,${expr} AS v FROM samples WHERE valid${unit === 'entity' ? ' GROUP BY bucket,subject' : ''}`;
+    observation = `SELECT ${group},${expr} AS v FROM samples WHERE valid${unit === 'entity' ? ' GROUP BY ' + history : ''}`;
   }
   const measure = {
     count: 'count(*)',
@@ -162,10 +178,15 @@ export function compileAnalysis(q: AnalysisQuery) {
   }[statistic];
   ctes.push(
     `observations AS (${observation})`,
-    `results AS (SELECT bucket,to_jsonb(${measure}) AS value,count(*)::text AS count FROM observations
-      WHERE v IS NOT NULL GROUP BY bucket${statistic === 'distribution' ? ',v' : ''} ORDER BY bucket,value LIMIT 501)`,
-    `cells AS (SELECT bucket,value,jsonb_build_object('group',${q.breakdown ? 'bucket' : 'NULL'},'value',value,'count',count) AS cell FROM results)`,
+    `results AS (SELECT ${group},to_jsonb(${measure}) AS value,count(*)::text AS count FROM observations
+      WHERE v IS NOT NULL GROUP BY ${group}${statistic === 'distribution' ? ',v' : ''} ORDER BY ${group},value LIMIT 501)`,
   );
+  // Only counts have a meaningful zero. Don't invent a group or a measurement for an empty period.
+  const fill = time && !q.breakdown && (statistic === 'count' || statistic === 'distinct');
+  const periods = fill ? `FULL JOIN (${time.series(from, to)}) periods USING (period_start)` : '';
+  const periodCell = time ? `'bucketStart',${utcTimeSql('period_start')},` : '';
+  ctes.push(`cells AS (SELECT ${group},value,jsonb_build_object(${periodCell}'group',${q.breakdown ? 'bucket' : 'NULL'},
+    'value',COALESCE(value,'0'::jsonb),'count',COALESCE(count,'0')) AS cell FROM results ${periods})`);
   // Check the complete response size in PostgreSQL, before building or transferring a large JSON array.
   return {
     values,
@@ -174,7 +195,7 @@ export function compileAnalysis(q: AnalysisQuery) {
       (SELECT count(*)::text FROM samples WHERE valid IS NOT TRUE) AS invalid,
       (SELECT count(*)::text FROM observations WHERE v IS NULL) AS excluded,
       CASE WHEN (SELECT count(*)>500 OR sum(octet_length(cell::text)+2)>4194304 FROM cells)
-        THEN NULL ELSE COALESCE((SELECT jsonb_agg(cell ORDER BY bucket,value) FROM cells),'[]'::jsonb) END AS rows`,
+        THEN NULL ELSE COALESCE((SELECT jsonb_agg(cell ORDER BY ${group},value) FROM cells),'[]'::jsonb) END AS rows`,
   };
 }
 
@@ -185,7 +206,10 @@ export function analysisResult(row: {
   rows: AnalysisResult['rows'] | null;
 }): AnalysisResult {
   const rows = row.rows;
-  if (!rows) throw new EventQueryError('Report exceeds 500 rows or 4 MiB. Narrow the dates or filters.');
+  if (!rows)
+    throw new EventQueryError(
+      'Report exceeds 500 rows or 4 MiB. Use larger time buckets or narrow the dates or filters.',
+    );
   if (
     rows.some(({ value, group }) =>
       [value, group].some(

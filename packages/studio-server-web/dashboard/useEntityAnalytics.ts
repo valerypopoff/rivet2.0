@@ -3,7 +3,6 @@ import type {
   AnalysisLibrary,
   AnalysisQuery,
   AnalysisResult,
-  ScalarType,
 } from '../../studio-server-shared/workflow-events-analytics';
 import { analysisLibraryResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
@@ -15,6 +14,7 @@ import {
   retainAnalysisFields,
   reportFields,
   restoreAnalysis,
+  visibleAnalysisColumns,
   type AnalysisDraft,
 } from './entityAnalytics';
 import { triggerBrowserDownload } from './workflowApi';
@@ -26,13 +26,20 @@ import {
   decodeEventField,
   encodeEventField,
   eventFieldSource,
+  periodIdentity,
   newWorkflowEventQueryId,
-  parseEventDataPath,
   clearEventConditions,
   type EventFieldSource,
 } from './workflowEventsQuery';
 
 const empty: AnalysisLibrary = { entities: [], reports: [] };
+function reportSource(report: AnalysisDraft['original']) {
+  return report ? { ...report.query.source, last: report.last } : undefined;
+}
+
+function reportIdentity(query: AnalysisQuery, last: AnalysisDraft['last']) {
+  return JSON.stringify({ ...query, source: periodIdentity(query.source, last) });
+}
 export type AnalyticsProps = {
   draft: AnalysisDraft;
   discovery: WorkflowEventDiscovery;
@@ -44,9 +51,13 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   const { clearDeniedResults } = access;
   const [error, setError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
-  const [report, setReport] = useState<{ query: AnalysisQuery; result: AnalysisResult } | null>(null);
+  const [report, setReport] = useState<{
+    query: AnalysisQuery;
+    result: AnalysisResult;
+    last: AnalysisDraft['last'];
+  } | null>(null);
   const [busy, setBusy] = useState<'fields' | 'report' | 'export' | null>(null);
-  const [opening, setOpening] = useState(openingSource);
+  const [opening, setOpening] = useState(() => reportSource(draft.original) ?? openingSource);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   const resource = useWorkflowEventResource(analysisLibraryResource, access);
@@ -104,7 +115,11 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   }, [access]);
   function update(patch: Partial<AnalysisDraft>) {
     setError('');
-    if (busy === 'fields' && !('original' in patch) && ('from' in patch || 'to' in patch || 'eventName' in patch)) {
+    if (
+      busy === 'fields' &&
+      !('original' in patch) &&
+      ('from' in patch || 'to' in patch || 'last' in patch || 'eventName' in patch)
+    ) {
       request.current?.abort();
       setBusy(null);
     }
@@ -121,29 +136,17 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
     const saved = reports.find((r) => r.id === id);
     try {
       const next = saved ? restoreAnalysis(saved) : { original: null, name: '' };
-      const reuse =
-        busy === 'fields' && source && saved && sameFieldSource(source, eventFieldSource(saved.query.source));
+      const nextSource = reportSource(saved ?? null);
+      const reuse = busy === 'fields' && source && nextSource && sameFieldSource(source, eventFieldSource(nextSource));
       if (!reuse) {
         request.current?.abort();
         setBusy(null);
       }
       setReport(null);
       update(next);
-      setOpening(reuse ? undefined : saved?.query.source);
+      setOpening(reuse ? undefined : nextSource);
     } catch {
       setError('Unable to open this saved report.');
-    }
-  }
-  function addField(path: string, type: ScalarType) {
-    try {
-      const field = parseEventDataPath(path);
-      const custom = draft.custom.filter((f) => encodeEventField(f.field) !== encodeEventField(field));
-      if (custom.length >= 256 && custom.length === draft.custom.length) throw new Error();
-      update({ custom: [...custom, { field, type }] });
-      return true;
-    } catch {
-      setError('Enter a valid field path. Use at most 256 custom fields.');
-      return false;
     }
   }
   function removeField(key: string) {
@@ -197,7 +200,14 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
         if (!name || next.some((r) => r.name.toLowerCase() === name.toLowerCase()))
           throw new Error('Choose a unique report name.');
         const query = currentQuery();
-        next.push({ id, name, query, fields: reportFields(draft, fields) });
+        next.push({
+          id,
+          name,
+          query,
+          last: draft.last,
+          columns: visibleAnalysisColumns(draft),
+          fields: reportFields(draft, fields),
+        });
       }
       setError('');
       const saved = await library.save({ entities, reports: next }, 'report');
@@ -231,7 +241,11 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   );
 
   const needsSample =
-    opening && !sample && !accessDenied && source && sameFieldSource(source, eventFieldSource(opening));
+    opening &&
+    (!sample || (draft.original && opening.last)) &&
+    !accessDenied &&
+    source &&
+    sameFieldSource(source, eventFieldSource(opening));
   // Try once on open, including a return to a previously interrupted read.
   // Saving or typing in the source controls must never start a request.
   useEffect(() => {
@@ -247,9 +261,9 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
       const query = currentQuery();
       const result = await requestAnalysis(query, signal);
       if (signal.aborted) return;
-      if (action === 'report') setReport({ query, result });
+      if (action === 'report') setReport({ query, result, last: draft.last });
       else {
-        const { headers, cells } = analysisTable(query, result);
+        const { headers, cells } = analysisTable(query, result, { columns: visibleAnalysisColumns(draft) });
         const file = csvWriter();
         file.append([headers, ...cells]);
         triggerBrowserDownload(file.finish(), 'entity-analytics.csv');
@@ -259,7 +273,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   let stale = false;
   if (report) {
     try {
-      stale = JSON.stringify(report.query) !== JSON.stringify(currentQuery());
+      stale = reportIdentity(report.query, report.last) !== reportIdentity(currentQuery(), draft.last);
     } catch {
       stale = true;
     }
@@ -288,7 +302,6 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
     selectReport,
     saveReport,
     saveEntity,
-    addField,
     removeField,
     saved: library.saved && library.status === 'report',
   };

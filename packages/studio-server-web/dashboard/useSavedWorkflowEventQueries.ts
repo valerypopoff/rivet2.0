@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import type { SavedWorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
+import type { EventLookback, SavedWorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
 import { savedWorkflowEventQueriesResource, type AppSettingsResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
 import type { WorkflowEventAccess } from './useWorkflowEventsController';
@@ -7,13 +7,16 @@ import { newWorkflowEventQueryId, restoreWorkflowEventQuery } from './workflowEv
 
 const empty: never[] = [];
 
+type QueryController<D> = {
+  access: WorkflowEventAccess;
+  last?: EventLookback;
+  captureQuery(): D;
+  restoreQuery(definition: D, last?: EventLookback): void;
+};
+
 export function useSavedWorkflowEventQueries(
   open: boolean,
-  controller: {
-    access: WorkflowEventAccess;
-    captureQuery(): SavedWorkflowEventQuery['definition'];
-    restoreQuery(definition: SavedWorkflowEventQuery['definition']): void;
-  },
+  controller: QueryController<SavedWorkflowEventQuery['definition']>,
 ) {
   return useSavedEventDefinitions(open, controller, savedWorkflowEventQueriesResource, restoreWorkflowEventQuery);
 }
@@ -31,10 +34,10 @@ export function useWorkflowEventResource<T>(resource: AppSettingsResource<T, T>,
   }, [resource, access]);
 }
 
-type Entry<D> = { id: string; name: string; definition: D };
+type Entry<D> = { id: string; name: string; last?: EventLookback; definition: D };
 export function useSavedEventDefinitions<D>(
   open: boolean,
-  controller: { captureQuery(): D; restoreQuery(value: D): void; access: WorkflowEventAccess },
+  controller: QueryController<D>,
   resource: AppSettingsResource<{ queries: Entry<D>[] }, { queries: Entry<D>[] }>,
   validate: (value: D) => unknown,
 ) {
@@ -74,7 +77,7 @@ export function useSavedEventDefinitions<D>(
     collection.clearFeedback();
     try {
       const item = queries.find((query) => query.id === id);
-      if (item) controller.restoreQuery(item.definition);
+      if (item) controller.restoreQuery(item.definition, item.last);
       setSelected(item);
       setName(item?.name ?? '');
     } catch {
@@ -97,7 +100,7 @@ export function useSavedEventDefinitions<D>(
         throw new Error('A query with this name already exists. Select it to update it, or choose another name.');
       const id = selectedId || newWorkflowEventQueryId();
       const next = queries.filter((query) => query.id !== id);
-      if (!remove) next.push({ id, name: title, definition: controller.captureQuery() });
+      if (!remove) next.push({ id, name: title, last: controller.last, definition: controller.captureQuery() });
       const saved = await collection.save({ queries: next });
       if (saved) {
         const item = saved.queries.find((query) => query.id === id);

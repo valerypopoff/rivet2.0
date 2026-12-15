@@ -1,22 +1,26 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import Button, { LoadingButton } from '@atlaskit/button';
-import type { ScalarType } from '../../studio-server-shared/workflow-events-analytics';
+import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './WorkflowEventColumnsSelect';
+import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { EntityMeasurements } from './EntityMeasurements';
 import { EventConditions } from './EventConditions';
-import { analysisTable } from './entityAnalytics';
+import { analysisLayout, analysisTable, visibleAnalysisColumns } from './entityAnalytics';
 import { useEntityAnalytics, type AnalyticsProps } from './useEntityAnalytics';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
-import { encodeEventField, localTime } from './workflowEventsQuery';
+import { encodeEventField } from './workflowEventsQuery';
+import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 
-export function EntityAnalyticsPanel(props: AnalyticsProps) {
+export function EntityAnalyticsPanel(
+  props: AnalyticsProps & { canSplitByTime: boolean | null; onDraggingChange: (dragging: boolean) => void },
+) {
   const d = props.draft;
   const c = useEntityAnalytics(props);
   const { latest } = c;
   const [entityName, setEntityName] = useState('');
   const [identifier, setIdentifier] = useState('');
-  const [path, setPath] = useState('');
-  const [type, setType] = useState<ScalarType>('string');
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const fieldInput = useCustomFieldInput();
   const editing = c.entities.find((e) => encodeEventField(e.field) === identifier);
   const normalizedName = entityName.trim().toLowerCase();
   const duplicateName = c.entities.some((e) => e !== editing && e.name.toLowerCase() === normalizedName);
@@ -35,7 +39,16 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
       setIdentifier('');
     }
   };
-  const table = useMemo(() => c.report && analysisTable(c.report.query, c.report.result), [c.report]);
+  const shownColumns = visibleAnalysisColumns(d, c.report?.query);
+  const table = useMemo(
+    () =>
+      c.report &&
+      analysisTable(c.report.query, c.report.result, {
+        columns: shownColumns,
+        display: true,
+      }),
+    [c.report, shownColumns],
+  );
   const highestFrequency =
     c.report?.query.statistic === 'distribution' ? Math.max(0, ...c.report.result.rows.map((r) => Number(r.count))) : 0;
   if (c.accessDenied) return <p role="alert">Access to entity analytics was denied. Reopen the view to try again.</p>;
@@ -120,7 +133,7 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
         )}
       </WorkflowEventsSection>
       <hr />
-      <div className="workflow-events-controls">
+      <div className="workflow-events-controls workflow-events-saved">
         <label>
           Saved reports
           <WorkflowEventSelect
@@ -145,7 +158,10 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
             onChange={(e) => c.update({ name: e.target.value })}
           />
         </label>
-        <Button isDisabled={c.disabled || c.conflict} onClick={() => c.saveReport()}>
+        <Button
+          isDisabled={c.disabled || c.conflict || (!!d.timeBucket && !props.canSplitByTime)}
+          onClick={() => c.saveReport()}
+        >
           {d.original ? 'Update report' : 'Save report'}
         </Button>
         {d.original && (
@@ -186,24 +202,6 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
               <option key={name} value={name} />
             ))}
           </datalist>
-          <label>
-            From (local time)
-            <input
-              type="datetime-local"
-              step="0.001"
-              value={localTime(d.from)}
-              onChange={(e) => c.update({ from: e.target.value })}
-            />
-          </label>
-          <label>
-            To (exclusive, local time)
-            <input
-              type="datetime-local"
-              step="0.001"
-              value={localTime(d.to)}
-              onChange={(e) => c.update({ to: e.target.value })}
-            />
-          </label>
           <LoadingButton isLoading={c.busy === 'fields'} isDisabled={!!c.busy} onClick={() => c.run('fields')}>
             Find fields
           </LoadingButton>
@@ -211,97 +209,88 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
         {!c.sample?.length && c.busy !== 'fields' && (
           <p className="analytics-help">Use Find fields to sample matching events, or add a data path below.</p>
         )}
-        <details className="analytics-extra">
-          <summary>Custom fields{d.custom.length ? ` (${d.custom.length})` : ''}</summary>
-          <div className="workflow-events-controls">
-            <input
-              aria-label="Data field path"
-              placeholder="Data path, e.g. thread.id"
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-            />
-            <WorkflowEventSelect
-              label="Field type"
-              value={type}
-              options={['string', 'number', 'boolean'].map((value) => ({ value, label: value }))}
-              onChange={(v) => setType(v as ScalarType)}
-            />
-            <Button
-              onClick={() => {
-                if (c.addField(path, type)) setPath('');
-              }}
-            >
-              Add field
-            </Button>
-          </div>
-          <ul className="workflow-events-custom-fields">
-            {d.custom.map((f) => {
-              const key = encodeEventField(f.field);
-              const label = c.fields.find((item) => item.name === key)?.label;
-              return (
-                <li key={key}>
-                  <code>{label}</code>
-                  <span>{f.type}</span>
-                  <button type="button" aria-label={`Remove custom field ${label}`} onClick={() => c.removeField(key)}>
-                    ×
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </details>
       </WorkflowEventsSection>
+      <WorkflowEventCustomFields
+        label="Report custom fields"
+        input={fieldInput}
+        fields={d.custom}
+        setCustomFields={(custom) => c.update({ custom })}
+        removeField={c.removeField}
+      />
       <WorkflowEventsSection title="Event conditions" className="workflow-events-conditions">
         <EventConditions fields={c.fields} query={d.filters} onChange={(filters) => c.update({ filters })} />
       </WorkflowEventsSection>
       <WorkflowEventsSection title="Report">
         <EntityMeasurements draft={d} fields={c.fields} entities={c.entities} update={c.update} />
       </WorkflowEventsSection>
-      <div className="workflow-events-controls">
-        <LoadingButton
-          appearance="primary"
-          isDisabled={!!c.busy || c.disabled}
-          isLoading={c.busy === 'report'}
-          onClick={() => c.run('report')}
-        >
-          Run report
-        </LoadingButton>
-        <LoadingButton
-          isDisabled={!!c.busy || c.disabled}
-          isLoading={c.busy === 'export'}
-          onClick={() => c.run('export')}
-        >
-          Export CSV
-        </LoadingButton>
-        {c.busy === 'fields' && <span role="status">Finding fields…</span>}
-        {c.stale && <span role="status">Settings changed. Run the report to update the results.</span>}
-      </div>
-      {c.error && <p role="alert">{c.error}</p>}
-      {table && c.report && (
-        <>
-          <p className="analytics-help">
+      <WorkflowEventResultsBar
+        report
+        canSplitByTime={props.canSplitByTime}
+        period={d}
+        onChange={c.update}
+        disabled={c.disabled || c.busy === 'fields'}
+        running={c.busy === 'report'}
+        exporting={c.busy === 'export'}
+        canExport={visibleAnalysisColumns(d)?.length !== 0}
+        onRun={() => c.run('report')}
+        onExport={() => c.run('export')}
+      >
+        {c.busy === 'fields' && <div>Finding fields…</div>}
+        {c.stale && (
+          <div className="workflow-events-warning">Settings changed. Run the report to update the results.</div>
+        )}
+        {c.report && c.report.result.matched !== '0' && (
+          <div>
             {c.report.result.matched} matching events · {c.report.result.invalidKeys} missing or invalid IDs or groups ·{' '}
             {c.report.result.excluded} unavailable measurements
-          </p>
-          {table.cells.length === 0 ? (
-            <p>No measurements for these settings.</p>
-          ) : (
-            <div className="workflow-events-results">
-              <table aria-label="Analytics results">
-                <thead>
+          </div>
+        )}
+      </WorkflowEventResultsBar>
+      {c.error && <p role="alert">{c.error}</p>}
+      {table && (
+        <>
+          {columnsOpen && !c.stale && (
+            <WorkflowEventColumnsSelect
+              options={table.options}
+              columns={table.columns}
+              onChange={(columns) => c.update({ layout: analysisLayout(d, columns) })}
+              onDraggingChange={props.onDraggingChange}
+            />
+          )}
+          <div className="workflow-events-results">
+            <table aria-label="Analytics results">
+              <thead>
+                <tr>
+                  <th className="workflow-events-details-cell">
+                    {!c.stale && (
+                      <WorkflowEventColumnsToggle
+                        open={columnsOpen}
+                        onToggle={() => setColumnsOpen((visible) => !visible)}
+                      />
+                    )}
+                  </th>
+                  {table.headers.map((header) => (
+                    <th key={header} scope="col">
+                      {header}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {!table.columns.length || !table.cells.length ? (
                   <tr>
-                    {table.headers.map((header, i) => (
-                      <th key={i} scope="col">
-                        {header}
-                      </th>
-                    ))}
+                    <td colSpan={table.headers.length + 1}>
+                      {!table.columns.length
+                        ? 'Choose columns to display the results.'
+                        : 'No measurements for these settings.'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {table.cells.map((row, i) => (
+                ) : (
+                  table.cells.map((row, i) => (
                     <tr key={i}>
+                      <td aria-hidden="true" />
                       {row.map((cell, j) =>
-                        highestFrequency && j === row.length - 1 ? (
+                        highestFrequency && j === table.countIndex ? (
                           <td
                             key={j}
                             className="analytics-frequency"
@@ -314,11 +303,11 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
                         ),
                       )}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </div>

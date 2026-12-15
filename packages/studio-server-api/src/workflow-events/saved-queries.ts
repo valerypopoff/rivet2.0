@@ -9,7 +9,7 @@ import {
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
-import { compileEventQuery, eventFieldSchema, parseEventQueryDefinition } from './query.js';
+import { compileEventQuery, eventFieldSchema, parseEventQueryDefinition, savedLookback } from './query.js';
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -17,6 +17,7 @@ const collectionSchema = z.strictObject({
       z.strictObject({
         id: z.string().uuid(),
         name: z.string().trim().min(1).max(100),
+        last: savedLookback,
         definition: z.strictObject({
           query: z.unknown(),
           source: z.string().max(256),

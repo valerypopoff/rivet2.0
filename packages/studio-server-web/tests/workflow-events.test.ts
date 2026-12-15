@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import {
   analysisFields,
+  visibleAnalysisColumns,
   analysisTable,
   buildAnalysis,
   newAnalysisDraft,
@@ -12,7 +13,12 @@ import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import type { AnalysisQuery } from '../../studio-server-shared/workflow-events-analytics';
-import { workflowEventColumns, workflowEventColumnValue } from '../dashboard/workflowEventColumns';
+import {
+  workflowEventCellText,
+  workflowEventColumns,
+  workflowEventColumnValue,
+  workflowEventGroupLabel,
+} from '../dashboard/workflowEventColumns';
 import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
 import {
   buildWorkflowEventQuery,
@@ -25,6 +31,7 @@ import {
   eventFilterValues,
   initialWorkflowEventRange,
   parseWorkflowEventRange,
+  resolveEventPeriod,
   sampledEventType,
   localTime,
   rawEventColumnLabel,
@@ -139,6 +146,11 @@ test('analytics preserves selected numeric fields across discovery and saves onl
   assert.deepEqual(saved, [{ field: scene, type: 'number' }, ...base.custom]);
   const restored = restoreAnalysis({ id: 'id', name: 'Depth', fields: saved, query });
   assert.deepEqual(buildAnalysis(restored, analysisFields(restored, library)), query);
+  assert.throws(() => restoreAnalysis({ ...restored.original!, columns: ['group'] }), /report columns/);
+  const hiddenCount = restoreAnalysis({ ...restored.original!, columns: ['value'] });
+  assert.deepEqual(visibleAnalysisColumns(hiddenCount), ['value']);
+  for (const property of ['elapsed', 'value'] as const)
+    assert.equal(visibleAnalysisColumns({ ...hiddenCount, property }), undefined);
 });
 
 test('inactive history and pause settings stay out of the submitted report', () => {
@@ -186,6 +198,34 @@ test('explicit string IDs override nullable number samples and project scope sta
   });
 });
 
+test('Last month clamps to the final local calendar day and preserves wall time', () => {
+  for (const [year, day] of [
+    [2024, 29],
+    [2025, 28],
+  ] as const) {
+    const end = new Date(year, 2, 31, 14, 30);
+    const period = { ...csvQuery, last: { amount: 1, unit: 'months' as const } };
+    assert.deepEqual(resolveEventPeriod(period, end.getTime()), {
+      from: new Date(year, 1, day, 14, 30).toISOString(),
+      to: end.toISOString(),
+    });
+  }
+});
+
+test('analytics displays UTC minutes while exporting the original timestamp', () => {
+  const query = { mode: 'analytics', source: csvQuery, property: 'time', statistic: 'min' } as const;
+  const result = {
+    mode: 'analytics' as const,
+    queriedAt: csvPage().queriedAt,
+    matched: '1',
+    invalidKeys: '0',
+    excluded: '0',
+    rows: [{ group: null, value: csvRow.recordedAt, count: '1' }],
+  };
+  assert.deepEqual(analysisTable(query, result, { display: true }).cells, [['2026-12-01 10:00 UTC', '1']]);
+  assert.deepEqual(analysisTable(query, result).cells, [[csvRow.recordedAt, '1']]);
+});
+
 test('event reports validate totals and allow multiple values only for distributions', async (t) => {
   const signal = new AbortController().signal;
   const duration = { kind: 'metadata', name: 'runDurationMs' } as const;
@@ -219,6 +259,41 @@ test('event reports validate totals and allow multiple values only for distribut
   assert.equal((await requestAnalysis(distribution, signal)).rows.length, 2);
   result.rows = [one, one];
   await assert.rejects(requestAnalysis(distribution, signal), /invalid analytics/);
+});
+
+test('hourly counts distinguish fall-back hours, reject duplicates and allow empty periods without inventing intervals', async (t) => {
+  const signal = new AbortController().signal;
+  const query = {
+    mode: 'analytics',
+    source: { from: '2026-11-01T04:00:00Z', to: '2026-11-01T07:00:00Z' },
+    entity: { kind: 'metadata', name: 'projectId' },
+    timeBucket: { unit: 'hour', timeZone: 'America/New_York' },
+    property: 'elapsed',
+    statistic: 'count',
+  } satisfies AnalysisQuery;
+  const rows = [0, 1, 1].map((value, i) => ({
+    group: null,
+    bucketStart: `2026-11-01T0${4 + i}:00:00Z`,
+    value,
+    count: String(value),
+  }));
+  const response = {
+    mode: 'analytics',
+    queriedAt: csvPage().queriedAt,
+    matched: '4',
+    invalidKeys: '0',
+    excluded: '0',
+    rows,
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const table = analysisTable(query, await requestAnalysis(query, signal));
+  assert.notEqual(table.cells[1]![0], table.cells[2]![0]);
+  await assert.rejects(requestAnalysis({ ...query, timeBucket: undefined }, signal), /invalid analytics/);
+  response.matched = '3';
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
+  response.matched = '4';
+  rows[2]!.bucketStart = rows[1]!.bucketStart;
+  await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);
 });
 
 test('interval counts leave a first event in every reported group and keep typed groups distinct', async (t) => {
@@ -259,6 +334,14 @@ test('a literal path separator cannot impersonate a nested field in the report o
   const literal = { kind: 'data' as const, path: ['story › id'] };
   assert.equal(rawEventColumnLabel(nested), 'Data: story › id');
   assert.equal(rawEventColumnLabel(literal), 'Data: "story › id"');
+});
+
+test('summary cells preserve literal quotes while exports retain JSON string encoding', () => {
+  const value = 'Story "A"';
+  const keys = [{ type: 'string' as const, value }];
+  assert.equal(workflowEventGroupLabel(keys, workflowEventCellText), 'string: Story "A"');
+  assert.equal(workflowEventGroupLabel(keys), `string: ${JSON.stringify(value)}`);
+  assert.equal(workflowEventCellText({ value }), JSON.stringify({ value }));
 });
 
 test('column choices deduplicate fields and keep selected columns missing from a later sample', () => {
@@ -366,6 +449,34 @@ test('CSV exports every page with selected columns, literal text, JSON and exact
     { ...csvQuery, limit: 100 },
     { ...csvQuery, cursor: 'next', limit: 100 },
   ]);
+});
+
+test('CSV includes calendar labels alongside summary counts and raw event columns', async (t) => {
+  let response: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const signal = new AbortController().signal;
+  const timeBucket = { unit: 'day', timeZone: 'Asia/Tbilisi' } as const;
+  const bucketStart = '2026-11-30T20:00:00Z';
+  response = { ...csvPage([]), groups: [{ bucketStart, keys: [], count: '1' }] };
+  assert.deepEqual(
+    parseCsv(await (await prepareWorkflowEventsCsv({ ...csvQuery, mode: 'summary', timeBucket }, [], signal)).text(), {
+      bom: true,
+    }),
+    [
+      ['Day (Asia/Tbilisi)', 'Count'],
+      ['2026-12-01', '1'],
+    ],
+  );
+  response = csvPage([{ ...csvRow, bucketStart }]);
+  assert.deepEqual(
+    parseCsv(await (await prepareWorkflowEventsCsv({ ...csvQuery, timeBucket }, ['event'], signal)).text(), {
+      bom: true,
+    }),
+    [
+      ['Day (Asia/Tbilisi)', 'Event'],
+      ['2026-12-01', 'first'],
+    ],
+  );
 });
 
 test('CSV preserves typed summary counts and refuses truncated groups or nonadvancing event pages', async (t) => {
