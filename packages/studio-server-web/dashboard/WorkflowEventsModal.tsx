@@ -1,7 +1,7 @@
 import { SavedEventQueries } from './SavedEventQueries';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
-import { clearAnalysisSample, newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
+import { newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
@@ -18,7 +18,7 @@ import type {
 } from '../../studio-server-shared/workflow-events-types';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
-import { localTime } from './workflowEventsQuery';
+import { localTime, type EventFieldSource } from './workflowEventsQuery';
 import { workflowEventColumns, workflowEventColumnValue, workflowEventGroupLabel } from './workflowEventColumns';
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
@@ -82,7 +82,7 @@ const EventRow = memo(function EventRow({
 
 export default function WorkflowEventsModal({ open, onClose }: { open: boolean; onClose(): void }) {
   const [combining, setCombining] = useState(false);
-  const [analytics, setAnalytics] = useState(false);
+  const [analytics, setAnalytics] = useState<{ source?: EventFieldSource } | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisDraft | null>(null);
   const updateAnalysis = useCallback(
     (update: (current: AnalysisDraft) => AnalysisDraft) => setAnalysis((current) => current && update(current)),
@@ -93,6 +93,9 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   );
   const content = useRef<HTMLDivElement>(null);
   const [combineDraft, setCombineDraft] = useState(newCombineDraft);
+  const browsing = open && !combining && !analytics;
+  const c = useWorkflowEventsController({ open, browsing });
+  const { access } = c;
   useEffect(() => {
     if (!open) {
       setCapabilities(null);
@@ -101,16 +104,18 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
     const owner = new AbortController();
     void workflowEventsRequest('capabilities', undefined, owner.signal)
       .then((info) => {
-        if (!owner.signal.aborted) setCapabilities(info.canBrowse ? info : {});
+        if (owner.signal.aborted) return;
+        if (!info.canBrowse) access.deny();
+        setCapabilities(info.canBrowse ? info : {});
       })
-      .catch(() => {
-        if (!owner.signal.aborted) setCapabilities({});
+      .catch((error) => {
+        if (owner.signal.aborted) return;
+        access.clearDeniedResults(error);
+        setCapabilities({});
       });
     return () => owner.abort();
-  }, [open]);
+  }, [open, access]);
   const canCombine = capabilities?.canCombine;
-  const browsing = open && !combining && !analytics;
-  const c = useWorkflowEventsController(browsing, () => updateAnalysis(clearAnalysisSample));
   const saved = useSavedWorkflowEventQueries(browsing, c);
   const { draft, setDraft, fields, result, applied } = c;
   const { columnOptions, columns } = useMemo(
@@ -129,9 +134,10 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
     setDraft((previous) => ({ ...previous, [key]: value }));
   const fieldOptions = fields.map((field) => ({ value: field.name, label: field.label }));
   function switchMode(next: boolean) {
-    if (next === analytics) return;
-    if (next && !analysis) setAnalysis(newAnalysisDraft(draft, c.discovered, c.customFields));
-    setAnalytics(next);
+    if (next === !!analytics) return;
+    if (next && !analysis) setAnalysis(newAnalysisDraft(draft, fields, c.customFields));
+    // The Events read may have been cancelled by the time capabilities arrive.
+    setAnalytics(next ? { source: c.eventSource } : null);
     if (content.current) content.current.scrollTop = 0;
   }
   if (!open) return null;
@@ -157,7 +163,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                 >
                   Events
                 </SegmentedControlButton>
-                <SegmentedControlButton selected={analytics} onClick={() => switchMode(true)}>
+                <SegmentedControlButton selected={!!analytics} onClick={() => switchMode(true)}>
                   Entity analytics
                 </SegmentedControlButton>
               </SegmentedControl>
@@ -173,7 +179,13 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
             <div className="workflow-events-content" ref={content}>
               {analytics && analysis ? (
                 capabilities?.canAnalyze ? (
-                  <EntityAnalyticsPanel draft={analysis} setDraft={updateAnalysis} onAccessDenied={c.onAccessDenied} />
+                  <EntityAnalyticsPanel
+                    draft={analysis}
+                    setDraft={updateAnalysis}
+                    discovery={c.discovery}
+                    openingSource={analysis.original?.query.source ?? analytics.source}
+                    access={access}
+                  />
                 ) : (
                   <p role="status">
                     {capabilities === null
@@ -205,7 +217,7 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                       draft={combineDraft}
                       setDraft={setCombineDraft}
                       recent={c.result?.rows ?? []}
-                      onAccessDenied={c.onAccessDenied}
+                      access={access}
                     />
                   ) : (
                     <p role="status">Combine events is unavailable on this server.</p>
@@ -240,7 +252,9 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                         />
                       </label>
                       <datalist id="workflow-event-names">
-                        {c.discovered?.eventNames.map((name) => <option key={name} value={name} />)}
+                        {c.eventNames.map((name) => (
+                          <option key={name} value={name} />
+                        ))}
                       </datalist>
                       <label>
                         Project ID

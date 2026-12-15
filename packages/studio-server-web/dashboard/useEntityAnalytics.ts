@@ -7,64 +7,49 @@ import type {
 } from '../../studio-server-shared/workflow-events-analytics';
 import { analysisLibraryResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
+import { useWorkflowEventResource } from './useSavedWorkflowEventQueries';
 import {
   analysisFields,
   analysisTable,
   buildAnalysis,
-  clearAnalysisSample,
   retainAnalysisFields,
   reportFields,
   restoreAnalysis,
   type AnalysisDraft,
 } from './entityAnalytics';
 import { triggerBrowserDownload } from './workflowApi';
-import { requestAnalysis, workflowEventsRequest } from './workflowEventsApi';
+import { requestAnalysis } from './workflowEventsApi';
+import { sameFieldSource, type WorkflowEventDiscovery } from './useWorkflowEventDiscovery';
+import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { csvWriter } from './workflowEventsCsv';
 import {
   decodeEventField,
   encodeEventField,
+  eventFieldSource,
   newWorkflowEventQueryId,
   parseEventDataPath,
-  parseWorkflowEventRange,
   clearEventConditions,
+  type EventFieldSource,
 } from './workflowEventsQuery';
 
 const empty: AnalysisLibrary = { entities: [], reports: [] };
 export type AnalyticsProps = {
   draft: AnalysisDraft;
+  discovery: WorkflowEventDiscovery;
+  openingSource?: EventFieldSource;
   setDraft: (update: (current: AnalysisDraft) => AnalysisDraft) => void;
-  onAccessDenied: () => void;
+  access: WorkflowEventAccess;
 };
-export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: AnalyticsProps) {
+export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, access }: AnalyticsProps) {
+  const { clearDeniedResults } = access;
   const [error, setError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
   const [report, setReport] = useState<{ query: AnalysisQuery; result: AnalysisResult } | null>(null);
   const [busy, setBusy] = useState<'fields' | 'report' | 'export' | null>(null);
+  const [opening, setOpening] = useState(openingSource);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  const denied = useRef(onAccessDenied);
-  denied.current = onAccessDenied;
-  const clearDenied = useCallback((e: unknown) => {
-    const status = (e as { status?: number })?.status;
-    if (mounted.current && (status === 401 || status === 403)) {
-      setAccessDenied(true);
-      request.current?.abort();
-      setBusy(null);
-      setReport(null);
-      denied.current();
-    }
-  }, []);
-  const resource = useMemo(() => {
-    const handleError = (error: unknown): never => {
-      clearDenied(error);
-      throw error;
-    };
-    return {
-      read: () => analysisLibraryResource.read().catch(handleError),
-      update: (value: AnalysisLibrary, revision?: string | null) =>
-        analysisLibraryResource.update(value, revision).catch(handleError),
-    };
-  }, [clearDenied]);
+  const resource = useWorkflowEventResource(analysisLibraryResource, access);
   const library = useSettingsFormResource<AnalysisLibrary, AnalysisLibrary, AnalysisLibrary, 'entity' | 'report'>({
     enabled: true,
     resource,
@@ -97,36 +82,54 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
       throw new Error('The selected entity is no longer available. Choose another one.');
     return query;
   }
-  const fields = useMemo(() => analysisFields(draft, library.baseline), [draft.sample, draft.custom, library.baseline]);
+  const { source, sample, eventNames } = discovery.lookup(draft);
+  const fields = useMemo(
+    () => analysisFields(draft, library.baseline, sample),
+    [draft.retained, draft.custom, library.baseline, sample],
+  );
+  const { refresh } = discovery;
   useEffect(() => {
     mounted.current = true;
+    const unsubscribe = access.onDenied(() => {
+      setAccessDenied(true);
+      request.current?.abort();
+      setBusy(null);
+      setReport(null);
+    });
     return () => {
+      unsubscribe();
       mounted.current = false;
       request.current?.abort();
     };
-  }, []);
+  }, [access]);
   function update(patch: Partial<AnalysisDraft>) {
     setError('');
+    if (busy === 'fields' && !('original' in patch) && ('from' in patch || 'to' in patch || 'eventName' in patch)) {
+      request.current?.abort();
+      setBusy(null);
+    }
     // Clearing the report status also invalidates a pending save's success message.
     if (library.loaded && library.status !== 'entity') library.clearFeedback();
     setDraft((d) => {
       const next = { ...d, ...patch };
-      // Field discovery is scoped to the source. Keep autocomplete while typing the event name.
-      if (next.sample && (next.from !== d.from || next.to !== d.to)) return clearAnalysisSample(next);
-      if (next.sample && next.eventName !== d.eventName) return clearAnalysisSample(next, true);
-      if (!patch.filters && !patch.input && !patch.breakdown) return next;
-      // Removing a field must not copy its previous type back into the sample.
-      return retainAnalysisFields(next, patch.custom ? analysisFields(next, library.baseline) : fields);
+      if ('retained' in patch || !('filters' in patch || 'input' in patch || 'breakdown' in patch)) return next;
+      // Recompute available types after removing an explicit override.
+      return retainAnalysisFields(next, patch.custom ? analysisFields(next, library.baseline, sample) : fields);
     });
   }
   function selectReport(id: string) {
     const saved = reports.find((r) => r.id === id);
     try {
       const next = saved ? restoreAnalysis(saved) : { original: null, name: '' };
-      request.current?.abort();
-      setBusy(null);
+      const reuse =
+        busy === 'fields' && source && saved && sameFieldSource(source, eventFieldSource(saved.query.source));
+      if (!reuse) {
+        request.current?.abort();
+        setBusy(null);
+      }
       setReport(null);
       update(next);
+      setOpening(reuse ? undefined : saved?.query.source);
     } catch {
       setError('Unable to open this saved report.');
     }
@@ -206,32 +209,44 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
       setError(e instanceof Error ? e.message : 'Could not save this report.');
     }
   }
-  async function run(action: NonNullable<typeof busy>) {
-    request.current?.abort();
-    const owner = new AbortController();
-    request.current = owner;
-    setBusy(action);
-    if (action === 'report') setReport(null);
-    setError('');
-    try {
-      if (action === 'fields') {
-        const range = parseWorkflowEventRange(draft.from, draft.to);
-        const sample = await workflowEventsRequest(
-          'fields',
-          { ...range, eventName: draft.eventName || undefined },
-          owner.signal,
-        );
-        if (!owner.signal.aborted)
-          setDraft((current) => {
-            if (current.eventName !== draft.eventName || current.from !== draft.from || current.to !== draft.to)
-              return current;
-            return retainAnalysisFields(current, analysisFields(current, library.baseline), sample);
-          });
-        return;
+  const perform = useCallback(
+    async (action: NonNullable<typeof busy>, read: (signal: AbortSignal) => Promise<void>) => {
+      request.current?.abort();
+      const owner = new AbortController();
+      request.current = owner;
+      setBusy(action);
+      if (action === 'report') setReport(null);
+      setError('');
+      try {
+        await read(owner.signal);
+      } catch (e) {
+        if (owner.signal.aborted) return;
+        clearDeniedResults(e);
+        setError(e instanceof Error ? e.message : 'The report could not be read.');
+      } finally {
+        if (request.current === owner) setBusy(null);
       }
+    },
+    [clearDeniedResults],
+  );
+
+  const needsSample =
+    opening && !sample && !accessDenied && source && sameFieldSource(source, eventFieldSource(opening));
+  // Try once on open, including a return to a previously interrupted read.
+  // Saving or typing in the source controls must never start a request.
+  useEffect(() => {
+    if (!opening || !library.loaded) return;
+    setOpening(undefined);
+    if (needsSample) void perform('fields', (signal) => refresh(opening, signal));
+  }, [opening, library.loaded, needsSample, perform, refresh]);
+
+  function run(action: NonNullable<typeof busy>) {
+    setOpening(undefined);
+    return perform(action, async (signal) => {
+      if (action === 'fields') return refresh(draft, signal);
       const query = currentQuery();
-      const result = await requestAnalysis(query, owner.signal);
-      if (owner.signal.aborted) return;
+      const result = await requestAnalysis(query, signal);
+      if (signal.aborted) return;
       if (action === 'report') setReport({ query, result });
       else {
         const { headers, cells } = analysisTable(query, result);
@@ -239,13 +254,7 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
         file.append([headers, ...cells]);
         triggerBrowserDownload(file.finish(), 'entity-analytics.csv');
       }
-    } catch (e) {
-      if (owner.signal.aborted) return;
-      clearDenied(e);
-      setError(e instanceof Error ? e.message : 'The report could not be read.');
-    } finally {
-      if (request.current === owner) setBusy(null);
-    }
+    });
   }
   let stale = false;
   if (report) {
@@ -260,6 +269,8 @@ export function useEntityAnalytics({ draft, setDraft, onAccessDenied }: Analytic
     accessDenied,
     reports,
     fields,
+    eventNames,
+    sample,
     report,
     stale,
     error: error || (library.status !== 'entity' && library.error),

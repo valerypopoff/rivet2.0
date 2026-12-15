@@ -182,7 +182,9 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
             />
           </label>
           <datalist id="analytics-names">
-            {d.sample?.eventNames.map((name) => <option key={name} value={name} />)}
+            {c.eventNames.map((name) => (
+              <option key={name} value={name} />
+            ))}
           </datalist>
           <label>
             From (local time)
@@ -206,7 +208,7 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
             Find fields
           </LoadingButton>
         </div>
-        {(!d.sample || !d.sample.fields.length) && (
+        {!c.sample?.length && c.busy !== 'fields' && (
           <p className="analytics-help">Use Find fields to sample matching events, or add a data path below.</p>
         )}
         <details className="analytics-extra">
@@ -271,6 +273,7 @@ export function EntityAnalyticsPanel(props: AnalyticsProps) {
         >
           Export CSV
         </LoadingButton>
+        {c.busy === 'fields' && <span role="status">Finding fields…</span>}
         {c.stale && <span role="status">Settings changed. Run the report to update the results.</span>}
       </div>
       {c.error && <p role="alert">{c.error}</p>}

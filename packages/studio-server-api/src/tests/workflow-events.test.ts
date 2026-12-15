@@ -19,10 +19,7 @@ import {
   writeWorkflowEventSettings,
   workflowEventSettingsRepository,
 } from '../workflow-events/settings.js';
-import {
-  runOutsideAppSettingsSnapshot,
-  runWithAppSettingsSnapshot,
-} from '../app-settings/settings-repository.js';
+import { runOutsideAppSettingsSnapshot, runWithAppSettingsSnapshot } from '../app-settings/settings-repository.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 import {
   savedWorkflowEventQueriesRepository,
@@ -651,6 +648,29 @@ test('inferred field definitions cannot enlarge a saved collection past its stor
     Buffer.byteLength(JSON.stringify({ queries: queries.map((q) => ({ ...q, definition: normalized })) })) > 256 * 1024,
   );
   assert.throws(() => parseSavedCombine(raw), /256 KiB/);
+});
+
+test('discovery counts only queryable paths and keeps checking their types after reaching the limit', async () => {
+  const longest = 'x'.repeat(256);
+  const turn = (data: Record<string, unknown>) => ({ eventName: 'turn', data });
+  const rows = [
+    turn({ '': { bad: true }, [longest + 'x']: true, [longest]: true, story: { id: 1 } }),
+    turn(Object.fromEntries(Array.from({ length: 254 }, (_, i) => ['field' + i, i]))),
+  ];
+  const pool = {
+    connect: async () => ({ query: async () => ({ rows }), release() {} }),
+  } as unknown as Pool;
+  const store = new WorkflowEventStore(pool, pool);
+  const range = { from: base.from, to: base.to };
+  assert.equal((await store.fields(range)).truncated, false);
+
+  rows.push(turn({ overflow: true, story: { id: '007' } }));
+  const sample = await store.fields(range);
+  assert.equal(sample.fields.length, 256);
+  assert.equal(sample.truncated, true);
+  assert.deepEqual(sample.fields[0]?.field, { kind: 'data', path: [longest] });
+  assert.deepEqual(sample.fields[1], { field: { kind: 'data', path: ['story', 'id'] }, types: ['number', 'string'] });
+  assert.deepEqual(sample.fields.at(-1)?.field, { kind: 'data', path: ['field253'] });
 });
 
 test('readers discard results when their store is replaced during SQL', async () => {

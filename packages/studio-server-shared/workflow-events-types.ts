@@ -38,6 +38,18 @@ export function isWorkflowEventRange(from: string, to: string): boolean {
   const fraction = (value: string) => (/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1] ?? '').replace(/0+$/, '');
   return fraction(from) < fraction(to);
 }
+// JSON keys can be empty or longer than a query path segment. In Unicode
+// mode the range below matches isolated surrogates, never a valid pair.
+export function isWorkflowEventPathSegment(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    !value.includes('\0') &&
+    !/[\uD800-\uDFFF]/u.test(value)
+  );
+}
+
 export type WorkflowEventField =
   | { kind: 'data'; path: string[] }
   | { kind: 'metadata'; name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number] };

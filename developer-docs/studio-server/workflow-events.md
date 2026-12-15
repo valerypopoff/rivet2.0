@@ -74,18 +74,31 @@ a query preserves its saved headings, including those used in CSV.
 
 The header switches between **Events** (the existing Events, Summary and
 Combine views) and **Entity analytics**. The first switch copies the ordinary
-event name, time range, conditions, source, project and known fields. The two
+event name, time range, conditions, source, project and custom fields. The two
 drafts then change independently. `scopedEventConditions` applies the same
 project and source restrictions to both views. It keeps OR groups nested
 under AND so the restrictions apply to every alternative. Copied conditions
 keep their field types.
 Combine stays a separate event join.
 
-Switching away cancels the active read or export. Opening a saved report loads
-its saved fields and settings without executing it or importing discoveries
-from the previous report. **Run report** and **Export CSV** each make
-one fresh, authorized request. Starting a run clears the previous table so
-a failed refresh cannot leave an old answer on screen. CSV never replaces
+Opening a saved report restores its settings without running it. Events,
+Summary and Entity analytics share field suggestions for the same event name
+and time range. When the sample is missing, opening a saved report or switching
+to analytics with the same Events source requests `/api/workflow-events/fields`
+once. Capture the Events source at the mode switch, even while the server is
+still checking capabilities. Reports with the same source reuse an in-flight
+lookup. Successful empty samples count as complete. Changing the source
+cancels a pending lookup. Switching away cancels the active read or export.
+
+Each API process admits one Workflow events read at a time. **Finding fields…**
+explains why the report actions wait even when **Event source** is folded.
+When reopening Events, check for a matching sample separately from the rows.
+The rows can arrive before field discovery fails or gets cancelled. Retry
+missing samples on reopening either view.
+
+**Run report** and **Export CSV** each make one fresh, authorized request.
+Starting a run clears the previous table so a failed refresh cannot leave
+an old answer on screen. CSV never replaces
 the displayed results. Both paths validate the response against the requested
 measure, grouping and event count before displaying or exporting it.
 Distribution rows must be unique per typed group and value. Every group
@@ -114,8 +127,9 @@ choose another one to keep using the same measurement.
    The picker, results and CSV headers quote keys containing the path
    separator. For example, `"story › id"` is one key and `story › id` is two.
    Changing the event name or dates keeps custom fields and the types of
-   fields already in use. Select **Find fields** again for suggestions from
-   the new source. Event name suggestions remain available while typing.
+   fields already in use. **Find fields** and an explicit **Run query** in
+   Events or Summary refresh the sample even when suggestions are available.
+   Event name suggestions from the same date range remain available while typing.
 2. Give an entity a name and select its identifying field. For example,
    Playthrough can use `thread.id`, Player can use `thread.userId` and Story
    can use `story.id`. New entities remember the identifier's field type for
@@ -212,12 +226,19 @@ sentence directly from the draft. The grouping, measurement and contributor
 pickers stay reachable in every form. Repeated references to the contributor
 are derived from the same selection. Saved reports use the original field,
 property and statistic keys. The server never receives sentence text.
-`useEntityAnalytics.ts` owns requests and settings. `workflowEventsQuery.ts`
-supplies field labels and scalar types for both modes. `retainAnalysisFields`
-keeps inferred field types in the draft when a field comes from the entity
-library alone. They survive fresh discovery and changes in another session.
-A denied read or save clears both modes' unrelated suggestions
-while retaining the schema needed to edit the drafts.
+`useEntityAnalytics.ts` owns report requests and settings.
+`useWorkflowEventDiscovery.ts` keeps the eight most recent successful field
+samples in memory for the modal. `eventFieldSource` keys them by event name
+and exact UTC bounds, preserving fractional seconds. Filters, entity
+definitions, saved types and custom fields stay out of the cache. Events
+and Summary can also narrow an all-events sample to its sole event name
+while editing. Saved reports always require a matching source.
+
+Infer each scalar type once when the response arrives. `workflowEventFields`
+combines the entity library, inferred fields, selected fields and explicit
+declarations in increasing order of precedence. Metadata types stay fixed.
+Event name autocomplete combines names from the same time range without
+mixing payload fields between names.
 
 Control servers advertise `canAnalyze`. POST `/api/workflow-events/query` with
 `mode: "analytics"` uses the existing read admission, timeout, cancellation and
@@ -273,16 +294,15 @@ bounds remain exact.
 
 Queries using run results or run time in columns, filters or summaries
 require a completion snapshot. The browser rejects an absent or changed snapshot
-on subsequent pages and abandons the CSV before offering a file. An authorization
-denial clears displayed ordinary results and discovered fields while preserving
-the draft. This also applies to denials when loading or writing saved queries, including a
-conflict refresh. Cancel pending reads and exports so late results cannot
-repopulate the table. If the operator switches to Combine before an ordinary
-save is denied, clear the retained ordinary rows used for event and node
-suggestions there too. Keep field types explicitly used by the draft, including
-unfinished conditions. A denial from a Combine read, export, field suggestion
-or saved query also clears its table and the ordinary event rows that feed
-these suggestions. A transient export failure preserves the displayed results.
+on subsequent pages and abandons the CSV before offering a file.
+
+The modal handles access denials across Events, Summary, Entity analytics and
+Combine. A denied read, export, save or conflict refresh clears the active table,
+retained event rows and shared suggestions, even after switching views and
+returning. Only a fresh modal opening supersedes outstanding settings requests
+from a previous opening. Cancel pending reads and exports so late results cannot
+repopulate the table or trigger a download. Preserve draft fields and types, including
+unfinished conditions. A transient export failure preserves the displayed results.
 
 ## Ownership
 
@@ -409,9 +429,14 @@ metadata filters. They are display/query evidence, never access authority.
   Grouping and exclusion totals use one statement/snapshot. Missing, null and
   scalar types stay distinct. Unsupported grouping values and missing/null/
   nonscalar distinct values are excluded and counted explicitly.
-- Discovery samples 32 recent rows and 256 scalar paths. It is advisory; users
-  can enter paths manually. No full-history schema scan runs on append or catalog
-  refresh. The explorer executes on open or explicit Run query, not keystrokes.
+- Discovery samples up to 32 recent rows and offers the first 256 distinct
+  queryable scalar paths. Keep checking those paths for mixed types throughout
+  the sample. Set `truncated` when more rows or eligible paths were omitted.
+  Each path has one to eight keys of 1–256 UTF-16 code units each. Keys must be
+  valid Unicode without NUL. Empty and oversized keys remain visible in the raw
+  payload and take no suggestion slots. Users can add valid paths manually.
+  No full-history schema scan runs on append or catalog refresh.
+- The explorer executes on open or explicit **Run query**. Typing never starts a read.
   Failed/malformed responses retain earlier results with an error. If the first
   load failed, reopening applies the complete current draft, including filters.
   Run query is disabled through the owned query and field-suggestion read, so a
@@ -648,11 +673,22 @@ saved-query round trips, column fallback, response validation, snapshot
 continuity and CSV encoding in the web unit suite. Test local date conversion
 directly through `parseWorkflowEventRange` and `localTime`.
 
+### Field discovery test plan
+
+| Exercise | Expected behavior |
+| --- | --- |
+| Open a report grouped by `story.title` while the source also contains `story.id`. | The picker offers `story.id` without running the report. |
+| Switch reports during discovery. Express the same time range with different UTC offsets. | Both reports use one field request. Changing the range hides unrelated suggestions. Returning to the original range reuses its sample. |
+| Switch to analytics before capabilities and rows arrive, or close the modal between rows and fields. | The destination requests missing fields. A cancelled response cannot replace a newer sample. |
+| Refresh a sample after selecting a numeric condition. | The submitted filter keeps its numeric type. Other drafts receive no custom overrides. |
+| Include unusable keys, then reach 256 distinct valid paths. Add a new path and another type for a known path. | Exactly 256 paths fit. Only the extra path triggers truncation. The known field retains both observed types. |
+| Delay a denied save until another view has results, including a round trip back to Events. | Clear results and suggestions for the current opening. A denial from a previous opening leaves freshly authorized rows intact. |
+
+### Browser checks
+
 Playwright covers rendered interactions, submitted requests and downloads.
-For a cross-view check, change the discovery sample after choosing a field and
-check the typed filter sent by Events, Summary and Entity analytics. For a
-late read, hold the response until the replacement has completed. Synchronize
-on the request and visible result instead of relying on request numbers.
+For a late read, hold the response until the replacement has completed.
+Synchronize on the request and visible result instead of relying on request numbers.
 Change the draft before testing saved-query restoration, move a column before
 cancelling a drag, and hold the first run metadata response while selecting
 the second run column to catch duplicate reads.
@@ -663,7 +699,7 @@ API calls return 503 locally. In this spec `open(page)` navigates to the
 dashboard afresh. Use the modal buttons to test an in-memory draft across a
 close and reopen. In Events, `reopenEventsAndWaitForQuery` waits for the
 automatic refresh before installing a one-shot response for the next action.
-For cancellation checks, `expectCancelledQuery` holds the response until the
+For cancellation checks, `expectCancelledRead` holds the response until the
 cancel action and verifies that the browser received no response.
 The `@managed-workflow-events` cases forward
 selected routes to the disposable API for recording settings, saved queries,
@@ -683,6 +719,8 @@ locally for query/settings changes; the generic clean profile does not run this
 standalone feature integration.
 Browser checks use a fixed clock in `America/New_York` to cover the repeated and
 skipped daylight-saving hours, historical offsets with seconds, and empty matches.
+
+### PostgreSQL and workload checks
 
 The managed PostgreSQL fixture reuses one completion ledger for ordinary and
 Combine query plans. Inspect executed completion lookups and account for loop
@@ -709,7 +747,7 @@ It uses four isolated workers, one disposable PostgreSQL instance, a 100k-row
 fixture and a separate million-row probe. It writes the results to the ignored
 `artifacts/workflow-events/qualification.json`. Local results do not establish
 hosted queueing, production database headroom or the capacity of an arbitrary
-30-day event population. The implementation plan records final gate results.
+30-day event population.
 
 For a focused query requalification, use `--query-study`. For a live browser
 check against the test database, start the production web preview, set

@@ -56,7 +56,7 @@ export const newCombineDraft = (): CombineDraft => {
   };
 };
 export function sourceFields(s: DraftSource, extras = false) {
-  const fields = workflowEventFields(s.fields.map(({ field, type }) => ({ field, types: [type] })));
+  const fields = workflowEventFields(s.fields);
   if (!extras) return fields;
   const time = { kind: 'time' } as const;
   const matches = { kind: 'matchCount' } as const;

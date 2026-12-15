@@ -10,6 +10,7 @@ import {
 } from '@valerypopoff/rivet2-core';
 import {
   needsOutcomeView,
+  isWorkflowEventPathSegment,
   type WorkflowEventQueryResult,
   type WorkflowEventFields,
   type WorkflowEventField,
@@ -501,21 +502,33 @@ export class WorkflowEventStore {
 function describeFields(rows: Pick<WorkflowEventRow, 'data' | 'eventName'>[], truncated: boolean): WorkflowEventFields {
   const fields = new Map<string, { field: WorkflowEventField; types: Set<string> }>();
   const visit = (value: unknown, path: string[]) => {
-    if (fields.size >= 256 || path.length > 8) return;
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      for (const [key, child] of Object.entries(value)) visit(child, [...path, key]);
-    } else if (path.length && !Array.isArray(value)) {
-      const key = JSON.stringify(path),
-        item = fields.get(key) ?? { field: { kind: 'data' as const, path }, types: new Set<string>() };
-      item.types.add(value === null ? 'null' : typeof value);
+    if (Array.isArray(value)) return;
+    if (value && typeof value === 'object') {
+      if (path.length === 8) return;
+      for (const [key, child] of Object.entries(value)) {
+        if (isWorkflowEventPathSegment(key)) visit(child, [...path, key]);
+      }
+      return;
+    }
+    if (!path.length) return;
+    const key = JSON.stringify(path);
+    let item = fields.get(key);
+    // Limit new paths, but keep observing types for the paths already offered.
+    if (!item) {
+      if (fields.size >= 256) {
+        truncated = true;
+        return;
+      }
+      item = { field: { kind: 'data', path }, types: new Set<string>() };
       fields.set(key, item);
     }
+    item.types.add(value === null ? 'null' : typeof value);
   };
   for (const row of rows) visit(row.data, []);
   return {
     sampled: true,
     fields: [...fields.values()].map((item) => ({ field: item.field, types: [...item.types] })),
     eventNames: [...new Set(rows.map((row) => row.eventName))],
-    truncated: truncated || fields.size >= 256,
+    truncated,
   };
 }

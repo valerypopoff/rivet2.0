@@ -1,5 +1,4 @@
 import type { RuleGroupType } from 'react-querybuilder';
-import type { WorkflowEventFields } from '../../studio-server-shared/workflow-events-types';
 import {
   allowedStatistics,
   properties,
@@ -14,13 +13,11 @@ import {
   type TypedField,
 } from '../../studio-server-shared/workflow-events-analytics';
 import {
-  eventScalarType,
   rawEventColumnLabel,
   workflowEventFields,
   conditionFields,
-  mergeEventSample,
   scopedEventConditions,
-  selectedEventSample,
+  selectedDataFields,
   decodeEventField,
   encodeEventField,
   parseWorkflowEventRange,
@@ -36,7 +33,7 @@ export type AnalysisDraft = {
   to: string;
   eventName: string;
   filters: RuleGroupType;
-  sample: WorkflowEventFields | null;
+  retained: TypedField[];
   custom: TypedField[];
   entity: string;
   property: AnalysisProperty;
@@ -51,18 +48,19 @@ export type AnalysisDraft = {
 
 export function newAnalysisDraft(
   draft: WorkflowEventQueryDraft,
-  sample: WorkflowEventFields | null,
-  custom: { name: string; type: string }[],
+  fields: AnalysisFields,
+  custom: TypedField[],
 ): AnalysisDraft {
+  const filters = scopedEventConditions(draft);
   return {
     name: '',
     original: null,
     from: draft.from,
     to: draft.to,
     eventName: draft.eventName,
-    filters: scopedEventConditions(draft),
-    sample,
-    custom: custom.map(({ name, type }) => ({ field: decodeEventField(name), type: eventScalarType(type) })),
+    filters,
+    retained: selectedDataFields(fields, conditionFields(filters)),
+    custom: custom.map(({ field, type }) => ({ field, type })),
     property: 'count',
     entity: '',
     input: '',
@@ -82,7 +80,7 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
     to: q.source.to,
     eventName: q.source.eventName ?? '',
     filters: condition && 'rules' in condition ? condition : { combinator: 'and', rules: condition ? [condition] : [] },
-    sample: null,
+    retained: [],
     custom: report.fields,
     entity: q.entity ? encodeEventField(q.entity) : '',
     input: q.input ? encodeEventField(q.input.field) : '',
@@ -94,12 +92,8 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
   };
 }
 
-export function analysisFields(d: AnalysisDraft, library: AnalysisLibrary) {
-  return workflowEventFields([
-    ...library.entities.map(({ field, type }) => ({ field, types: [type ?? 'string'] })),
-    ...(d.sample?.fields ?? []),
-    ...d.custom.map(({ field, type }) => ({ field, types: [type] })),
-  ]);
+export function analysisFields(d: AnalysisDraft, library: AnalysisLibrary, sample: TypedField[] = []) {
+  return workflowEventFields([...library.entities, ...sample, ...d.retained, ...d.custom]);
 }
 export type AnalysisFields = ReturnType<typeof analysisFields>;
 
@@ -111,36 +105,12 @@ function references(d: AnalysisDraft) {
   return names;
 }
 
-export function clearAnalysisSample(d: AnalysisDraft, keepEventNames = false) {
-  const sample = selectedEventSample(d.sample, references(d));
-  if (keepEventNames && d.sample) {
-    return { ...d, sample: { ...d.sample, fields: sample?.fields ?? [] } };
-  }
-  return { ...d, sample };
-}
-
-function dataFields(fields: AnalysisFields, names: Set<string>) {
-  return fields.filter((f) => f.field.kind === 'data' && names.has(f.name)).map(({ field, type }) => ({ field, type }));
-}
-
 // A shared entity can be the only source of a field used in a draft. Retain its
 // type when selected, and keep active inferred types across fresh discovery.
-export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields, sample?: WorkflowEventFields) {
+export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields) {
   const keep = references(d);
   for (const f of d.custom) keep.delete(encodeEventField(f.field));
-  if (!sample) {
-    for (const f of d.sample?.fields ?? []) keep.delete(encodeEventField(f.field));
-    if (!keep.size) return d;
-  }
-  const retained = dataFields(available, keep);
-  if (!sample && !retained.length) return d;
-  return {
-    ...d,
-    sample: mergeEventSample(
-      sample ?? d.sample,
-      retained.map(({ field, type }) => ({ field, types: [type] })),
-    ),
-  };
+  return { ...d, retained: selectedDataFields(available, keep) };
 }
 
 function pauseSeconds(d: AnalysisDraft) {
@@ -188,7 +158,7 @@ export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): Analysi
 export function reportFields(d: AnalysisDraft, fields: AnalysisFields) {
   const keep = references(d);
   for (const f of d.custom) keep.add(encodeEventField(f.field));
-  return dataFields(fields, keep);
+  return selectedDataFields(fields, keep);
 }
 
 export const propertyNames = Object.keys(properties) as AnalysisProperty[];

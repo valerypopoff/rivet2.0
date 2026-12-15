@@ -5,6 +5,7 @@ import {
   outcomeFilter,
   needsOutcomeView,
   isWorkflowEventRange,
+  isWorkflowEventPathSegment,
   WORKFLOW_EVENT_METADATA_FIELDS,
   type WorkflowEventField,
   type WorkflowEventQuery,
@@ -32,7 +33,7 @@ const scalar = z.union([
 export const eventFieldSchema = z.union([
   z.strictObject({
     kind: z.literal('data'),
-    path: z.array(z.string().min(1).max(256).refine(portableString)).min(1).max(8),
+    path: z.array(z.string().refine(isWorkflowEventPathSegment)).min(1).max(8),
   }),
   z.strictObject({ kind: z.literal('metadata'), name: z.enum(WORKFLOW_EVENT_METADATA_FIELDS) }),
 ]);

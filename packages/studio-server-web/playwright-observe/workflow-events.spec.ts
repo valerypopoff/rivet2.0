@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Download, type Locator } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { CombineQuery } from '../../studio-server-shared/workflow-events-combine';
-import type { AnalysisQuery, NamedEntity } from '../../studio-server-shared/workflow-events-analytics';
+import type { AnalysisLibrary, AnalysisQuery, NamedEntity } from '../../studio-server-shared/workflow-events-analytics';
 import type {
   SavedWorkflowEventQueries,
   WorkflowEventQuery,
@@ -41,6 +41,17 @@ async function setup(page: Page, { combine = false, rows = [row], analytics = fa
   await page.route('**/api/workflow-events/query', (route) => {
     const query = route.request().postDataJSON();
     queries.push(query);
+    if (query.mode === 'analytics')
+      return route.fulfill({
+        json: {
+          mode: 'analytics',
+          matched: '0',
+          invalidKeys: '0',
+          excluded: '0',
+          queriedAt: result().queriedAt,
+          rows: [],
+        },
+      });
     return route.fulfill({ json: result(query.mode === 'summary' ? [] : rows) });
   });
   await page.route('**/api/workflow-events/capabilities', (route) =>
@@ -116,13 +127,13 @@ async function submitQuery(page: Page) {
   return (await request).postDataJSON() as WorkflowEventQuery | CombineQuery;
 }
 
-async function expectCancelledQuery(
+async function expectCancelledRead(
   page: Page,
   trigger: Locator,
   cancel: () => Promise<void>,
   json: unknown = result(),
+  url = '**/api/workflow-events/query',
 ) {
-  const url = '**/api/workflow-events/query';
   const gate = Promise.withResolvers<void>();
   await page.route(
     url,
@@ -169,10 +180,10 @@ async function expectSentence(page: Page, text: string) {
   await expect(page.getByRole('group', { name: 'Report sentence' })).toContainText(text);
 }
 
-async function setupAnalytics(page: Page, entities: NamedEntity[] = []) {
+async function setupAnalytics(page: Page, entities: NamedEntity[] = [], reports: AnalysisLibrary['reports'] = []) {
   const queries = await setup(page, { analytics: true });
   await page.route('**/api/app-settings/workflow-event-analytics', (route) =>
-    route.fulfill({ headers: { etag: '"one"' }, json: { entities, reports: [] } }),
+    route.fulfill({ headers: { etag: '"one"' }, json: { entities, reports } }),
   );
   return queries;
 }
@@ -226,7 +237,6 @@ test('a retained analytics draft cannot overwrite a newer report after switching
   await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
   await openAnalytics(page);
   await chooseEventOption(page, 'Saved reports', 'Turns');
-  await expect(page.locator('#analytics-names option')).toHaveCount(0);
   const eventName = page.getByLabel('Event name', { exact: true });
   await eventName.fill('local');
   await page.getByRole('button', { name: 'Events mode' }).click();
@@ -351,6 +361,268 @@ test('edit a report sentence from an entity measurement to an interval without r
   await expectSentence(page, 'Overall, count events.');
   await chooseEventOption(page, 'One contribution per', 'Interval');
   await expectSentence(page, 'for each interval within each thread');
+});
+
+test('saved analytics reports discover missing fields once and reuse only matching sources', async ({ page }) => {
+  const source = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', eventName: 'generationStart' };
+  const field = (...path: string[]) => ({ kind: 'data' as const, path });
+  const entity = field('thread', 'userId');
+  const breakdown = field('story', 'title');
+  const input = { field: field('thread', 'currentScene'), type: 'number' as const };
+  const queries = await setupAnalytics(
+    page,
+    [
+      { name: 'User', field: entity },
+      { name: 'Story', field: breakdown },
+    ],
+    [
+      {
+        id: '01a25f75-d18c-4196-8824-2c97abd991ad',
+        name: 'Depth',
+        fields: [{ field: breakdown, type: 'string' }, input],
+        query: { mode: 'analytics', source, entity, breakdown, input, property: 'max', statistic: 'average' },
+      },
+      {
+        id: '01a25f75-d18c-4196-8824-2c97abd991ae',
+        name: 'Count',
+        fields: [],
+        query: {
+          mode: 'analytics',
+          source: { ...source, from: '2026-12-01T04:00:00+04:00' },
+          property: 'events',
+          statistic: 'count',
+        },
+      },
+    ],
+  );
+  await open(page);
+  await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
+  await openAnalytics(page);
+  const requests: unknown[] = [];
+  const pending = Promise.withResolvers<void>();
+  await page.route('**/api/workflow-events/fields', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await pending.promise;
+    return route.fulfill({
+      json: {
+        sampled: true,
+        truncated: false,
+        eventNames: ['generationStart'],
+        fields: [
+          { field: field('story', 'id'), types: ['string'] },
+          { field: input.field, types: ['string'] },
+        ],
+      },
+    });
+  });
+  const before = queries.length;
+  try {
+    const started = page.waitForRequest('**/api/workflow-events/fields');
+    await chooseEventOption(page, 'Saved reports', 'Count');
+    await started;
+    await chooseEventOption(page, 'Saved reports', 'Depth');
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.locator('#analytics-names option[value="generationStart"]')).toHaveCount(1);
+  await eventSelectControl(page, 'Identified by').click();
+  const menu = page.locator('.workflow-event-select__menu');
+  await expect(menu.getByText('Data: story › id')).toBeVisible();
+  await expect(menu.getByText('Data: user_id')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByLabel('From (local time)', { exact: true }).fill('2026-11-28T00:00');
+  await eventSelectControl(page, 'Identified by').click();
+  await expect(menu.getByText('Data: thread › currentScene')).toBeVisible();
+  await expect(menu.getByText('Data: story › id')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await chooseEventOption(page, 'Saved reports', 'Depth');
+  await chooseEventOption(page, 'Group results by', 'Data: story › id');
+  await expectSentence(page, 'For each value of story › id, find the highest value of thread › currentScene');
+  expect(requests).toEqual([source]);
+  expect(queries).toHaveLength(before);
+  expect(await submitReport(page)).toMatchObject({ breakdown: field('story', 'id'), input });
+});
+
+test('editing a report source cancels discovery and reopening retries a failed lookup', async ({ page }) => {
+  const source = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', eventName: 'turn' };
+  await setupAnalytics(
+    page,
+    [],
+    [
+      {
+        id: 'e58d250b-40c6-4832-9b08-db35ff032717',
+        name: 'Turns',
+        fields: [],
+        query: { mode: 'analytics', source, property: 'events', statistic: 'count' },
+      },
+    ],
+  );
+  await open(page);
+  await openAnalytics(page);
+  const url = '**/api/workflow-events/fields';
+  const sample = { sampled: true, truncated: false, eventNames: ['turn'], fields: [] };
+  await eventSelectControl(page, 'Saved reports').click();
+  await expectCancelledRead(
+    page,
+    page.locator('.workflow-event-select__menu').getByText('Turns', { exact: true }),
+    async () => {
+      await expect(page.getByText('Finding fields…')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Run report' })).toBeDisabled();
+      await page.getByLabel('Event name', { exact: true }).fill('other');
+      await expect(page.getByRole('button', { name: 'Run report' })).toBeEnabled();
+    },
+    sample,
+    url,
+  );
+  await page.route(url, (route) => route.fulfill({ status: 503, json: { error: 'Discovery unavailable' } }), {
+    times: 1,
+  });
+  await chooseEventOption(page, 'Saved reports', 'Turns');
+  await expect(page.getByRole('alert')).toContainText('Discovery unavailable');
+  await expect(page.getByRole('button', { name: 'Run report' })).toBeEnabled();
+  // The local input and the saved UTC bound still identify the same instant.
+  const from = page.getByLabel('From (local time)', { exact: true });
+  const original = await from.inputValue();
+  await from.fill('2026-11-28T00:00');
+  await from.fill(original);
+  await page.getByRole('button', { name: 'Close workflow events' }).click();
+  await page.route(url, (route) => route.fulfill({ json: sample }), { times: 1 });
+  await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
+  await expect(page.locator('#analytics-names option[value="turn"]')).toHaveCount(1);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('opening analytics before either the initial query or capabilities arrive still discovers fields', async ({
+  page,
+}) => {
+  await setupAnalytics(page);
+  const pending = Promise.withResolvers<void>();
+  for (const url of ['**/api/workflow-events/capabilities', '**/api/workflow-events/query']) {
+    await page.route(url, async (route) => {
+      await pending.promise;
+      await route.fallback();
+    });
+  }
+  try {
+    const started = page.waitForRequest('**/api/workflow-events/query');
+    await open(page);
+    await started;
+    await page.getByRole('button', { name: 'Entity analytics', exact: true }).click();
+    await expect(page.getByText('Checking analytics availability…')).toBeVisible();
+  } finally {
+    pending.resolve();
+  }
+  await expect(page.locator('#analytics-names option[value="workflow_step"]')).toHaveCount(1);
+});
+
+test('switching modes or closing after rows arrive retries interrupted field discovery', async ({ page }) => {
+  await setupAnalytics(page);
+  await open(page);
+  await expect(page.locator('#workflow-event-names option[value="workflow_step"]')).toHaveCount(1);
+  const url = '**/api/workflow-events/fields';
+  const run = page.getByRole('button', { name: 'Run query', exact: true });
+  const sample = { sampled: true, truncated: false, eventNames: ['turn'], fields: [] };
+  await page.getByLabel('Event name', { exact: true }).fill('turn');
+  await page.route(url, (route) => route.fulfill({ json: sample }));
+  await expectCancelledRead(page, run, () => openAnalytics(page), sample, url);
+  await expect(page.locator('#analytics-names option[value="turn"]')).toHaveCount(1);
+  await expect(page.locator('#analytics-names option[value="workflow_step"]')).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  await page.getByLabel('Event name', { exact: true }).fill('next');
+  const next = { ...sample, eventNames: ['next'] };
+  await page.route(url, (route) => route.fulfill({ json: next }));
+  await expectCancelledRead(
+    page,
+    run,
+    () => page.getByRole('button', { name: 'Close workflow events' }).click(),
+    next,
+    url,
+  );
+  await reopenEventsAndWaitForQuery(page);
+  await expect(page.locator('#workflow-event-names option[value="next"]')).toHaveCount(1);
+});
+
+async function denySaveAfter(
+  page: Page,
+  resource: 'analytics' | 'combinations' | 'queries',
+  whileSaving: () => Promise<void>,
+) {
+  const analytics = resource === 'analytics';
+  await page.getByLabel(analytics ? 'Report name' : 'Query name', { exact: true }).fill('pending save');
+  const path = '/api/app-settings/workflow-event-' + resource;
+  const pending = Promise.withResolvers<void>();
+  await page.route('**' + path, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    await pending.promise;
+    await route.fulfill({ status: 403, json: { error: 'Access revoked' } });
+  });
+  try {
+    const sent = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith(path));
+    await page.getByRole('button', { name: analytics ? 'Save report' : 'Save query', exact: true }).click();
+    await sent;
+    await whileSaving();
+  } finally {
+    pending.resolve();
+  }
+}
+
+for (const view of ['Combine events', 'Entity analytics'])
+  test(`a denied save in ${view} clears shared suggestions after returning to Events`, async ({ page }) => {
+    const analytics = view === 'Entity analytics';
+    if (analytics) await setupAnalytics(page);
+    else await setup(page, { combine: true });
+    await open(page);
+    const names = page.locator('#workflow-event-names option');
+    await expect(names).toHaveCount(1);
+    if (analytics) {
+      await openAnalytics(page);
+      await chooseEventOption(page, 'One contribution per', 'Event');
+    } else await startCombine(page);
+    await denySaveAfter(page, analytics ? 'analytics' : 'combinations', async () => {
+      await page.getByRole('button', { name: analytics ? 'Events mode' : 'Events', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+      await expect(names).toHaveCount(1);
+    });
+    await expect(names).toHaveCount(0);
+    await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toHaveCount(0);
+  });
+
+test('field discovery refreshes both existing drafts without sharing custom fields', async ({ page }) => {
+  await setupAnalytics(page);
+  await open(page);
+  await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
+  await openAnalytics(page);
+  await page.locator('.analytics-extra summary').click();
+  await page.getByLabel('Data field path').fill('private');
+  await page.getByRole('button', { name: 'Add field', exact: true }).click();
+  const fieldsUrl = '**/api/workflow-events/fields';
+  const sample = (key: string) => ({
+    sampled: true,
+    truncated: false,
+    eventNames: ['turn'],
+    fields: [{ field: { kind: 'data', path: ['story', key] }, types: ['string'] }],
+  });
+  await page.route(fieldsUrl, (route) => route.fulfill({ json: sample('id') }), { times: 1 });
+  await page.getByRole('button', { name: 'Find fields' }).click();
+  await expect(page.locator('#analytics-names option[value="turn"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await eventSelectControl(page, 'Group by 1').click();
+  const menu = page.locator('.workflow-event-select__menu');
+  await expect(menu.getByText('Data: story › id')).toBeVisible();
+  await expect(menu.getByText('Data: private')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.route(fieldsUrl, (route) => route.fulfill({ json: sample('title') }), { times: 1 });
+  const refreshed = page.waitForResponse(fieldsUrl);
+  await submitQuery(page);
+  await refreshed;
+  await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+  await openAnalytics(page);
+  await eventSelectControl(page, 'Group results by').click();
+  await expect(menu.getByText('Data: story › title')).toBeVisible();
+  await expect(menu.getByText('Data: story › id')).toHaveCount(0);
+  await expect(menu.getByText('Data: private')).toBeVisible();
 });
 
 test('grouping distinguishes entity, metadata and custom fields and never silently ungroups', async ({ page }) => {
@@ -993,7 +1265,7 @@ test('closing cancels CSV, temporary errors preserve rows and revoked access cle
   const cell = page.getByRole('cell', { name: 'workflow_step', exact: true });
   await expect(cell).toBeVisible();
   const button = page.getByTestId('workflow-events-export');
-  await expectCancelledQuery(page, button, () => page.getByRole('button', { name: 'Close workflow events' }).click());
+  await expectCancelledRead(page, button, () => page.getByRole('button', { name: 'Close workflow events' }).click());
   await reopenEventsAndWaitForQuery(page);
   await expect(button).toBeEnabled();
   for (const [status, error] of [
@@ -1185,18 +1457,6 @@ test('numeric filters survive changed samples, analytics handoff and access deni
   await expect(menu.getByText('Data: score')).toBeVisible();
   await expect(menu.getByText('Data: other')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await page.route('**/api/workflow-events/query', (route) =>
-    route.fulfill({
-      json: {
-        mode: 'analytics',
-        matched: '0',
-        invalidKeys: '0',
-        excluded: '0',
-        queriedAt: result().queriedAt,
-        rows: [],
-      },
-    }),
-  );
   expect(await submitReport(page)).toMatchObject({
     source: { filter },
     input: { field, type: 'number' },
@@ -1341,7 +1601,7 @@ test('reopening retries the edited query and ignores a superseded read', async (
   expect(queries.at(-1)).toMatchObject({ eventName: 'workflow_step' });
 
   const run = page.getByRole('button', { name: 'Run query', exact: true });
-  await expectCancelledQuery(
+  await expectCancelledRead(
     page,
     run,
     async () => {
@@ -1817,17 +2077,16 @@ test('switching event views with an open selector leaves Escape usable after reo
   await expect(modal).toBeHidden();
 });
 
-test('a closed Combine export cannot download or repopulate rows after reopening', async ({ page }) => {
-  await setup(page, { combine: true });
-  let downloads = 0;
-  page.on('download', () => downloads++);
-  const combined = (value: string) => ({
+function combined(value: string) {
+  return {
     mode: 'combine',
     queriedAt: result().queriedAt,
     invalidKeys: [0, 0],
     rows: [{ counts: [1, 1], cells: [[value], [1]] }],
-  });
-  await open(page);
+  };
+}
+
+async function startCombine(page: Page) {
   const modal = page.getByTestId('workflow-events-modal');
   await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
   for (const name of ['Source 1', 'Source 2'])
@@ -1835,8 +2094,17 @@ test('a closed Combine export cannot download or repopulate rows after reopening
       .getByRole('region', { name, exact: true })
       .getByRole('combobox', { name: 'Event name', exact: true })
       .fill('parts');
+}
+
+test('a closed Combine export cannot download or repopulate rows after reopening', async ({ page }) => {
+  await setup(page, { combine: true });
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await open(page);
+  await startCombine(page);
+  const modal = page.getByTestId('workflow-events-modal');
   const run = modal.getByRole('button', { name: 'Run query', exact: true });
-  await expectCancelledQuery(
+  await expectCancelledRead(
     page,
     modal.getByRole('button', { name: 'Download CSV' }),
     async () => {
@@ -1943,7 +2211,7 @@ test('denied saves cancel a pending export and keep the unsaved query name', asy
     route.fulfill({ status: 403, json: { error: 'Save denied' } }),
   );
   const button = page.getByTestId('workflow-events-export');
-  await expectCancelledQuery(page, button, async () => {
+  await expectCancelledRead(page, button, async () => {
     await page.getByRole('button', { name: 'Save query', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('Save denied');
     await expect(button).toHaveAttribute('aria-busy', 'false');
@@ -1986,26 +2254,55 @@ test('Combine source and result conditions only offer operators supported by the
   }
 });
 
-test('a saved-query denial after switching to Combine invalidates retained ordinary event suggestions', async ({
-  page,
-}) => {
-  await setup(page, { combine: true });
-  const pending = Promise.withResolvers<void>();
-  await page.route('**/api/app-settings/workflow-event-queries', async (r) => {
-    if (r.request().method() === 'GET') return r.fallback();
-    await pending.promise;
-    return r.fulfill({ status: 403, json: { error: 'Access revoked' } });
+for (const view of ['Combine events', 'Entity analytics'])
+  test(`a saved-query denial after switching to ${view} clears suggestions and results`, async ({ page }) => {
+    if (view === 'Combine events') await setup(page, { combine: true });
+    else await setupAnalytics(page);
+    await open(page);
+    await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+    const suggestions =
+      view === 'Combine events'
+        ? page.getByRole('region', { name: 'Source 1', exact: true }).locator('datalist option')
+        : page.locator('datalist option[value="workflow_step"]');
+    const results = page.getByText(/(?:matching events|combined rows) ·/);
+    await denySaveAfter(page, 'queries', async () => {
+      if (view === 'Combine events') {
+        await startCombine(page);
+        await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: combined('Fresh') }));
+        await submitQuery(page);
+      } else {
+        await openAnalytics(page);
+        await chooseEventOption(page, 'One contribution per', 'Event');
+        await submitReport(page);
+      }
+      await expect(results).toBeVisible();
+      await expect(suggestions).toHaveCount(1);
+    });
+    await expect(suggestions).toHaveCount(0);
+    await expect(results).toHaveCount(0);
   });
-  await open(page);
-  await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
-  await page.getByLabel('Query name', { exact: true }).fill('pending save');
-  await page.getByRole('button', { name: 'Save query', exact: true }).click();
-  await page.getByRole('button', { name: 'Combine events', exact: true }).click();
-  const suggestions = page.getByRole('region', { name: 'Source 1', exact: true }).locator('datalist option');
-  try {
-    await expect(suggestions).toHaveText(['workflow_step']);
-  } finally {
-    pending.resolve();
-  }
-  await expect(suggestions).toHaveCount(0);
-});
+
+for (const reopen of [false, true])
+  test(`a late save denial ${reopen ? 'preserves fresh rows after reopening' : 'clears rows after a tab round trip'}`, async ({
+    page,
+  }) => {
+    await setupAnalytics(page);
+    await open(page);
+    const names = page.locator('#workflow-event-names option');
+    const cell = page.getByRole('cell', { name: 'workflow_step', exact: true });
+    await expect(names).toHaveCount(1);
+    await denySaveAfter(page, 'queries', async () => {
+      if (reopen) {
+        await page.getByRole('button', { name: 'Close workflow events' }).click();
+        await reopenEventsAndWaitForQuery(page);
+      } else {
+        await openAnalytics(page);
+        await page.getByRole('button', { name: 'Events mode' }).click();
+      }
+      await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+      await expect(cell).toBeVisible();
+    });
+    await expect(page.getByRole('alert')).toContainText('Access revoked');
+    await expect(names).toHaveCount(reopen ? 1 : 0);
+    await expect(cell).toHaveCount(reopen ? 1 : 0);
+  });

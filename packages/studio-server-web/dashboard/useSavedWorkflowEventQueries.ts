@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { SavedWorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
 import { savedWorkflowEventQueriesResource, type AppSettingsResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
+import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { newWorkflowEventQueryId, restoreWorkflowEventQuery } from './workflowEventsQuery';
 
 const empty: never[] = [];
@@ -9,45 +10,35 @@ const empty: never[] = [];
 export function useSavedWorkflowEventQueries(
   open: boolean,
   controller: {
-    onAccessDenied(): void;
+    access: WorkflowEventAccess;
     captureQuery(): SavedWorkflowEventQuery['definition'];
     restoreQuery(definition: SavedWorkflowEventQuery['definition']): void;
   },
 ) {
   return useSavedEventDefinitions(open, controller, savedWorkflowEventQueriesResource, restoreWorkflowEventQuery);
 }
-type Entry<D> = { id: string; name: string; definition: D };
-export function useSavedEventDefinitions<D>(
-  open: boolean,
-  controller: { captureQuery(): D; restoreQuery(value: D): void; onAccessDenied(): void },
-  resource: AppSettingsResource<{ queries: Entry<D>[] }, { queries: Entry<D>[] }>,
-  validate: (value: D) => unknown,
-) {
-  // Ordinary rows survive a close. A denial still owns them until the next opening.
-  const latestOpening = useRef<object | null>(null);
-  const onDenied = useRef(controller.onAccessDenied);
-  onDenied.current = controller.onAccessDenied;
-  const scope = useMemo(() => ({ resource, open }), [resource, open]);
-  useEffect(() => {
-    if (scope.open) latestOpening.current = scope;
-  }, [scope]);
-  useEffect(
-    () => () => {
-      latestOpening.current = null;
-    },
-    [],
-  );
-  const guardedResource = useMemo(() => {
+
+export function useWorkflowEventResource<T>(resource: AppSettingsResource<T, T>, access: WorkflowEventAccess) {
+  return useMemo(() => {
     const denied = (error: unknown): never => {
-      const status = (error as { status?: number } | null)?.status;
-      if (latestOpening.current === scope && (status === 401 || status === 403)) onDenied.current();
+      access.clearDeniedResults(error);
       throw error;
     };
     return {
-      read: () => scope.resource.read().catch(denied),
-      update: (...args: Parameters<typeof resource.update>) => scope.resource.update(...args).catch(denied),
+      read: () => resource.read().catch(denied),
+      update: (...args: Parameters<typeof resource.update>) => resource.update(...args).catch(denied),
     };
-  }, [scope]);
+  }, [resource, access]);
+}
+
+type Entry<D> = { id: string; name: string; definition: D };
+export function useSavedEventDefinitions<D>(
+  open: boolean,
+  controller: { captureQuery(): D; restoreQuery(value: D): void; access: WorkflowEventAccess },
+  resource: AppSettingsResource<{ queries: Entry<D>[] }, { queries: Entry<D>[] }>,
+  validate: (value: D) => unknown,
+) {
+  const guardedResource = useWorkflowEventResource(resource, controller.access);
   const collection = useSettingsFormResource({
     enabled: open,
     defaultForm: empty as Entry<D>[],

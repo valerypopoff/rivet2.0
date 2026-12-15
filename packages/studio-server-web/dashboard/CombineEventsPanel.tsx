@@ -1,5 +1,5 @@
 import { SavedEventQueries } from './SavedEventQueries';
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import Button, { LoadingButton } from '@atlaskit/button';
 import type {
   CombineCell,
@@ -24,6 +24,7 @@ import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { savedCombineResource } from './appSettingsApi';
 import { useSavedEventDefinitions } from './useSavedWorkflowEventQueries';
+import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { triggerBrowserDownload } from './workflowApi';
 import { prepareCombinedEventsCsv } from './workflowEventsCsv';
 type Source = CombineDraft['sources'][number];
@@ -31,7 +32,7 @@ type Props = {
   draft: CombineDraft;
   setDraft: Dispatch<SetStateAction<CombineDraft>>;
   recent: WorkflowEventRow[];
-  onAccessDenied: () => void;
+  access: WorkflowEventAccess;
 };
 function cellContent(cell: CombineCell, field: CombineField, count: number) {
   if (field.kind !== 'matchCount' && count === 0) return <em>No match</em>;
@@ -40,34 +41,34 @@ function cellContent(cell: CombineCell, field: CombineField, count: number) {
   if (field.kind === 'data' || value === null) return <code>{JSON.stringify(value)}</code>;
   return String(value);
 }
-export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDenied }: Props) {
+export function CombineEventsPanel({ draft: d, setDraft: set, recent, access }: Props) {
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [page, setPage] = useState(0);
   const [shown, show] = useState<{ q: CombineQuery; result: CombineResult } | null>(null);
   type Action = { kind: string; controller: AbortController; done: Promise<void> };
   const owner = useRef<Action | null>(null);
-  function cancel() {
+  const cancel = useCallback(() => {
     owner.current?.controller.abort();
     owner.current = null;
     setBusy('');
-  }
-  useEffect(
-    () => () => {
+  }, []);
+  useEffect(() => {
+    const unsubscribe = access.onDenied(() => {
+      cancel();
+      show(null);
+    });
+    return () => {
+      unsubscribe();
       owner.current?.controller.abort();
       owner.current = null;
-    },
-    [],
-  );
+    };
+  }, [access, cancel]);
   const modify = (part: Partial<CombineDraft>) => set((old) => ({ ...old, ...part }));
   const saved = useSavedEventDefinitions(
     true,
     {
-      onAccessDenied: () => {
-        cancel();
-        show(null);
-        onAccessDenied();
-      },
+      access,
       captureQuery: () => captureCombine(d),
       restoreQuery: (q) => {
         const next = restoreCombine(q);
@@ -100,11 +101,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
         await work(controller.signal);
       } catch (e) {
         if (!controller.signal.aborted) {
-          if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
-            show(null);
-            onAccessDenied();
-            if (owner.current !== action) cancel();
-          }
+          access.clearDeniedResults(e);
           setError(e instanceof Error ? e.message : 'Combine query failed.');
         }
       } finally {

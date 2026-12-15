@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
   needsOutcomeView,
+  isWorkflowEventPathSegment,
   type WorkflowEventQuery,
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_RUN_RESULT_LABELS,
@@ -92,6 +93,13 @@ export async function workflowEventsRequest<K extends keyof Responses>(
   const { data, response } = await eventRequest(path, body, signal);
   if (!schemas[path].safeParse(data).success)
     throw createResponseError(response.status, 'API returned an invalid workflow events response.');
+  if (path === 'fields') {
+    // Older servers can suggest keys which cannot be submitted as query paths.
+    const sample = data as WorkflowEventFields;
+    sample.fields = sample.fields.filter(
+      ({ field }) => field.kind !== 'data' || field.path.every(isWorkflowEventPathSegment),
+    );
+  }
   if (path === 'query') {
     const value = data as WorkflowEventQueryResult;
     for (const row of value.rows) {

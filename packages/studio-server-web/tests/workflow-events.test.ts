@@ -20,6 +20,7 @@ import {
   restoreWorkflowEventQuery,
   decodeEventField,
   encodeEventField,
+  eventFieldSource,
   eventFilterListText,
   eventFilterValues,
   initialWorkflowEventRange,
@@ -30,6 +31,7 @@ import {
   removeWorkflowEventField,
   toEventFilter,
   workflowEventQueryIdentity,
+  workflowEventFields,
   type WorkflowEventQueryDraft,
 } from '../dashboard/workflowEventsQuery';
 import {
@@ -78,6 +80,29 @@ test('discovery ignores nulls but does not coerce mixed scalar types', () => {
   assert.equal(sampledEventType(['boolean', 'number']), 'string');
 });
 
+test('older discovery responses keep valid siblings of unqueryable paths', async (t) => {
+  const paths = [['', 'id'], ['x'.repeat(257)], ['bad\0key'], ['\ud800'], ['📚', 'story.id']];
+  const fields = paths.map((path) => ({ field: { kind: 'data', path }, types: ['string'] }));
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ sampled: true, truncated: false, eventNames: [], fields }),
+  );
+  const result = await workflowEventsRequest('fields', csvQuery, new AbortController().signal);
+  assert.deepEqual(result.fields, fields.slice(-1));
+});
+
+test('field discovery uses only the event name and exact absolute range', () => {
+  const source = { ...eventDraft, from: '2026-12-01T04:00:00.1234560+04:00', eventName: 'turn' };
+  assert.deepEqual(eventFieldSource(source), {
+    from: '2026-12-01T00:00:00.123456Z',
+    to: csvQuery.to,
+    eventName: 'turn',
+  });
+  assert.deepEqual(eventFieldSource({ ...eventDraft, from: localTime(csvQuery.from) }), {
+    from: csvQuery.from,
+    to: csvQuery.to,
+  });
+});
+
 test('analytics preserves selected numeric fields across discovery and saves only relevant and declared fields', () => {
   const scene = { kind: 'data' as const, path: ['thread', 'currentScene'] };
   const player = { kind: 'data' as const, path: ['thread', 'userId'] };
@@ -90,23 +115,17 @@ test('analytics preserves selected numeric fields across discovery and saves onl
       source: 'editor-server',
       filters: { combinator: 'or', rules: [{ field: sceneName, operator: '>', value: '0' }] },
     },
-    { sampled: true, truncated: false, eventNames: [], fields: [{ field: scene, types: ['number'] }] },
-    [{ name: encodeEventField({ kind: 'data', path: ['legacy.key'] }), type: 'boolean' }],
+    workflowEventFields([{ field: scene, type: 'number' }]),
+    [{ field: { kind: 'data', path: ['legacy.key'] }, type: 'boolean' }],
   );
   const draft = retainAnalysisFields(
     { ...base, entity: encodeEventField(player), property: 'max', input: sceneName, statistic: 'average' },
     analysisFields(base, library),
-    {
-      sampled: true,
-      truncated: false,
-      eventNames: [],
-      fields: [
-        { field: scene, types: ['string'] },
-        { field: { kind: 'data', path: ['other'] }, types: ['string'] },
-      ],
-    },
   );
-  const fields = analysisFields(draft, library);
+  const fields = analysisFields(draft, library, [
+    { field: scene, type: 'string' },
+    { field: { kind: 'data', path: ['other'] }, type: 'string' },
+  ]);
   const query = buildAnalysis(draft, fields);
   assert.equal(query.input?.type, 'number');
   assert.deepEqual(query.source.filter, {
@@ -123,7 +142,7 @@ test('analytics preserves selected numeric fields across discovery and saves onl
 });
 
 test('inactive history and pause settings stay out of the submitted report', () => {
-  const base = newAnalysisDraft(eventDraft, null, []);
+  const base = newAnalysisDraft(eventDraft, [], []);
   const fields = analysisFields(base, { entities: [], reports: [] });
   assert.throws(() => buildAnalysis(base, fields), /Choose an entity/);
   const draft = {
@@ -154,13 +173,8 @@ test('explicit string IDs override nullable number samples and project scope sta
       projectId: 'project',
       filters: { combinator: 'and', rules: [{ field: encodeEventField(id), operator: '=', value: '007' }] },
     },
-    {
-      sampled: true,
-      truncated: false,
-      eventNames: [],
-      fields: [{ field: id, types: ['null', 'number'] }],
-    },
-    [{ name: encodeEventField(id), type: 'string' }],
+    workflowEventFields([{ field: id, type: sampledEventType(['null', 'number']) }]),
+    [{ field: id, type: 'string' }],
   );
   const fields = analysisFields(base, { entities: [], reports: [] });
   assert.deepEqual(buildAnalysis({ ...base, entity: encodeEventField(id) }, fields).source.filter, {
@@ -534,7 +548,7 @@ test('saved queries round-trip filters, value types, date range, grouping and di
     ...unused,
   ]);
   const restored = restoreWorkflowEventQuery(JSON.parse(JSON.stringify(saved)));
-  const restoredTypes = new Map(restored.fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
+  const restoredTypes = new Map(restored.fields.map(({ field, type }) => [encodeEventField(field), type]));
   const restoredFields = restored.fields.map(({ field }) => field);
   assert.deepEqual(captureWorkflowEventQuery(restored.draft, restoredTypes, restoredFields), saved);
   assert.deepEqual(
