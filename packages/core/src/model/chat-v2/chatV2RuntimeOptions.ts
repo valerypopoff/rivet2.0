@@ -187,9 +187,15 @@ export function resolveLLMChatV2RuntimeProviderOptions(
   data: LLMChatV2NodeData,
   inputs: Inputs,
 ): ChatV2ProviderOptions | undefined {
+  const functions =
+    data.useToolCalling && inputs['functions' as PortId] != null
+      ? coerceTypeOptional(inputs['functions' as PortId], 'gpt-function[]')
+      : undefined;
+  const hasTools = Array.isArray(functions) && functions.length > 0;
   const providerOptions = applyLLMChatV2ParallelToolCallProviderOptions({
     provider: data.provider,
     useToolCalling: data.useToolCalling,
+    hasTools,
     parallelToolCalls: data.parallelToolCalls,
     customProviderApi: data.customProviderApi,
     providerOptions: resolveProviderOptions(data, inputs),

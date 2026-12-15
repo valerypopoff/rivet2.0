@@ -763,3 +763,42 @@ for (const mode of ['generate', 'stream'] as const) {
     );
   });
 }
+
+void it('OpenRouter only sends parallel_tool_calls when tools are connected and parallelToolCalls is enabled', async () => {
+  const requests = mockRequests();
+  const sampleToolInput = {
+    functions: {
+      type: 'gpt-function[]',
+      value: [
+        {
+          name: 'lookup',
+          description: 'Lookup item',
+          parameters: {
+            type: 'object',
+            properties: { id: { type: 'number' } },
+          },
+        },
+      ],
+    },
+  } as Inputs;
+
+  // 1. useToolCalling enabled, parallelToolCalls false, no tools connected
+  const noToolsDefault = await runtime({ useToolCalling: true, parallelToolCalls: false });
+  await noToolsDefault.runPipeline(noToolsDefault.runOptions);
+  assert.equal('parallel_tool_calls' in requests[0]!.body, false);
+
+  // 2. useToolCalling enabled, parallelToolCalls true, no tools connected
+  const noToolsParallel = await runtime({ useToolCalling: true, parallelToolCalls: true });
+  await noToolsParallel.runPipeline(noToolsParallel.runOptions);
+  assert.equal('parallel_tool_calls' in requests[1]!.body, false);
+
+  // 3. useToolCalling enabled, parallelToolCalls false, tools connected
+  const withToolsDefault = await runtime({ useToolCalling: true, parallelToolCalls: false }, sampleToolInput);
+  await withToolsDefault.runPipeline(withToolsDefault.runOptions);
+  assert.equal('parallel_tool_calls' in requests[2]!.body, false);
+
+  // 4. useToolCalling enabled, parallelToolCalls true, tools connected
+  const withToolsParallel = await runtime({ useToolCalling: true, parallelToolCalls: true }, sampleToolInput);
+  await withToolsParallel.runPipeline(withToolsParallel.runOptions);
+  assert.equal(requests[3]!.body.parallel_tool_calls, true);
+});

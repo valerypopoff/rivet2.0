@@ -4,7 +4,7 @@ import {
   type ChatV2Provider,
 } from '@valerypopoff/rivet2-core';
 
-export type AiAssistProvider = Extract<ChatV2Provider, 'openai' | 'anthropic' | 'google' | 'custom'>;
+export type AiAssistProvider = Extract<ChatV2Provider, 'openai' | 'anthropic' | 'google' | 'openrouter' | 'custom'>;
 type BuiltInAiAssistProvider = Exclude<AiAssistProvider, 'custom'>;
 export type AiAssistModelSelectorValue = `${BuiltInAiAssistProvider}:${string}` | 'custom';
 export type AiAssistModelOption = {
@@ -21,6 +21,7 @@ export const aiAssistProviderOptions = [
   { label: 'OpenAI', value: 'openai' },
   { label: 'Anthropic', value: 'anthropic' },
   { label: 'Google', value: 'google' },
+  { label: 'OpenRouter', value: 'openrouter' },
   customAiAssistModelOption,
 ] as const;
 
@@ -160,7 +161,9 @@ export function resolveAiAssistModelSettings({
 function getBuiltInProviderFromModel(value: string | undefined): BuiltInAiAssistProvider | undefined {
   const separatorIndex = value?.indexOf(':') ?? -1;
   const provider = separatorIndex === -1 ? undefined : value?.slice(0, separatorIndex);
-  return provider === 'openai' || provider === 'anthropic' || provider === 'google' ? provider : undefined;
+  return provider === 'openai' || provider === 'anthropic' || provider === 'google' || provider === 'openrouter'
+    ? provider
+    : undefined;
 }
 
 function getAiAssistModelId(value: string | undefined): string | undefined {

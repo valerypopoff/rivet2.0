@@ -11,6 +11,7 @@ const providerOptions = [
   { label: 'OpenAI', value: 'openai' },
   { label: 'Anthropic', value: 'anthropic' },
   { label: 'Google', value: 'google' },
+  { label: 'OpenRouter', value: 'openrouter' },
   { label: 'Custom provider', value: 'custom' },
 ] as const;
 

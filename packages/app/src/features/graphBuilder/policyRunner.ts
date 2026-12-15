@@ -133,7 +133,7 @@ export type GraphBuilderPolicyRunnerDependencies = {
 };
 
 const modelConfigurationSchema = z.object({
-  provider: z.enum(['openai', 'anthropic', 'google', 'custom']),
+  provider: z.enum(['openai', 'anthropic', 'google', 'openrouter', 'custom']),
   model: z.string().trim().min(1).max(512),
   customProviderBaseURL: z.string().max(4_096).optional(),
   temperature: z.number().finite().min(0).max(2).optional(),
@@ -190,6 +190,7 @@ function defaultProcessorFactory(
     openAiKey: settings.openAiKey,
     anthropicApiKey: settings.anthropicApiKey,
     googleApiKey: settings.googleApiKey,
+    openRouterApiKey: settings.openRouterApiKey,
     customAiApiKey: settings.customAiApiKey,
     openAiOrganization: settings.openAiOrganization,
     openAiEndpoint: settings.openAiEndpoint,
