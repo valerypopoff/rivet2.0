@@ -38,6 +38,7 @@ import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PostgresRivetLLMProfileHealthStore } from '../../../llm-profile-health/managed-store.js';
 import { reportRecordingFailure } from '../recording-diagnostics.js';
+import { deferEvidenceWork } from '../recording-evidence-work.js';
 import { recordStudioMetrics } from '../../../metrics.js';
 
 export const EVIDENCE_LEASE_MS = 180_000;
@@ -46,6 +47,8 @@ export const EVIDENCE_RETRY_MS = 24 * 60 * 60_000;
 const MAX_PENDING_BYTES = 1024 * 1024 * 1024;
 const MAX_ACTIVE_BYTES = 256 * 1024 * 1024;
 const MAX_ATTEMPTS = 12;
+const MAX_NOTIFICATION_RECEIPTS = 128;
+const RECEIPT_BATCH_MS = 100;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 class RecordingIntegrityError extends Error {}
 export function retryableRecordingStorageError(error: unknown): boolean {
@@ -99,6 +102,11 @@ export type EvidenceRow = QueryResultRow & {
   handoff_ready: boolean;
   notified: boolean;
 };
+type StagingRow = Pick<EvidenceRow, 'availability' | 'upload_until' | 'manifest_json' | 'fingerprint'>;
+type PublicationRow = Pick<EvidenceRow, 'workflow_id' | 'created_at' | 'availability' | 'state' | 'fingerprint'> & {
+  has_manifest: boolean;
+};
+
 export function evidenceSummary(row: EvidenceRow): RunEvidenceSummary {
   return {
     ...row.input_json,
@@ -196,6 +204,9 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
   #active = new Map<string, RunEvidenceHandle>();
   #timer?: ReturnType<typeof setInterval>;
   #heartbeatWork?: Promise<unknown>;
+  #delivered = new Map<string, string>();
+  #receiptWork?: Promise<void>;
+  #draining = false;
   #activeBytes = 0;
   #safetyCheck?: Promise<void>;
   constructor(readonly context: ManagedWorkflowContext) {}
@@ -210,14 +221,30 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
       query_timeout: number;
     });
   }
-  async #get(handle: RunEvidenceHandle, client?: PoolClient): Promise<EvidenceRow> {
+  async #get(handle: RunEvidenceHandle): Promise<EvidenceRow>;
+  async #get(handle: RunEvidenceHandle, client: PoolClient, phase: 'stage'): Promise<StagingRow>;
+  async #get(handle: RunEvidenceHandle, client: PoolClient, phase: 'publish'): Promise<PublicationRow>;
+  async #get(handle: RunEvidenceHandle, client?: PoolClient, phase?: 'stage' | 'publish') {
     if (!validEvidenceHandle(handle)) throw conflict('Invalid run evidence handle.');
-    const sql = 'SELECT * FROM workflow_run_evidence WHERE run_id=$1 AND token=$2';
-    const result = client
-      ? await client.query<EvidenceRow>(sql + ' FOR UPDATE', [handle.id, handle.token])
-      : await this.#query<EvidenceRow>(sql, [handle.id, handle.token]);
-    if (!result.rows[0]) throw conflict('Run evidence is unavailable or belongs to another attempt.');
-    return result.rows[0];
+    const from = 'FROM workflow_run_evidence WHERE run_id=$1 AND token=$2';
+    const values = [handle.id, handle.token];
+    // Only staging needs the bound manifest. Publication already has the
+    // proposed content and must validate its fingerprint under the row lock.
+    const result = !client
+      ? await this.#query<EvidenceRow>(`SELECT * ${from}`, values)
+      : phase === 'stage'
+        ? await client.query<StagingRow>(
+            `SELECT availability,upload_until,manifest_json,fingerprint ${from} FOR UPDATE`,
+            values,
+          )
+        : await client.query<PublicationRow>(
+            `SELECT workflow_id,created_at,availability,state,fingerprint,
+              jsonb_typeof(manifest_json)='object' AS has_manifest ${from} FOR UPDATE`,
+            values,
+          );
+    const row = result.rows[0];
+    if (!row) throw conflict('Run evidence is unavailable or belongs to another attempt.');
+    return row;
   }
   async begin(input: RunEvidenceInput, requested?: RunEvidenceHandle): Promise<RunEvidenceHandle> {
     this.#safetyCheck ??= this.#query<{ safe: boolean }>(
@@ -317,9 +344,13 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
     }
   }
   async dispose(): Promise<void> {
+    // The storage owner can still have accepted publications in flight.
+    // Their writers must finish any new receipts before releasing their jobs.
+    this.#draining = true;
     clearInterval(this.#timer);
     this.#active.clear();
     await this.#heartbeatWork;
+    while (this.#receiptWork) await this.#receiptWork;
   }
   async heartbeat(handle: RunEvidenceHandle): Promise<void> {
     await this.#query(
@@ -403,14 +434,11 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
     }
   }
   async #finalize(handle: RunEvidenceHandle, manifest: Manifest): Promise<string> {
+    const hash = fingerprint(manifest);
     try {
       await this.context.withTransaction(async (client) => {
-        const current = await this.#get(handle, client);
-        if (
-          current.availability === 'deleted' ||
-          !current.manifest_json ||
-          current.fingerprint !== fingerprint(manifest)
-        )
+        const current = await this.#get(handle, client, 'publish');
+        if (current.availability === 'deleted' || !current.has_manifest || current.fingerprint !== hash)
           throw conflict('Recording publication was deleted or its content differs.');
         if (current.availability === 'available') return;
         if (!['succeeded', 'failed', 'suspicious'].includes(current.state) || current.state !== manifest.row.status)
@@ -438,13 +466,23 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
       });
     } catch (error) {
       const current = await this.#get(handle);
-      if (current.availability !== 'available' || current.fingerprint !== fingerprint(manifest)) throw error;
+      if (current.fingerprint !== hash) throw error;
+      // Publication commits readiness with the recording. Only a verified upload
+      // left pending (including a late editor outcome) needs a separate receipt.
+      if (current.availability === 'pending' && !current.handoff_ready && current.manifest_json) {
+        await this.#query(
+          `UPDATE workflow_run_evidence SET handoff_ready=TRUE
+           WHERE run_id=$1 AND token=$2 AND fingerprint=$3 AND availability='pending'`,
+          [handle.id, handle.token, hash],
+        );
+      }
+      if (current.availability !== 'available') throw error;
     }
     return handle.id;
   }
   async #stageManifest(
     handle: RunEvidenceHandle,
-    selectProject: (client: PoolClient, current: EvidenceRow) => Promise<ReplayProjectSelection>,
+    selectProject: (client: PoolClient, current: StagingRow) => Promise<ReplayProjectSelection>,
     buildManifest: (descriptor: ManagedArtifactDescriptor) => Manifest,
     sharing = false,
   ): Promise<StagedRecording | 'prepare' | 'dedicated'> {
@@ -452,7 +490,7 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
     let sharingContended = false;
     try {
       return await this.context.withTransaction(async (client) => {
-        const row = await this.#get(handle, client);
+        const row = await this.#get(handle, client, 'stage');
         if (row.availability === 'deleted' || Date.parse(String(row.upload_until)) <= Date.now())
           throw conflict('Recording upload window has closed.');
         let selected: ReplayProjectSelection;
@@ -474,19 +512,22 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
           proposed = staged;
           return staged;
         }
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('rivet-recording-pending-bytes'))");
-        const budget = await client.query<{ bytes: string }>(
-          "SELECT COALESCE(SUM(pending_bytes),0)::text AS bytes FROM workflow_run_evidence WHERE availability='pending'",
-        );
         const bytes = manifest.artifacts.reduce((n, descriptor) => n + descriptor.storedBytes, 0);
-        if (Number(budget.rows[0]?.bytes) + bytes > MAX_PENDING_BYTES)
-          throw createHttpError(503, 'Pending recording capacity is exhausted.');
+        // Take the lock separately so the UPDATE sees reservations committed while we waited.
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('rivet-recording-pending-bytes'))");
         proposed = staged;
-        await client.query(
+        const reserved = await client.query(
           `UPDATE workflow_run_evidence SET availability='pending',reason=NULL,manifest_json=$3::jsonb,
-           fingerprint=$4,pending_bytes=$5,updated_at=NOW() WHERE run_id=$1 AND token=$2`,
-          [handle.id, handle.token, JSON.stringify(manifest), hash, bytes],
+           fingerprint=$4,pending_bytes=$5,updated_at=NOW() WHERE run_id=$1 AND token=$2
+           AND (SELECT COALESCE(SUM(pending_bytes),0) FROM workflow_run_evidence WHERE availability='pending')
+             + $5::bigint <= $6::bigint`,
+          [handle.id, handle.token, JSON.stringify(manifest), hash, bytes, MAX_PENDING_BYTES],
         );
+        // The authenticated row is locked above. Only the budget can exclude it.
+        if (reserved.rowCount !== 1) {
+          proposed = undefined;
+          throw createHttpError(503, 'Pending recording capacity is exhausted.');
+        }
         return staged;
       });
     } catch (error) {
@@ -682,6 +723,7 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
                     try {
                       await this.context.blobStore.putArtifact!(artifact.descriptor, artifact.bytes, undefined, {
                         signal: uploadSignal,
+                        recordingTrace: artifact === recording,
                       });
                       if (shared) await confirmRecordingProjectSnapshot(this.context.pool, key);
                     } catch (error) {
@@ -703,14 +745,8 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
         }
         await delay(100 * 2 ** attempt + Math.floor(Math.random() * 50));
       }
-      await this.#query(
-        "UPDATE workflow_run_evidence SET handoff_ready=TRUE WHERE run_id=$1 AND token=$2 AND availability='pending'",
-        [handle.id, handle.token],
-      );
       const id = await this.#finalize(handle, manifest);
-      // Keep the recovery queue for stranded work, rather than adding every
-      // healthy recording to a five-minute notification backlog.
-      await this.#notifyAvailable(current).catch(() => undefined);
+      await this.#notifyAvailable(current, { batchReceipt: true }).catch(() => undefined);
       return id;
     } finally {
       this.#activeBytes -= estimate;
@@ -845,7 +881,37 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
         }),
       );
   }
-  async #notifyAvailable(row: EvidenceRow): Promise<void> {
+  async #acknowledge(ids: string[]): Promise<void> {
+    await this.#query(
+      "UPDATE workflow_run_evidence SET notified=TRUE WHERE run_id=ANY($1::text[]) AND availability='available' AND NOT notified",
+      [ids],
+    );
+  }
+
+  // Only already delivered notifications may share a receipt. Yield between
+  // batches so registrations and outcomes retain their place in the same queue.
+  #scheduleReceipts(): void {
+    if (this.#receiptWork || !this.#delivered.size) return;
+    this.#receiptWork = deferEvidenceWork(
+      async () => {
+        const batch = this.#delivered;
+        this.#delivered = new Map();
+        try {
+          await this.#acknowledge([...batch.keys()]);
+        } catch (error) {
+          // The durable unnotified rows remain eligible for recovery.
+          for (const [recordingId, projectId] of batch)
+            reportRecordingFailure(error, { projectId, recordingId, phase: 'notification' });
+        } finally {
+          this.#receiptWork = undefined;
+          this.#scheduleReceipts();
+        }
+      },
+      { collectForMs: this.#draining ? 0 : RECEIPT_BATCH_MS },
+    );
+  }
+
+  async #notifyAvailable(row: EvidenceRow, options?: { batchReceipt: boolean }): Promise<void> {
     const identity = row.input_json.executionIdentity;
     try {
       if (identity?.correlationId && identity.surface !== 'subgraph_project')
@@ -854,9 +920,18 @@ export class ManagedRecordingEvidence implements RunEvidenceRepository {
           availability: 'available',
           recordingId: row.run_id,
         });
-      await this.#query("UPDATE workflow_run_evidence SET notified=TRUE WHERE run_id=$1 AND availability='available'", [
-        row.run_id,
-      ]);
+      if (
+        options?.batchReceipt &&
+        !this.#draining &&
+        identity?.surface === 'workflow_endpoint' &&
+        this.#delivered.size < MAX_NOTIFICATION_RECEIPTS
+      ) {
+        this.#delivered.set(row.run_id, row.workflow_id);
+        this.#scheduleReceipts();
+      } else {
+        // Recovery, shutdown, non-endpoint callers and overflow wait for the receipt.
+        await this.#acknowledge([row.run_id]);
+      }
     } catch (error) {
       reportRecordingFailure(error, { projectId: row.workflow_id, recordingId: row.run_id, phase: 'notification' });
       throw error;

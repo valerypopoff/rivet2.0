@@ -127,11 +127,41 @@ for (const fail of [false, true]) {
     else assert.equal(await operation, 42);
     assert.equal(hooksRun, 1);
     assert.equal(releases, 2);
-    assert.equal(queries[0], 'BEGIN');
-    assert.match(queries[1]!, /SET LOCAL lock_timeout/);
-    assert.equal(queries.at(-1), fail ? 'ROLLBACK' : 'COMMIT');
+    assert.deepEqual(queries, [
+      "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'",
+      fail ? 'ROLLBACK' : 'COMMIT',
+    ]);
   });
 }
+
+void test('transaction setup failure rolls back before releasing the connection and never invokes the callback', async () => {
+  const steps: string[] = [];
+  const runner = createManagedWorkflowTransactionRunner({
+    async initialize() {},
+    pool: {
+      async connect() {
+        return {
+          async query(sql: string) {
+            steps.push(sql);
+            if (sql.includes('SET LOCAL')) throw new Error('setup failed');
+          },
+          release() {
+            steps.push('release');
+          },
+        };
+      },
+    } as unknown as Pool,
+  });
+  await assert.rejects(
+    runner.withTransaction(async () => assert.fail('unexpected callback')),
+    /setup failed/,
+  );
+  assert.deepEqual(steps, [
+    "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'",
+    'ROLLBACK',
+    'release',
+  ]);
+});
 
 void test('failed rollback evicts the connection without masking the operation failure', async () => {
   let evicted: Error | undefined;

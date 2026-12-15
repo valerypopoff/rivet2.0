@@ -13,7 +13,8 @@ import type { ManagedCodeRunnerTelemetrySnapshot } from '../runtime-libraries/ma
 import type { EvaluationGraphExecution } from '@valerypopoff/rivet2-evaluations';
 import type { EncodedSubgraphProjectRun } from '../routes/workflows/subgraph-recordings.js';
 
-export const HOSTED_EXECUTION_PROTOCOL = 3;
+export const HOSTED_EXECUTION_PROTOCOL = 4;
+export type RootCaptureTurn = { turnId: string; characters: number };
 export type ChildRecordingTransfer = {
   turnId: string;
   run: Omit<EncodedSubgraphProjectRun, 'recorder'>;
@@ -94,6 +95,7 @@ export type ExecutionMessage =
   | {
       type: 'foreground';
       id: number;
+      graphSettled?: boolean;
       json: string | undefined;
       durationMs: number;
       telemetry?: ManagedCodeRunnerTelemetrySnapshot;
@@ -273,7 +275,10 @@ function validateMessage(message: { type?: unknown }): void {
     }
     case 'foreground':
       require(
-        (value.json === undefined || text(value.json)) && duration(value.durationMs) && telemetry(value.telemetry),
+        (value.json === undefined || text(value.json)) &&
+          (value.graphSettled === undefined || typeof value.graphSettled === 'boolean') &&
+          duration(value.durationMs) &&
+          telemetry(value.telemetry),
       );
       return;
     case 'result': {

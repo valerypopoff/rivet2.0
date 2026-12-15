@@ -3,15 +3,22 @@ import { z } from 'zod';
 import type { AnalysisLibrary } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
 import type { WorkflowEventFilter } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { compileAnalysis, parseAnalysis, typedFieldSchema } from './analytics.js';
-import { EventQueryError, portableString } from './query.js';
+import { analysisColumnsSchema, compileAnalysis, parseAnalysis, typedFieldSchema } from './analytics.js';
+import { EventQueryError, portableString, savedLookback } from './query.js';
 
 const name = z.string().trim().min(1).max(100).refine(portableString);
 const schema = z.strictObject({
   entities: z.array(typedFieldSchema.partial({ type: true }).extend({ name })).max(100),
   reports: z
     .array(
-      z.strictObject({ id: z.string().uuid(), name, query: z.unknown(), fields: z.array(typedFieldSchema).max(512) }),
+      z.strictObject({
+        id: z.string().uuid(),
+        name,
+        last: savedLookback,
+        columns: analysisColumnsSchema.optional(),
+        query: z.unknown(),
+        fields: z.array(typedFieldSchema).max(512),
+      }),
     )
     .max(50),
 });
@@ -33,7 +40,7 @@ export function parseAnalysisLibrary(input: unknown): AnalysisLibrary {
   const saved = {
     entities,
     reports: reports.map((report) => {
-      const query = parseAnalysis(report.query);
+      const query = parseAnalysis(report.query, report.columns);
       if (query.entity && !keys.has(JSON.stringify(query.entity)))
         throw new EventQueryError('A saved report needs this entity. Update or delete the report first.');
       if (Buffer.byteLength(JSON.stringify(query)) > 64 * 1024)

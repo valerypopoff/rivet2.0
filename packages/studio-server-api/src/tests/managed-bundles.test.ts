@@ -509,7 +509,11 @@ for (const automatic of [false, true]) {
           pool: {
             connect: async () => ({
               query: async (sql: string, params?: unknown[]) =>
-                ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql) || sql.startsWith('SET LOCAL')
+                [
+                  "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'",
+                  'COMMIT',
+                  'ROLLBACK',
+                ].includes(sql)
                   ? { rows: [] }
                   : client.query(sql, params),
               release() {},

@@ -16,6 +16,7 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       canRecord: settings.enabled,
       canBrowse: true,
       canAnalyze: true,
+      canSplitByTime: true,
       ...(combineEnabled ? { canCombine: true } : {}),
       retentionDays: settings.retentionDays,
     });

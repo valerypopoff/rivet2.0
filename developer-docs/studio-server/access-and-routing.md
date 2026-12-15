@@ -556,13 +556,52 @@ The route prefixes are owned by `Settings` -> `Endpoints` -> `Routes` for workfl
 
 The wrapper intentionally uses the lower-level upstream web-app helpers instead of the single Fetch-style handler so route ownership, browser/session auth, timing headers, code-runner setup, dataset providers, project-reference loading, and response envelopes stay consistent with the existing endpoint execution stack.
 
-`routes/workflows/web-app-http.ts` owns these HTML, JSON and HTTP-action routes,
-including browser authorization and action preflight. Workflow endpoints remain
-in `execution.ts`, which re-exports the same web-app router instances for existing
-callers. The shared HTTP support module preserves the distinct workflow and
-web-app error contracts; it does not wrap the handlers or add request work.
-The app's dynamic path dispatch, OAuth callback ordering and profile mounts are
-unchanged.
+`routes/workflows/web-app-http.ts` owns HTML, JSON, browser authorization and
+action preflight. Add endpoints to the owning domain router. For a new mount,
+use the role predicates from `runtime-profile.ts` in `app.ts`. Control serves
+latest routes, execution serves published routes and combined serves both.
+Each serving profile mounts web-app OAuth under the published app base before
+slug dispatch. Keep dynamic base paths tied to the request's settings snapshot
+so a saved change takes effect without restarting the server.
+
+Web-app action upgrades use the same role predicates in
+`web-app-action-websocket.ts`. The private housekeeping worker and evaluation
+profile do not install these listeners.
+
+Use `tests/helpers/api-routing.ts` to start the real API. Clear
+`apiRoutingEnvKeys` before the first settings snapshot so a developer's route
+defaults, maintenance flags and UI gate cannot change the fixture.
+
+- Run `yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/app-settings.test.ts`
+  without Docker for slug validation, saved settings and the legacy web-app
+  update. Both settings endpoints share one row. An app-only update must
+  preserve the saved workflow paths.
+- Run `yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/api-profile.test.ts`
+  with Docker for live dispatch. Check the shared operator guard per method
+  and exercise each child route with credentials on each role. On one running
+  combined API, save all four public bases and check both configuration
+  responses and dispatch. Missing resources have a domain error and matching
+  header and body durations. Unmounted paths return the generic 404 without
+  timing. The internal workflow prefixes stay fixed.
+  For management registration changes, start the suite in a fresh process
+  with `RIVET_API_PROFILE=execution`. An authenticated malformed recovery
+  request on an explicitly constructed control app must reach validation
+  (400). Execution and evaluation must still return 404. A valid request
+  requires the enabled control process before any inspection starts.
+
+For upload rejection, use `requestBody` from `tests/helpers/http-server-harness.ts`
+with `leaveOpen: true` to prove that a declared size alone triggers the limit.
+When testing permit release, enable admission in the fixture and check the
+count during execution as well as after rejection. Disabled admission always
+reports zero.
+
+The direct and hosted web-app
+comparison in `scripts/hosted-isolation/candidate-web-apps.ts` uses the same
+API mounts and verifies HTTP, action sockets, browser storage and recordings.
+When simulating a key-authenticated session in this fixture, send the proxy
+token and UI cookie together. Use the same browser origin for HTTP and socket
+upgrades. The socket checks that origin against the proxy's
+`X-Forwarded-Host` and `X-Forwarded-Proto`.
 
 Web-app action requests use the same `ManagedCodeRunner`, dataset provider, project path, project-reference loader, and browser request `context.headers` shape as published workflow execution, but the wrapper strips sensitive browser/session headers before graph execution. In particular, `cookie`, `authorization`, `proxy-authorization`, `x-forwarded-authorization`, `x-rivet-proxy-auth`, and `x-rivet-token-free-host` are not exposed to web-app action graphs or the Fetch-style action request. The wrapper does not pass `inputs` for web-app actions; Rivet maps the declarative UI state into graph inputs according to the clicked button's action definition.
 

@@ -1,4 +1,9 @@
-import type { WorkflowEventField, WorkflowEventQuery } from './workflow-events-types.js';
+import type {
+  EventLookback,
+  EventTimeBucket,
+  WorkflowEventField,
+  WorkflowEventQuery,
+} from './workflow-events-types.js';
 
 export const scalarTypes = ['number', 'string', 'boolean'] as const;
 export type ScalarType = (typeof scalarTypes)[number];
@@ -57,6 +62,7 @@ export const statistics = {
 export type Statistic = keyof typeof statistics;
 export type AnalysisQuery = {
   mode: 'analytics';
+  timeBucket?: EventTimeBucket;
   source: Pick<WorkflowEventQuery, 'from' | 'to' | 'eventName' | 'filter'>;
   entity?: WorkflowEventField;
   property: AnalysisProperty;
@@ -79,9 +85,35 @@ export function allowedStatistics(property: AnalysisProperty, type?: ScalarType)
   if (kind === 'time') return ['min', 'max', ...common];
   return kind === 'number' || kind === 'seconds' ? ['average', 'median', 'min', 'max', 'sum', ...common] : common;
 }
+
+export const analysisColumnKeys = ['group', 'value', 'count'] as const;
+export type AnalysisColumn = (typeof analysisColumnKeys)[number];
+
+// The editor represents the grouping field by its encoded name.
+type ColumnSource = { breakdown?: WorkflowEventField | string; statistic: Statistic };
+
+export function analysisColumns({ breakdown, statistic }: ColumnSource) {
+  // For Count, the measurement already is the number of contributions.
+  return analysisColumnKeys.filter(
+    (key) => (key !== 'group' || breakdown) && (key !== 'count' || statistic !== 'count'),
+  );
+}
+
+export function validAnalysisColumns(query: ColumnSource, columns: string[]): columns is AnalysisColumn[] {
+  const available = new Set<string>(analysisColumns(query));
+  return Array.isArray(columns) && columns.every((key) => available.delete(key));
+}
+
 export type AnalysisLibrary = {
   entities: NamedEntity[];
-  reports: { id: string; name: string; query: AnalysisQuery; fields: TypedField[] }[];
+  reports: {
+    id: string;
+    name: string;
+    last?: EventLookback;
+    query: AnalysisQuery;
+    fields: TypedField[];
+    columns?: AnalysisColumn[];
+  }[];
 };
 export type AnalysisResult = {
   mode: 'analytics';
@@ -89,5 +121,10 @@ export type AnalysisResult = {
   matched: string;
   invalidKeys: string;
   excluded: string;
-  rows: { group: string | number | boolean | null; value: string | number | boolean; count: string }[];
+  rows: {
+    bucketStart?: string;
+    group: string | number | boolean | null;
+    value: string | number | boolean;
+    count: string;
+  }[];
 };

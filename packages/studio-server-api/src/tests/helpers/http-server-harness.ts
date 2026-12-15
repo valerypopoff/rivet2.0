@@ -56,3 +56,50 @@ export async function allocateDistinctTestPorts(count: number): Promise<number[]
     await Promise.all(reservations.map((reservation) => reservation.close()));
   }
 }
+
+/** Exercise rejected or unfinished uploads without racing fetch against the server closing the connection. */
+export function requestBody(
+  url: string,
+  options: {
+    agent?: http.Agent;
+    body?: Buffer | string;
+    headers?: Record<string, string>;
+    leaveOpen?: boolean;
+    method?: string;
+  } = {},
+): Promise<{ body: string; headers: http.IncomingHttpHeaders; localPort?: number; status: number }> {
+  return new Promise((resolve, reject) => {
+    let localPort: number | undefined;
+    const request = http.request(url, {
+      agent: options.agent,
+      method: options.method ?? 'POST',
+      headers: options.headers,
+      signal: AbortSignal.timeout(5_000),
+    });
+    request.once('error', reject);
+    request.once('socket', (socket) => {
+      const rememberPort = () => {
+        localPort = socket.localPort;
+      };
+      if (socket.connecting) socket.once('connect', rememberPort);
+      else rememberPort();
+    });
+    request.once('response', (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      response.once('error', reject);
+      response.once('end', () => {
+        if (options.leaveOpen) request.destroy();
+        resolve({
+          body: Buffer.concat(chunks).toString('utf8'),
+          headers: response.headers,
+          localPort,
+          status: response.statusCode ?? 0,
+        });
+      });
+    });
+    if (options.body != null) request.write(options.body);
+    if (options.leaveOpen) request.flushHeaders();
+    else request.end();
+  });
+}

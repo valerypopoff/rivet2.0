@@ -147,6 +147,7 @@ const currentDestinationSuccessors = new Map([
     ['runtime-libraries/filesystem-backend.ts', 'runtime-libraries/managed/backend.ts'],
     ['runtime-libraries/job-runner.ts', 'runtime-libraries/managed/job-worker.ts'],
     ['scripts/benchmark-graph-fixture.ts', 'scripts/hosted-isolation/qualification-server.ts'],
+    ['settings-file-writer.ts', 'app-settings/managed-settings-store.ts'],
     ['tests/evaluation-runs-filesystem.test.ts', 'tests/evaluation-runs.test.ts'],
     ['tests/filesystem-execution-cache.test.ts', 'tests/managed-execution-cache.test.ts'],
     ['tests/filesystem-execution-source.test.ts', 'tests/managed-execution-service.test.ts'],

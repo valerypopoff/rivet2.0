@@ -1,9 +1,10 @@
-import type { ScalarType } from '../../studio-server-shared/workflow-events-analytics';
+import type { ScalarType, TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import type { CombineConditions } from '../../studio-server-shared/workflow-events-combine';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import type {
+  EventLookback,
+  EventTimeBucket,
   WorkflowEventField,
-  WorkflowEventFields,
   WorkflowEventFilter,
   WorkflowEventRule,
   WorkflowEventQuery,
@@ -12,10 +13,12 @@ import type {
 } from '../../studio-server-shared/workflow-events-types';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  eventLookbackStart,
   WORKFLOW_EVENT_METADATA_FIELDS,
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRunField,
   isWorkflowEventRange,
+  isWorkflowEventPathSegment,
 } from '../../studio-server-shared/workflow-events-types';
 
 export const encodeEventField = (field: WorkflowEventField) => JSON.stringify(field);
@@ -59,9 +62,7 @@ export function decodeEventField(value: string): WorkflowEventField {
         !Array.isArray(field.path) ||
         !field.path.length ||
         field.path.length > 8 ||
-        field.path.some(
-          (segment) => typeof segment !== 'string' || !segment || segment.length > 256 || segment.includes('\0'),
-        ))
+        !field.path.every(isWorkflowEventPathSegment))
   )
     throw new Error('Select a valid field.');
   return field;
@@ -91,25 +92,17 @@ export function sampledEventType(types: string[]): ScalarType {
   return values.length === 1 ? eventScalarType(values[0]) : 'string';
 }
 
-export function workflowEventFields(items: WorkflowEventFields['fields']) {
-  const map = new Map(
-    WORKFLOW_EVENT_METADATA_FIELDS.map((name) => [
-      encodeEventField({ kind: 'metadata', name }),
-      {
-        field: { kind: 'metadata', name } as WorkflowEventField,
-        types: [name === 'runDurationMs' ? 'number' : 'string'],
-      },
-    ]),
-  );
-  for (const item of items) {
-    if (item.field.kind === 'data') map.set(encodeEventField(item.field), item);
+// Later definitions take precedence over inferred types. Metadata is fixed.
+export function workflowEventFields(items: { field: WorkflowEventField; type?: ScalarType }[]) {
+  const map = new Map<string, TypedField>();
+  for (const name of WORKFLOW_EVENT_METADATA_FIELDS) {
+    const field = { kind: 'metadata', name } as const;
+    map.set(encodeEventField(field), { field, type: name === 'runDurationMs' ? 'number' : 'string' });
   }
-  return [...map].map(([name, item]) => ({
-    field: item.field,
-    name,
-    label: rawEventColumnLabel(item.field),
-    type: sampledEventType(item.types),
-  }));
+  for (const { field, type } of items) {
+    if (field.kind === 'data') map.set(encodeEventField(field), { field, type: eventScalarType(type) });
+  }
+  return Array.from(map, ([name, { field, type }]) => ({ field, name, label: rawEventColumnLabel(field), type }));
 }
 
 export function supportsEventOperator(operator: string, type?: string) {
@@ -159,22 +152,9 @@ export function eventFilterValues(value: unknown): unknown[] {
     });
 }
 
-// Preserve active field types while replacing unrelated suggestions.
-export function mergeEventSample(
-  sample: WorkflowEventFields | null,
-  retained: WorkflowEventFields['fields'],
-): WorkflowEventFields {
-  const fields = new Map(sample?.fields.map((f) => [encodeEventField(f.field), f]));
-  for (const item of retained) fields.set(encodeEventField(item.field), item);
-  return { sampled: true, truncated: false, eventNames: [], ...sample, fields: [...fields.values()] };
-}
-
-export function selectedEventSample(
-  sample: WorkflowEventFields | null,
-  selected: Set<string>,
-): WorkflowEventFields | null {
-  const fields = sample?.fields.filter((f) => selected.has(encodeEventField(f.field)));
-  return fields?.length ? { sampled: true, truncated: false, eventNames: [], fields } : null;
+// Only the draft owns the types of its selections. Discovery can change or be cleared.
+export function selectedDataFields(fields: ReturnType<typeof workflowEventFields>, names: Set<string>): TypedField[] {
+  return fields.filter((f) => f.field.kind === 'data' && names.has(f.name)).map(({ field, type }) => ({ field, type }));
 }
 
 // Include unfinished conditions so discovery cannot silently change their value types.
@@ -247,9 +227,16 @@ export function toTypedEventFilter<F>(
   };
 }
 
-export type WorkflowEventQueryDraft = {
+export type EventPeriod = {
   from: string;
   to: string;
+  last?: EventLookback;
+  timeBucket?: EventTimeBucket;
+  // Remember the inactive choice while editing exact dates. Never sent or saved.
+  previousLast?: EventLookback;
+};
+
+export type WorkflowEventQueryDraft = EventPeriod & {
   eventName: string;
   source: string;
   projectId: string;
@@ -298,6 +285,32 @@ export function parseWorkflowEventRange(from: string, to: string) {
   return range;
 }
 
+export function resolveEventPeriod(period: EventPeriod, now = Date.now()) {
+  if (!period.last) return parseWorkflowEventRange(period.from, period.to);
+  const start = eventLookbackStart(period.last, now);
+  if (!start) throw new Error('Enter a positive whole number for the period. The range must start in year 1 or later.');
+  return { from: start.toISOString(), to: new Date(now).toISOString() };
+}
+
+// Compare the selected period, independent of the instant a rolling query ran.
+export function periodIdentity<T extends { from: string; to: string }>(query: T, last?: EventLookback) {
+  return last ? { ...query, from: undefined, to: undefined, last } : query;
+}
+
+export type EventFieldSource = EventPeriod & { eventName?: string };
+
+// Local inputs, saved reports and queries can spell the same instant differently.
+// Keep sub-millisecond digits, which Date alone would discard.
+export function eventFieldSource(draft: EventFieldSource): EventFieldSource {
+  const { eventName, last } = draft;
+  const range = resolveEventPeriod(draft);
+  const utc = (value: string) => {
+    const fraction = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/i.exec(value)?.[1]?.replace(/0+$/, '');
+    return new Date(value).toISOString().replace(/\.\d{3}Z$/, fraction ? `.${fraction}Z` : 'Z');
+  };
+  return { from: utc(range.from), to: utc(range.to), ...(eventName ? { eventName } : {}), ...(last && { last }) };
+}
+
 export function columnsNeedRunMetadata(columns: string[]) {
   return columns.some((column) => {
     const field = decodeEventColumn(column);
@@ -323,7 +336,7 @@ export function buildWorkflowEventQuery(
   draft: WorkflowEventQueryDraft & { columns?: string[] },
   types: ReadonlyMap<string, string>,
 ): WorkflowEventQuery {
-  const range = parseWorkflowEventRange(draft.from, draft.to);
+  const range = resolveEventPeriod(draft);
   const filter = toEventFilter(scopedEventConditions(draft), types);
   return {
     ...(draft.mode === 'events' && draft.columns && columnsNeedRunMetadata(draft.columns)
@@ -331,6 +344,7 @@ export function buildWorkflowEventQuery(
       : {}),
     ...range,
     mode: draft.mode,
+    ...(draft.timeBucket && { timeBucket: draft.timeBucket }),
     ...(draft.eventName ? { eventName: draft.eventName } : {}),
     ...(filter ? { filter } : {}),
     ...(draft.mode === 'summary'
@@ -343,9 +357,9 @@ export function buildWorkflowEventQuery(
   };
 }
 
-export function workflowEventQueryIdentity(query: WorkflowEventQuery): string {
+export function workflowEventQueryIdentity(query: WorkflowEventQuery, last?: EventLookback): string {
   return JSON.stringify({
-    ...query,
+    ...periodIdentity(query, last),
     cursor: undefined,
     limit: undefined,
     outcomeView: undefined,
@@ -395,6 +409,7 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
   const draft: WorkflowEventQueryDraft & { columns: string[] } = {
     from: query.from,
     to: query.to,
+    ...(query.timeBucket && { timeBucket: query.timeBucket }),
     eventName: query.eventName ?? '',
     source: definition.source,
     projectId: definition.projectId,
@@ -410,10 +425,10 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
   };
   const fields = definition.fieldTypes.map(({ field, type }) => {
     if (!['string', 'number', 'boolean'].includes(type)) throw new Error('Invalid saved field type.');
-    return { field: decodeEventField(encodeEventField(field)), types: [type] };
+    return { field: decodeEventField(encodeEventField(field)), type };
   });
   // Validate restored controls before replacing the current draft.
-  const types = new Map(fields.map(({ field, types }) => [encodeEventField(field), types[0]!]));
+  const types = new Map(fields.map(({ field, type }) => [encodeEventField(field), type]));
   if (types.size !== fields.length) throw new Error('Duplicate saved field.');
   if (new Set(draft.columns).size !== draft.columns.length) throw new Error('Duplicate saved column.');
   draft.columns.forEach(decodeEventColumn);
@@ -430,6 +445,11 @@ export function restoreEventFilter<F>(
   const operator = Object.entries(operators).find(([, v]) => v === filter.operator)?.[0];
   if (!operator) throw new Error('Unsupported saved query operator.');
   return { field: encode(filter.field), operator, value: filter.value ?? '' };
+}
+
+export function eventTimeMinute(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : value;
 }
 
 export const localTime = (value: string) => {

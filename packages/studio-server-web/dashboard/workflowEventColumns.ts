@@ -1,10 +1,28 @@
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  type EventTimeBucket,
   type WorkflowEventColumn,
+  type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type WorkflowEventRow,
 } from '../../studio-server-shared/workflow-events-types';
 import { decodeEventColumn, rawEventColumnLabel } from './workflowEventsQuery';
+
+// Keep calendar labels in the report's zone. Include the offset for repeated hours during fall-back.
+export function timeBucketColumn(bucket?: EventTimeBucket) {
+  if (!bucket) return;
+  const { unit, timeZone } = bucket;
+  const intraday = unit === 'minute' || unit === 'hour';
+  const formatter = new Intl.DateTimeFormat('sv-SE', {
+    timeZone,
+    year: 'numeric',
+    month: unit !== 'year' ? '2-digit' : undefined,
+    day: unit !== 'year' && unit !== 'month' ? '2-digit' : undefined,
+    ...(intraday && { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'shortOffset' }),
+  });
+  const name = unit === 'week' ? 'Week of' : unit[0]!.toUpperCase() + unit.slice(1);
+  return { label: `${name} (${timeZone})`, format: (value: string) => formatter.format(new Date(value)) };
+}
 
 export function workflowEventColumnLabel(column: WorkflowEventColumn): string {
   return typeof column !== 'string' && column.kind === 'metadata' && column.name === 'runDurationMs'
@@ -40,8 +58,26 @@ export function workflowEventColumnValue(row: WorkflowEventRow, column: Workflow
   );
 }
 
-export function workflowEventGroupLabel(keys: WorkflowEventQueryResult['groups'][number]['keys']): string {
-  return keys.length
-    ? keys.map((key) => `${key.type}: ${JSON.stringify(key.value)}`).join(' / ')
-    : 'All matching events';
+export function workflowEventCellText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+export function workflowEventGroupLabel(
+  keys: WorkflowEventQueryResult['groups'][number]['keys'],
+  format: (value: unknown) => string = JSON.stringify,
+): string {
+  return keys.length ? keys.map((key) => `${key.type}: ${format(key.value)}`).join(' / ') : 'All matching events';
+}
+
+export function summaryTable(query: WorkflowEventQuery, groups: WorkflowEventQueryResult['groups'], display = false) {
+  const bucket = timeBucketColumn(query.timeBucket);
+  const showGroup = !bucket || !!query.groupBy?.length;
+  return {
+    headers: [...(bucket ? [bucket.label] : []), ...(showGroup ? ['Group'] : []), 'Count'],
+    cells: groups.map((group) => [
+      ...(bucket ? [bucket.format(group.bucketStart!)] : []),
+      ...(showGroup ? [workflowEventGroupLabel(group.keys, display ? workflowEventCellText : JSON.stringify)] : []),
+      group.count,
+    ]),
+  };
 }

@@ -3,6 +3,8 @@ import { setImmediate as yieldToIo } from 'node:timers/promises';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { registerActiveHttpExecution } from '../../active-http-executions.js';
+import { recordStudioMetrics } from '../../metrics.js';
+import type { PublishedExecutionPermit } from '../../published-execution-admission.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { badRequest, createHttpError } from '../../utils/httpError.js';
 import { sendRejectedBodyResponse } from '../../middleware/body-admission.js';
@@ -24,7 +26,8 @@ import {
 import { releaseEchoId, releaseEchoPath, releaseEchoTarget } from './release-echo.js';
 import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
 import { createHostedProcessor, type HostedProcessorInput } from './hosted-processor.js';
-import { ExecutionSession } from './execution-session.js';
+import { ExecutionSession, type ExecutionSessionResult } from './execution-session.js';
+import { reportRecordingFailure } from './recording-diagnostics.js';
 import { workflowResponsePayload } from './workflow-response.js';
 import { executionRunEvidenceInput, beginRunEvidence } from './run-evidence.js';
 import {
@@ -45,24 +48,6 @@ import {
   acquirePublishedExecutionPermit,
 } from './execution-http-support.js';
 
-export {
-  type WorkflowExecutionProject,
-  normalizeWorkflowRequestHeadersForContext,
-  getWorkflowRecordingStatusFromOutputs,
-  getWorkflowErrorMessage,
-  type WebAppRouteKind,
-  getWebAppBasePath,
-  resolveWebAppUiGraph,
-  awaitWebAppActionPreflight,
-  type WebAppSocketExecutionResolution,
-  type WebAppSocketAuthorizationStatus,
-  resolveWebAppSocketExecution,
-  createWebAppSocketFetchRequest,
-  createWebAppProcessorOptions,
-  enqueueWebAppActionRecording,
-  createWebAppActionRecordingIdentity,
-} from './web-app-execution.js';
-
 /** Server composition selects the isolated session. Explicit library/test
  * callers may use the direct session; requests cannot select an implementation. */
 export type WorkflowEndpointSessionFactory = (
@@ -72,7 +57,10 @@ export type WorkflowEndpointSessionFactory = (
   | Pick<ExecutionSession, 'run'>
   | {
       runEncoded(
-        onForeground: (response: { json: string | undefined; durationMs: number }) => void,
+        onForeground: (
+          response: { json: string | undefined; durationMs: number; graphSettled?: boolean },
+          releaseAdmission?: () => void,
+        ) => void,
       ): Promise<Awaited<ReturnType<ExecutionSession['run']>>>;
     }
 >;
@@ -203,13 +191,14 @@ async function executeWorkflowEndpoint(
   res: Response,
   options: {
     abortSignal?: AbortSignal;
+    permit?: PublishedExecutionPermit;
     enableRemoteDebugger?: boolean;
     endpointName: string;
     runKind: 'published' | 'latest';
     debuggerChannel?: string | null;
   },
   createSession?: WorkflowEndpointSessionFactory,
-): Promise<void> {
+): Promise<(() => void) | undefined> {
   const { project, datasetProvider, projectVirtualPath } = executionProject;
   const remoteDebugger = getLatestRemoteDebuggerForExecution(options);
   const codeRunnerTelemetry = shouldCollectCodeRunnerTelemetry() ? createManagedCodeRunnerTelemetry() : null;
@@ -248,54 +237,77 @@ async function executeWorkflowEndpoint(
     session = new ExecutionSession(processor, readSessionOptions());
   }
   const executionStartedAt = performance.now();
-  const sendHeaders = () => {
+  let terminalReply: (() => void) | undefined;
+  const publish = (graphSettled: boolean | undefined, send: () => void, releaseAdmission?: () => void) => {
     setWorkflowExecutionDebugHeaders(res, executionProject, performance.now() - executionStartedAt);
     setCodeRunnerTelemetryHeaders(res, codeRunnerTelemetry);
+    if (graphSettled && options.permit?.enforced) {
+      // A replacement can arrive as soon as the client sees the reply. The
+      // hosted worker retains the capture and stays busy until settlement.
+      if (!releaseAdmission) {
+        terminalReply = send;
+        return;
+      }
+      releaseAdmission();
+      options.permit.release();
+    }
+    send();
   };
-  const snapshot =
-    'runEncoded' in session
-      ? await session.runEncoded((response) => {
-          sendHeaders();
-          if (!res.destroyed && !res.writableEnded) {
-            res.set('x-duration-ms', String(response.durationMs));
-            res.status(200).type('application/json').send(response.json);
-          }
-        })
-      : await session.run((outputs) => {
-          const responsePayload = workflowResponsePayload(outputs);
-          sendHeaders();
-          if (!res.destroyed && !res.writableEnded) sendJsonWithDuration(res, 200, responsePayload, requestStartedAt);
-        });
+  let snapshot: ExecutionSessionResult;
+  try {
+    snapshot =
+      'runEncoded' in session
+        ? await session.runEncoded((response, releaseAdmission) => {
+            publish(
+              response.graphSettled,
+              () => {
+                if (res.destroyed || res.writableEnded) return;
+                res.set('x-duration-ms', String(response.durationMs));
+                res.status(200).type('application/json').send(response.json);
+              },
+              releaseAdmission,
+            );
+          })
+        : await session.run((outputs, graphSettled) => {
+            const responsePayload = workflowResponsePayload(outputs);
+            publish(graphSettled, () => {
+              if (!res.destroyed && !res.writableEnded)
+                sendJsonWithDuration(res, 200, responsePayload, requestStartedAt);
+            });
+          });
+  } catch (error) {
+    if (!terminalReply && !res.headersSent && !res.writableEnded) throw error;
+    // The foreground result is already committed, even if its send is
+    // deferred until the execution worker and permit have both been released.
+    recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceFailure());
+    reportRecordingFailure(error, { correlationId: executionIdentity.correlationId, phase: 'cleanup' });
+    return terminalReply;
+  }
   const failure = snapshot.failure;
   const executionDurationMs = snapshot.durationMs;
-  // Keep the execution permit while completed-response I/O gets a turn before
-  // the settled capture is inspected and admitted to the persistence queue.
-  if (
-    ((snapshot.recorder && !snapshot.recorder.captureDiscarded) || snapshot.encodedRecording) &&
-    res.writableEnded &&
-    !res.destroyed
-  )
-    await yieldToIo();
+  // Let early responses progress before inspecting the settled capture.
+  const hasCapture = snapshot.encodedRecording || (snapshot.recorder && !snapshot.recorder.captureDiscarded);
+  if (hasCapture && res.writableEnded && !res.destroyed) await yieldToIo();
   enqueueExecutionRecording(executionProject, snapshot, {
     endpointName: options.endpointName,
     runKind: options.runKind,
     executionIdentity,
   });
-
   if (failure) {
-    if (res.headersSent || res.writableEnded || res.destroyed) {
-      console.error('Workflow execution failed after response delivery or disconnect:', {
+    if (terminalReply || res.headersSent || res.writableEnded || res.destroyed) {
+      console.error('Workflow execution failed after foreground output or disconnect:', {
         correlationId: executionIdentity.correlationId,
         endpointName: options.endpointName,
         runKind: options.runKind,
         error: getWorkflowErrorMessage(failure.error),
       });
-      return;
+      return terminalReply;
     }
     setWorkflowExecutionDebugHeaders(res, executionProject, executionDurationMs);
     setCodeRunnerTelemetryHeaders(res, codeRunnerTelemetry);
     throw failure.error;
   }
+  return terminalReply;
 }
 
 async function handlePublishedWorkflowRequest(
@@ -326,6 +338,7 @@ async function handlePublishedWorkflowRequest(
     }
 
     const permit = acquirePublishedExecutionPermit('workflow-endpoint');
+    let terminalReply: (() => void) | undefined;
     try {
       const activeExecution = registerActiveHttpExecution();
       try {
@@ -337,13 +350,14 @@ async function handlePublishedWorkflowRequest(
           return;
         }
         activeExecution.signal.throwIfAborted();
-        await executeWorkflowEndpoint(
+        terminalReply = await executeWorkflowEndpoint(
           executionProject,
           requestStartedAt,
           req,
           res,
           {
             abortSignal: activeExecution.signal,
+            permit,
             enableRemoteDebugger: false,
             endpointName,
             runKind: 'published',
@@ -356,6 +370,7 @@ async function handlePublishedWorkflowRequest(
     } finally {
       permit.release();
     }
+    terminalReply?.();
   } catch (error) {
     if (!res.destroyed) sendWorkflowErrorWithDuration(res, error, requestStartedAt);
   }
@@ -475,12 +490,3 @@ export function createWorkflowExecutionRouters(createSession?: WorkflowEndpointS
     internalLatestWorkflowsRouter,
   };
 }
-
-export const {
-  publishedWorkflowsRouter,
-  internalPublishedWorkflowsRouter,
-  latestWorkflowsRouter,
-  internalLatestWorkflowsRouter,
-} = createWorkflowExecutionRouters();
-
-export { publishedWebAppsRouter, latestWebAppsRouter } from './web-app-http.js';

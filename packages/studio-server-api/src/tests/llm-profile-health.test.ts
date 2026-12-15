@@ -20,6 +20,7 @@ import { FilesystemRivetLLMProfileHealthStore } from '../llm-profile-health/file
 import { PostgresRivetLLMProfileHealthStore } from '../llm-profile-health/managed-store.js';
 import {
   flushLLMProfileHealthRecordingOutcomes,
+  MAX_PENDING_RECORDING_OUTCOMES,
   trackLLMProfileHealthRecordingOutcome,
 } from '../llm-profile-health/recording-outcomes.js';
 import {
@@ -149,6 +150,7 @@ class FakeManagedHealthPool {
     }
 
     if (
+      normalized === 'select 1 from llm_profile_health where entry_json @> $1::jsonb limit 1' ||
       normalized.startsWith('select key, entry_json from llm_profile_health where entry_json @> $1::jsonb for update')
     ) {
       const evidence = JSON.parse(String(values[0])) as {
@@ -465,13 +467,22 @@ test('an existing health key cannot be rebound to a different project', () => {
   assert.equal(existing.entry.identity.projectId, originalIdentity.projectId);
 });
 
-test('recording evidence drain waits for outcomes that are outside the response path', async () => {
+test('recording notifications bound active and queued work and drain across failures', async () => {
   let complete: (() => void) | undefined;
   let settled = false;
-  const outcome = trackLLMProfileHealthRecordingOutcome(
-    new Promise<void>((resolve) => {
-      complete = resolve;
+  const blocked = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  let started = 0;
+  const outcomes = Array.from({ length: MAX_PENDING_RECORDING_OUTCOMES }, () =>
+    trackLLMProfileHealthRecordingOutcome(() => {
+      started++;
+      return blocked;
     }),
+  );
+  await assert.rejects(
+    trackLLMProfileHealthRecordingOutcome(() => assert.fail('must not start an excess database operation')),
+    /capacity exhausted/,
   );
   const flush = flushLLMProfileHealthRecordingOutcomes().then(() => {
     settled = true;
@@ -479,10 +490,18 @@ test('recording evidence drain waits for outcomes that are outside the response 
 
   await delay(0);
   assert.equal(settled, false);
+  assert.equal(started, 1, 'queued notifications must not compete with endpoint lookups for database connections');
   complete!();
-  await outcome;
+  await Promise.all(outcomes);
   await flush;
+  assert.equal(started, MAX_PENDING_RECORDING_OUTCOMES);
   assert.equal(settled, true);
+  const failure = trackLLMProfileHealthRecordingOutcome(async () => {
+    throw new Error('write failed');
+  });
+  const next = trackLLMProfileHealthRecordingOutcome(async () => {});
+  await assert.rejects(failure, /write failed/);
+  await next;
 });
 
 test('durable health stores reject unscoped runtime identities', async () => {
@@ -763,6 +782,14 @@ test('managed health store preserves transition, lease, project, and reset seman
     pool.queries.some((query) => query.startsWith('select pg_advisory_xact_lock(')),
     'managed transitions and project resets must share the project advisory lock',
   );
+});
+
+test('a recording with no matching profile failure takes one read and no transaction', async () => {
+  const pool = new FakeManagedHealthPool();
+  const store = new PostgresRivetLLMProfileHealthStore(pool as unknown as Pool);
+  await store.recordRecordingOutcome({ correlationId: 'unrelated', availability: 'available', recordingId: 'saved' });
+  assert.equal(pool.queries.length, 1);
+  assert.match(pool.queries[0]!, /^select 1 from llm_profile_health /);
 });
 
 test('filesystem and managed health stores persist recording evidence for active suspensions', async () => {

@@ -27,13 +27,13 @@ export function isRecordingMemoryCapacityError(error: unknown): boolean {
 }
 
 type Limits = { bytes: number; captureBytes: number; captures: number; events: number; inspectedValues: number };
-const defaultLimits: Limits = {
+export const RECORDING_MEMORY_LIMITS: Readonly<Limits> = Object.freeze({
   bytes: 256 * MiB,
   captureBytes: 64 * MiB,
   captures: 256,
   events: 100_000,
   inspectedValues: 250_000,
-};
+});
 
 /** Conservative retained-data estimate, never JSON serialization or user property reads.
  * Aliases are revisited with a fresh estimator before persistence to catch mutation.
@@ -212,6 +212,8 @@ class CaptureReservation {
 /** Encoded worker capture. Its lease is obtained before the transport allocates
  * a second copy; persistence borrows the same lease instead of decoding events. */
 const encodedCaptures = new WeakMap<EncodedRecordingCapture, string>();
+// The incoming IPC buffer and decoded UTF-16 string can coexist.
+const transferBytes = (characters: number) => Math.max(4096, characters * 4 + 128);
 export class EncodedRecordingCapture {
   constructor(
     readonly characters: number,
@@ -240,7 +242,7 @@ export class RecordingMemoryBudget {
   readonly #limits: Limits;
   #externalBudget?: (totalBytes: number, captures: number) => boolean;
   constructor(limits: Partial<Limits> = {}) {
-    this.#limits = { ...defaultLimits, ...limits };
+    this.#limits = { ...RECORDING_MEMORY_LIMITS, ...limits };
   }
   snapshot() {
     return {
@@ -326,6 +328,13 @@ export class RecordingMemoryBudget {
       throw error;
     }
   };
+  /** An optional offer is not a rejected recording. Fall back to an exact
+   * request if the larger allowance would exhaust either shared limit. */
+  offerEncodedCapture(characters: number, createdAt: string): EncodedRecordingCapture | undefined {
+    if (this.#captures >= this.#limits.captures || this.#bytes + transferBytes(characters) > this.#limits.bytes)
+      return undefined;
+    return this.reserveEncodedCapture(characters, createdAt);
+  }
   reserveEncodedCapture(characters: number, createdAt: string): EncodedRecordingCapture {
     if (
       !Number.isSafeInteger(characters) ||
@@ -338,9 +347,7 @@ export class RecordingMemoryBudget {
     let reservation: CaptureReservation | undefined;
     try {
       reservation = this.#acquire();
-      // The incoming IPC buffer and decoded UTF-16 string can coexist. Keep
-      // this credit until queue admission replaces it with the retained size.
-      reservation.resize(Math.max(4096, characters * 4 + 128));
+      reservation.resize(transferBytes(characters));
       this.#reservations.set(capture, reservation);
       return capture;
     } catch (error) {
@@ -408,10 +415,13 @@ export class RecordingMemoryBudget {
     }
   }
   discard(recorder: RecordingCapture): void {
-    if (recorder instanceof EncodedRecordingCapture) encodedCaptures.delete(recorder);
-    else recorder.discard();
-    this.#reservations.get(recorder)?.release();
-    this.#reservations.delete(recorder);
+    try {
+      if (recorder instanceof EncodedRecordingCapture) encodedCaptures.delete(recorder);
+      else recorder.discard();
+    } finally {
+      this.#reservations.get(recorder)?.release();
+      this.#reservations.delete(recorder);
+    }
   }
   prepared<T>(values: unknown[], run: () => Promise<T>, recorder?: RecordingCapture): Promise<T> {
     const capture = recorder && this.#reservations.get(recorder);

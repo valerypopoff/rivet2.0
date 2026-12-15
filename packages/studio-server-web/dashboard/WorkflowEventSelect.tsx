@@ -28,10 +28,10 @@ export function WorkflowEventPicker<Multi extends boolean = false>({
   return (
     <Select<WorkflowEventOption, Multi>
       inputId={id}
+      menuPlacement="auto"
       {...props}
       classNamePrefix="workflow-event-select"
       components={{ Input: components.Input, ...props.components }}
-      menuPlacement="auto"
       menuPortalTarget={document.body}
       menuPosition="fixed"
       styles={{

@@ -9,12 +9,19 @@ Worker processes within a pod and Kubernetes replicas scale independently.
 
 ## Policy and invariants
 
-- Prepare one worker per pool before initial readiness. Keep one spare when
-  confirmed work occupies the available workers, bounded by configured capacity.
-- Grow for all confirmed waiting work, with at most two concurrent startups per
-  API process, shared across its pools.
-- Hold extra available workers for 30 seconds after their last real use, then
-  retire oldest available workers until one spare remains. Do not use CPU
+- Prepare one worker per pool before initial readiness. Start the first spare
+  immediately when real work takes the only worker. If two or more workers
+  are all busy and nobody is waiting, allow 50 ms for brief overlap to clear
+  before starting another spare. This avoids launching a process on the request
+  path merely because a pause caused two short runs to overlap.
+- Grow immediately for confirmed waiting work, with at most two concurrent
+  startups per API process, shared across its pools. Spare growth and demand
+  growth both respect the configured capacity.
+- When a confirmed lease releases a healthy worker, start a 30-second idle
+  grace period for it and one available spare. Otherwise steady traffic can
+  expire the spare and force the next request to launch its replacement.
+  Other workers keep their own deadlines. Retire the oldest available workers
+  until one remains when the pool goes quiet. Do not use CPU
   activity as an idleness signal. Grace and replacement deadlines use monotonic
   time so wall-clock corrections cannot prematurely expire them.
 - Admission reservations remain bounded by the existing concurrency setting.
@@ -25,6 +32,12 @@ Worker processes within a pod and Kubernetes replicas scale independently.
   budget for a worker. The wait is cancellable and does not release request-body
   or logical admission ownership prematurely. No execution is retried or moved
   after dispatch; overload above the ceiling remains a retryable rejection.
+- A one-shot published endpoint can return logical admission when the worker
+  confirms graph completion. Its lease stays exclusive through recording and
+  service settlement. A replacement uses the existing worker wait. Counting
+  both the settling lease and its replacement as new demand would let the pool
+  start excess processes. A live async branch keeps admission. Multi-root
+  leases retain admission across their roots.
 - A confirmed durable lease keeps its worker reservation across sequential
   roots. Retire only after execution, accepted parent operations and capture
   handoff settle and the lease is released. Reuse existing guarded process-tree
@@ -59,8 +72,8 @@ custody. The `workers` count includes an exited root until its whole ownership
 settles. `duration_seconds{kind="startup"|"wait"}` and finite lifecycle events
 provide startup, waiting and process-churn observations.
 
-The local suite includes sixteen deterministic lifecycle checks plus the existing real
-worker tests. `candidate-contracts.ts` now checks that increasing a limit stays
+The local suite covers lifecycle and replacement ordering alongside the real
+worker tests. `candidate-contracts.ts` checks that increasing a limit stays
 cold and that previously admitted work can still start and recover after a
 reduction. Scheduler and Evaluation claim/heartbeat ordering is unchanged;
 their heartbeats already surround the execution call, including cold waits.

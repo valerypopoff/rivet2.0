@@ -16,7 +16,7 @@ import {
   type BeginExecutionEvidence,
   type ExecutionEvidenceOwner,
 } from './execution-evidence-owner.js';
-import { deferEvidenceWork } from './recording-evidence-work.js';
+import { reportRecordingFailure } from './recording-diagnostics.js';
 import { recordingMemory, type EncodedRecordingCapture } from './recording-memory.js';
 type ExecutionRunCost = ReturnType<NodeCreatedProcessor['processor']['getRunCostSnapshot']>;
 export type ExecutionSessionProcessor = Pick<NodeCreatedProcessor, 'processor' | 'run' | 'dispose'>;
@@ -127,7 +127,7 @@ export class ExecutionSession {
     }
   }
   async run(
-    onForeground?: (outputs: Record<string, DataValue>) => void | Promise<void>,
+    onForeground?: (outputs: Record<string, DataValue>, graphSettled?: boolean) => void | Promise<void>,
   ): Promise<ExecutionSessionResult> {
     if (this.#started) throw new Error('An execution session can run only once.');
     this.#started = true;
@@ -148,7 +148,7 @@ export class ExecutionSession {
       result.invoked = true;
       const foreground = await this.processor.run();
       try {
-        await onForeground?.(foreground);
+        await onForeground?.(foreground, !this.processor.processor.isRunning);
       } catch (error) {
         result.failure = { error };
       }
@@ -167,7 +167,13 @@ export class ExecutionSession {
       }
       const unfinished = this.processor.processor.isRunning;
       if (unfinished) {
-        if (this.recorder) recordingMemory.discard(this.recorder);
+        if (this.recorder) {
+          recordingMemory.discard(this.recorder);
+          reportRecordingFailure(undefined, {
+            correlationId: this.#evidence?.executionIdentity?.correlationId,
+            phase: 'cleanup',
+          });
+        }
         result.recorder = null;
       }
       if (evidence) {
@@ -178,7 +184,7 @@ export class ExecutionSession {
           cost: result.cost,
         };
         const correlationId = this.#evidence?.executionIdentity?.correlationId;
-        result.evidenceCompletion = deferEvidenceWork(() => completeRunEvidence(owner, outcome, correlationId));
+        result.evidenceCompletion = completeRunEvidence(owner, outcome, correlationId);
       }
       disposeProcessor(this.processor);
     }

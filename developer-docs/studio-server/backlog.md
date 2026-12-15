@@ -7,9 +7,20 @@ These are open questions. Verify current behavior and ownership before starting 
 - Separate Docker manifest readers and supervisor tests from historical release
   evidence before removing the remaining execution controller bundle from the API
   image. Preserve local launchers, manifest compatibility and recording readers.
-- Verify that `RIVET_RECORDINGS_MAX_PENDING_WRITES` bounds work per replica
-  under load. Measure external wait saturation before enabling the optional
+- Reduce [recording gaps under sustained traffic](recording-durability.md#when-execution-outpaces-recording).
+  Prioritize retaining the run's identity and outcome when its replay cannot
+  be saved. Keep memory bounded, completed replies independent of storage and
+  [execution permits](workflow-publication.md#endpoint-responses-and-async-completion)
+  held for active async work. Compare [continuous and paced requests](resource-sizing.md#compare-recorded-endpoint-runs-locally)
+  on the smallest profile, including recovery after storage stalls. Reconcile
+  every request ID after drain. Track missing history, unavailable replays,
+  HTTP 429s, worker wait time, memory and response p95 separately.
+- Measure external wait saturation before enabling the optional
   [active-run metric](runtime-autoscaling.md).
+- Check whether existing installations still need the optional Helm
+  `appSettings.legacyImport.existingClaimName` mount before retiring it.
+  Managed settings initialization does not import domains from that mount. Use the
+  [offline import procedure](vm-to-managed-migration.md) for data transfers.
 - Check remaining gaps in transferring settings, libraries, recordings and
   evaluation history across installations using the [migration guide](vm-to-managed-migration.md).
 

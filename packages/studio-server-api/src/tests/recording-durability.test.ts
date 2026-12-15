@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import type { NodeCreatedProcessor, ProjectId } from '@valerypopoff/rivet2-node';
+import { setImmediate as waitForImmediate } from 'node:timers/promises';
+import type { GraphId, NodeCreatedProcessor, ProjectId } from '@valerypopoff/rivet2-node';
 import type { ManagedWorkflowContext } from '../routes/workflows/managed/context.js';
 import { prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
 import { ExecutionSession } from '../routes/workflows/execution-session.js';
+import { enqueueSubgraphProjectRecording } from '../routes/workflows/subgraph-recordings.js';
 import type { RunEvidenceRepository, RunEvidenceOutcome } from '../../../studio-server-shared/workflow-run-evidence.js';
 import {
   ManagedRecordingEvidence,
@@ -229,6 +231,29 @@ void test('a recording outcome-write failure cannot replace successful graph res
   assert.deepEqual(calls, ['execute', 'dispose']);
 });
 
+void test('an incomplete child transfer without root evidence identifies the missing recording and releases credit', async (t) => {
+  const diagnostics = t.mock.method(console, 'error', () => {});
+  const before = recordingMemory.snapshot();
+  await withScopedEnv(['RIVET_RECORDINGS_ENABLED'], { RIVET_RECORDINGS_ENABLED: 'true' }, () => {
+    // The worker reserved the capture but never delivered its bytes.
+    enqueueSubgraphProjectRecording({
+      recorder: recordingMemory.reserveEncodedCapture(10, new Date().toISOString()),
+      recordingId: 'missing-child',
+      correlationId: 'parent-run',
+      target: { projectId: 'child' as ProjectId, version: 'published' },
+      resolved: { projectContents: 'project', sourceProjectPath: 'child.rivet-project' },
+      graphId: 'main' as GraphId,
+      status: 'succeeded',
+      durationMs: 1,
+    });
+  });
+  const context = diagnostics.mock.calls[0]?.arguments[1];
+  assert.equal(context?.recordingId, 'missing-child');
+  assert.equal(context?.correlationId, 'parent-run');
+  assert.equal(recordingMemory.snapshot().captures, before.captures);
+  assert.equal(recordingMemory.snapshot().estimatedBytes, before.estimatedBytes);
+});
+
 void test('a failed child-coverage write does not suppress the known root outcome', async (t) => {
   t.mock.method(console, 'error', () => {});
   const calls: string[] = [];
@@ -302,7 +327,7 @@ void test('a missing transferred capture keeps the known outcome and completes i
 });
 
 void test('an outcome-write failure does not suppress a known missing recording', async (t) => {
-  t.mock.method(console, 'error', () => {});
+  const diagnostics = t.mock.method(console, 'error', () => {});
   const calls: string[] = [];
   const owner = {
     handle: { id: randomUUID(), token: randomUUID() },
@@ -319,8 +344,9 @@ void test('an outcome-write failure does not suppress a known missing recording'
       },
     } as unknown as RunEvidenceRepository,
   };
-  await completeRunEvidence(owner, { state: 'succeeded' }, undefined, 'serialization_failed');
+  await completeRunEvidence(owner, { state: 'succeeded' }, 'affected-execution', 'serialization_failed');
   assert.deepEqual(calls, ['outcome', 'serialization_failed', 'release']);
+  assert.equal(diagnostics.mock.calls[0]?.arguments[1]?.correlationId, 'affected-execution');
 });
 
 void test('a still-running processor never receives a fabricated terminal outcome', async () => {
@@ -433,9 +459,51 @@ void test('repeated missing child captures enqueue one update after registration
   assert.equal(updates, 1);
 });
 
-void test('background metadata drain includes follow-up work and survives a failed job', async () => {
+void test('an outcome shares its registration slot and leaves the other writer free', { timeout: 5_000 }, async () => {
   const calls: string[] = [];
+  const release = createDeferred<void>();
+  const registration = deferEvidenceWork(async () => {
+    calls.push('registration');
+    await release.promise;
+  });
+  const repository = {
+    outcome: async () => {
+      calls.push('outcome');
+    },
+    release: () => {},
+  } as unknown as RunEvidenceRepository;
+  const owner = { handle: { id: randomUUID(), token: randomUUID() }, registration, repository };
+  const completion = completeRunEvidence(owner, { state: 'succeeded' });
+  const unavailable = deferEvidenceWork(
+    async () => {
+      await completion;
+      calls.push('unavailable');
+    },
+    { after: completion },
+  );
+  const independent = deferEvidenceWork(async () => {
+    calls.push('independent');
+  });
+  const drained = flushEvidenceWork();
+  try {
+    await waitForImmediate();
+    assert.deepEqual(calls, ['registration', 'independent']);
+    assert.equal(pendingEvidenceWorkCount(), 1);
+  } finally {
+    release.resolve();
+    await drained;
+  }
+  assert.deepEqual(calls, ['registration', 'independent', 'outcome', 'unavailable']);
+  assert.equal(pendingEvidenceWorkCount(), 0);
+  await Promise.all([unavailable, independent]);
+});
+
+void test('metadata overlaps two writes, drains follow-up work and survives a failed job', async () => {
+  const calls: string[] = [];
+  const release = createDeferred<void>();
   const failure = deferEvidenceWork(async () => {
+    calls.push('blocked');
+    await release.promise;
     throw new Error('expected failure');
   });
   const rejected = assert.rejects(failure, /expected failure/);
@@ -444,10 +512,51 @@ void test('background metadata drain includes follow-up work and survives a fail
     void deferEvidenceWork(async () => {
       calls.push('child');
     });
+    await release.promise;
   });
-  await flushEvidenceWork();
+  const drained = flushEvidenceWork();
+  try {
+    await waitForImmediate();
+    await waitForImmediate();
+    assert.deepEqual(calls, ['blocked', 'parent']);
+    assert.equal(pendingEvidenceWorkCount(), 3);
+  } finally {
+    release.resolve();
+    await drained;
+  }
   await rejected;
-  assert.deepEqual(calls, ['parent', 'child']);
+  assert.deepEqual(calls, ['blocked', 'parent', 'child']);
+  assert.equal(pendingEvidenceWorkCount(), 0);
+});
+
+void test('collecting receipts leave both writers free and flush without waiting for the timer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls: string[] = [];
+  const receipt = deferEvidenceWork(
+    async () => {
+      calls.push('receipt');
+    },
+    { collectForMs: 100 },
+  );
+  const release = createDeferred<void>();
+  const writes = ['registration', 'outcome'].map((name) =>
+    deferEvidenceWork(async () => {
+      calls.push(name);
+      await release.promise;
+    }),
+  );
+  try {
+    await waitForImmediate();
+    assert.deepEqual(calls, ['registration', 'outcome']);
+    assert.equal(pendingEvidenceWorkCount(), 3);
+  } finally {
+    release.resolve();
+    await flushEvidenceWork();
+  }
+  await Promise.all([...writes, receipt]);
+  t.mock.timers.tick(100);
+  await waitForImmediate();
+  assert.deepEqual(calls, ['registration', 'outcome', 'receipt']);
   assert.equal(pendingEvidenceWorkCount(), 0);
 });
 
@@ -465,7 +574,7 @@ void test('deferred raw captures stay count-bounded without serializing in admis
         },
         undefined,
         0,
-        { deferredCapture: true },
+        { deferredCapture: 'root' },
       )
     )
       accepted++;
@@ -484,7 +593,7 @@ void test('accepted recording captures survive disabling recording without bypas
       saved++;
     };
     assert.equal(store.enqueuePersistence(persist), false);
-    const accepted = { deferredCapture: true, acceptedEvidence: true };
+    const accepted = { deferredCapture: 'root', acceptedEvidence: true } as const;
     assert.equal(store.enqueuePersistence(persist, undefined, 0, accepted), true);
     assert.equal(store.enqueuePersistence(persist, undefined, 0, accepted), true);
     assert.equal(store.enqueuePersistence(persist, undefined, 0, accepted), false);

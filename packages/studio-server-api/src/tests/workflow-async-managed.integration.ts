@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
+import { expectWebSocketConnectionFailure } from './helpers/websocket-harness.js';
 import { S3Client, CreateBucketCommand, DeleteBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { parseManagedArtifactDescriptor } from '../routes/workflows/managed/artifact-descriptor.js';
@@ -532,6 +533,15 @@ try {
     projectName: 'Async acceptance secondary',
     storage: storageSettings,
   });
+  // A foreign origin reaches the origin check only on a mounted web-app socket.
+  for (const [base, status] of [
+    ['apps', 403],
+    ['apps-latest', 404],
+  ] as const) {
+    const url = `${secondApi.baseUrl.replace(/^http/, 'ws')}/${base}/probe/actions/ws`;
+    const failure = await expectWebSocketConnectionFailure(url, { headers: { origin: 'https://foreign.invalid' } });
+    assert.equal(failure.statusCode, status, base);
+  }
   const firstApi = api;
   const originalProjectId = api.projectId;
   for (let index = 0; index < 2; index++) {

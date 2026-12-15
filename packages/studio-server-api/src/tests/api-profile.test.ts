@@ -1,41 +1,60 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Pool } from 'pg';
 import { mutationRequestText } from '../../../studio-server-shared/workflow-mutation-contract.js';
 import type { WorkflowFolderItem } from '../../../studio-server-shared/workflow-types.js';
+import { getActiveHttpExecutionCount } from '../active-http-executions.js';
+import { assertApiRuntimeProfileStartupPreconditions, getApiErrorResponse } from '../app.js';
+import { buildDeploymentStatus, getDeploymentTopology } from '../deployment-status.js';
 import {
   readDeploymentStorageRuntimeSettingsSync,
   type DeploymentStorageRuntimeSettings,
 } from '../deployment-storage-settings.js';
+import { HostedExecutionCapacityError } from '../hosted-execution/capacity-error.js';
+import { HostedExecutionRuntime, type HostedExecutionScope } from '../hosted-execution/runtime.js';
+import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { getStudioMetrics } from '../metrics.js';
+import { createProxySettingsSnapshot } from '../proxy-settings-snapshot.js';
+import { publicRouteSettingsRepository } from '../public-route-settings.js';
+import { createPublishedExecutionAdmission, getPublishedExecutionAdmission } from '../published-execution-admission.js';
+import { MAX_EVALUATION_RECORDING_BYTES } from '../routes/workflows/evaluation-runs.js';
+import type { HostedProcessorInput } from '../routes/workflows/hosted-processor.js';
+import { MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES } from '../routes/workflows/local-editor-recording-limits.js';
+import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
 import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-events.js';
-import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
-import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
-
-import {
-  assertApiRuntimeProfileStartupPreconditions,
-  createApiApp,
-  getApiErrorResponse,
-  getApiRouteExposureMatrix,
-} from '../app.js';
-import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
-import { buildDeploymentStatus, getDeploymentTopology } from '../deployment-status.js';
-import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
-import { createProxySettingsSnapshot } from '../proxy-settings-snapshot.js';
-import { MAX_EVALUATION_RECORDING_BYTES } from '../routes/workflows/evaluation-runs.js';
-import { MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES } from '../routes/workflows/local-editor-recording-limits.js';
 import { disposeRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
+import { writeRuntimeLimitSettings } from '../runtime-limit-settings.js';
 import { createHttpError } from '../utils/httpError.js';
 import { enterVmMigrationMaintenance, leaveVmMigrationMaintenance } from '../vm-migration-maintenance.js';
 import { isWebAppSocketRouteEnabled } from '../web-app-action-websocket.js';
+import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import { writeWorkflowEndpointAuthSettings } from '../workflow-endpoint-auth-settings.js';
+import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
+import { requestBody } from './helpers/http-server-harness.js';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+import {
+  apiRoutingEnvKeys,
+  assertRoute404,
+  operatorSessionHeaders,
+  putSettings,
+  startServer,
+  trustedProxyHeaders,
+} from './helpers/api-routing.js';
+import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
+import {
+  createWebAppProject,
+  extractWebAppRevisionKey,
+  serializeWebAppProject,
+  WEB_APP_TEST_ACTION_COMPONENT_ID,
+  WEB_APP_TEST_UI_GRAPH_ID,
+} from './helpers/workflow-web-app-fixtures.js';
 
 // test-style: fixture-read: Only the test-owned temporary SQLite journal is read to verify recovery requests leave its bytes unchanged.
 
@@ -49,9 +68,10 @@ test.after(async () => {
   await managedFixture.cleanupWorkflowSuite();
 });
 
+const fixtureKey = 'routing-test-key';
 const relevantEnvKeys = [
   'RIVET_KEY',
-  'RIVET_API_PROFILE',
+  ...apiRoutingEnvKeys,
   'RIVET_REFERENCE_RECOVERY_ENABLED',
   'RIVET_CORS_ALLOWED_ORIGINS',
   'RIVET_WORKFLOWS_ROOT',
@@ -61,11 +81,7 @@ const relevantEnvKeys = [
   'RIVET_WORKSPACE_ROOT',
   'RIVET_EXECUTOR_WS_URL',
   'RIVET_REMOTE_DEBUGGER_DEFAULT_WS',
-  'RIVET_REQUIRE_UI_GATE_KEY',
-  'RIVET_SERVER_UI_AUTH_MODE',
   'RIVET_DEPLOYMENT_TOPOLOGY',
-  'RIVET_HA_CONTROL_PLANE_MODE',
-  'RIVET_HA_MAINTENANCE',
   'RIVET_MAINTENANCE_ROOT',
   'RIVET_LOCAL_METADATA_CONTROL_ROOT',
   'RIVET_LOCAL_METADATA_BOOT_REVISION',
@@ -78,69 +94,29 @@ const relevantEnvKeys = [
 
 async function withApiEnv(
   overrides: Partial<Record<(typeof relevantEnvKeys)[number], string | undefined>>,
-  run: () => Promise<void> | void,
+  run: (backend: InMemoryAppSettingsBackend) => Promise<void>,
 ) {
-  const previous = new Map<string, string | undefined>();
-
-  for (const key of relevantEnvKeys) {
-    previous.set(key, process.env[key]);
-    delete process.env[key];
-  }
-
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-api-profile-'));
-  process.env.RIVET_KEY = 'phase4-shared-key';
-  process.env.RIVET_WORKSPACE_ROOT = tempRoot;
-  process.env.RIVET_WORKFLOWS_ROOT = path.join(tempRoot, 'workflows');
-  process.env.RIVET_WORKFLOW_RECORDINGS_ROOT = path.join(tempRoot, 'recordings');
-  process.env.RIVET_APP_DATA_ROOT = path.join(tempRoot, 'app-data');
-  process.env.RIVET_RUNTIME_LIBRARIES_ROOT = path.join(tempRoot, 'runtime-libraries');
-
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value != null) {
-      process.env[key] = value;
-    }
-  }
-
-  await disposeWorkflowStorage();
   try {
-    await withMemoryAppSettings(async () => run(), fixtureStorage);
+    await withScopedEnv(
+      relevantEnvKeys,
+      {
+        RIVET_KEY: fixtureKey,
+        RIVET_WORKSPACE_ROOT: tempRoot,
+        RIVET_WORKFLOWS_ROOT: path.join(tempRoot, 'workflows'),
+        RIVET_WORKFLOW_RECORDINGS_ROOT: path.join(tempRoot, 'recordings'),
+        RIVET_APP_DATA_ROOT: path.join(tempRoot, 'app-data'),
+        RIVET_RUNTIME_LIBRARIES_ROOT: path.join(tempRoot, 'runtime-libraries'),
+        ...overrides,
+      },
+      async () => {
+        await disposeWorkflowStorage();
+        await withMemoryAppSettings(run, fixtureStorage);
+      },
+    );
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
-    for (const key of relevantEnvKeys) {
-      const value = previous.get(key);
-      if (value == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
   }
-}
-
-async function startServer(profile: 'combined' | 'control' | 'evaluation' | 'execution') {
-  const app = createApiApp(profile);
-  const server = http.createServer(app);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Failed to bind test server');
-  }
-
-  return {
-    server,
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    async close() {
-      server.close();
-      await once(server, 'close');
-    },
-  };
-}
-
-function trustedProxyHeaders(): Record<string, string> {
-  return {
-    'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
-  };
 }
 
 void test('project-tree HTTP preserves guarded writes, validation order, defaults and receipt recovery', async () => {
@@ -148,11 +124,7 @@ void test('project-tree HTTP preserves guarded writes, validation order, default
     const server = await startServer('control');
     const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
     const storage = managedFixture.storage;
-    const operator = {
-      ...trustedProxyHeaders(),
-      cookie: `rivet_ui_token=${getExpectedUiSessionToken()}`,
-      'Content-Type': 'application/json',
-    };
+    const operator = { ...operatorSessionHeaders(), 'Content-Type': 'application/json' };
     const intent = { ...operator, 'X-Rivet-Namespace-Intent': '1' };
     const admission = () => ({ operationId: randomUUID(), expiresAt: new Date(Date.now() + 600_000).toISOString() });
     const projects = new Set<string>();
@@ -432,130 +404,263 @@ void test('project-tree HTTP preserves guarded writes, validation order, default
   });
 });
 
-for (const profile of ['control', 'combined', 'execution', 'evaluation'] as const) {
-  test(`${profile} preserves control-plane HTTP access and validation`, async (t) => {
+const profileCases = [
+  { profile: 'control', control: true, published: false },
+  { profile: 'execution', control: false, published: true },
+  { profile: 'combined', control: true, published: true },
+  { profile: 'evaluation', control: false, published: false },
+] as const;
+
+async function assertProfileBoundaries(
+  baseUrl: string,
+  { control, published }: { control: boolean; published: boolean },
+) {
+  const operator = operatorSessionHeaders();
+  const serving = control || published;
+  const health = await fetch(baseUrl + '/healthz', { signal: AbortSignal.timeout(5000) });
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true });
+  if (serving) await assertProxySettings(baseUrl);
+  else await assertRoute404(baseUrl + '/internal/app-settings/proxy-config', 'GET', undefined, trustedProxyHeaders());
+
+  const config = await fetch(baseUrl + '/api/config', { headers: operator, signal: AbortSignal.timeout(5000) });
+  assert.equal(config.status, control ? 200 : 404);
+  if (control) assert.equal((await config.json()).publishedWorkflowsBasePath, '/workflows');
+  else {
+    assert.deepEqual(await config.json(), { error: 'Not found' });
+    const login = await fetch(baseUrl + '/ui-auth', {
+      method: 'POST',
+      headers: { ...trustedProxyHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ key: fixtureKey }),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(login.status, 404);
+    assert.deepEqual(await login.json(), { error: 'Not found' });
+  }
+
+  const capabilities = await fetch(`${baseUrl}/api/workflow-events/capabilities`, {
+    headers: operator,
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(capabilities.status, control ? 200 : 404);
+  if (control) {
+    assert.equal(capabilities.headers.get('cache-control'), 'no-store');
+    assert.equal((await capabilities.json()).protocol, 1);
+  } else assert.deepEqual(await capabilities.json(), { error: 'Not found' });
+
+  // Reach the child router with authorized, malformed input. A parent 403 alone cannot prove it mounted.
+  for (const path of [
+    '/native/readdir',
+    '/shell/exec',
+    '/plugins/install-package',
+    '/projects/load',
+    '/runtime-libraries/install',
+  ]) {
+    const response = await fetch(baseUrl + '/api' + path, {
+      method: 'POST',
+      headers: { ...operator, 'content-type': 'application/json' },
+      body: '{',
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, control ? 400 : 404, path);
+    await response.arrayBuffer();
+  }
+
+  const history = await fetch(baseUrl + '/api/deployment-status/resources?period=invalid', {
+    headers: operator,
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(history.status, control ? 400 : 404);
+  assert.deepEqual(await history.json(), { error: control ? 'Invalid resource period' : 'Not found' });
+
+  for (const [method, path, expected, body] of [
+    ['POST', '/ui-auth', control ? 403 : 404],
+    ['GET', '/ui-auth/check', control ? 403 : 404],
+    ['GET', '/ui-auth/prompt', control ? 403 : 404],
+    ['GET', '/ui-auth/oauth/start', control ? 403 : 404],
+    ['GET', '/api/app-settings/runtime-limits', control ? 403 : 404],
+    ['GET', '/api/workflow-events/capabilities', control ? 403 : 404],
+    ['GET', '/internal/executor-runtime-config', control ? 403 : 404],
+    ['POST', '/internal/resource-monitoring', control ? 403 : 404],
+    ['POST', '/internal/workflow-events', control ? 403 : 404],
+    ['GET', '/apps/auth/callback?error=access_denied', serving ? 303 : 404],
+    ['GET', '/apps/auth/dummy', serving ? 403 : 404],
+    ['GET', '/apps/auth/logout', serving ? 303 : 404],
+    // A malformed body must not mask a missing mount or a rejected upload.
+    ['POST', '/workflows/-/release-echo', published ? 401 : 404, '{'],
+    ['POST', '/workflows/missing', published ? 401 : 404, '{'],
+    ['POST', '/workflows-latest/missing', control ? 401 : 404, '{'],
+    ['GET', '/apps/missing/app.json', published ? 401 : 404],
+    ['POST', '/apps/missing/actions/run', published ? 401 : 404, '{'],
+    ['GET', '/apps-latest/missing/app.json', control ? 401 : 404],
+    ['POST', '/apps-latest/missing/actions/run', control ? 401 : 404, '{'],
+  ] as const) {
+    const response = await fetch(baseUrl + path, {
+      method,
+      redirect: 'manual',
+      headers: body ? { 'content-type': 'application/json' } : undefined,
+      body,
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, expected, `${method} ${path}`);
+    if (expected === 404) assert.deepEqual(await response.json(), { error: 'Not found' }, path);
+    else await response.arrayBuffer();
+  }
+
+  // With the public gate enabled, internal workflow routes must still work without a bearer.
+  const bearer = { authorization: 'Bearer ' + fixtureKey };
+  for (const [path, method, mounted, error, headers] of [
+    ['/workflows', 'POST', published, 'Published workflow not found', bearer],
+    ['/internal/workflows', 'POST', published, 'Published workflow not found', undefined],
+    ['/workflows-latest', 'POST', control, 'Latest workflow not found', bearer],
+    ['/internal/workflows-latest', 'POST', control, 'Latest workflow not found', undefined],
+    ['/apps', 'GET', published, 'Published Rivet web app not found', operator],
+    ['/apps-latest', 'GET', control, 'Latest Rivet web app not found', operator],
+  ] as const) {
+    await assertRoute404(baseUrl + path + '/missing', method, mounted ? error : undefined, headers);
+  }
+}
+
+const workflowRoutes = [
+  ['/api/workflows/recordings/runs?page=0', 'GET', undefined, 500, 'Internal server error'],
+  ['/api/workflows/recordings/missing', 'DELETE', undefined, 404, 'Recording not found'],
+  ['/api/workflows/run-statistics/query', 'POST', '{', 400, undefined],
+  ['/api/workflows/projects/published-versions', 'GET', undefined, 400, 'Missing relativePath'],
+  ['/api/workflows/projects/published-versions/restore', 'POST', '{', 400, undefined],
+  ['/api/workflows/projects/web-apps', 'GET', undefined, 400, 'Missing relativePath'],
+  ['/api/workflows/projects/web-apps/publish', 'POST', '{', 400, undefined],
+  ['/api/workflows/projects/publish', 'POST', '{', 400, undefined],
+  ['/api/workflows/projects/reference-recovery', 'POST', '{', 400, undefined],
+  ['/api/workflows/evaluation-runs?projectId=project-a', 'GET', undefined, 200, undefined],
+  ['/api/workflows/evaluation-runs/history', 'GET', undefined, 400, 'Invalid evaluation history query.'],
+  ['/api/workflows/evaluation-runs/hosted', 'POST', '{', 400, undefined],
+  ['/api/workflows/evaluation-runs/library/mutations', 'POST', '{', 400, undefined],
+  ['/api/workflows/evaluation-runs/recordings/missing', 'PUT', '{', 400, undefined],
+] as const;
+
+// Validation of the shared management router only needs one mounted profile.
+const controlValidation = [
+  // Retired and unknown routes hit the fallback before any body parser.
+  ['/api/does-not-exist', 'POST', '{', 404, 'Not found'],
+  ['/api/app-settings/local-upgrade', 'GET', undefined, 404, 'Not found'],
+  ['/api/app-settings/local-upgrade/setup', 'GET', undefined, 404, 'Not found'],
+  ['/api/app-settings/local-upgrade/prepare', 'POST', '{', 404, 'Not found'],
+  ['/api/app-settings/vm-migration', 'GET', undefined, 404, 'Not found'],
+  ['/api/app-settings/vm-migration/run', 'POST', '{', 404, 'Not found'],
+  ['/api/legacy-restore', 'GET', undefined, 404, 'Not found'],
+  ...['upload', 'start', 'cancel', 'retry', 'proceed-anyway'].map(
+    (action) => ['/api/legacy-restore/' + action, 'POST', '{', 404, 'Not found'] as const,
+  ),
+  ['/api/workflows/run-statistics/targets?surface=invalid', 'GET', undefined, 500, 'Internal server error'],
+  ['/api/workflows/run-statistics/query', 'POST', '{}', 400, undefined],
+  [
+    '/api/workflows/run-statistics/query',
+    'POST',
+    JSON.stringify({
+      target: { surface: 'endpoint', workflowId: 'fixture' },
+      runKind: 'both',
+      period: { from: '2026-11-14T12:00:00Z', to: '2026-11-13T12:00:00Z' },
+    }),
+    400,
+    undefined,
+  ],
+  ['/api/workflows/recordings/runs', 'POST', '{', 404, 'Not found'],
+  [
+    '/api/workflows/projects/published-versions?relativePath=..%2Foutside',
+    'GET',
+    undefined,
+    400,
+    'Invalid relativePath',
+  ],
+  ['/api/workflows/projects/web-apps?relativePath=..%2Foutside', 'GET', undefined, 400, 'Invalid relativePath'],
+  [
+    '/api/workflows/projects/published-versions?relativePath=%20%2Fmissing.rivet-project%2F%20',
+    'GET',
+    undefined,
+    404,
+    'Project not found',
+  ],
+  ['/api/workflows/projects/published-versions', 'POST', '{', 404, 'Not found'],
+  ['/api/workflows/projects/publish', 'POST', '{}', 400, 'Missing relativePath'],
+  ['/api/workflows/evaluation-runs/unknown/path', 'GET', undefined, 404, 'Not found'],
+  ['/api/workflows/evaluation-runs/library', 'POST', '{', 404, 'Not found'],
+] as const;
+
+async function assertWorkflowManagement(baseUrl: string, { profile, control }: (typeof profileCases)[number]) {
+  const operator = operatorSessionHeaders();
+  // Verify the shared operator guard once per method, including malformed writes.
+  for (const [method, path] of [
+    ['GET', '/recordings/runs?pageSize=1'],
+    ['DELETE', '/recordings/missing'],
+    ['POST', '/projects/publish'],
+    ['PUT', '/evaluation-runs/recordings/missing'],
+  ]) {
+    for (const headers of [{}, trustedProxyHeaders()]) {
+      const response = await fetch(baseUrl + '/api/workflows' + path, {
+        method,
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: method === 'POST' || method === 'PUT' ? '{' : undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(response.status, control ? 403 : 404, path);
+      assert.deepEqual(await response.json(), { error: control ? 'Forbidden' : 'Not found' }, path);
+    }
+  }
+
+  const cases = profile === 'control' ? [...workflowRoutes, ...controlValidation] : workflowRoutes;
+  for (const [path, method, body, status, error] of cases) {
+    const response = await fetch(baseUrl + path, {
+      method,
+      headers: { ...operator, 'content-type': 'application/json' },
+      body,
+      signal: AbortSignal.timeout(5000),
+    });
+    const label = method + ' ' + path;
+    assert.equal(response.status, control ? status : 404, label);
+    const result = await response.json();
+    if (!control || error) assert.deepEqual(result, { error: control ? error : 'Not found' }, label);
+    else if (status === 200) assert.deepEqual(result, [], label);
+    else assert.equal(typeof result.error, 'string', label);
+  }
+  if (!control) return;
+  const response = await fetch(baseUrl + '/api/workflows/recordings/runs?pageSize=1', {
+    headers: operator,
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  const page = await response.json();
+  assert.equal(page.totalRuns, 0);
+  assert.deepEqual(page.runs, []);
+
+  const url = baseUrl + '/api/app-settings/runtime-limits';
+  const settings = await fetch(url, { headers: operator, signal: AbortSignal.timeout(5000) });
+  assert.equal(settings.status, 200);
+  await settings.arrayBuffer();
+  const updated = await fetch(url, {
+    method: 'PATCH',
+    headers: { ...operator, 'content-type': 'application/json' },
+    body: JSON.stringify({ commandTimeoutSeconds: 73 }),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).commandTimeoutSeconds, 73);
+}
+
+for (const role of profileCases) {
+  const { profile, control } = role;
+  test(`${profile} serves only its allowed workflow, web-app and control routes`, async (t) => {
     await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
-      t.mock.method(console, 'error', () => {});
+      await writeWorkflowEndpointAuthSettings({ requireBearerAuth: true });
+      await writeWebAppAuthSettings({ mode: 'ui-gate' });
       const server = await startServer(profile);
-      const exposed = profile === 'control' || profile === 'combined';
-      const operator = { ...trustedProxyHeaders(), cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` };
       try {
-        for (const [pathname, method, body, status, error] of [
-          ['/recordings/runs?page=0', 'GET', undefined, 500, 'Internal server error'],
-          ['/recordings/missing', 'DELETE', undefined, 404, 'Recording not found'],
-          ['/run-statistics/query', 'POST', '{', 400, undefined],
-          ['/projects/published-versions', 'GET', undefined, 400, 'Missing relativePath'],
-          ['/projects/published-versions/restore', 'POST', '{', 400, undefined],
-          ['/projects/web-apps', 'GET', undefined, 400, 'Missing relativePath'],
-          ['/projects/web-apps/publish', 'POST', '{', 400, undefined],
-          ['/projects/publish', 'POST', '{', 400, undefined],
-          ['/projects/reference-recovery', 'POST', '{', 400, undefined],
-          ['/evaluation-runs?projectId=project-a', 'GET', undefined, 200, undefined],
-          ['/evaluation-runs/history', 'GET', undefined, 400, 'Invalid evaluation history query.'],
-          ['/evaluation-runs/hosted', 'POST', '{', 400, undefined],
-          ['/evaluation-runs/library/mutations', 'POST', '{', 400, undefined],
-          ['/evaluation-runs/recordings/missing', 'PUT', '{', 400, undefined],
-        ] as const) {
-          for (const headers of [{}, trustedProxyHeaders(), operator]) {
-            const response = await fetch(`${server.baseUrl}/api/workflows${pathname}`, {
-              method,
-              headers: { ...headers, 'content-type': 'application/json' },
-              body,
-            });
-            const expectedStatus = !exposed ? 404 : headers === operator ? status : 403;
-            const expectedError = !exposed ? 'Not found' : headers === operator ? error : 'Forbidden';
-            assert.equal(response.status, expectedStatus, `${method} ${pathname}`);
-            const result = await response.json();
-            if (expectedError) assert.deepEqual(result, { error: expectedError });
-            else if (expectedStatus === 200) assert.deepEqual(result, []);
-            else assert.equal(typeof result.error, 'string');
-          }
-        }
-        // Validation is shared; exercise its remaining branches on one mounted profile.
-        if (profile === 'control') {
-          for (const [pathname, method, body, status, message] of [
-            // Retired and unknown routes hit the fallback before any body parser.
-            ['/does-not-exist', 'POST', '{', 404, 'Not found'],
-            ['/app-settings/local-upgrade', 'GET', undefined, 404, 'Not found'],
-            ['/app-settings/local-upgrade/setup', 'GET', undefined, 404, 'Not found'],
-            ['/app-settings/local-upgrade/prepare', 'POST', '{', 404, 'Not found'],
-            ['/app-settings/vm-migration', 'GET', undefined, 404, 'Not found'],
-            ['/app-settings/vm-migration/run', 'POST', '{', 404, 'Not found'],
-            ['/legacy-restore', 'GET', undefined, 404, 'Not found'],
-            ...['upload', 'start', 'cancel', 'retry', 'proceed-anyway'].map(
-              (action) => ['/legacy-restore/' + action, 'POST', '{', 404, 'Not found'] as const,
-            ),
-            ['/workflows/run-statistics/targets?surface=invalid', 'GET', undefined, 500, 'Internal server error'],
-            ['/workflows/run-statistics/query', 'POST', '{}', 400, undefined],
-            [
-              '/workflows/run-statistics/query',
-              'POST',
-              JSON.stringify({
-                target: { surface: 'endpoint', workflowId: 'fixture' },
-                runKind: 'both',
-                period: { from: '2026-11-14T12:00:00Z', to: '2026-11-13T12:00:00Z' },
-              }),
-              400,
-              undefined,
-            ],
-            ['/workflows/recordings/runs', 'POST', '{', 404, 'Not found'],
-            [
-              '/workflows/projects/published-versions?relativePath=..%2Foutside',
-              'GET',
-              undefined,
-              400,
-              'Invalid relativePath',
-            ],
-            ['/workflows/projects/web-apps?relativePath=..%2Foutside', 'GET', undefined, 400, 'Invalid relativePath'],
-            [
-              '/workflows/projects/published-versions?relativePath=%20%2Fmissing.rivet-project%2F%20',
-              'GET',
-              undefined,
-              404,
-              'Project not found',
-            ],
-            ['/workflows/projects/published-versions', 'POST', '{', 404, 'Not found'],
-            ['/workflows/projects/publish', 'POST', '{}', 400, 'Missing relativePath'],
-            ['/workflows/evaluation-runs/unknown/path', 'GET', undefined, 404, 'Not found'],
-            ['/workflows/evaluation-runs/library', 'POST', '{', 404, 'Not found'],
-          ] as const) {
-            const response = await fetch(`${server.baseUrl}/api${pathname}`, {
-              method,
-              headers: { ...operator, 'content-type': 'application/json' },
-              body,
-            });
-            assert.equal(response.status, status, `${method} ${pathname}`);
-            const result = await response.json();
-            if (message) assert.deepEqual(result, { error: message });
-            else assert.equal(typeof result.error, 'string');
-          }
-        }
-        if (exposed) {
-          const response = await fetch(`${server.baseUrl}/api/workflows/recordings/runs?pageSize=1`, {
-            headers: operator,
-          });
-          assert.equal(response.status, 200);
-          assert.match(response.headers.get('cache-control') ?? '', /no-store/);
-          const page = await response.json();
-          assert.equal(page.totalRuns, 0);
-          assert.deepEqual(page.runs, []);
-        }
-        if (!exposed) return;
-        const ordinaryHeaders = { ...operator, 'content-type': 'application/json' };
-        const base = `${server.baseUrl}/api/app-settings`;
-        const settings = await fetch(`${base}/runtime-limits`, { headers: ordinaryHeaders });
-        assert.equal(settings.status, 200);
-        await settings.arrayBuffer();
-        const updated = await fetch(`${base}/runtime-limits`, {
-          method: 'PATCH',
-          headers: ordinaryHeaders,
-          body: JSON.stringify({ commandTimeoutSeconds: 73 }),
-        });
-        assert.equal(updated.status, 200);
-        assert.equal((await updated.json()).commandTimeoutSeconds, 73);
+        await assertProfileBoundaries(server.baseUrl, role);
+        // Invalid recording filters currently return redacted 500s.
+        if (control) t.mock.method(console, 'error', () => {});
+        await assertWorkflowManagement(server.baseUrl, role);
       } finally {
         await server.close();
-        await disposeWorkflowStorage();
       }
     });
   });
@@ -576,7 +681,6 @@ test('private housekeeping exposes no serving routes and checks worker identity 
       const server = await startServer('control');
       try {
         const headers = trustedProxyHeaders();
-        assert.deepEqual(getApiRouteExposureMatrix('control'), ['/api/workflows/*']);
         const url = server.baseUrl + '/api/workflows/tree';
         const identity = {
           'x-rivet-housekeeping-incarnation': incarnation,
@@ -591,11 +695,7 @@ test('private housekeeping exposes no serving routes and checks worker identity 
         const allowed = await fetch(url, { headers: { ...headers, ...identity } });
         assert.equal(allowed.status, 200);
         await allowed.arrayBuffer();
-        for (const route of ['/api/config', '/internal/workflows-latest/test', '/internal/app-settings/proxy-config']) {
-          const response = await fetch(server.baseUrl + route, { headers });
-          assert.equal(response.status, 404, route);
-          await response.arrayBuffer();
-        }
+        await assertProfileBoundaries(server.baseUrl, { control: false, published: false });
       } finally {
         await server.close();
       }
@@ -632,43 +732,6 @@ test('graph reference review requires authentication and validates bounded JSON 
       await server.close();
     }
   });
-});
-
-test('route exposure stays stable across API runtime profiles', () => {
-  const auth = ['/apps/auth/callback', '/apps/auth/dummy', '/apps/auth/logout'];
-  const proxyConfig = '/internal/app-settings/proxy-config';
-  const control = [
-    '/ui-auth',
-    '/ui-auth/check',
-    '/ui-auth/prompt',
-    '/ui-auth/oauth/*',
-    ...auth,
-    '/workflows-latest/:endpointName',
-    '/internal/workflows-latest/:endpointName',
-    '/apps-latest/:slug',
-    '/apps-latest/:slug/actions/ws',
-    '/api/native/*',
-    '/api/shell/*',
-    '/api/plugins/*',
-    '/api/projects/*',
-    '/api/workflows/*',
-    '/api/runtime-libraries/*',
-    '/api/deployment-status/*',
-    '/api/app-settings/*',
-    '/api/config*',
-    proxyConfig,
-  ];
-  const published = [
-    '/workflows/:endpointName',
-    '/workflows/-/release-echo',
-    '/apps/:slug',
-    '/apps/:slug/actions/ws',
-    '/internal/workflows/:endpointName',
-  ];
-  assert.deepEqual(getApiRouteExposureMatrix('control'), control);
-  assert.deepEqual(getApiRouteExposureMatrix('evaluation'), []);
-  assert.deepEqual(getApiRouteExposureMatrix('execution'), [...auth, ...published, proxyConfig]);
-  assert.deepEqual(getApiRouteExposureMatrix('combined'), [...control, ...published]);
 });
 
 test('every runtime profile rejects a retired storage selection', async () => {
@@ -752,14 +815,11 @@ test('overlap deployment status separates observed developer readiness from hous
         checkedAt: null,
         checks: [],
       };
-      const app = createApiApp('control', { health: { getLiveness: () => snapshot, getReadiness: () => snapshot } });
-      const server = http.createServer(app);
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      const address = server.address();
-      assert.ok(address && typeof address !== 'string');
+      const server = await startServer('control', {
+        health: { getLiveness: () => snapshot, getReadiness: () => snapshot },
+      });
       const read = async () => {
-        const res = await fetch(`http://127.0.0.1:${address.port}/api/deployment-status`, {
+        const res = await fetch(`${server.baseUrl}/api/deployment-status`, {
           headers: trustedProxyHeaders(),
         });
         assert.equal(res.status, 200);
@@ -774,8 +834,7 @@ test('overlap deployment status separates observed developer readiness from hous
         snapshot.state = 'draining';
         assert.equal((await read()).servingReadiness.ready, false);
       } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await server.close();
         await disposeRuntimeLibrariesBackend();
       }
     },
@@ -783,7 +842,7 @@ test('overlap deployment status separates observed developer readiness from hous
 });
 
 test('invalid deployment topology fails API startup preconditions', async () => {
-  await withApiEnv({ RIVET_DEPLOYMENT_TOPOLOGY: 'cluster' }, () => {
+  await withApiEnv({ RIVET_DEPLOYMENT_TOPOLOGY: 'cluster' }, async () => {
     assert.throws(() => assertApiRuntimeProfileStartupPreconditions('combined'), /RIVET_DEPLOYMENT_TOPOLOGY/);
   });
 });
@@ -819,90 +878,51 @@ test('API error responses expose only explicitly marked 500 messages', () => {
   );
 });
 
-test('protected routes reject credentials before attempting to parse malformed JSON', async () => {
-  await withApiEnv({}, async () => {
-    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: true });
-    const server = await startServer('combined');
-    try {
-      const publishedWorkflow = await fetch(`${server.baseUrl}/workflows/no-such-workflow`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{',
-      });
-      assert.equal(publishedWorkflow.status, 401);
-      assert.equal(publishedWorkflow.headers.get('connection'), 'close');
-      assert.equal(((await publishedWorkflow.json()) as { error: { message: string } }).error.message, 'Unauthorized');
-
-      const webAppAction = await fetch(`${server.baseUrl}/apps/no-such-app/actions/run`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{',
-      });
-      // Depending on the current web-app gate, this is rejected by auth or by
-      // the missing-app preflight. Either explicit route outcome must precede
-      // parsing; a generic failure is not evidence of that contract.
-      assert.ok([401, 404].includes(webAppAction.status));
-      assert.equal(webAppAction.headers.get('connection'), 'close');
-
-      const controlPlane = await fetch(`${server.baseUrl}/api/workflows/move`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{',
-      });
-      assert.equal(controlPlane.status, 403);
-      assert.equal(controlPlane.headers.get('connection'), 'close');
-      assert.deepEqual(await controlPlane.json(), { error: 'Forbidden' });
-    } finally {
-      await server.close();
-    }
-  });
-});
-
-test('UI-gated web-app actions reject before parsing and close the rejected body connection', async () => {
-  await withApiEnv({ RIVET_REQUIRE_UI_GATE_KEY: 'true' }, async () => {
-    const server = await startServer('combined');
-    try {
-      const response = await fetch(`${server.baseUrl}/apps/no-such-app/actions/run`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{',
-      });
-
-      assert.equal(response.status, 401);
-      assert.equal(response.headers.get('connection'), 'close');
-      assert.deepEqual(await response.json(), { error: 'Unauthorized' });
-    } finally {
-      await server.close();
-    }
-  });
-});
-
-test('large uploads retain authentication and missing-app responses before body admission', async (t) => {
+test('protected uploads reject before JSON parsing and close the connection', async () => {
   await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     await writeWorkflowEndpointAuthSettings({ requireBearerAuth: true });
+    await writeWebAppAuthSettings({ mode: 'ui-gate' });
     const server = await startServer('combined');
-    const operator = { ...trustedProxyHeaders(), cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` };
+    const operator = operatorSessionHeaders();
+    const large = '{' + 'x'.repeat(1024 * 1024);
     try {
-      for (const [pathname, headers, status] of [
-        ['/workflows/missing', {}, 401],
-        ['/workflows/-/release-echo', operator, 401],
-        ['/workflows-latest/missing', {}, 401],
-        ['/api/workflows/move', {}, 403],
-        ['/apps/missing/actions/run', {}, 401],
-        ['/apps/missing/actions/run', operator, 404],
-        ['/apps-latest/missing/actions/run', operator, 404],
+      for (const [path, headers, status, message, body = large] of [
+        ['/workflows/missing', {}, 401, { message: 'Unauthorized' }],
+        ['/workflows/-/release-echo', operator, 401, 'Unauthorized'],
+        ['/workflows-latest/missing', {}, 401, { message: 'Unauthorized' }],
+        ['/api/workflows/move', {}, 403, 'Forbidden'],
+        ['/api/workflows/local-editor-recordings', {}, 403, 'Forbidden', '{"recordingSerialized":'],
+        ['/apps/missing/actions/run', {}, 401, 'Unauthorized'],
+        ['/apps/missing/actions/run', operator, 404, 'Published Rivet web app not found'],
+        ['/apps-latest/missing/actions/run', operator, 404, 'Latest Rivet web app not found'],
       ] as const) {
-        await t.test(`${pathname} returns ${status}`, async () => {
-          const response = await fetch(server.baseUrl + pathname, {
-            method: 'POST',
-            headers: { ...headers, 'content-type': 'application/json' },
-            body: '{' + 'x'.repeat(1024 * 1024),
-            signal: AbortSignal.timeout(5000),
-          });
-          assert.equal(response.status, status);
-          assert.equal(response.headers.get('connection'), 'close');
-          assert.ok((await response.json()).error);
+        const response = await fetch(server.baseUrl + path, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(5000),
         });
+        const label = `${path} expected ${status}`;
+        assert.equal(response.status, status, label);
+        assert.equal(response.headers.get('connection'), 'close', label);
+        const result = await response.json();
+        if (typeof message === 'object') assert.equal(result.error.message, message.message, label);
+        else if (status === 404) assert.equal(result.error, message, label);
+        else assert.deepEqual(result, { error: message }, label);
+      }
+
+      // Leave the body open. The recording limit must be enforced from headers alone.
+      for (const [path, method, limit] of [
+        ['/api/workflows/local-editor-recordings/', 'POST', MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES],
+        ['/api/workflows/evaluation-runs/recordings/large', 'PUT', MAX_EVALUATION_RECORDING_BYTES],
+      ] as const) {
+        const response = await requestBody(server.baseUrl + path, {
+          method,
+          headers: { ...operator, 'content-type': 'application/json', 'content-length': String(limit + 1) },
+          leaveOpen: true,
+        });
+        assert.equal(response.status, 413, path);
+        assert.equal(response.headers.connection, 'close', path);
       }
     } finally {
       await server.close();
@@ -977,14 +997,10 @@ test('API CORS defaults to same-origin browser access and explicit allowlist ori
 });
 
 test('web-app WebSocket routes follow the same profile split as their HTTP counterparts', () => {
-  assert.equal(isWebAppSocketRouteEnabled('published', 'control'), false);
-  assert.equal(isWebAppSocketRouteEnabled('latest', 'control'), true);
-  assert.equal(isWebAppSocketRouteEnabled('published', 'evaluation'), false);
-  assert.equal(isWebAppSocketRouteEnabled('latest', 'evaluation'), false);
-  assert.equal(isWebAppSocketRouteEnabled('published', 'execution'), true);
-  assert.equal(isWebAppSocketRouteEnabled('latest', 'execution'), false);
-  assert.equal(isWebAppSocketRouteEnabled('published', 'combined'), true);
-  assert.equal(isWebAppSocketRouteEnabled('latest', 'combined'), true);
+  for (const { profile, control, published } of profileCases) {
+    assert.equal(isWebAppSocketRouteEnabled('published', profile), published, profile);
+    assert.equal(isWebAppSocketRouteEnabled('latest', profile), control, profile);
+  }
 });
 
 test('proxy startup configuration remains authenticated and readable while storage admission is fenced', async () => {
@@ -1059,16 +1075,21 @@ test('proxy startup configuration remains authenticated and readable while stora
 });
 
 async function assertProxySettings(baseUrl: string) {
-  const unauthenticatedProxySettings = await fetch(`${baseUrl}/internal/app-settings/proxy-config`);
+  const unauthenticatedProxySettings = await fetch(`${baseUrl}/internal/app-settings/proxy-config`, {
+    signal: AbortSignal.timeout(5000),
+  });
   assert.equal(unauthenticatedProxySettings.status, 403);
+  await unauthenticatedProxySettings.arrayBuffer();
 
   const proxySettingsResponse = await fetch(`${baseUrl}/internal/app-settings/proxy-config`, {
     headers: trustedProxyHeaders(),
+    signal: AbortSignal.timeout(5000),
   });
   assert.equal(proxySettingsResponse.status, 200);
   assert.equal(proxySettingsResponse.headers.get('cache-control'), 'no-store');
   const proxySettingsText = await proxySettingsResponse.text();
-  assert.doesNotMatch(proxySettingsText, /phase4-shared-key|clientSecret|storageAccessKey/);
+  assert.ok(!proxySettingsText.includes(fixtureKey));
+  assert.doesNotMatch(proxySettingsText, /clientSecret|storageAccessKey/);
   const proxySettings = JSON.parse(proxySettingsText) as {
     revision: string;
     publishedWorkflowsBasePath: string;
@@ -1079,7 +1100,7 @@ async function assertProxySettings(baseUrl: string) {
   assert.equal(proxySettings.latestAppsBasePath, '/apps-latest');
 }
 
-test('control profile exposes control-plane routes and does not expose published execution routes', async () => {
+test('control UI login sets the operator cookie and config uses the trusted forwarded origin', async () => {
   await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     const server = await startServer('control');
     try {
@@ -1089,7 +1110,7 @@ test('control profile exposes control-plane routes and does not expose published
           ...trustedProxyHeaders(),
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ key: 'phase4-shared-key' }),
+        body: JSON.stringify({ key: fixtureKey }),
       });
       assert.equal(uiAuthResponse.status, 204);
       const uiAuthCookie = uiAuthResponse.headers.get('set-cookie');
@@ -1119,203 +1140,268 @@ test('control profile exposes control-plane routes and does not expose published
       assert.equal(configPayload.latestAppsBasePath, '/apps-latest');
       assert.equal(configPayload.internalPublishedWorkflowsBaseUrl, 'http://api/internal/workflows');
       assert.equal(configPayload.internalLatestWorkflowsBaseUrl, 'http://api/internal/workflows-latest');
-
-      await assertProxySettings(server.baseUrl);
-      const publishedResponse = await fetch(`${server.baseUrl}/workflows/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(publishedResponse.status, 404);
-      assert.equal(publishedResponse.headers.get('x-duration-ms'), null);
-      assert.deepEqual(await publishedResponse.json(), { error: 'Not found' });
-
-      const webAppResponse = await fetch(`${server.baseUrl}/apps/phase4-missing`);
-      assert.equal(webAppResponse.status, 404);
-      assert.equal(webAppResponse.headers.get('x-duration-ms'), null);
-      assert.deepEqual(await webAppResponse.json(), { error: 'Not found' });
-
-      const latestWebAppResponse = await fetch(`${server.baseUrl}/apps-latest/phase4-missing`, {
-        headers: {
-          ...trustedProxyHeaders(),
-          cookie: `rivet_ui_token=${getExpectedUiSessionToken()}`,
-        },
-      });
-      assert.equal(latestWebAppResponse.status, 404);
-      assert.match(latestWebAppResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await latestWebAppResponse.json()).error, 'Latest Rivet web app not found');
-
-      const internalResponse = await fetch(`${server.baseUrl}/internal/workflows/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(internalResponse.status, 404);
-      assert.equal(internalResponse.headers.get('x-duration-ms'), null);
-      assert.deepEqual(await internalResponse.json(), { error: 'Not found' });
-
-      const internalLatestResponse = await fetch(`${server.baseUrl}/internal/workflows-latest/phase4-missing`, {
-        method: 'POST',
-      });
-      assert.equal(internalLatestResponse.status, 404);
-      assert.match(internalLatestResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await internalLatestResponse.json()).error, 'Latest workflow not found');
     } finally {
       await server.close();
     }
   });
 });
 
-test('evaluation profile exposes neither control nor published execution routes', async () => {
-  await withApiEnv({}, async () => {
-    const server = await startServer('evaluation');
+test('a combined API serving during maintenance moves all public routes on one save', async () => {
+  // Only a dedicated control worker becomes private when it also owns maintenance.
+  await withApiEnv({ RIVET_HA_MAINTENANCE: '1' }, async (backend) => {
+    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
+    await writeWebAppAuthSettings({ mode: 'none' });
+    const limit = 1024 * 1024;
+    await writeRuntimeLimitSettings({ webAppActionRequestLimitBytes: limit });
+    const server = await startServer('combined');
+    const { baseUrl } = server;
+    const routes = [
+      ['POST', '/workflows', '/published-workflows', 'Published workflow not found'],
+      ['POST', '/workflows-latest', '/draft-workflows', 'Latest workflow not found'],
+      ['GET', '/apps', '/published-apps', 'Published Rivet web app not found'],
+      ['GET', '/apps-latest', '/draft-apps', 'Latest Rivet web app not found'],
+    ] as const;
     try {
-      const routes = [
-        { path: '/api/config', init: {} },
-        { path: '/ui-auth', init: { method: 'POST' } },
-        { path: '/workflows/phase4-missing', init: { method: 'POST' } },
-        { path: '/apps/phase4-missing', init: {} },
-        { path: '/apps-latest/phase4-missing', init: {} },
-        { path: '/internal/workflows/phase4-missing', init: { method: 'POST' } },
-        { path: '/internal/workflows-latest/phase4-missing', init: { method: 'POST' } },
-      ] as const;
-      for (const route of routes) {
-        const response = await fetch(`${server.baseUrl}${route.path}`, route.init);
-        assert.equal(response.status, 404, `Expected ${route.path} to be unavailable on the evaluation profile.`);
+      for (const [method, original, , error] of routes) {
+        await assertRoute404(baseUrl + original + '/missing', method, error);
+      }
+      const draft = {
+        publishedWorkflowsBasePath: 'published-workflows',
+        latestWorkflowsBasePath: 'draft-workflows',
+        publishedAppsBasePath: 'published-apps',
+        latestAppsBasePath: 'draft-apps',
+      };
+      const saved = await putSettings(baseUrl, 'public-routes', draft);
+      const row = await backend.read(publicRouteSettingsRepository.descriptor.key);
+      assert.ok(row);
+      for (const [key, slug] of Object.entries(draft)) {
+        assert.equal(saved[key], '/' + slug, key);
+        assert.equal(row.value[key], saved[key], key);
+      }
+      for (const path of ['/api/config', '/internal/app-settings/proxy-config']) {
+        const response = await fetch(baseUrl + path, {
+          headers: trustedProxyHeaders(),
+          signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(response.status, 200, path);
+        const config = await response.json();
+        for (const key of Object.keys(draft)) assert.equal(config[key], saved[key], path + ' ' + key);
+      }
+      for (const [method, original, moved, error] of routes) {
+        await assertRoute404(baseUrl + original + '/missing', method);
+        await assertRoute404(baseUrl + moved + '/missing', method, error);
+        if (method === 'GET') {
+          // An absent app is resolved before checking the declared action body size, even with a trailing slash.
+          for (const suffix of ['/actions/run', '/actions/run/']) {
+            const url: string = `${baseUrl}${moved}/missing${suffix}`;
+            const response = await requestBody(url, {
+              headers: { 'content-type': 'application/json', 'content-length': String(limit + 1) },
+              leaveOpen: true,
+            });
+            assert.equal(response.status, 404, url);
+            assert.equal(JSON.parse(response.body).error, error, url);
+          }
+        }
       }
 
-      const healthResponse = await fetch(`${server.baseUrl}/healthz`);
-      assert.equal(healthResponse.status, 200);
-    } finally {
-      await server.close();
-    }
-  });
-});
-test('execution profile exposes published execution routes and hides control-plane routes', async () => {
-  await withApiEnv({}, async () => {
-    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
-    const server = await startServer('execution');
-    try {
-      const unauthenticated = await fetch(`${server.baseUrl}/internal/app-settings/proxy-config`);
-      assert.equal(unauthenticated.status, 403);
-      const projection = await fetch(`${server.baseUrl}/internal/app-settings/proxy-config`, {
-        headers: trustedProxyHeaders(),
+      // OAuth follows the published app base and must receive the original query string.
+      const logout = await fetch(baseUrl + '/published-apps/auth/logout?return_to=%2Fdashboard%3Fq%3D1', {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
       });
-      assert.equal(projection.status, 200);
-      assert.equal(projection.headers.get('cache-control'), 'no-store');
-      assert.doesNotMatch(await projection.text(), /phase4-shared-key|clientSecret|storageAccessKey/);
-      const configResponse = await fetch(`${server.baseUrl}/api/config`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(configResponse.status, 404);
-      assert.deepEqual(await configResponse.json(), { error: 'Not found' });
+      assert.equal(logout.status, 303);
+      assert.equal(logout.headers.get('location'), '/dashboard?q=1');
+      assert.match(logout.headers.get('cache-control') ?? '', /no-store/);
+      await logout.arrayBuffer();
+      await assertRoute404(baseUrl + '/apps/auth/logout', 'GET');
+      await assertRoute404(baseUrl + '/published-apps-extra/auth/logout', 'GET');
 
-      const uiAuthResponse = await fetch(`${server.baseUrl}/ui-auth`, {
+      await assertRoute404(baseUrl + '/workflows/-/release-echo', 'POST');
+      const echo = await fetch(baseUrl + '/published-workflows/-/release-echo', {
         method: 'POST',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ key: 'phase4-shared-key' }),
+        signal: AbortSignal.timeout(5000),
       });
-      assert.equal(uiAuthResponse.status, 404);
-
-      const pluginsResponse = await fetch(`${server.baseUrl}/api/plugins/install-package`, {
-        method: 'POST',
-        headers: {
-          ...trustedProxyHeaders(),
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ package: '@scope/example', tag: 'latest' }),
-      });
-      assert.equal(pluginsResponse.status, 404);
-
-      const publishedResponse = await fetch(`${server.baseUrl}/workflows/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(publishedResponse.status, 404);
-      assert.match(publishedResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      const publishedPayload = (await publishedResponse.json()) as { error: string; durationMs: number };
-      assert.equal(publishedPayload.error, 'Published workflow not found');
-      assert.equal(typeof publishedPayload.durationMs, 'number');
-
-      const webAppResponse = await fetch(`${server.baseUrl}/apps/phase4-missing`);
-      assert.equal(webAppResponse.status, 404);
-      assert.match(webAppResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      const webAppPayload = (await webAppResponse.json()) as { error: string; durationMs: number };
-      assert.equal(webAppPayload.error, 'Published Rivet web app not found');
-      assert.equal(typeof webAppPayload.durationMs, 'number');
-
-      const latestWebAppResponse = await fetch(`${server.baseUrl}/apps-latest/phase4-missing`);
-      assert.equal(latestWebAppResponse.status, 404);
-      assert.equal(latestWebAppResponse.headers.get('x-duration-ms'), null);
-      assert.deepEqual(await latestWebAppResponse.json(), { error: 'Not found' });
-
-      const internalLatestResponse = await fetch(`${server.baseUrl}/internal/workflows-latest/phase4-missing`, {
-        method: 'POST',
-      });
-      assert.equal(internalLatestResponse.status, 404);
-      assert.equal(internalLatestResponse.headers.get('x-duration-ms'), null);
-      assert.deepEqual(await internalLatestResponse.json(), { error: 'Not found' });
-
-      const internalResponse = await fetch(`${server.baseUrl}/internal/workflows/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(internalResponse.status, 404);
-      assert.match(internalResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      const internalPayload = (await internalResponse.json()) as { error: string; durationMs: number };
-      assert.equal(internalPayload.error, 'Published workflow not found');
-      assert.equal(typeof internalPayload.durationMs, 'number');
+      assert.equal(echo.status, 401);
+      assert.equal((await echo.json()).error, 'Unauthorized');
+      await assertRoute404(baseUrl + '/internal/workflows/missing', 'POST', 'Published workflow not found');
+      await assertRoute404(baseUrl + '/internal/workflows-latest/missing', 'POST', 'Latest workflow not found');
     } finally {
       await server.close();
     }
   });
 });
 
-test('combined profile preserves both control-plane and published/latest execution routes', async () => {
+test('enforced replies require worker custody or terminal handoff and never wait for an async tail', async (t) => {
   await withApiEnv({}, async () => {
     await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
-    const server = await startServer('combined');
+    const { storage } = managedFixture;
+    const item = await storage.createWorkflowProjectItem('', 'Handoff fixture');
+    await storage.publishWorkflowProjectItem(item.relativePath, { endpointName: 'handoff-probe' });
+    const admission = createPublishedExecutionAdmission({ mode: 'enforce', maxActiveRuns: 2, retryAfterSeconds: 1 });
+    t.mock.method(getPublishedExecutionAdmission(), 'acquire', admission.acquire);
+    let graphSettled = true;
+    let failure: 'capture' | 'settlement' | 'capacity' | undefined;
+    let response: import('node:http').ServerResponse;
+    const sentBeforeHandoff: boolean[] = [];
+    const permitsAfterOutput: number[] = [];
+    const releaseAdmission = t.mock.fn(() => {});
+    let hosted = false;
+    const worker = await startServer('execution', {
+      workflowSessionFactory: async () => ({
+        async runEncoded(foreground) {
+          foreground({ json: '"ok"', durationMs: 7, graphSettled }, hosted ? releaseAdmission : undefined);
+          sentBeforeHandoff.push(response.writableEnded);
+          permitsAfterOutput.push(admission.getSnapshot().activeRuns);
+          if (failure === 'settlement') throw new Error('worker cleanup failed after foreground success');
+          const createdAt = new Date().toISOString();
+          const capture = failure ? recordingMemory.reserveEncodedCapture(2, createdAt) : undefined;
+          if (capture) recordingMemory.acceptEncodedCapture(capture, '{}');
+          return {
+            invoked: true,
+            createdAt,
+            encodedRecording: capture,
+            durationMs: 9,
+            recorder: null,
+            status: 'succeeded',
+          };
+        },
+      }),
+    });
+    worker.server.prependListener('request', (_req, res) => {
+      response = res;
+    });
     try {
-      const configResponse = await fetch(`${server.baseUrl}/api/config`, {
-        headers: trustedProxyHeaders(),
+      const initial = recordingMemory.snapshot();
+      const diagnostics = t.mock.method(console, 'error', () => {});
+      const faults = t.mock.method(getStudioMetrics(), 'recordWorkflowRecordingPersistenceFailure', () => {});
+      const drops = t.mock.method(getStudioMetrics(), 'recordWorkflowRecordingPersistenceDrop', () => {});
+      const inspection = t.mock.method(recordingMemory, 'retainedBytes', () => {
+        throw new Error('recording inspection failed');
       });
-      assert.equal(configResponse.status, 200);
-
-      await assertProxySettings(server.baseUrl);
-      const publishedResponse = await fetch(`${server.baseUrl}/workflows/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(publishedResponse.status, 404);
-      assert.match(publishedResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await publishedResponse.json()).error, 'Published workflow not found');
-
-      const webAppResponse = await fetch(`${server.baseUrl}/apps/phase4-missing`);
-      assert.equal(webAppResponse.status, 404);
-      assert.match(webAppResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await webAppResponse.json()).error, 'Published Rivet web app not found');
-
-      const latestResponse = await fetch(`${server.baseUrl}/workflows-latest/phase4-missing`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-      });
-      assert.equal(latestResponse.status, 404);
-      assert.match(latestResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await latestResponse.json()).error, 'Latest workflow not found');
-
-      const latestWebAppResponse = await fetch(`${server.baseUrl}/apps-latest/phase4-missing`);
-      assert.equal(latestWebAppResponse.status, 404);
-      assert.match(latestWebAppResponse.headers.get('x-duration-ms') ?? '', /^\d+$/);
-      assert.equal((await latestWebAppResponse.json()).error, 'Latest Rivet web app not found');
+      for (const [limit, settled, fault, workerCustody] of [
+        [2, true],
+        [1, true],
+        [1, false],
+        [1, true, 'capture'],
+        [1, true, 'settlement'],
+        [1, true, 'capacity'],
+        [1, true, undefined, true],
+        [1, false, undefined, true],
+      ] as const) {
+        admission.setMaxActiveRuns(limit);
+        hosted = workerCustody === true;
+        graphSettled = settled;
+        failure = fault;
+        if (fault === 'capacity') t.mock.method(recordingMemory, 'retain', () => false);
+        const reply = await fetch(worker.baseUrl + '/workflows/handoff-probe', {
+          method: 'POST',
+          signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(reply.status, 200);
+        assert.equal(reply.headers.get('x-duration-ms'), '7');
+        assert.equal(await reply.json(), 'ok');
+        assert.equal(admission.getSnapshot().activeRuns, 0);
+        if (fault) {
+          const correlationId = reply.headers.get('x-rivet-correlation-id');
+          assert.ok(correlationId);
+          assert.ok(
+            diagnostics.mock.calls.some(({ arguments: [, context] }) => context?.correlationId === correlationId),
+            'each loss without a durable row must identify the affected request',
+          );
+        }
+      }
+      assert.deepEqual(sentBeforeHandoff, [false, false, true, false, false, false, true, true]);
+      assert.deepEqual(permitsAfterOutput, [1, 1, 1, 1, 1, 1, 0, 1]);
+      assert.equal(releaseAdmission.mock.callCount(), 1);
+      assert.equal(inspection.mock.callCount(), 1);
+      assert.equal(faults.mock.callCount(), 2);
+      assert.equal(drops.mock.callCount(), 1);
+      assert.deepEqual(recordingMemory.snapshot(), initial);
     } finally {
-      await server.close();
+      await worker.close();
+    }
+  });
+});
+
+test('each app uses its own workflow sessions and web-app reservations in the right pool', async (t) => {
+  await withApiEnv({}, async () => {
+    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
+    await writeWebAppAuthSettings({ mode: 'none' });
+    const { storage, rivetNode } = managedFixture;
+    const item = await storage.createWorkflowProjectItem('', 'Routing fixture');
+    const loaded = await storage.loadHostedProject(item.absolutePath);
+    const project = createWebAppProject(rivetNode, loaded.contents, 'Routing fixture');
+    await storage.saveHostedProject({
+      projectPath: item.absolutePath,
+      contents: serializeWebAppProject(rivetNode, project),
+      datasetsContents: loaded.datasetsContents,
+    });
+    await storage.publishWorkflowProjectItem(item.relativePath, { endpointName: 'routing-probe' });
+    await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'routing-app' },
+    ]);
+
+    // Disabled admission always reports zero. Use real permits without changing process configuration.
+    const admission = createPublishedExecutionAdmission({ mode: 'enforce', maxActiveRuns: 1, retryAfterSeconds: 1 });
+    t.mock.method(getPublishedExecutionAdmission(), 'acquire', admission.acquire);
+    const runtime = new HostedExecutionRuntime('combined', 1);
+    const calls: { call: string; activeHttp: number; permits: number }[] = [];
+    function reject(call: string): never {
+      calls.push({ call, activeHttp: getActiveHttpExecutionCount(), permits: admission.getSnapshot().activeRuns });
+      throw new HostedExecutionCapacityError();
+    }
+    t.mock.method(runtime, 'sessionFactory', (input: HostedProcessorInput) =>
+      reject('workflow:' + input.executionScope),
+    );
+    t.mock.method(runtime, 'reserve', (scope: HostedExecutionScope) => reject('app:' + scope));
+    let combined: Awaited<ReturnType<typeof startServer>> | undefined;
+    let fallback: Awaited<ReturnType<typeof startServer>> | undefined;
+    try {
+      combined = await startServer('combined', {
+        executionRuntime: runtime,
+        workflowSessionFactory: () => reject('shadowed'),
+      });
+      fallback = await startServer('execution', {
+        workflowSessionFactory: (input) => reject('fallback:' + input.executionScope),
+      });
+      for (const [baseUrl, path, call, permits] of [
+        [combined.baseUrl, '/workflows/routing-probe', 'workflow:published', 1],
+        [fallback.baseUrl, '/workflows/routing-probe', 'fallback:published', 1],
+        [combined.baseUrl, '/internal/workflows/routing-probe', 'workflow:published', 1],
+        [combined.baseUrl, '/workflows-latest/routing-probe', 'workflow:control', 0],
+        [combined.baseUrl, '/internal/workflows-latest/routing-probe', 'workflow:control', 0],
+        [combined.baseUrl, '/apps/routing-app', 'app:published', 1],
+        [combined.baseUrl, '/apps-latest/routing-app', 'app:control', 0],
+      ] as const) {
+        const url = baseUrl + path;
+        const action = path.startsWith('/apps');
+        let body: object = { input: 'fixture' };
+        if (action) {
+          const html = await fetch(url, { signal: AbortSignal.timeout(5000) });
+          assert.equal(html.status, 200, path);
+          body = {
+            componentId: WEB_APP_TEST_ACTION_COMPONENT_ID,
+            revisionKey: extractWebAppRevisionKey(await html.text()),
+            state: { prompt: 'fixture' },
+            storage: {},
+          };
+        }
+        const response = await fetch(action ? url + '/actions/run' : url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(5000),
+        });
+        const result = await response.json();
+        assert.deepEqual(calls.splice(0), [{ call, activeHttp: 1, permits }], path);
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get('retry-after'), '1');
+        assert.equal(action ? result.code : result.error.code, 'hosted_execution_capacity_exceeded');
+        assert.equal(getActiveHttpExecutionCount(), 0, path);
+        assert.equal(admission.getSnapshot().activeRuns, 0, path);
+      }
+    } finally {
+      await Promise.all([combined?.close(), fallback?.close(), runtime.close()]);
     }
   });
 });
@@ -1362,60 +1448,6 @@ test('runtime-libraries route exposes permission errors for an unwritable runtim
   });
 });
 
-test('local editor replay uploads are authenticated before their elevated request parser runs', async () => {
-  await withApiEnv({}, async () => {
-    const server = await startServer('control');
-    try {
-      const response = await fetch(`${server.baseUrl}/api/workflows/local-editor-recordings`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{"recordingSerialized":',
-      });
-      assert.equal(response.status, 403);
-    } finally {
-      await server.close();
-    }
-  });
-});
-
-test('recording uploads reject oversized Content-Length before receiving the body', async () => {
-  await withApiEnv({}, async () => {
-    const server = await startServer('control');
-    try {
-      // Reject from headers alone; sending a large body races the early close.
-      for (const [route, method, limit] of [
-        ['/api/workflows/local-editor-recordings/', 'POST', MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES],
-        ['/api/workflows/evaluation-runs/recordings/large', 'PUT', MAX_EVALUATION_RECORDING_BYTES],
-      ] as const) {
-        const status = await new Promise<number | undefined>((resolve, reject) => {
-          const request = http.request(
-            `${server.baseUrl}${route}`,
-            {
-              method,
-              headers: {
-                ...trustedProxyHeaders(),
-                'content-type': 'application/json',
-                'content-length': String(limit + 1),
-              },
-              signal: AbortSignal.timeout(5_000),
-            },
-            (response) => {
-              response.once('error', reject);
-              response.once('end', () => resolve(response.statusCode));
-              response.resume();
-            },
-          );
-          request.once('error', reject);
-          request.end();
-        });
-        assert.equal(status, 413, route);
-      }
-    } finally {
-      await server.close();
-    }
-  });
-});
-
 test('reference recovery uses the authenticated control facade and refuses combined inspection', async (t) => {
   await withApiEnv(
     { RIVET_SERVER_UI_AUTH_MODE: 'key', RIVET_API_PROFILE: 'control', RIVET_REFERENCE_RECOVERY_ENABLED: '1' },
@@ -1436,7 +1468,7 @@ test('reference recovery uses the authenticated control facade and refuses combi
         },
       );
       const server = await startServer('control');
-      const operator = { ...trustedProxyHeaders(), cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` };
+      const operator = operatorSessionHeaders();
       const scope = { kind: 'references', projectId: item.projectMetadataId, revisionId: item.revisionId };
       try {
         delete process.env.RIVET_REFERENCE_RECOVERY_ENABLED;

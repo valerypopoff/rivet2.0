@@ -84,19 +84,33 @@ use the child's counters/cache size, not an unused parent runner's counters.
 
 The existing `ExecutionSession` owns graph completion, foreground delivery,
 tail work, cost and recorder disposal. The API remains the evidence owner.
-For a root recording, the child retains its existing capture reservation,
-offers the encoded length, obtains parent memory credit, transfers the exact
-encoding and waits for custody acknowledgement. The parent then passes its
-`EncodedRecordingCapture` lease into the existing persistence queue. Child
-metadata travels with the acknowledged bytes in `capture.accept`; the worker
+For a root recording, the worker keeps its capture reservation and requests
+the exclusive transfer turn. The API can grant credit for up to 8,192 UTF-16
+code units with the turn. A fitting recording uses that credit directly.
+The API checks the length and replaces the offer with an exact reservation
+synchronously at acceptance. If the offer is unavailable or too small, the
+worker requests exact credit before sending bytes. The API releases any
+unused offer first. This saves a round trip for small recordings.
+
+The worker waits for custody acknowledgement before discarding its copy.
+Terminal receipt releases the turn unless outstanding service calls require
+an explicit earlier release to avoid waiting on the same turn. The parent
+passes its `EncodedRecordingCapture` lease into the existing persistence queue.
+Root acknowledgement alone cannot establish a completed run. If the worker
+disappears before refund and terminal delivery, keep the transfer turn and
+both copies charged until physical settlement. Then release the worker credit
+and discard the unclaimed root capture. Never infer success or replay the graph.
+
+Child metadata travels with the acknowledged bytes in `capture.accept`. The worker
 discards its copy before the existing `capture.end`. The parent releases that
 temporary-copy turn, then owns a referenced queue callback in the
-accepted-service ledger. Synchronous Code in the worker cannot strand metadata
+accepted-service ledger. A pending callback keeps the run alive without holding
+a later root transfer turn. Synchronous Code in the worker cannot strand metadata
 or prevent that callback from running. Terminal receipt or physical child loss
 drains accepted transfers, recovers a missing final release, and waits for queue
 work before slot reuse. Request context, cancellation and strict turn ownership
-are retained. Private parent/child protocol version 3 rejects mixed runtime
-implementations; this changes no stored recording format. The legacy
+are retained. Private parent/child protocol version 4 rejects mixed runtime
+implementations. The legacy
 recorder-shaped callback retains its existing awaited behavior. It does
 not decode and re-encode events. Queue rejection, persistence failure,
 abandoned transfer and disposal release that lease. The codec, persisted format,
@@ -122,12 +136,12 @@ metadata; it does not deserialize and serialize events again. Custom legacy
 callbacks retain their recorder-shaped contract. A real cross-project endpoint
 check verifies that the child recording remains readable and named correctly.
 
-The targeted experiment combining final turn release and encoded-child
-submission was removed after it failed to establish a useful latency improvement.
-That experiment returned the serving protocol to version 2. The later
-parent-owned metadata handoff above uses private protocol version 3 and requires
-its own measurements. See the
-[qualification report](./hosted-execution-isolation-qualification.md#targeted-child-recording-commit).
+Protocol version 4 adds the root capture offer to the transfer turn and a
+graph completion flag to the foreground response. Only a confirmed completion can release
+[published execution admission](workflow-publication.md#endpoint-responses-and-async-completion)
+before worker settlement. The parent still owns child metadata after the
+acknowledged transfer. The [child recording qualification](./hosted-execution-isolation-qualification.md#targeted-child-recording-commit)
+covers the earlier protocol.
 
 ## Checks and measurement
 

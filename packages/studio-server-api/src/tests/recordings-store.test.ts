@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { configureAppSettingsBackendForTests } from '../app-settings/settings-repository.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
+import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { runRecordingsSettingsRepository } from '../routes/workflows/recordings-config.js';
-import { createWorkflowRecordingQueue } from '../routes/workflows/recording-persistence-queue.js';
+import { getStudioMetrics } from '../metrics.js';
+import {
+  createWorkflowRecordingQueue,
+  MAX_PENDING_RECORDING_HANDOFFS,
+} from '../routes/workflows/recording-persistence-queue.js';
 import { createWorkflowRecordingStore } from '../routes/workflows/recordings-store.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
 import { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
@@ -15,6 +20,81 @@ const storageCallbacks = {
   async setSchemaVersion() {},
   async resetDatabaseForTests() {},
 };
+
+const durableRoot = { deferredCapture: 'root', acceptedEvidence: true } as const;
+
+const publishedRoot = { ...durableRoot, publishedEndpoint: true } as const;
+
+void test('published handoffs stay bounded and transfer one per freed slot without competing for execution', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const drops = t.mock.method(getStudioMetrics(), 'recordWorkflowRecordingPersistenceDrop', () => {});
+  const queue = createWorkflowRecordingQueue({ maxPendingWrites: 1 });
+  const first = createDeferred<void>();
+  const remaining = createDeferred<void>();
+  const started: number[] = [];
+  const finalized: number[] = [];
+  const enqueue = (id: number) =>
+    queue.enqueuePersistence(
+      async () => {
+        started.push(id);
+        await (id === 0 ? first : remaining).promise;
+      },
+      undefined,
+      1,
+      { ...publishedRoot, finalize: () => finalized.push(id) },
+    );
+  const expected = Array.from({ length: 2 + MAX_PENDING_RECORDING_HANDOFFS }, (_, i) => i);
+  for (const id of expected) assert.ok(enqueue(id));
+  assert.equal(enqueue(-1), false);
+  assert.equal(enqueue(-2), false);
+  assert.equal(drops.mock.callCount(), 2, 'rate-limited logs must not hide individual losses');
+  const drain = queue.flush();
+  try {
+    await waitForImmediate();
+    assert.deepEqual(started, [0, 1]);
+    assert.equal(queue.getPersistenceMetrics().pendingHandoffs, MAX_PENDING_RECORDING_HANDOFFS);
+    first.resolve();
+    await waitForImmediate();
+    const state = queue.getPersistenceMetrics();
+    assert.equal(state.activeWrites + state.pendingWrites, 2);
+    assert.equal(state.pendingHandoffs, MAX_PENDING_RECORDING_HANDOFFS - 1);
+    assert.equal(
+      queue.enqueuePersistence(async () => {}, undefined, 1, durableRoot),
+      false,
+    );
+    assert.ok(enqueue(expected.length));
+    expected.push(expected.length);
+  } finally {
+    first.resolve();
+    remaining.resolve();
+    await drain;
+  }
+  assert.deepEqual(started, expected);
+  assert.deepEqual(finalized, expected);
+  assert.equal(queue.getPersistenceMetrics().pendingHandoffs, 0);
+});
+
+void test('handoffs share the retained byte limit even with room for another capture', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const queue = createWorkflowRecordingQueue({ maxPendingWrites: 1 });
+  const chunk = 64 * 1024 * 1024;
+  const submit = (bytes: number) => queue.enqueuePersistence(async () => {}, undefined, bytes, publishedRoot);
+  // Check both the shared 256 MiB ceiling and the separate 128 MiB handoff
+  // ceiling with a nearly empty write budget. Draining must return both charges.
+  for (const writerBytes of [chunk, 1]) {
+    assert.ok(submit(writerBytes));
+    assert.ok(submit(writerBytes));
+    assert.ok(submit(chunk));
+    assert.ok(submit(chunk));
+    assert.equal(queue.getPersistenceMetrics().pendingHandoffs, 2);
+    assert.equal(submit(1), false);
+    await queue.flush();
+  }
+  assert.ok(submit(1));
+  await queue.flush();
+});
 
 for (const asynchronous of [false, true])
   void test(`recording jobs allow fresh I/O after ${asynchronous ? 'asynchronous' : 'synchronous'} writes`, async () => {
@@ -30,7 +110,7 @@ for (const asynchronous of [false, true])
           },
           undefined,
           0,
-          { acceptedEvidence: true },
+          durableRoot,
         ),
         true,
       );
@@ -39,31 +119,167 @@ for (const asynchronous of [false, true])
     assert.deepEqual(calls, ['1', 'I/O', '2', '3']);
   });
 
-void test('discarding pending queue work finalizes its payload exactly once without starting it', async () => {
-  const store = createWorkflowRecordingQueue({ maxPendingWrites: 1 });
-  let started = 0;
-  let finalized = 0;
-  assert.equal(
-    store.enqueuePersistence(
+void test('durable roots share existing slots and drain even when the oldest write stalls', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const queue = createWorkflowRecordingQueue({ maxPendingWrites: 4 });
+  const first = createDeferred<void>();
+  const second = createDeferred<void>();
+  const started: number[] = [];
+  const finalized: number[] = [];
+  const enqueue = (id: number, wait?: Promise<void>) =>
+    queue.enqueuePersistence(
       async () => {
-        started++;
+        started.push(id);
+        await wait;
+        if (id === 2) throw new Error('storage failure');
       },
       undefined,
-      100,
-      {
-        acceptedEvidence: true,
-        finalize: () => {
-          finalized++;
-        },
-      },
-    ),
-    true,
-  );
-  await store.resetForTests();
-  await store.resetForTests();
-  assert.equal(started, 0);
-  assert.equal(finalized, 1);
+      1024,
+      { ...durableRoot, finalize: () => finalized.push(id) },
+    );
+  assert.ok(enqueue(1, first.promise));
+  assert.ok(enqueue(2, second.promise));
+  assert.ok(enqueue(3, first.promise));
+  assert.ok(enqueue(4, first.promise));
+  assert.ok(enqueue(5));
+  let drained = false;
+  const flush = queue.flush().then(() => {
+    drained = true;
+  });
+  try {
+    assert.deepEqual(started, [1]);
+    await waitForImmediate();
+    assert.deepEqual(started, [1, 2]);
+    await waitForImmediate();
+    assert.deepEqual(started, [1, 2, 3]);
+    await waitForImmediate();
+    assert.deepEqual(queue.getPersistenceMetrics(), {
+      pendingHandoffs: 0,
+      activeWrites: 4,
+      pendingWrites: 1,
+      maxPendingWrites: 4,
+    });
+    assert.equal(enqueue(6), false);
+    second.resolve();
+    await waitForImmediate();
+    await waitForImmediate();
+    assert.deepEqual(started, [1, 2, 3, 4, 5]);
+    assert.deepEqual(finalized, [2, 5]);
+    assert.equal(drained, false);
+  } finally {
+    first.resolve();
+    second.resolve();
+    await flush;
+  }
+  assert.deepEqual(finalized.sort(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(queue.getPersistenceMetrics(), {
+    pendingHandoffs: 0,
+    activeWrites: 0,
+    pendingWrites: 0,
+    maxPendingWrites: 4,
+  });
 });
+
+void test('child and large captures wait for exclusive access and block later roots', { timeout: 5_000 }, async () => {
+  for (const kind of ['child', 'large'] as const) {
+    const queue = createWorkflowRecordingQueue({ maxPendingWrites: 2 });
+    const first = createDeferred<void>();
+    const middle = createDeferred<void>();
+    const middleStarted = createDeferred<void>();
+    const started: string[] = [];
+    const write = (name: string, wait?: Promise<void>) => async () => {
+      started.push(name);
+      if (name === kind) middleStarted.resolve();
+      await wait;
+    };
+    assert.ok(queue.enqueuePersistence(write('first', first.promise), undefined, 1, durableRoot));
+    assert.ok(
+      queue.enqueuePersistence(
+        write(kind, middle.promise),
+        undefined,
+        kind === 'large' ? 2 * 1024 * 1024 : 1,
+        kind === 'child' ? { ...durableRoot, deferredCapture: 'child' } : durableRoot,
+      ),
+    );
+    assert.ok(queue.enqueuePersistence(write('last'), undefined, 1, durableRoot));
+    const flush = queue.flush();
+    try {
+      await waitForImmediate();
+      assert.deepEqual(started, ['first']);
+      first.resolve();
+      await middleStarted.promise;
+      await waitForImmediate();
+      assert.deepEqual(started, ['first', kind]);
+    } finally {
+      first.resolve();
+      middle.resolve();
+      await flush;
+    }
+    assert.deepEqual(started, ['first', kind, 'last']);
+  }
+});
+
+void test('memory pressure between turns cancels overlap without losing the queued job', async () => {
+  const queue = createWorkflowRecordingQueue({ maxPendingWrites: 1 });
+  const first = createDeferred<void>();
+  let saved = 0;
+  assert.ok(queue.enqueuePersistence(() => first.promise, undefined, 1, durableRoot));
+  assert.ok(
+    queue.enqueuePersistence(
+      async () => {
+        saved++;
+      },
+      undefined,
+      1,
+      durableRoot,
+    ),
+  );
+  const flush = queue.flush();
+  await recordingMemory.workspace(recordingMemory.snapshot().maxBytes, async () => {
+    try {
+      await waitForImmediate();
+      assert.equal(saved, 0);
+    } finally {
+      first.resolve();
+      await flush;
+    }
+  });
+  assert.equal(saved, 1);
+});
+
+for (const active of [0, 2])
+  void test(`reset with ${active} active writes releases only pending payloads immediately`, async () => {
+    const queue = createWorkflowRecordingQueue({ maxPendingWrites: 2 });
+    const release = createDeferred<void>();
+    const finalized: number[] = [];
+    let started = 0;
+    for (const id of [1, 2, 3, 4]) {
+      assert.ok(
+        queue.enqueuePersistence(
+          () => {
+            started++;
+            return release.promise;
+          },
+          undefined,
+          100,
+          { ...publishedRoot, finalize: () => finalized.push(id) },
+        ),
+      );
+    }
+    for (let i = 0; i < active; i++) await waitForImmediate();
+    const reset = queue.resetForTests();
+    try {
+      assert.deepEqual(finalized, [1, 2, 3, 4].slice(active));
+      assert.equal(queue.getPersistenceMetrics().activeWrites, active);
+    } finally {
+      release.resolve();
+      await reset;
+    }
+    await queue.resetForTests();
+    assert.equal(started, active);
+    assert.deepEqual(finalized.sort(), [1, 2, 3, 4]);
+  });
 
 test('recordings store reuses storage initialization for the same root and resets on root changes', async () => {
   const initializedRoots: string[] = [];
@@ -256,7 +472,12 @@ test('recordings store reset cancels a pending persistence worker start', async 
 
 test('queue observations remain readable without a serving policy while admission stays closed', async () => {
   const store = createWorkflowRecordingQueue();
-  assert.deepEqual(store.getPersistenceMetrics(), { activeWrites: 0, pendingWrites: 0, maxPendingWrites: null });
+  assert.deepEqual(store.getPersistenceMetrics(), {
+    pendingHandoffs: 0,
+    activeWrites: 0,
+    pendingWrites: 0,
+    maxPendingWrites: null,
+  });
   assert.throws(() => store.enqueuePersistence(async () => {}), /not initialized/);
   const path = '/observation/settings.json';
   await store.initializeQueuePolicy({
@@ -273,7 +494,12 @@ test('queue observations remain readable without a serving policy while admissio
   );
   assert.equal(store.getPersistenceMetrics().maxPendingWrites, 2);
   store.disposeQueuePolicy();
-  assert.deepEqual(store.getPersistenceMetrics(), { activeWrites: 0, pendingWrites: 1, maxPendingWrites: null });
+  assert.deepEqual(store.getPersistenceMetrics(), {
+    pendingHandoffs: 0,
+    activeWrites: 0,
+    pendingWrites: 1,
+    maxPendingWrites: null,
+  });
   assert.throws(() => store.enqueuePersistence(async () => {}), /not initialized/);
   await store.flush();
   assert.equal(saved, 1);
@@ -310,6 +536,13 @@ test('queue policy seeds unchanged settings, follows newer notifications and ign
   assert.equal(store.getPersistenceMetrics().maxPendingWrites, 2);
   listeners[0]!({ path: currentPath, value: { maxPendingWrites: 1 } });
   assert.equal(store.getPersistenceMetrics().maxPendingWrites, 1);
+  for (let i = 0; i < 2; i++) assert.ok(store.enqueuePersistence(async () => {}));
+  assert.ok(store.enqueuePersistence(async () => {}, undefined, 1, publishedRoot));
+  assert.equal(store.getPersistenceMetrics().pendingHandoffs, 1);
+  listeners[0]!({ path: currentPath, value: { maxPendingWrites: 2 } });
+  assert.equal(store.getPersistenceMetrics().pendingWrites, 3, 'growth promotes before another write starts');
+  assert.equal(store.getPersistenceMetrics().pendingHandoffs, 0);
+  await store.flush();
   store.disposeQueuePolicy();
   currentPath = '/second/settings.json';
   const second = store.initializeQueuePolicy(source);

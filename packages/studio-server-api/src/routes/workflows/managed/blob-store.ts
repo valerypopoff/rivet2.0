@@ -25,6 +25,9 @@ import {
   verifyManagedArtifactBytes,
   type ManagedArtifactDescriptor,
 } from './artifact-descriptor.js';
+import { RecordingUploads, type TracePut } from './recording-uploads.js';
+
+type ArtifactPutOptions = { signal?: AbortSignal; recordingTrace?: boolean };
 
 export interface ManagedWorkflowBlobStore {
   initialize?(): Promise<void>;
@@ -35,7 +38,7 @@ export interface ManagedWorkflowBlobStore {
     descriptor: ManagedArtifactDescriptor,
     bytes: Uint8Array,
     contentType?: string,
-    options?: { signal?: AbortSignal },
+    options?: ArtifactPutOptions,
   ): Promise<void>;
   getText(key: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<string>;
   /**
@@ -160,17 +163,22 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
   readonly #prefix;
   readonly #metricsDomain;
   readonly #bucketCreation;
+  readonly #uploads?: RecordingUploads;
 
   constructor(
     config: ManagedWorkflowObjectStorageConfig,
     metricsDomain: MetricsObjectStorageDomain = 'workflows',
-    options?: { maxAttempts: 1 },
+    options?: { maxAttempts: 1; recordingUploads?: never } | { recordingUploads: boolean; maxAttempts?: never },
   ) {
-    this.#client = new S3Client({ ...createManagedWorkflowS3ClientConfig(config), ...options });
+    this.#client = new S3Client({
+      ...createManagedWorkflowS3ClientConfig(config),
+      ...(options?.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
+    });
     this.#bucket = config.objectStorageBucket;
     this.#bucketCreation = createManagedBucketCommand(config);
     this.#prefix = normalizeKeyPrefix(config.objectStoragePrefix);
     this.#metricsDomain = metricsDomain;
+    if (options?.recordingUploads) this.#uploads = new RecordingUploads(config);
   }
 
   #key(key: string): string {
@@ -223,6 +231,7 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
   }
 
   dispose(): void {
+    this.#uploads?.dispose();
     this.#client.destroy();
   }
 
@@ -257,27 +266,25 @@ export class S3ManagedWorkflowBlobStore implements ManagedWorkflowBlobStore {
     descriptor: ManagedArtifactDescriptor,
     bytes: Uint8Array,
     contentType = 'text/plain; charset=utf-8',
-    options?: { signal?: AbortSignal },
+    options?: ArtifactPutOptions,
   ): Promise<void> {
     verifyManagedArtifactBytes(bytes, descriptor);
+    const input: TracePut = {
+      Bucket: this.#bucket,
+      Key: this.#key(descriptor.key),
+      Body: bytes,
+      ContentType: contentType,
+      ...(descriptor.encoding === 'gzip' ? { ContentEncoding: 'gzip' } : {}),
+      IfNoneMatch: '*',
+    };
+    const abortSignal = options?.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(300_000)])
+      : AbortSignal.timeout(300_000);
     try {
-      await observeObjectStorageOperation(this.#metricsDomain, 'put', () =>
-        this.#client.send(
-          new PutObjectCommand({
-            Bucket: this.#bucket,
-            Key: this.#key(descriptor.key),
-            Body: bytes,
-            ContentType: contentType,
-            ...(descriptor.encoding === 'gzip' ? { ContentEncoding: 'gzip' } : {}),
-            IfNoneMatch: '*',
-          }),
-          {
-            abortSignal: options?.signal
-              ? AbortSignal.any([options.signal, AbortSignal.timeout(300_000)])
-              : AbortSignal.timeout(300_000),
-          },
-        ),
-      );
+      await observeObjectStorageOperation(this.#metricsDomain, 'put', async () => {
+        const upload = options?.recordingTrace ? this.#uploads?.tryPut(input, abortSignal) : undefined;
+        await (upload ?? this.#client.send(new PutObjectCommand(input), { abortSignal }));
+      });
     } catch (error) {
       if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 412) throw error;
       // An identical immutable upload is idempotent; a corrupt existing object

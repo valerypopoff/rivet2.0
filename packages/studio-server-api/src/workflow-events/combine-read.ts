@@ -12,7 +12,14 @@ import {
   isWorkflowEventRunField,
   type WorkflowEventField,
 } from '../../../studio-server-shared/workflow-events-types.js';
-import { EventQueryError, eventMetadataColumns, eventTimeSql, sqlEventField, sqlFilter } from './query.js';
+import {
+  EventQueryError,
+  eventBucketSql,
+  eventMetadataColumns,
+  utcTimeSql,
+  sqlEventField,
+  sqlFilter,
+} from './query.js';
 import { scopeColumn, visitRules } from './combine-definition.js';
 
 export const combineLimits = {
@@ -48,16 +55,17 @@ const outcomeJoin = (alias: string) =>
   ` LEFT JOIN LATERAL (SELECT result,duration_ms FROM workflow_event_run_results WHERE source=${alias}.source AND root_project_id=${alias}.root_project_id AND root_run_id=${alias}.metadata->>'rootRunId' LIMIT 1) o${alias} ON true`;
 function field(f: CombineField, alias: string, p: (v: unknown) => string, count?: string): string {
   if (f.kind === 'matchCount') return `to_jsonb(${count!})`;
-  if (f.kind === 'time') return `to_jsonb(${eventTimeSql.replace('recorded_at', alias + '.recorded_at')})`;
+  if (f.kind === 'time') return `to_jsonb(${utcTimeSql(alias + '.recorded_at')})`;
   if (f.kind === 'metadata' && runField(f))
     return `CASE WHEN ${alias}.event_id IS NOT NULL THEN COALESCE(to_jsonb(o${alias}.${f.name === 'runResult' ? 'result' : 'duration_ms'}),'null'::jsonb) END`;
   return sqlEventField(f as WorkflowEventField, p, alias);
 }
-type Matches = { ids: (string | null)[]; counts: number[] };
+type Matches = { bucketStart?: string; ids: (string | null)[]; counts: number[] };
 /** Only identities, times, typed keys and counts survive ranking. No payload fan-out. */
 export function compileMatches(q: CombineQuery, ids: string[][]) {
   const { p, values } = parameters(),
     ctes: string[] = [];
+  const time = eventBucketSql(q.timeBucket, p);
   const sourceIndex = (r: CombineRef) => q.sources.findIndex((s) => s.id === r.alias);
   const inspect = new Set<number>(),
     outcomes = new Set<number>();
@@ -76,6 +84,8 @@ export function compileMatches(q: CombineQuery, ids: string[][]) {
       q.match === 'run'
         ? ['to_jsonb(e.source)', 'to_jsonb(e.root_project_id)', "e.metadata->'rootRunId'"]
         : s.keys.map((f) => field(f, 'e', p));
+    // Including the period in the match key also scopes ranking and match counts.
+    if (time) key.push(time.start('e.recorded_at'));
     const admitted = p(ids[i]);
     const filters: string[] = [];
     if (s.selector.kind === 'node')
@@ -112,8 +122,9 @@ export function compileMatches(q: CombineQuery, ids: string[][]) {
   const evidence = sourceNames.map((s) => s + '.event_id'),
     counts = sourceNames.map((s) => 'coalesce(' + s + '.n,0)');
   const invalid = sourceNames.map((_, i) => `(SELECT count(*)::int FROM v${i} WHERE NOT ok)`);
+  const period = time ? `${utcTimeSql(time.start('s0.recorded_at'))} AS "bucketStart",` : '';
   ctes.push(
-    `matches AS (SELECT ARRAY[${evidence.join(',')}] AS ids,ARRAY[${counts.join(',')}] AS counts FROM s0 ${joins.join(' ')} WHERE ${filter} ORDER BY ${order} LIMIT ${combineLimits.rows + 1})`,
+    `matches AS (SELECT ${period}ARRAY[${evidence.join(',')}] AS ids,ARRAY[${counts.join(',')}] AS counts FROM s0 ${joins.join(' ')} WHERE ${filter} ORDER BY ${order} LIMIT ${combineLimits.rows + 1})`,
   );
   return {
     text: `WITH ${ctes.join(',')} SELECT ARRAY[${invalid.join(',')}] AS invalid, ARRAY(SELECT row_to_json(m) FROM matches m) AS matches`,
@@ -223,6 +234,7 @@ export async function readCombine(
     throw new EventQueryError('More than 2,000 combined rows. Narrow the query.');
   const columnSources = q.columns.map((c) => q.sources.findIndex((s) => s.id === c.alias));
   const rows: CombineRow[] = matches.map((m) => ({
+    ...(m.bucketStart && { bucketStart: m.bucketStart }),
     counts: m.counts,
     cells: q.columns.map((c, k) => (c.field.kind === 'matchCount' ? [m.counts[columnSources[k]!]!] : [])),
   }));

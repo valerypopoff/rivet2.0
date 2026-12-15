@@ -1,10 +1,13 @@
 import type { RuleGroupType } from 'react-querybuilder';
-import type { WorkflowEventFields } from '../../studio-server-shared/workflow-events-types';
+import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
 import {
   allowedStatistics,
+  analysisColumns,
   properties,
   propertyInfo,
   statistics,
+  validAnalysisColumns,
+  type AnalysisColumn,
   type AnalysisLibrary,
   type AnalysisProperty,
   type AnalysisQuery,
@@ -14,35 +17,39 @@ import {
   type TypedField,
 } from '../../studio-server-shared/workflow-events-analytics';
 import {
-  eventScalarType,
   rawEventColumnLabel,
   workflowEventFields,
   conditionFields,
-  mergeEventSample,
   scopedEventConditions,
-  selectedEventSample,
+  selectedDataFields,
   decodeEventField,
   encodeEventField,
-  parseWorkflowEventRange,
+  eventTimeMinute,
+  resolveEventPeriod,
+  type EventPeriod,
   restoreEventFilter,
   toEventFilter,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
 
-export type AnalysisDraft = {
+export type AnalysisDraft = EventPeriod & {
   original: AnalysisLibrary['reports'][number] | null;
   name: string;
-  from: string;
-  to: string;
   eventName: string;
   filters: RuleGroupType;
-  sample: WorkflowEventFields | null;
+  retained: TypedField[];
   custom: TypedField[];
   entity: string;
   property: AnalysisProperty;
   input: string;
   statistic: Statistic;
   breakdown: string;
+  layout?: {
+    grouped: boolean;
+    counting: boolean;
+    unit: ReturnType<typeof propertyInfo>['unit'];
+    columns: AnalysisColumn[];
+  };
   // Draft only. An interval has no per-entity statistic of its own.
   previousGap?: AnalysisProperty;
   // null includes every pause. An empty input is an unfinished cutoff.
@@ -51,18 +58,21 @@ export type AnalysisDraft = {
 
 export function newAnalysisDraft(
   draft: WorkflowEventQueryDraft,
-  sample: WorkflowEventFields | null,
-  custom: { name: string; type: string }[],
+  fields: AnalysisFields,
+  custom: TypedField[],
 ): AnalysisDraft {
+  const filters = scopedEventConditions(draft);
   return {
     name: '',
     original: null,
     from: draft.from,
     to: draft.to,
+    last: draft.last,
+    timeBucket: draft.timeBucket,
     eventName: draft.eventName,
-    filters: scopedEventConditions(draft),
-    sample,
-    custom: custom.map(({ name, type }) => ({ field: decodeEventField(name), type: eventScalarType(type) })),
+    filters,
+    retained: selectedDataFields(fields, conditionFields(filters)),
+    custom: custom.filter(({ field }) => field.kind === 'data'),
     property: 'count',
     entity: '',
     input: '',
@@ -70,6 +80,30 @@ export function newAnalysisDraft(
     breakdown: '',
     gapMinutes: null,
   };
+}
+
+// A layout belongs to the columns produced by a calculation. Editing the
+// sentence must not overwrite the layout used by the displayed results.
+export function analysisLayout(query: AnalysisQuery | AnalysisDraft, columns?: string[]) {
+  if (columns === undefined) return;
+  if (!validAnalysisColumns(query, columns)) throw new Error('Invalid saved report columns.');
+  return {
+    grouped: !!query.breakdown,
+    counting: query.statistic === 'count',
+    unit: propertyInfo(query.property).unit,
+    columns,
+  };
+}
+
+export function visibleAnalysisColumns(draft: AnalysisDraft, source: AnalysisDraft | AnalysisQuery = draft) {
+  const { layout } = draft;
+  if (
+    layout &&
+    layout.grouped === !!source.breakdown &&
+    layout.counting === (source.statistic === 'count') &&
+    layout.unit === propertyInfo(source.property).unit
+  )
+    return layout.columns;
 }
 
 export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): AnalysisDraft {
@@ -80,9 +114,13 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
     name,
     from: q.source.from,
     to: q.source.to,
+    last: report.last,
+    timeBucket: q.timeBucket,
+    previousLast: undefined,
+    layout: analysisLayout(q, report.columns),
     eventName: q.source.eventName ?? '',
     filters: condition && 'rules' in condition ? condition : { combinator: 'and', rules: condition ? [condition] : [] },
-    sample: null,
+    retained: [],
     custom: report.fields,
     entity: q.entity ? encodeEventField(q.entity) : '',
     input: q.input ? encodeEventField(q.input.field) : '',
@@ -94,12 +132,8 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
   };
 }
 
-export function analysisFields(d: AnalysisDraft, library: AnalysisLibrary) {
-  return workflowEventFields([
-    ...library.entities.map(({ field, type }) => ({ field, types: [type ?? 'string'] })),
-    ...(d.sample?.fields ?? []),
-    ...d.custom.map(({ field, type }) => ({ field, types: [type] })),
-  ]);
+export function analysisFields(d: AnalysisDraft, library: AnalysisLibrary, sample: TypedField[] = []) {
+  return workflowEventFields([...library.entities, ...sample, ...d.retained, ...d.custom]);
 }
 export type AnalysisFields = ReturnType<typeof analysisFields>;
 
@@ -111,36 +145,12 @@ function references(d: AnalysisDraft) {
   return names;
 }
 
-export function clearAnalysisSample(d: AnalysisDraft, keepEventNames = false) {
-  const sample = selectedEventSample(d.sample, references(d));
-  if (keepEventNames && d.sample) {
-    return { ...d, sample: { ...d.sample, fields: sample?.fields ?? [] } };
-  }
-  return { ...d, sample };
-}
-
-function dataFields(fields: AnalysisFields, names: Set<string>) {
-  return fields.filter((f) => f.field.kind === 'data' && names.has(f.name)).map(({ field, type }) => ({ field, type }));
-}
-
 // A shared entity can be the only source of a field used in a draft. Retain its
 // type when selected, and keep active inferred types across fresh discovery.
-export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields, sample?: WorkflowEventFields) {
+export function retainAnalysisFields(d: AnalysisDraft, available: AnalysisFields) {
   const keep = references(d);
   for (const f of d.custom) keep.delete(encodeEventField(f.field));
-  if (!sample) {
-    for (const f of d.sample?.fields ?? []) keep.delete(encodeEventField(f.field));
-    if (!keep.size) return d;
-  }
-  const retained = dataFields(available, keep);
-  if (!sample && !retained.length) return d;
-  return {
-    ...d,
-    sample: mergeEventSample(
-      sample ?? d.sample,
-      retained.map(({ field, type }) => ({ field, types: [type] })),
-    ),
-  };
+  return { ...d, retained: selectedDataFields(available, keep) };
 }
 
 function pauseSeconds(d: AnalysisDraft) {
@@ -164,7 +174,7 @@ export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): Analysi
     if (!types.has(key)) throw new Error('Choose an available field or add it under Custom fields.');
   const filter = toEventFilter(d.filters, types);
   const source = {
-    ...parseWorkflowEventRange(d.from, d.to),
+    ...resolveEventPeriod(d),
     ...(d.eventName ? { eventName: d.eventName } : {}),
     ...(filter ? { filter } : {}),
   };
@@ -176,6 +186,7 @@ export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): Analysi
   return {
     mode: 'analytics',
     source,
+    ...(d.timeBucket && { timeBucket: d.timeBucket }),
     property: d.property,
     statistic: d.statistic,
     ...(unit !== 'event' ? { entity: decodeEventField(d.entity) } : {}),
@@ -188,12 +199,22 @@ export function buildAnalysis(d: AnalysisDraft, fields: AnalysisFields): Analysi
 export function reportFields(d: AnalysisDraft, fields: AnalysisFields) {
   const keep = references(d);
   for (const f of d.custom) keep.add(encodeEventField(f.field));
-  return dataFields(fields, keep);
+  return selectedDataFields(fields, keep);
 }
 
 export const propertyNames = Object.keys(properties) as AnalysisProperty[];
 
-export function analysisTable(query: AnalysisQuery, result: AnalysisResult) {
+export function analysisTable(
+  query: AnalysisQuery,
+  result: AnalysisResult,
+  {
+    columns: selection,
+    display = false,
+  }: {
+    columns?: AnalysisColumn[];
+    display?: boolean;
+  } = {},
+) {
   const { kind, label, unit } = propertyInfo(query.property, query.input?.type);
   const statistic = query.statistic;
   const distribution = statistic === 'distribution';
@@ -203,19 +224,32 @@ export function analysisTable(query: AnalysisQuery, result: AnalysisResult) {
   const heading =
     (distribution || query.property === 'events' ? caption : `${statistics[statistic]} · ${caption}`) +
     (measuring && kind === 'seconds' ? ' (s)' : '');
-  const headers = [
-    ...(query.breakdown ? [rawEventColumnLabel(query.breakdown)] : []),
-    heading,
-    ...(statistic === 'count' ? [] : [unit === 'entity' ? 'Entities' : unit === 'interval' ? 'Intervals' : 'Events']),
-  ];
-  const cells = result.rows.map((row) => [
-    ...(query.breakdown ? [JSON.stringify(row.group)] : []),
-    measuring && kind === 'time'
-      ? String(row.value)
-      : typeof row.value === 'number'
-        ? row.value
-        : JSON.stringify(row.value),
-    ...(statistic === 'count' ? [] : [row.count]),
-  ]);
-  return { headers, cells };
+  const labels = {
+    group: query.breakdown ? rawEventColumnLabel(query.breakdown) : '',
+    value: heading,
+    count: unit === 'entity' ? 'Entities' : unit === 'interval' ? 'Intervals' : 'Events',
+  };
+  const option = (value: AnalysisColumn) => ({ value, label: labels[value] });
+  const keys = analysisColumns(query);
+  const columns = (selection ?? keys).map(option);
+  // The split is a fixed leading column, independent of the user's measurement layout.
+  const bucket = timeBucketColumn(query.timeBucket);
+  const output = bucket ? [{ value: 'period' as const, ...bucket }, ...columns] : columns;
+  const format = display ? workflowEventCellText : JSON.stringify;
+  const cells = result.rows.map((row) =>
+    output.map((column) => {
+      if (column.value === 'period') return column.format(row.bucketStart!);
+      if (column.value === 'group') return format(row.group);
+      if (column.value === 'count') return row.count;
+      if (measuring && kind === 'time') return display ? eventTimeMinute(String(row.value)) : String(row.value);
+      return typeof row.value === 'number' ? row.value : format(row.value);
+    }),
+  );
+  return {
+    options: keys.map(option),
+    columns,
+    cells,
+    headers: output.map((column) => column.label),
+    countIndex: output.findIndex((column) => column.value === 'count'),
+  };
 }

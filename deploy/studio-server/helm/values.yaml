@@ -385,7 +385,7 @@ appSettings:
   previousEncryptionKeySecretName: ''
   previousEncryptionKeySecretKey: encryptionKey
   legacyImport:
-    # Optional one-time source from deployments that used the old shared app-data PVC.
+    # Compatibility mount only. Transfer legacy settings with the offline importer.
     existingClaimName: ''
 
 compatibility:

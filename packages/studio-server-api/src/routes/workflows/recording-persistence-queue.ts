@@ -1,13 +1,15 @@
-import { setImmediate as yieldToIo } from 'node:timers/promises';
 import { runOutsideAppSettingsSnapshot } from '../../app-settings/settings-repository.js';
 import { recordStudioMetrics } from '../../metrics.js';
 import { reportRecordingFailure, type RecordingDiagnosticContext } from './recording-diagnostics.js';
+import { RECORDING_MEMORY_LIMITS, recordingMemory } from './recording-memory.js';
 import { isWorkflowRecordingEnabled, runRecordingsSettingsRepository } from './recordings-config.js';
 
 type WorkflowRecordingPersistenceTask = () => Promise<void>;
 
 export type RecordingQueueAdmission = {
-  deferredCapture?: boolean;
+  deferredCapture?: 'root' | 'child';
+  /** A published endpoint can transfer its settled root even during a brief write backlog. */
+  publishedEndpoint?: boolean;
   /** An existing run-evidence handle keeps its accepted capture when recording is switched off. */
   acceptedEvidence?: boolean;
   /** Runs when accepted work settles or is cancelled before start. The caller owns rejected work. */
@@ -23,23 +25,41 @@ type QueuePolicySource = {
 
 export type WorkflowRecordingPersistenceMetrics = Readonly<{
   activeWrites: number;
+  pendingHandoffs: number;
   maxPendingWrites: number | null;
   pendingWrites: number;
 }>;
 
+type PersistenceJob = {
+  run: WorkflowRecordingPersistenceTask;
+  context?: RecordingDiagnosticContext;
+  retainedBytes: number;
+  finalize?: () => void;
+  independent: boolean;
+};
+
+// Four storage waits can overlap while leaving room in the shared pool for
+// four 32 MiB Brotli workspaces, encoding and new captures. Every allocation
+// still needs its own reservation.
+const MAX_CONCURRENT_ROOT_WRITES = 4;
+const MAX_OVERLAPPING_CAPTURE_BYTES = 1024 * 1024;
+const DEFAULT_DEFERRED_LIMIT = 64;
+// A slow write can outlast many generations of short runs. Limit handoffs to
+// half of each existing budget so they cannot consume all capture or writer
+// headroom. Promotion transfers the same charge, never a second payload.
+export const MAX_PENDING_RECORDING_HANDOFFS = Math.floor(RECORDING_MEMORY_LIMITS.captures / 2);
+const MAX_HANDOFF_BYTES = Math.floor(RECORDING_MEMORY_LIMITS.bytes / 2);
 const PERSISTENCE_DROP_LOG_INTERVAL_MS = 60_000;
 
 export function createWorkflowRecordingQueue(options: { maxPendingWrites?: number } = {}) {
-  let persistenceQueue: Array<{
-    run: WorkflowRecordingPersistenceTask;
-    context?: RecordingDiagnosticContext;
-    retainedBytes: number;
-    finalize?: () => void;
-  }> = [];
+  const queue: PersistenceJob[] = [];
+  const handoffs: PersistenceJob[] = [];
   let retainedBytes = 0;
-  const maxRetainedBytes = 256 * 1024 * 1024;
-  let persistenceQueuePromise: Promise<void> | null = null;
-  let persistenceQueueStartImmediate: ReturnType<typeof setImmediate> | null = null;
+  let handoffBytes = 0;
+  let activeWrites = 0;
+  let independentWrite = false;
+  let scheduled: ReturnType<typeof setImmediate> | undefined;
+  const drainWaiters: Array<() => void> = [];
   let lastDroppedPersistenceLogAt = 0;
   let resettingWorkflowRecordingStorageForTests = false;
   let maxPendingWrites = options.maxPendingWrites;
@@ -88,7 +108,10 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
       binding.unsubscribe = source.subscribe((snapshot) => {
         if (policyBinding !== binding || snapshot.path !== binding.path) return;
         latest = validateLimit(snapshot.value.maxPendingWrites);
-        if (initialized) maxPendingWrites = latest;
+        if (initialized) {
+          maxPendingWrites = latest;
+          schedule();
+        }
       });
     } catch (error) {
       disposeQueuePolicy();
@@ -103,6 +126,7 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
         // A newer notification can arrive before this initial read resolves.
         maxPendingWrites = latest ?? validateLimit(snapshot.value.maxPendingWrites);
         initialized = true;
+        schedule();
       } catch (error) {
         if (policyBinding === binding) disposeQueuePolicy();
         throw error;
@@ -123,7 +147,7 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
     lastDroppedPersistenceLogAt = now;
     try {
       console.warn(
-        `[workflow-recordings] Dropping recording persistence because the queue is full (${maxPendingWrites} pending writes). ` +
+        `[workflow-recordings] Dropping recording persistence because the queue is full (pending limit ${maxPendingWrites}). ` +
           'Workflow execution continues normally.',
       );
     } catch {
@@ -132,83 +156,93 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
     reportRecordingFailure(undefined, { ...context, phase: 'admission' });
   };
 
-  const getPendingPersistenceWriteCount = (): number => {
-    return Math.max(0, persistenceQueue.length - (persistenceQueueStartImmediate ? 1 : 0));
-  };
-
   const getPersistenceMetrics = (): WorkflowRecordingPersistenceMetrics => {
     return Object.freeze({
-      activeWrites: persistenceQueuePromise ? 1 : 0,
+      activeWrites,
+      pendingHandoffs: handoffs.length,
       // Offline maintenance and scrapes can observe work before serving starts.
       // Absence of policy must not hide accepted work or open admission.
       maxPendingWrites: maxPendingWrites ?? null,
-      pendingWrites: persistenceQueue.length,
+      pendingWrites: queue.length,
     });
   };
 
-  const runWorkflowRecordingPersistenceQueue = (): void => {
-    persistenceQueueStartImmediate = null;
-    if (persistenceQueuePromise) {
-      return;
+  function release(job: PersistenceJob) {
+    retainedBytes -= job.retainedBytes;
+    try {
+      job.finalize?.();
+    } catch (error) {
+      reportRecordingFailure(error, { ...job.context, phase: 'cleanup' });
     }
+  }
 
-    persistenceQueuePromise = (async () => {
-      while (persistenceQueue.length > 0) {
-        const task = persistenceQueue.shift();
-        if (!task) {
-          continue;
-        }
+  function canStart() {
+    const next = queue[0];
+    if (!next) return false;
+    if (!activeWrites) return true;
+    // Never skip a child or a large capture. All active jobs must be independent.
+    if (activeWrites >= MAX_CONCURRENT_ROOT_WRITES || !independentWrite || !next.independent) return false;
+    const { estimatedBytes, maxBytes } = recordingMemory.snapshot();
+    return estimatedBytes <= maxBytes / 4;
+  }
 
-        try {
-          await task.run();
-        } catch (error) {
-          recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceFailure());
-          reportRecordingFailure(error, { phase: 'persistence', ...task.context });
-        } finally {
-          retainedBytes = Math.max(0, retainedBytes - task.retainedBytes);
-          try {
-            task.finalize?.();
-          } catch {
-            /* Cleanup cannot stop the next recording. */
-          }
-        }
-        // A previous storage wait may have finished before newly-ready request
-        // I/O. Give it a fresh turn before starting another recording's CPU work.
-        if (persistenceQueue.length > 0) await yieldToIo();
+  function schedule() {
+    // Promote synchronously so a new arrival cannot steal a released slot.
+    // Disposal closes new admission. Already owned jobs can still drain serially.
+    if (handoffs.length) {
+      const limit = maxPendingWrites === undefined ? 0 : maxPendingWrites || DEFAULT_DEFERRED_LIMIT;
+      while (handoffs.length && activeWrites + queue.length <= limit) {
+        const job = handoffs.shift()!;
+        handoffBytes -= job.retainedBytes;
+        queue.push(job);
       }
-    })().finally(() => {
-      persistenceQueuePromise = null;
-
-      if (persistenceQueue.length > 0) {
-        scheduleWorkflowRecordingPersistenceQueue();
-      }
-    });
-  };
-
-  const scheduleWorkflowRecordingPersistenceQueue = (): void => {
-    if (persistenceQueuePromise || persistenceQueueStartImmediate) {
-      return;
     }
-
-    persistenceQueueStartImmediate = setImmediate(runWorkflowRecordingPersistenceQueue);
-  };
-
-  const flushWorkflowRecordingStore = async (): Promise<void> => {
-    while (persistenceQueueStartImmediate || persistenceQueuePromise || persistenceQueue.length > 0) {
-      if (persistenceQueueStartImmediate) {
-        clearImmediate(persistenceQueueStartImmediate);
-        persistenceQueueStartImmediate = null;
-        runWorkflowRecordingPersistenceQueue();
-      } else if (!persistenceQueuePromise && persistenceQueue.length > 0) {
-        runWorkflowRecordingPersistenceQueue();
-      }
-
-      await persistenceQueuePromise;
+    if (!activeWrites && !queue.length) {
+      for (const resolve of drainWaiters.splice(0)) resolve();
+    } else if (!scheduled && canStart()) {
+      scheduled = setImmediate(startNext);
     }
-  };
+  }
+
+  function startNext() {
+    scheduled = undefined;
+    // Memory use can change between scheduling and the next I/O turn.
+    if (!canStart()) return;
+    const job = queue.shift()!;
+    activeWrites++;
+    independentWrite = job.independent;
+    void run(job);
+    schedule();
+  }
+
+  async function run(job: PersistenceJob) {
+    try {
+      await job.run();
+    } catch (error) {
+      recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceFailure());
+      reportRecordingFailure(error, { phase: 'persistence', ...job.context });
+    } finally {
+      release(job);
+      activeWrites--;
+      // If the write finished before the overlap started, give newly ready
+      // request I/O a fresh turn after settlement, just like serial jobs.
+      if (scheduled) clearImmediate(scheduled);
+      scheduled = undefined;
+      schedule();
+    }
+  }
+
+  async function flush(): Promise<void> {
+    if (scheduled && !activeWrites) {
+      clearImmediate(scheduled);
+      startNext();
+    }
+    while (activeWrites || queue.length || handoffs.length)
+      await new Promise<void>((resolve) => drainWaiters.push(resolve));
+  }
 
   return {
-    flush: flushWorkflowRecordingStore,
+    flush,
     getPersistenceMetrics,
     initializeQueuePolicy,
     disposeQueuePolicy,
@@ -225,19 +259,35 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
       }
 
       const limit = getQueueLimit();
-      const effectiveLimit = limit || (admission.deferredCapture ? 64 : 0);
-      if (
-        (effectiveLimit > 0 && getPendingPersistenceWriteCount() >= effectiveLimit) ||
-        retainedBytes + payloadBytes > maxRetainedBytes
-      ) {
+      const effectiveLimit = limit || (admission.deferredCapture ? DEFAULT_DEFERRED_LIMIT : 0);
+      // A head plus N pending slots includes every active writer. Never put
+      // callers, HTTP responses, or execution permits on the waiting list.
+      const full = effectiveLimit > 0 && activeWrites + queue.length > effectiveLimit;
+      const canHandoff =
+        admission.publishedEndpoint &&
+        admission.deferredCapture === 'root' &&
+        handoffs.length < MAX_PENDING_RECORDING_HANDOFFS &&
+        handoffBytes + payloadBytes <= MAX_HANDOFF_BYTES;
+      if ((full && !canHandoff) || retainedBytes + payloadBytes > RECORDING_MEMORY_LIMITS.bytes) {
         recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceDrop());
         logDroppedWorkflowRecordingPersistence(effectiveLimit, context);
         return false;
       }
 
       retainedBytes += payloadBytes;
-      persistenceQueue.push({ run: task, context, retainedBytes: payloadBytes, finalize: admission.finalize });
-      scheduleWorkflowRecordingPersistenceQueue();
+      if (full) handoffBytes += payloadBytes;
+      const destination = full ? handoffs : queue;
+      destination.push({
+        run: task,
+        context,
+        retainedBytes: payloadBytes,
+        finalize: admission.finalize,
+        independent:
+          admission.deferredCapture === 'root' &&
+          !!admission.acceptedEvidence &&
+          payloadBytes <= MAX_OVERLAPPING_CAPTURE_BYTES,
+      });
+      schedule();
       return true;
     },
 
@@ -245,30 +295,16 @@ export function createWorkflowRecordingQueue(options: { maxPendingWrites?: numbe
       resettingWorkflowRecordingStorageForTests = true;
       disposeQueuePolicy();
 
-      const pendingPersistence = persistenceQueuePromise;
-      const pendingPersistenceStartImmediate = persistenceQueueStartImmediate;
-
-      persistenceQueuePromise = null;
-      persistenceQueueStartImmediate = null;
-      const discarded = persistenceQueue;
-      persistenceQueue = [];
-      for (const task of discarded) {
-        try {
-          task.finalize?.();
-        } catch {
-          /* Complete disposal of the remaining jobs. */
-        }
-      }
-      discarded.length = 0;
+      if (scheduled) clearImmediate(scheduled);
+      scheduled = undefined;
+      for (const job of queue.splice(0)) release(job);
+      for (const job of handoffs.splice(0)) release(job);
+      handoffBytes = 0;
+      schedule();
       lastDroppedPersistenceLogAt = 0;
-      if (pendingPersistenceStartImmediate) {
-        clearImmediate(pendingPersistenceStartImmediate);
-      }
-
       try {
-        await pendingPersistence?.catch(() => {});
+        await flush();
       } finally {
-        retainedBytes = 0;
         resettingWorkflowRecordingStorageForTests = false;
       }
     },

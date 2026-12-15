@@ -1,6 +1,15 @@
 import { SavedEventQueries } from './SavedEventQueries';
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import Button, { LoadingButton } from '@atlaskit/button';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
+import Button from '@atlaskit/button';
 import type {
   CombineCell,
   CombineField,
@@ -19,60 +28,68 @@ import {
   resultFields,
   type CombineDraft,
 } from './workflowEventsCombineDraft';
-import { localTime, parseWorkflowEventRange, sampledEventType } from './workflowEventsQuery';
+import { eventTimeMinute, periodIdentity, resolveEventPeriod, sampledEventType } from './workflowEventsQuery';
+import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
+import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
 import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { savedCombineResource } from './appSettingsApi';
 import { useSavedEventDefinitions } from './useSavedWorkflowEventQueries';
+import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { triggerBrowserDownload } from './workflowApi';
 import { prepareCombinedEventsCsv } from './workflowEventsCsv';
 type Source = CombineDraft['sources'][number];
 type Props = {
+  canSplitByTime: boolean | null;
+  viewPicker: ReactNode;
   draft: CombineDraft;
   setDraft: Dispatch<SetStateAction<CombineDraft>>;
   recent: WorkflowEventRow[];
-  onAccessDenied: () => void;
+  access: WorkflowEventAccess;
 };
 function cellContent(cell: CombineCell, field: CombineField, count: number) {
   if (field.kind !== 'matchCount' && count === 0) return <em>No match</em>;
   if (!cell.length) return <em>Missing</em>;
   const value = cell[0];
-  if (field.kind === 'data' || value === null) return <code>{JSON.stringify(value)}</code>;
+  if (field.kind === 'data' || value === null)
+    return <code title={value === null ? 'null' : typeof value}>{workflowEventCellText(value)}</code>;
+  if (field.kind === 'time') return eventTimeMinute(String(value));
   return String(value);
 }
-export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDenied }: Props) {
+export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, viewPicker, canSplitByTime }: Props) {
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [page, setPage] = useState(0);
-  const [shown, show] = useState<{ q: CombineQuery; result: CombineResult } | null>(null);
+  const [shown, show] = useState<{ q: CombineQuery; result: CombineResult; last: CombineDraft['last'] } | null>(null);
   type Action = { kind: string; controller: AbortController; done: Promise<void> };
   const owner = useRef<Action | null>(null);
-  function cancel() {
+  const cancel = useCallback(() => {
     owner.current?.controller.abort();
     owner.current = null;
     setBusy('');
-  }
-  useEffect(
-    () => () => {
+  }, []);
+  useEffect(() => {
+    const unsubscribe = access.onDenied(() => {
+      cancel();
+      show(null);
+    });
+    return () => {
+      unsubscribe();
       owner.current?.controller.abort();
       owner.current = null;
-    },
-    [],
-  );
+    };
+  }, [access, cancel]);
   const modify = (part: Partial<CombineDraft>) => set((old) => ({ ...old, ...part }));
   const saved = useSavedEventDefinitions(
     true,
     {
-      onAccessDenied: () => {
-        cancel();
-        show(null);
-        onAccessDenied();
-      },
+      access,
+      last: d.last,
       captureQuery: () => captureCombine(d),
-      restoreQuery: (q) => {
+      restoreQuery: (q, last) => {
         const next = restoreCombine(q);
         cancel();
-        set(next);
+        set({ ...next, last });
         setError('');
         show(null);
         setPage(0);
@@ -100,11 +117,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
         await work(controller.signal);
       } catch (e) {
         if (!controller.signal.aborted) {
-          if ([401, 403].includes((e as { status?: number }).status ?? 0)) {
-            show(null);
-            onAccessDenied();
-            if (owner.current !== action) cancel();
-          }
+          access.clearDeniedResults(e);
           setError(e instanceof Error ? e.message : 'Combine query failed.');
         }
       } finally {
@@ -129,7 +142,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
       }
       const result = await requestCombinedEvents(q, signal);
       signal.throwIfAborted();
-      show({ q, result });
+      show({ q, result, last: d.last });
       setPage(0);
     });
   const suggest = (s: Source) =>
@@ -137,7 +150,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
       const selector = s.selector;
       const result = await workflowEventsRequest(
         'fields',
-        { mode: 'combine', ...parseWorkflowEventRange(d.from, d.to), selector },
+        { mode: 'combine', ...resolveEventPeriod(d), selector },
         signal,
       );
       signal.throwIfAborted();
@@ -147,6 +160,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
           !old ||
           current.from !== d.from ||
           current.to !== d.to ||
+          current.last !== d.last ||
           old.selector !== selector ||
           old.fields !== s.fields
         )
@@ -164,21 +178,24 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
         };
       });
     });
-  const editable = !busy || busy === 'suggest',
-    resultOpts = resultFields(d);
+  const resultOpts = resultFields(d);
+  const bucket = timeBucketColumn(shown?.q.timeBucket);
   const recentSources = useMemo(() => recentCombineSources(recent), [recent]);
   const currentKeyCount = d.sources[0]!.keys.length;
   const resizeKeys = (n: number) =>
     modify({ sources: d.sources.map((s) => ({ ...s, keys: [...s.keys, ...Array<string>(n).fill('')].slice(0, n) })) });
   let stale = false;
   try {
-    stale = !!shown && JSON.stringify(captureCombine(d)) !== JSON.stringify(shown.q);
+    stale =
+      !!shown &&
+      JSON.stringify(periodIdentity(captureCombine(d), d.last)) !== JSON.stringify(periodIdentity(shown.q, shown.last));
   } catch {
     stale = !!shown;
   }
   return (
     <>
-      <SavedEventQueries saved={saved} />
+      <SavedEventQueries saved={saved} canSave={!d.timeBucket || !!canSplitByTime} />
+      {viewPicker}
       <WorkflowEventsSection title="Match on">
         <div className="workflow-events-controls">
           <WorkflowEventSelect
@@ -200,17 +217,6 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
               </Button>
             </>
           )}
-          {(['from', 'to'] as const).map((k) => (
-            <label key={k}>
-              {k === 'from' ? 'From (local time)' : 'To (exclusive, local time)'}
-              <input
-                type="datetime-local"
-                step="0.001"
-                value={localTime(d[k])}
-                onChange={(e) => modify({ [k]: e.target.value })}
-              />
-            </label>
-          ))}
         </div>
       </WorkflowEventsSection>
       {d.sources.map((s, i) => (
@@ -297,26 +303,25 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
           }
         />
       </WorkflowEventsSection>
-      <div className="workflow-events-controls">
-        <LoadingButton
-          appearance="primary"
-          isLoading={busy === 'query'}
-          isDisabled={!editable}
-          onClick={() => run(false)}
-        >
-          Run query
-        </LoadingButton>
-        <LoadingButton isLoading={busy === 'csv'} isDisabled={!editable} onClick={() => run(true)}>
-          Download CSV
-        </LoadingButton>
-      </div>
+      <WorkflowEventResultsBar
+        canSplitByTime={canSplitByTime}
+        period={d}
+        onChange={modify}
+        running={busy === 'query'}
+        exporting={busy === 'csv'}
+        onRun={() => run(false)}
+        onExport={() => run(true)}
+      >
+        {shown && (
+          <>
+            {shown.result.rows.length} combined rows
+            {stale && <span className="workflow-events-warning"> · Query changed. Run again to update.</span>}
+          </>
+        )}
+      </WorkflowEventResultsBar>
       {error && <p role="alert">{error}</p>}
       {shown && (
         <div className="workflow-events-results">
-          <p role="status">
-            {shown.result.rows.length} combined rows · {shown.result.queriedAt}
-            {stale ? ' · Query changed. Run again to update.' : ''}
-          </p>
           {shown.result.invalidKeys.map(
             (n, i) =>
               n > 0 && (
@@ -329,6 +334,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
             <thead>
               <tr>
                 <th>Matches</th>
+                {bucket && <th scope="col">{bucket.label}</th>}
                 {shown.q.columns.map((c) => (
                   <th key={c.label}>{c.label}</th>
                 ))}
@@ -347,6 +353,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, onAccessDe
                       ))}
                     </details>
                   </td>
+                  {bucket && <td>{bucket.format(r.bucketStart!)}</td>}
                   {r.cells.map((cell, k) => {
                     const col = shown.q.columns[k]!,
                       idx = shown.q.sources.findIndex((s) => s.id === col.alias);

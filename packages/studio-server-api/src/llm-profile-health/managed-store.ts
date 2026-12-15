@@ -246,6 +246,13 @@ export class PostgresRivetLLMProfileHealthStore implements RivetStudioLLMProfile
   }
 
   async recordRecordingOutcome(input: LLMProfileHealthRecordingOutcome): Promise<void> {
+    const evidence = JSON.stringify({ failureEvidence: [{ correlationId: input.correlationId }] });
+    // Most runs contributed no profile failures. Avoid a transaction in that
+    // case. A positive match must be read again under lock before mutation.
+    const match = await this.#pool.query('SELECT 1 FROM llm_profile_health WHERE entry_json @> $1::jsonb LIMIT 1', [
+      evidence,
+    ]);
+    if (!match.rows.length) return;
     await this.#transaction(async (client) => {
       const result = await client.query<ManagedRow>(
         `
@@ -254,7 +261,7 @@ export class PostgresRivetLLMProfileHealthStore implements RivetStudioLLMProfile
         WHERE entry_json @> $1::jsonb
         FOR UPDATE
       `,
-        [JSON.stringify({ failureEvidence: [{ correlationId: input.correlationId }] })],
+        [evidence],
       );
       const now = await this.#now(client);
       for (const row of result.rows) {

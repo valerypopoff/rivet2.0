@@ -23,7 +23,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { parseBoundedBody } from '../middleware/body-reader.js';
 import { createJsonBodyParser } from '../middleware/body-parsers.js';
 import { configureStudioMetrics, resetStudioMetricsForTests } from '../metrics.js';
-import { listenTestServer } from './helpers/http-server-harness.js';
+import { listenTestServer, requestBody } from './helpers/http-server-harness.js';
 
 test('JSON media admission matches the parser rather than accepting arbitrary +json types', async () => {
   const app = express();
@@ -88,52 +88,6 @@ function reserve(controller: HttpBodyAdmissionController, headers: Record<string
 async function startTestServer(app: express.Express) {
   const server = createServer(app);
   return { ...await listenTestServer(server), server };
-}
-
-async function requestBody(
-  url: string,
-  options: { agent?: Agent; body?: Buffer | string; headers?: Record<string, string>; leaveOpen?: boolean; method?: string } = {},
-): Promise<{ body: string; headers: Record<string, string | string[] | undefined>; localPort: number | undefined; status: number }> {
-  const target = new URL(url);
-  return new Promise((resolve, reject) => {
-    let localPort: number | undefined;
-    const request = createRequest({
-      agent: options.agent,
-      hostname: target.hostname,
-      method: options.method ?? 'POST',
-      path: target.pathname,
-      port: target.port,
-      headers: options.headers,
-      signal: AbortSignal.timeout(5_000),
-    });
-    request.once('error', reject);
-    request.once('socket', (socket) => {
-      const rememberPort = () => {
-        localPort = socket.localPort;
-      };
-      if (socket.connecting) {
-        socket.once('connect', rememberPort);
-      } else {
-        rememberPort();
-      }
-    });
-    request.once('response', (response) => {
-      const chunks: Buffer[] = [];
-      response.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-      response.once('error', reject);
-      response.once('end', () => {
-        if (options.leaveOpen) request.destroy();
-        resolve({
-          body: Buffer.concat(chunks).toString('utf8'),
-          headers: response.headers,
-          localPort,
-          status: response.statusCode ?? 0,
-        });
-      });
-    });
-    if (options.body != null) request.write(options.body);
-    if (!options.leaveOpen) request.end();
-  });
 }
 
 test('HTTP JSON body admission bounds concurrent reservations and releases them exactly once', () => {

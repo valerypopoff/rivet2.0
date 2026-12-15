@@ -39,14 +39,11 @@ an expired process lease as proof that a deployment finished.
 With managed storage, recording enabled and
 `RIVET_RECORDING_DURABILITY_ENABLED=true`, production endpoints, HTTP/WebSocket
 web-app actions and API execution sessions allocate a stable recording identity
-immediately and register it in PostgreSQL asynchronously. Registration, outcome
-writes do not add an awaited step to graph execution, response delivery or
-release of its execution slot. Replay serialization runs in the background
-persistence phase on the serving thread; it still consumes CPU. Storage failure
-does not reject a business run.
-The user explicitly chose this latency policy: a process crash before registration
-commits, or a full metadata queue, can still leave no run-evidence entry. Durable
-guarantees start after that asynchronous registration commits.
+immediately when metadata capacity is available. The server registers it in
+PostgreSQL asynchronously. Graph execution, response delivery and execution
+slot release do not wait for registration or outcome writes. Replay serialization
+still consumes CPU on the serving thread. Durable run evidence starts when
+registration commits. A process crash before that point can leave no entry.
 
 Negotiated hosted Browser/Node editor runs keep their separate pre-invocation
 registration protocol; a failed registration there prevents that recorded editor
@@ -65,10 +62,32 @@ execution authorities.
 
 Complete replay artifacts use immutable keys and content digests. A bounded
 manifest is committed before uploads; an acknowledged handoff means all required
-objects are stored and the ready state is committed. Normal recording publication
-and available evidence commit atomically. A fresh maintenance owner can verify
-and finalize a stranded handoff without invoking a graph. Publication also waits
-for a confirmed, matching execution outcome.
+objects are stored and the ready state is committed. Normal publication commits
+the recording row, ready flag, available evidence and release of pending bytes
+together. A separate ready write on every success would add a synchronous
+PostgreSQL commit to each background writer.
+
+If publication fails after upload, the writer checks the committed state and
+fingerprint. An already published match succeeds even if the commit reply was
+lost. A matching pending upload gets a separate ready receipt, including when
+the editor has yet to confirm the outcome. A process can die before either
+commit. Recovery therefore selects pending manifests regardless of readiness,
+verifies the stored objects and requires a matching confirmed outcome before
+publication. It never invokes the graph.
+
+Each managed transaction sends `BEGIN` and both local timeouts together.
+The callback runs only after the complete setup succeeds. Staging reads the
+bound manifest under lock. Publication locks the same run and token, checks
+that the stored manifest is a JSON object and compares the proposed content's
+fingerprint without transferring the full manifest again. A missing or null
+manifest prevents publication even when the fingerprint matches.
+
+For a new manifest, the managed writer locks the run, binds the replay project
+and takes the installation-wide pending-byte advisory lock. Keep acquisition
+in its own statement. At READ COMMITTED the following conditional update sees
+reservations committed while the writer waited. It checks the total and stores
+the manifest in one round trip. An identical retry reuses its reservation.
+An over-budget write rolls back with 503 before any upload.
 
 Events still only in recorder memory, a dropped queue item, or bytes lost before
 upload cannot be reconstructed. When registration committed, their evidence
@@ -79,9 +98,10 @@ workflow to produce a replacement recording.
 Child captures register after completion, sharing the immutable handoff writer
 and an explicit root link. Repeated calls have different capture IDs. Missing
 snapshots, serialization, admission or upload confirmation mark root coverage
-incomplete when observable. An owner crash leaves coverage unknown; this is not
-a durable enumeration of every nested invocation. Child-start recording storage
-is not a new failure dependency inside accepted business execution.
+incomplete when observable. A rejected child capture without a root evidence
+handle logs its capture ID and the caller's correlation ID when available.
+An owner crash leaves coverage unknown. Child registration happens outside
+business execution and cannot enumerate every nested invocation after a crash.
 Known incomplete child coverage is committed together with the root's outcome,
 so failure of an earlier coverage update cannot hide either. Lease expiry also
 preserves an already observed incomplete child capture. When a WebSocket action is still running at the settlement
@@ -114,6 +134,30 @@ uncertain writes are read back and at most one identical retry is allowed.
 Recording failure does not change a successful graph result. Evaluation artifacts
 are not duplicated into workflow history or statistics.
 
+## When execution outpaces recording
+
+Published endpoints prioritize live requests over complete replay history.
+The execution limit bounds simultaneous runs. Even with healthy storage, clients
+that immediately replace each completed request can finish short workflows
+faster than the server can save them. Once the [recording limits](#numeric-bounds)
+are reached, the server can reject a new capture while preserving the successful
+response and any external effects of the run.
+
+After the backlog drains, **Run recordings** can still have gaps.
+
+- If Rivet saved the outcome but rejected the capture, a successful run can
+  show **Recording unavailable** with reason `capacity`.
+- If the separate metadata queue also filled and neither record was saved,
+  the run is absent from history and counts. The request's correlation ID
+  in the admission log may be the only trace in Rivet.
+- A replay can also be saved without a separate execution-evidence row.
+  Check for a playable recording before counting a run as missing.
+
+Draining saves accepted work. It cannot restore a rejected capture. For example,
+an appointment can exist even if its booking run is missing. Check the booking
+system and correlate the original request with server logs before taking action.
+Never repeat a workflow just to recreate its recording.
+
 ## Why these additions exist
 
 The extra state answers two different questions: whether a graph's outcome was
@@ -144,10 +188,30 @@ handoffs and uses the existing maintenance cadence (five minutes by default).
 It stays off startup readiness. No new service, broker or external scheduler is
 required.
 
-Shutdown fences new work, drains accepted recording jobs, stops their evidence
-heartbeats, then closes the storage clients. Closing the evidence owner before
-draining would let a queued registration restart a heartbeat against closed
-storage; `managed-operations.test.ts` covers this ordering.
+For a durable endpoint or web-app run the evidence writer owns the availability
+notification. If delivery fails, the unnotified row remains eligible for recovery.
+Runs without an evidence handle use the direct persistence callback. Most runs
+have no matching profile failure, so the managed health store checks for a
+matching correlation ID with one read. For a match it locks and rechecks the
+current rows in a transaction before updating any failure evidence.
+
+For workflow endpoints, publication still precedes delivery. Once delivery
+succeeds, the existing metadata workers can acknowledge several deliveries
+with one PostgreSQL update. The first delivery opens a 100 ms collection
+window. Only the receipt is delayed. The window occupies neither metadata
+worker and a metadata flush closes it immediately. Each evidence owner keeps
+at most one batch in flight and one collecting, with up to 128 recording and
+project ID pairs each.
+When full, the current writer acknowledges its own delivery inline. The same
+inline path handles recovery and other execution surfaces. A failed batch
+leaves each unacknowledged row eligible for idempotent recovery. Retrying a
+notification can only link a pending profile failure to the saved recording.
+
+Shutdown fences new work and drains registration before stopping evidence
+heartbeats. The evidence owner waits for outstanding batches. An accepted
+recording that finishes later writes its receipt inline so the recording
+drain also covers that write before the storage clients close.
+`managed-operations.test.ts` covers the registration barrier.
 
 The shared object-reference query protects manifested pending artifacts from
 reconciliation and deletion. Explicit deletion locks and closes pending evidence
@@ -185,9 +249,10 @@ retaining bounded readback/retry for uncertain writes and transient failures.
 
 ## Numeric bounds
 
-Metadata uses one background writer, yielding to foreground I/O between jobs.
-Admission stops at 256 pending metadata jobs rather than consuming the execution
-slots or filling the database connection pool. Completed captures serialize in
+Up to two background metadata jobs can be in flight. Each starts on an I/O
+turn. Outcomes and child coverage still await their own registration. New
+registrations stop at 256 pending metadata jobs so a slow database cannot
+consume all execution slots or database connections. Completed captures serialize in
 the existing background persistence queue, not in the request or Subgraph callback.
 Server recorders share one in-process memory-accounting owner. Active captures,
 queued root/child recordings and direct scheduled/Evaluation captures retain
@@ -213,15 +278,78 @@ cleanup or replace the original serialization error.
 Completed reservations release their estimator rather than allocating a new
 empty one. An estimator reuses its traversal stack and clears its payload
 references even on failed inspection; it still remeasures mutable data at both
-handoff boundaries. The single persistence worker gives requests a fresh I/O
-turn after each job settles, before starting the next job's CPU work. A turn
-scheduled before a storage wait may already have elapsed when storage completes.
-FIFO order, accepted-job cleanup and the persistence drain contract stay intact.
-Completed endpoint responses also get an I/O turn before settled capture
-inspection. The execution permit and active HTTP owner stay held across that
-handoff, bounding not-yet-admitted snapshots within the existing drain. Discarded
-captures and unsent/destroyed responses skip the turn. Both fresh mutation checks
-and all memory limits remain unchanged.
+handoff boundaries.
+
+The persistence queue starts jobs in arrival order, one per I/O turn. It can
+overlap up to four root captures with accepted evidence handles. Each must retain
+at most 1 MiB at admission. The shared memory estimate must be at or below
+64 MiB when another write starts alongside it. This lets a run progress during storage
+waits while leaving room for encoding and native compression. Each run keeps
+its own evidence token, manifest and publication transaction. Independent jobs
+can finish in either order. A child, larger capture or job without a durable
+root handle waits for exclusive access. Later jobs cannot pass it.
+
+Only the serving backend for the dedicated `execution` profile enables an
+upload worker per workflow store. Combined servers and offline migrations
+use the ordinary client. The worker runs the S3 SDK for durable trace PUTs.
+This keeps signing and request processing off the
+event loop that serves endpoint requests. The worker accepts up to four
+concurrent transfers of at most 1 MiB of stored bytes each. It copies only the
+specified bytes so the writer retains the original for integrity checks and
+retries. Larger traces, overflow, projects and datasets use the ordinary client.
+Allow for the worker runtime and its connections when sizing execution pods.
+
+Both paths use the same conditional write, storage configuration and deadline.
+The writer waits for acknowledgement, verifies an existing object on HTTP 412
+and checks the persisted manifest after an uncertain write. Losing the worker
+interrupts pending uploads and leaves the ordinary client available for recovery.
+Only the evidence writer decides whether to repeat an interrupted upload.
+
+Each additional active job uses an existing queue slot. The count limit remains
+one head plus the configured pending writes (64 for deferred captures when
+the setting is zero). All jobs retain their byte charges until cleanup.
+When a write settles before the next start, request I/O gets a fresh turn.
+See [the endpoint comparison](resource-sizing.md#compare-recorded-endpoint-runs-locally)
+for measuring service capacity and response latency separately.
+
+When all write slots are occupied, the recording owner can accept up to
+128 additional published workflow root captures or 128 MiB of retained inputs
+per process, whichever fills first. Short runs can finish several times while
+one write is pending. Bounding handoffs by half of each shared budget keeps
+one stalled stage from consuming the whole process allowance. The overall
+limits still apply across all stages and can cause earlier rejection.
+This handoff applies in every execution admission mode. The owner retains
+the charged capture and its write inputs.
+It holds no HTTP response, execution permit or processor. Each freed slot
+goes to the oldest handoff before a new arrival can take it. Increasing the
+write limit promotes eligible handoffs immediately. Shrinking the limit
+preserves accepted work. Shutdown drains both stages before closing storage.
+Other producers use the write queue directly.
+
+During sustained storage failure, preserve live execution and already accepted
+captures. Reject the newest recording when the handoff buffer fills or its
+charge would exceed the shared memory limit. With metrics enabled, watch
+`rivet_workflow_recording_persistence_pending_handoffs` for accumulating work.
+Queue rejections increment `rivet_workflow_recording_persistence_dropped_total`
+even when the warning is rate limited. For an admitted evidence handle, the
+server attempts to record the known execution outcome and mark replay
+unavailable. If PostgreSQL is unreachable, the diagnostic can be the only
+record of the failed update. When no evidence handle exists, a rejected
+published capture still logs the request correlation ID, even with metrics
+disabled. Background LLM-profile health notifications for rejected captures
+use a single writer with at most 256 outstanding updates, including the active
+one. Excess notifications are diagnosed without starting another database
+operation. Durable publication retains its own notification and recovery path.
+
+Until durable publication, a process crash can also lose in-memory work.
+
+Only the active [worker transfer turn](hosted-execution-isolation-candidate.md)
+can hold an optional root recording allowance. It consumes one reservation
+and 32,896 estimated bytes from the shared budget until replaced by exact
+credit or released on settlement. Declining the allowance falls back to
+exact admission without counting a rejection. The worker still waits for
+the API to acknowledge custody before releasing its recording.
+
 Measurement is shared across admission and preparation. Encoding and direct
 uploads reserve their working headroom once, for strings, UTF-8 and compression;
 re-encoding resets the borrowed writer reservation before a later write.
@@ -234,19 +362,26 @@ outcomes and costs remain separate; managed evidence uses its existing capacity
 unavailability state and child captures mark coverage incomplete. The v1 replay
 payload format, immutable artifacts and retry protocol are unchanged. Compare
 large traces as well as mixed workloads when measuring request latency.
-Experiments with worker encoding and combined preparation did not meet the
-latency criteria. Check event-loop delay and p95 alongside replay correctness.
+Check event-loop delay and p95 alongside replay correctness.
 Start timestamps are captured before queuing, so a storage backlog does not
 shift a run to a later time. Repeated missing-child notifications coalesce per
 root, and a dropped root capture marks availability only after registration.
+
+Registration, the execution outcome and any unavailability update for a
+rejected capture share one metadata admission slot while pending. Each write
+joins the queue after its predecessor settles, leaving both writers free
+for runnable work. Shutdown waits for the last update in each chain, including
+work queued after a failure. Independent updates such as missing-child reports
+count separately.
 
 | Boundary                                   | Current bound                                                                                                       |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | Owner lease / renewal                      | 180 seconds / 30 seconds; server owners batch renewals                                                              |
 | Upload handle                              | One hour after registration or a valid active-owner renewal/outcome; deletion always fences it                      |
 | Metadata / outcome / manifest              | 32 KiB / 4 KiB / 64 KiB database limits; registration input limited to 24 KiB                                       |
-| Pending metadata admission                 | Stop new asynchronous registration at 256 pending jobs; admitted runs can still enqueue their completion            |
-| Deferred raw captures                      | Existing queue count/fallback plus the shared capture memory reservation; admission does not serialize payloads     |
+| Pending metadata admission                 | Stop new registration at 256 pending chains. Admitted runs can still enqueue their completion                       |
+| Deferred raw captures                      | Write queue plus at most 128 published root handoffs or 128 MiB, charged to the same process limits                 |
+| Profile health recording notifications     | At most 256 outstanding writes per process. Report excess notifications without starting more database work         |
 | Capture/prepared memory admission          | 256 MiB estimated per process; 64 MiB per raw capture; preparation retains its working reservation until settlement |
 | Active preparation/verification accounting | 256 MiB per process; existing per-artifact 100 MiB bound remains                                                    |
 | Durable pending compressed bytes           | 1 GiB per installation, admitted under a transaction advisory lock                                                  |
@@ -317,10 +452,21 @@ design, not an implied guarantee of this metadata protocol.
 
 ## Local verification
 
-The managed CI lane runs `test:recording-durability-managed`: disposable local
-PostgreSQL/MinIO, abrupt child-process exit after upload, fresh-owner recovery,
-uncertain transaction acknowledgements, concurrent publication/deletion,
+Run the wire-level tests for conditional PUTs, cancellation and worker shutdown
+with `yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/managed-artifact-transport.test.ts`.
+
+The managed CI lane runs `test:recording-durability-managed` with disposable
+PostgreSQL and MinIO. It covers abrupt child-process exit after upload before
+the ready flag commits, rollback with a pending receipt, fresh-owner recovery,
+shared notification commits, failed receipt recovery, shutdown during a batch,
+two writers competing for the last pending bytes, lost acknowledgements
+after manifest and publication commits, concurrent publication/deletion,
 conflicting content, partial upload and the real API execution route.
+The blocked-write check holds registration open across two waves of four
+requests, verifies permit release, then fills the remaining handoff slots.
+The next run must still succeed. After recovery the first eight replays must
+be available and the overflow run must have a successful outcome with
+`availability=unavailable` and `reason=capacity`.
 `verify-managed-workflow-schema.mjs` checks the real migration and bounded
 trigger-install lock contention, including preserved legacy rows.
 

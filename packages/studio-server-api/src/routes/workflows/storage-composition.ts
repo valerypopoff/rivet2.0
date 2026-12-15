@@ -1,4 +1,5 @@
 import { flushLLMProfileHealthRecordingOutcomes } from '../../llm-profile-health/recording-outcomes.js';
+import { getApiRuntimeProfile } from '../../runtime-profile.js';
 import { ManagedWorkflowBackend } from './managed/backend.js';
 import { createManagedWorkflowOperations } from './managed/operations.js';
 import { flushEvidenceWork } from './recording-evidence-work.js';
@@ -11,7 +12,10 @@ export function createWorkflowStorageServices(): WorkflowStorageServices {
   const config = getManagedWorkflowStorageConfig();
   return new WorkflowStorageServices({
     createManaged: () =>
-      new ManagedWorkflowBackend(config, undefined, { createOperations: createManagedWorkflowOperations }),
+      new ManagedWorkflowBackend(config, undefined, {
+        createOperations: createManagedWorkflowOperations,
+        recordingUploads: getApiRuntimeProfile() === 'execution',
+      }),
     flushRecordings: async () => {
       await flushEvidenceWork();
       await flushWorkflowExecutionRecordingPersistence();

@@ -19,10 +19,7 @@ import {
   writeWorkflowEventSettings,
   workflowEventSettingsRepository,
 } from '../workflow-events/settings.js';
-import {
-  runOutsideAppSettingsSnapshot,
-  runWithAppSettingsSnapshot,
-} from '../app-settings/settings-repository.js';
+import { runOutsideAppSettingsSnapshot, runWithAppSettingsSnapshot } from '../app-settings/settings-repository.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 import {
   savedWorkflowEventQueriesRepository,
@@ -49,6 +46,7 @@ test('analytics limits the source, field types, interval and statistic before ex
   const query = {
     mode: 'analytics',
     source: { from: base.from, to: base.to, eventName: 'a turn' },
+    timeBucket: { unit: 'week', timeZone: 'Asia/Tbilisi' },
     entity: field,
     property: 'max',
     input: { field, type: 'number' },
@@ -59,17 +57,26 @@ test('analytics limits the source, field types, interval and statistic before ex
     reports: [{ name: 'Depth', id: 'ca264d56-60a4-4db2-bde2-98cf1d7e7c66', query, fields: [query.input] }],
   };
   assert.deepEqual(parseAnalysisLibrary(library), library);
+  const withColumns = (columns: string[]) => ({ ...library, reports: [{ ...library.reports[0], columns }] });
+  const reordered = withColumns(['count', 'value']);
+  assert.deepEqual(parseAnalysisLibrary(reordered), reordered);
+  for (const columns of [['group'], ['value', 'value'], ['input']]) {
+    assert.throws(() => parseAnalysisLibrary(withColumns(columns)), { status: 400 });
+  }
   const breakdown = { kind: 'data', path: ['story'] };
   const byStory = { ...library.reports[0], query: { ...query, breakdown } };
   assert.throws(() => parseAnalysisLibrary({ ...library, reports: [byStory] }), /breakdown field/);
   const compiled = compileAnalysis(parseAnalysis(query));
   assert.ok(!compiled.text.includes('field with spaces') && !compiled.text.includes('a turn'));
   assert.ok(compiled.values.includes('a turn'));
+  assert.ok(compiled.values.includes('Asia/Tbilisi'));
   for (const invalid of [
     { entity: undefined },
     { input: { field, type: 'string' } },
     { property: 'changed' },
     { statistic: 'unknown' },
+    { timeBucket: { unit: 'hour', timeZone: 'Unknown/City' } },
+    { timeBucket: { unit: 'second', timeZone: 'UTC' } },
     { gapLimitSeconds: 5 },
     { property: 'elapsed', input: undefined, gapLimitSeconds: 0 },
     { source: { ...query.source, limit: 1 } },
@@ -314,6 +321,8 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
     for (const queries of [
       ...invalidSavedCollections(item),
       [{ ...item, name: ' ' }],
+      [{ ...item, last: { amount: 1, unit: 'fortnights' } }],
+      ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER].map((amount) => [{ ...item, last: { amount, unit: 'hours' } }]),
       [{ ...item, definition: { ...item.definition, columns: ['time', 'time'] } }],
       [
         {
@@ -651,6 +660,29 @@ test('inferred field definitions cannot enlarge a saved collection past its stor
     Buffer.byteLength(JSON.stringify({ queries: queries.map((q) => ({ ...q, definition: normalized })) })) > 256 * 1024,
   );
   assert.throws(() => parseSavedCombine(raw), /256 KiB/);
+});
+
+test('discovery counts only queryable paths and keeps checking their types after reaching the limit', async () => {
+  const longest = 'x'.repeat(256);
+  const turn = (data: Record<string, unknown>) => ({ eventName: 'turn', data });
+  const rows = [
+    turn({ '': { bad: true }, [longest + 'x']: true, [longest]: true, story: { id: 1 } }),
+    turn(Object.fromEntries(Array.from({ length: 254 }, (_, i) => ['field' + i, i]))),
+  ];
+  const pool = {
+    connect: async () => ({ query: async () => ({ rows }), release() {} }),
+  } as unknown as Pool;
+  const store = new WorkflowEventStore(pool, pool);
+  const range = { from: base.from, to: base.to };
+  assert.equal((await store.fields(range)).truncated, false);
+
+  rows.push(turn({ overflow: true, story: { id: '007' } }));
+  const sample = await store.fields(range);
+  assert.equal(sample.fields.length, 256);
+  assert.equal(sample.truncated, true);
+  assert.deepEqual(sample.fields[0]?.field, { kind: 'data', path: [longest] });
+  assert.deepEqual(sample.fields[1], { field: { kind: 'data', path: ['story', 'id'] }, types: ['number', 'string'] });
+  assert.deepEqual(sample.fields.at(-1)?.field, { kind: 'data', path: ['field253'] });
 });
 
 test('readers discard results when their store is replaced during SQL', async () => {

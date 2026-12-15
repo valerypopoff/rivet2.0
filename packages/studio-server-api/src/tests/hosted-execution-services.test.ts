@@ -10,6 +10,7 @@ import {
   decodeExecutionMessage,
   encodeExecutionMessage,
   HOSTED_EXECUTION_PROTOCOL,
+  type RootCaptureTurn,
 } from '../hosted-execution/protocol.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { ExecutionMessageBudget, ExecutionMessageSender } from '../hosted-execution/message-sender.js';
@@ -212,7 +213,8 @@ void test('capture handoffs settle independently of unrelated accepted work afte
       nextReady = true;
       return value;
     });
-    await Promise.resolve();
+    // Let the service handler and its promise chain run before checking the barrier.
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(nextReady, false, 'Only one capture may prepare its transfer at a time.');
     let closed = false;
     const closing = first.settle().then(() => {
@@ -308,6 +310,70 @@ void test('recording custody is reserved before transfer and abandoned offers ar
   assert.equal(recordingMemory.snapshot().estimatedBytes, before.estimatedBytes);
 });
 
+void test('root transfer grants charge before receipt, accept once and release the turn at settlement', async () => {
+  const before = recordingMemory.snapshot();
+  const owner = new RunServices({ datasetProvider: new InMemoryDatasetProvider([]) });
+  const next = new RunServices({ datasetProvider: new InMemoryDatasetProvider([]) });
+  const createdAt = '2026-01-02T03:04:05Z';
+  try {
+    owner.close(); // Closing graph services must not interrupt the accepted recording.
+    const { turnId, characters } = (await owner.invoke('capture.begin', [createdAt])) as RootCaptureTurn;
+    assert.ok(characters > 0);
+    assert.equal(recordingMemory.snapshot().captures, before.captures + 1);
+    assert.ok(recordingMemory.snapshot().estimatedBytes >= before.estimatedBytes + 4 * characters);
+    assert.throws(() => owner.takeCapture(turnId), /not acknowledged/);
+    await assert.rejects(owner.invoke('capture.accept', [turnId, 'x'.repeat(characters + 1)]), /exceeds/);
+    const bytes = 'recording 🚀';
+    await owner.invoke('capture.accept', [turnId, bytes]);
+    await assert.rejects(owner.invoke('capture.accept', [turnId, bytes]), /does not match/);
+    const capture = owner.takeCapture(turnId);
+    try {
+      const waiting = next.invoke('capture.begin', [createdAt]);
+      await owner.settle();
+      await withAsyncDeadline(waiting, 'terminal root releases transfer turn');
+      await next.settle(); // The next worker exited before sending bytes.
+      assert.equal(capture.createdAt, createdAt);
+      assert.equal(capture.characters, bytes.length);
+      assert.equal(capture.serialized, bytes);
+      assert.equal(recordingMemory.snapshot().captures, before.captures + 1);
+    } finally {
+      recordingMemory.discard(capture);
+    }
+  } finally {
+    await Promise.all([owner.settle(), next.settle()]);
+  }
+  assert.deepEqual(recordingMemory.snapshot(), before);
+});
+
+void test('large and budget-constrained root transfers use one exact reservation without leaking the offer', async () => {
+  const before = recordingMemory.snapshot();
+  const createdAt = '2026-01-02T03:04:05Z';
+  for (const constrained of [false, true]) {
+    const owner = new RunServices({ datasetProvider: new InMemoryDatasetProvider([]) });
+    const held = recordingMemory.createCreditLease();
+    try {
+      if (constrained) assert.ok(held.resize(before.maxBytes - before.estimatedBytes - 4096));
+      const { turnId, characters } = (await owner.invoke('capture.begin', [createdAt])) as RootCaptureTurn;
+      assert.equal(characters === 0, constrained);
+      const bytes = 'x'.repeat(characters + 1);
+      const id = (await owner.invoke('capture.reserve', [bytes.length, createdAt, turnId])) as string;
+      assert.equal(recordingMemory.snapshot().captures, before.captures + 1);
+      await owner.invoke('capture.accept', [id, bytes]);
+      await owner.invoke('capture.end', [turnId]);
+      const capture = owner.takeCapture(id);
+      try {
+        assert.equal(capture.serialized, bytes);
+      } finally {
+        recordingMemory.discard(capture);
+      }
+    } finally {
+      held.release();
+      await owner.settle();
+    }
+    assert.deepEqual(recordingMemory.snapshot(), before);
+  }
+});
+
 void test('child recording policy preserves the earlier runtime snapshot independently of root recording options', async () => {
   const disabled = new RunServices({ datasetProvider: new InMemoryDatasetProvider([]) });
   assert.equal(disabled.capabilities.childRecording, undefined);
@@ -321,14 +387,20 @@ void test('child recording policy preserves the earlier runtime snapshot indepen
   await configured.settle();
 });
 
-void test('encoded child recordings deliver retained bytes to their persistence owner', async () => {
+void test('a pending child sink retains its bytes but cannot block the next root transfer at settlement', async () => {
   const before = recordingMemory.snapshot();
+  const next = new RunServices({ datasetProvider: new InMemoryDatasetProvider([]) });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let capture: Parameters<NonNullable<HostedRunServices['onEncodedSubgraphProjectRun']>>[0] | undefined;
   const owner = new RunServices({
     datasetProvider: new InMemoryDatasetProvider([]),
     onSubgraphProjectRun: () => assert.fail('The encoded sink must not reconstruct a recorder.'),
     onEncodedSubgraphProjectRun: (run) => {
       capture = run;
+      return held;
     },
   });
   assert.equal(owner.capabilities.childRecording?.encoded, true);
@@ -342,7 +414,15 @@ void test('encoded child recordings deliver retained bytes to their persistence 
   assert.equal(owner.pending, 0, 'Queue work must wait for discarded child copies.');
   assert.throws(() => owner.takeCapture(String(captureId)), /own persistence owner/);
   await owner.invoke('capture.end', [turnId]);
-  await owner.settle();
+  await owner.invoke('capture.begin', ['2026-01-02T03:04:05Z']);
+  const closing = owner.settle();
+  try {
+    await withAsyncDeadline(next.invoke('capture.begin', []), 'root turn release while child sink is pending');
+    assert.equal(owner.pending, 1);
+  } finally {
+    release();
+    await Promise.all([closing, next.settle()]);
+  }
   assert.ok(capture);
   assert.equal(capture.recordingId, 'fixture-recording');
   assert.equal(recordingMemory.serialize(capture.recorder), 'encoded');

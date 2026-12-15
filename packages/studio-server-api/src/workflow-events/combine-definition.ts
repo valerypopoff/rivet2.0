@@ -12,6 +12,7 @@ import type {
 } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import {
   checkEventRange,
+  eventBucketSchema,
   eventFieldSchema,
   eventRuleSchema,
   EventQueryError,
@@ -57,6 +58,7 @@ const source = z.strictObject({
 });
 const schema = z.strictObject({
   mode: z.literal('combine'),
+  timeBucket: eventBucketSchema,
   from: date,
   to: date,
   match: z.enum(['run', 'fields']),

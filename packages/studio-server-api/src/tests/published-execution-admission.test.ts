@@ -7,6 +7,22 @@ import {
   toPublishedExecutionAdmissionError,
 } from '../published-execution-admission.js';
 
+test('only enforced permits require terminal reply ordering, independent of occupancy and limit changes', () => {
+  for (const mode of ['enforce', 'observe', 'disabled'] as const) {
+    const admission = createPublishedExecutionAdmission({ maxActiveRuns: 2, mode, retryAfterSeconds: 1 });
+    const grant = admission.acquire('workflow-endpoint');
+    assert.ok(grant.kind === 'accepted');
+    assert.equal(grant.permit.enforced, mode === 'enforce');
+    admission.setMaxActiveRuns(1);
+    assert.equal(grant.permit.enforced, mode === 'enforce');
+    grant.permit.release();
+    const next = admission.acquire('workflow-endpoint');
+    assert.ok(next.kind === 'accepted');
+    assert.equal(next.permit.enforced, mode === 'enforce');
+    next.permit.release();
+  }
+});
+
 test('live limits preserve accepted permits, draining and the caller configuration', () => {
   const config = { maxActiveRuns: 2, mode: 'enforce' as const, retryAfterSeconds: 3 };
   const limits: number[] = [];

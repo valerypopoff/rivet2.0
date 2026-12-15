@@ -93,6 +93,9 @@ hosted web, editor, browser-side Core, shared types and evaluations rebuild auto
 the browser refreshes once unsaved edits, active work and dialogs permit it.
 Build failures retain the last working bundle. This is rebuild-and-refresh,
 not React component-state-preserving HMR, and large frontend builds take time.
+The API runs compiled code. After changing API behavior or a shared request
+contract, rerun the same dev launcher (for example, `yarn studio-server:dev:local-storage`)
+to rebuild the backend before testing the updated dashboard.
 Refresh admission includes Browser runs in inactive project snapshots, not just
 the currently visible run flag. The active project's cached snapshot is excluded
 because its live atom is authoritative and the cached copy may be stale.

@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { WORKFLOW_PUBLISHED_VERSION_COMMENT_MAX_LENGTH } from '../../../../studio-server-shared/workflow-types.js';
 import { validateBody } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { isControlPlaneApiProfile } from '../../runtime-profile.js';
 import { createHttpError } from '../../utils/httpError.js';
 import { ownReferenceRecoveryRequest } from './reference-recovery-http.js';
 import { createJsonBodyParser } from '../../middleware/body-parsers.js';
@@ -238,34 +237,34 @@ export function registerWorkflowPublicationHttpRoutes(workflowsRouter: Router, j
       res.json(await references.readWorkflowReferenceOverview());
     }),
   );
-  if (isControlPlaneApiProfile()) {
-    const id = z.string().min(1).max(256);
-    const recoveryScope = z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('bundle'), bundleId: z.string().uuid() }).strict(),
-      z.object({ kind: z.literal('references'), projectId: id, revisionId: id }).strict(),
-      z.object({ kind: z.literal('contributes'), projectId: id }).strict(),
-    ]);
-    workflowsRouter.post(
-      '/projects/reference-recovery',
-      createJsonBodyParser(() => REFERENCE_RECOVERY_LIMITS.bodyBytes),
-      validateBody(recoveryScope),
-      asyncHandler(async (req, res) => {
-        const owner = ownReferenceRecoveryRequest(req, res);
-        try {
-          const references = await getWorkflowReferences();
-          const result = await references.recoverProjectReferences(req.body, owner.signal, owner.authorized);
-          if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
-          owner.signal.throwIfAborted();
-          res.json(result);
-        } catch (error) {
-          if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
-          throw error;
-        } finally {
-          owner.cleanup();
-        }
-      }),
-    );
-  }
+
+  const id = z.string().min(1).max(256);
+  const recoveryScope = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('bundle'), bundleId: z.string().uuid() }).strict(),
+    z.object({ kind: z.literal('references'), projectId: id, revisionId: id }).strict(),
+    z.object({ kind: z.literal('contributes'), projectId: id }).strict(),
+  ]);
+  workflowsRouter.post(
+    '/projects/reference-recovery',
+    createJsonBodyParser(() => REFERENCE_RECOVERY_LIMITS.bodyBytes),
+    validateBody(recoveryScope),
+    asyncHandler(async (req, res) => {
+      const owner = ownReferenceRecoveryRequest(req, res);
+      try {
+        const references = await getWorkflowReferences();
+        const result = await references.recoverProjectReferences(req.body, owner.signal, owner.authorized);
+        if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
+        owner.signal.throwIfAborted();
+        res.json(result);
+      } catch (error) {
+        if (!owner.authorized()) throw createHttpError(403, 'Forbidden');
+        throw error;
+      } finally {
+        owner.cleanup();
+      }
+    }),
+  );
+
   const releaseReviewSchema = z.object({
     relativePath: workflowPathSchema,
     preconditions: draftPublicationPreconditionsSchema,

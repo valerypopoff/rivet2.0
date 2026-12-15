@@ -81,7 +81,7 @@ export type ManagedWorkflowContext = {
 export function createManagedWorkflowContext(
   config: ManagedWorkflowStorageConfig,
   blobStore?: ManagedWorkflowBlobStore,
-  options?: { migrationMode?: 'copy' | 'verify' },
+  options?: { migrationMode?: 'copy' | 'verify'; recordingUploads?: boolean },
 ): ManagedWorkflowContext {
   // Reject expected configuration failures before acquiring a shared lease.
   // A synchronous context-construction failure has no owner to dispose it.
@@ -98,10 +98,12 @@ export function createManagedWorkflowContext(
     runBackgroundTasks && maintenanceConfig.enabled
       ? getManagedWebAppActionRetentionConfig(process.env, maintenanceConfig.batchSize)
       : undefined;
-  const resolvedBlobStore = blobStore ?? new S3ManagedWorkflowBlobStore(config);
-  // Reuse the same S3 contract with the fixed runtime prefix only on the
-  // maintenance owner. Execution replicas must not allocate audit work or an
-  // extra object-store client for the high-volume published endpoint path.
+  const resolvedBlobStore =
+    blobStore ??
+    new S3ManagedWorkflowBlobStore(config, 'workflows', {
+      recordingUploads: runBackgroundTasks && options?.recordingUploads === true,
+    });
+  // Only the maintenance owner needs a client for the runtime-libraries prefix.
   let runtimeLibrariesBlobStore: S3ManagedWorkflowBlobStore | undefined;
   let poolLease: ReturnType<typeof acquireManagedPostgresPool>;
   try {

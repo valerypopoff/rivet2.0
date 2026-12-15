@@ -75,10 +75,10 @@ export function createIsolatedEndpointSession(
             options,
             signal,
             debugger: debuggerObserver,
-            foreground(response) {
+            foreground(response, releaseAdmission) {
               if (onProfile) foregroundRoundTripMs = performance.now() - dispatchedAt;
               if (input.telemetry && response.telemetry) Object.assign(input.telemetry, response.telemetry);
-              onForeground(response);
+              onForeground(response, releaseAdmission);
             },
             observe(outcome) {
               if (input.telemetry && outcome.telemetry) Object.assign(input.telemetry, outcome.telemetry);

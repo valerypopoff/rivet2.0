@@ -60,6 +60,22 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
       ['failed'],
     );
     assert.equal((await query({ sources: [order, { ...payment, pick: 'all' }] })).rows.length, 3);
+    // A valid payment in another hour must not match or affect the match count.
+    await admin.query(
+      "UPDATE workflow_events SET recorded_at=recorded_at-interval '1 hour' WHERE source='combine-fixture' AND event_name='payments'",
+    );
+    const split = await query({ timeBucket: { unit: 'hour', timeZone: 'UTC' } });
+    assert.deepEqual(
+      split.rows.map((row) => row.counts),
+      [
+        [1, 0],
+        [1, 0],
+      ],
+    );
+    assert.equal(split.rows[0]?.bucketStart, new Date(now - 2000).toISOString().slice(0, 13) + ':00:00.000000Z');
+    await admin.query(
+      "UPDATE workflow_events SET recorded_at=recorded_at+interval '1 hour' WHERE source='combine-fixture' AND event_name='payments'",
+    );
     assert.equal(
       (
         await query({

@@ -43,10 +43,12 @@ await settings.initializeAppSettingsRepositories();
 startupPhase('initialize workflow storage');
 await storage.initializeWorkflowStorage();
 startupPhase('prepare fixture project');
-if (process.env.RIVET_ASYNC_TEST_BENCHMARK === 'true') {
+const holdRecordingWork = process.env.RIVET_ASYNC_TEST_HOLD_RECORDING_WORK === 'true';
+if (process.env.RIVET_ASYNC_TEST_BENCHMARK === 'true' || holdRecordingWork) {
   const { writeRunRecordingsSettings } = await import('../../routes/workflows/recordings-config.js');
   await writeRunRecordingsSettings({
-    maxPendingWrites: Number(process.env.RIVET_ASYNC_TEST_MAX_PENDING_WRITES ?? 1000),
+    // A head plus three pending writes fills on the first four-client burst.
+    maxPendingWrites: holdRecordingWork ? 3 : Number(process.env.RIVET_ASYNC_TEST_MAX_PENDING_WRITES ?? 1000),
     maxRunsPerEndpoint: 10000,
     retentionDays: 1,
   });
@@ -55,7 +57,7 @@ let releaseRecordingWork: (() => void) | undefined;
 let finishSnapshotTiming: (() => Record<string, unknown>) | undefined;
 let readSnapshotTiming: (() => Record<string, unknown>) | undefined;
 const recordingWork = { registrations: 0, outcomes: 0 };
-if (process.env.RIVET_ASYNC_TEST_HOLD_RECORDING_WORK === 'true') {
+if (holdRecordingWork) {
   const gate = new Promise<void>((resolve) => {
     releaseRecordingWork = resolve;
   });
@@ -277,7 +279,26 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       return;
     }
     if (message.command === 'recording-work-state') {
-      reply({ id: message.id, result: recordingWork });
+      reply({ id: message.id, result: { ...recordingWork, ...getWorkflowExecutionRecordingPersistenceMetrics() } });
+      return;
+    }
+    if (message.command === 'fill-recording-handoffs' && holdRecordingWork) {
+      // Fill only the remaining count slots behind real blocked writers. This
+      // avoids exhausting the independent registration limit before the probe.
+      const { MAX_PENDING_RECORDING_HANDOFFS } = await import('../../routes/workflows/recording-persistence-queue.js');
+      const { enqueueWorkflowExecutionRecordingPersistence } = await import(
+        '../../routes/workflows/recording-persistence.js'
+      );
+      const { pendingHandoffs } = getWorkflowExecutionRecordingPersistenceMetrics();
+      assert.ok(pendingHandoffs > 0);
+      for (let i = pendingHandoffs; i < MAX_PENDING_RECORDING_HANDOFFS; i++)
+        assert.ok(
+          enqueueWorkflowExecutionRecordingPersistence(async () => {}, undefined, 0, {
+            deferredCapture: 'root',
+            publishedEndpoint: true,
+          }),
+        );
+      reply({ id: message.id, result: true });
       return;
     }
     if (message.command === 'durability-off' || message.command === 'durability-on') {
@@ -325,16 +346,17 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       }
       const { getPublishedExecutionAdmission } = await import('../../published-execution-admission.js');
       let peakPendingWrites = 0;
+      let peakPendingHandoffs = 0;
       let peakPoolWaiting = 0;
       let peakRss = process.memoryUsage.rss();
       const history: Record<string, number>[] = [];
       let lastSample = 0;
       const samples = setInterval(() => {
         peakRss = Math.max(peakRss, process.memoryUsage.rss());
-        peakPendingWrites = Math.max(
-          peakPendingWrites,
-          getWorkflowExecutionRecordingPersistenceMetrics().pendingWrites,
-        );
+        const persistence = getWorkflowExecutionRecordingPersistenceMetrics();
+        peakPendingWrites = Math.max(peakPendingWrites, persistence.pendingWrites);
+        // The same fixture also runs against older builds without a handoff stage.
+        peakPendingHandoffs = Math.max(peakPendingHandoffs, persistence.pendingHandoffs ?? 0);
         peakPoolWaiting = Math.max(peakPoolWaiting, getManagedPostgresPoolMetrics().waiting);
         const now = Date.now();
         if (now - lastSample >= 1000 && history.length < 600) {
@@ -344,7 +366,8 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
             rss: process.memoryUsage.rss(),
             heapUsed: process.memoryUsage().heapUsed,
             activeRuns: getPublishedExecutionAdmission().getSnapshot().activeRuns,
-            pendingWrites: getWorkflowExecutionRecordingPersistenceMetrics().pendingWrites,
+            pendingWrites: persistence.pendingWrites,
+            pendingHandoffs: persistence.pendingHandoffs,
             ...(recordingMemory ? { estimatedBytes: recordingMemory.snapshot().estimatedBytes } : {}),
           });
         }
@@ -366,6 +389,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
           eventLoopMaxMs: histogram.max / 1e6,
           peakRss,
           peakPendingWrites,
+          peakPendingHandoffs,
           peakPoolWaiting,
           history,
         };
@@ -398,7 +422,7 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
           active: () => getActiveHttpExecutionCount() + getPublishedExecutionAdmission().getSnapshot().activeRuns,
           pending: () => {
             const state = getWorkflowExecutionRecordingPersistenceMetrics();
-            return state.activeWrites + state.pendingWrites;
+            return state.activeWrites + state.pendingWrites + (state.pendingHandoffs ?? 0);
           },
           async flush() {
             await flushEvidenceWork();
@@ -562,6 +586,8 @@ async function handleCommand(message: FixtureCommand): Promise<void> {
       await projects.moveWorkflowProject(hostedSubgraphFixture.target.relativePath, hostedSubgraphFixture.foreignPath);
       reply({ id: message.id, result: true });
     } else if (message.command === 'scheduled-recordings') {
+      if (holdRecordingWork)
+        await (await import('../../routes/workflows/recording-evidence-work.js')).flushEvidenceWork();
       await storage.flushWorkflowExecutionRecordingPersistence();
       reply({
         id: message.id,
