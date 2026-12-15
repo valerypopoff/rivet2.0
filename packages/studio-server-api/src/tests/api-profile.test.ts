@@ -17,12 +17,14 @@ import {
 import { HostedExecutionCapacityError } from '../hosted-execution/capacity-error.js';
 import { HostedExecutionRuntime, type HostedExecutionScope } from '../hosted-execution/runtime.js';
 import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
+import { getStudioMetrics } from '../metrics.js';
 import { createProxySettingsSnapshot } from '../proxy-settings-snapshot.js';
 import { publicRouteSettingsRepository } from '../public-route-settings.js';
 import { createPublishedExecutionAdmission, getPublishedExecutionAdmission } from '../published-execution-admission.js';
 import { MAX_EVALUATION_RECORDING_BYTES } from '../routes/workflows/evaluation-runs.js';
 import type { HostedProcessorInput } from '../routes/workflows/hosted-processor.js';
 import { MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES } from '../routes/workflows/local-editor-recording-limits.js';
+import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
 import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-events.js';
 import { disposeRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
@@ -1225,6 +1227,98 @@ test('a combined API serving during maintenance moves all public routes on one s
       await assertRoute404(baseUrl + '/internal/workflows-latest/missing', 'POST', 'Latest workflow not found');
     } finally {
       await server.close();
+    }
+  });
+});
+
+test('enforced replies require worker custody or terminal handoff and never wait for an async tail', async (t) => {
+  await withApiEnv({}, async () => {
+    await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
+    const { storage } = managedFixture;
+    const item = await storage.createWorkflowProjectItem('', 'Handoff fixture');
+    await storage.publishWorkflowProjectItem(item.relativePath, { endpointName: 'handoff-probe' });
+    const admission = createPublishedExecutionAdmission({ mode: 'enforce', maxActiveRuns: 2, retryAfterSeconds: 1 });
+    t.mock.method(getPublishedExecutionAdmission(), 'acquire', admission.acquire);
+    let graphSettled = true;
+    let failure: 'capture' | 'settlement' | 'capacity' | undefined;
+    let response: import('node:http').ServerResponse;
+    const sentBeforeHandoff: boolean[] = [];
+    const permitsAfterOutput: number[] = [];
+    const releaseAdmission = t.mock.fn(() => {});
+    let hosted = false;
+    const worker = await startServer('execution', {
+      workflowSessionFactory: async () => ({
+        async runEncoded(foreground) {
+          foreground({ json: '"ok"', durationMs: 7, graphSettled }, hosted ? releaseAdmission : undefined);
+          sentBeforeHandoff.push(response.writableEnded);
+          permitsAfterOutput.push(admission.getSnapshot().activeRuns);
+          if (failure === 'settlement') throw new Error('worker cleanup failed after foreground success');
+          const createdAt = new Date().toISOString();
+          const capture = failure ? recordingMemory.reserveEncodedCapture(2, createdAt) : undefined;
+          if (capture) recordingMemory.acceptEncodedCapture(capture, '{}');
+          return {
+            invoked: true,
+            createdAt,
+            encodedRecording: capture,
+            durationMs: 9,
+            recorder: null,
+            status: 'succeeded',
+          };
+        },
+      }),
+    });
+    worker.server.prependListener('request', (_req, res) => {
+      response = res;
+    });
+    try {
+      const initial = recordingMemory.snapshot();
+      const diagnostics = t.mock.method(console, 'error', () => {});
+      const faults = t.mock.method(getStudioMetrics(), 'recordWorkflowRecordingPersistenceFailure', () => {});
+      const drops = t.mock.method(getStudioMetrics(), 'recordWorkflowRecordingPersistenceDrop', () => {});
+      const inspection = t.mock.method(recordingMemory, 'retainedBytes', () => {
+        throw new Error('recording inspection failed');
+      });
+      for (const [limit, settled, fault, workerCustody] of [
+        [2, true],
+        [1, true],
+        [1, false],
+        [1, true, 'capture'],
+        [1, true, 'settlement'],
+        [1, true, 'capacity'],
+        [1, true, undefined, true],
+        [1, false, undefined, true],
+      ] as const) {
+        admission.setMaxActiveRuns(limit);
+        hosted = workerCustody === true;
+        graphSettled = settled;
+        failure = fault;
+        if (fault === 'capacity') t.mock.method(recordingMemory, 'retain', () => false);
+        const reply = await fetch(worker.baseUrl + '/workflows/handoff-probe', {
+          method: 'POST',
+          signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(reply.status, 200);
+        assert.equal(reply.headers.get('x-duration-ms'), '7');
+        assert.equal(await reply.json(), 'ok');
+        assert.equal(admission.getSnapshot().activeRuns, 0);
+        if (fault) {
+          const correlationId = reply.headers.get('x-rivet-correlation-id');
+          assert.ok(correlationId);
+          assert.ok(
+            diagnostics.mock.calls.some(({ arguments: [, context] }) => context?.correlationId === correlationId),
+            'each loss without a durable row must identify the affected request',
+          );
+        }
+      }
+      assert.deepEqual(sentBeforeHandoff, [false, false, true, false, false, false, true, true]);
+      assert.deepEqual(permitsAfterOutput, [1, 1, 1, 1, 1, 1, 0, 1]);
+      assert.equal(releaseAdmission.mock.callCount(), 1);
+      assert.equal(inspection.mock.callCount(), 1);
+      assert.equal(faults.mock.callCount(), 2);
+      assert.equal(drops.mock.callCount(), 1);
+      assert.deepEqual(recordingMemory.snapshot(), initial);
+    } finally {
+      await worker.close();
     }
   });
 });

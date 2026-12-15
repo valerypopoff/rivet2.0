@@ -6,6 +6,7 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { getWorkflowRecordingCreatedAt } from '../../../../studio-server-shared/workflow-recording-time.js';
 import { getManagedWorkflowRelativePathFromVirtualPath } from '../../../../studio-server-shared/workflow-types.js';
+import { recordStudioMetrics } from '../../metrics.js';
 import { reportRecordingFailure, type RecordingDiagnosticContext } from './recording-diagnostics.js';
 import { EncodedRecordingCapture, isRecordingMemoryCapacityError, recordingMemory } from './recording-memory.js';
 import { enqueueWorkflowExecutionRecordingPersistence } from './recording-persistence.js';
@@ -37,10 +38,12 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | Encode
     recordingMemory.discard(recorder);
     return;
   }
+  const recordingId = 'recordingId' in run ? run.recordingId : String(run.recorder.recordingId);
   const diagnostic: RecordingDiagnosticContext = {
     projectId,
     graphId,
     correlationId,
+    recordingId,
     surface: 'subgraph_project',
     runKind: version,
     phase: 'serialization',
@@ -55,6 +58,8 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | Encode
     run.createdAt ??
     (recorder instanceof EncodedRecordingCapture ? recorder.createdAt : getWorkflowRecordingCreatedAt(recorder.events));
   if (!recordingMemory.retain(recorder, [projectContents, datasetsContents])) {
+    recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceDrop());
+    reportRecordingFailure(undefined, { ...diagnostic, phase: 'admission' });
     void incompleteChildEvidence(root);
     return;
   }
@@ -91,7 +96,7 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | Encode
                 correlationId,
               },
             },
-            'recordingId' in run ? run.recordingId : String((run as SubgraphProjectRun).recorder.recordingId),
+            recordingId,
           );
           await root.repository!.outcome(evidenceHandle, { state: status, durationMs });
         }
@@ -136,10 +141,11 @@ export function enqueueSubgraphProjectRecording(run: SubgraphProjectRun | Encode
     },
     diagnostic,
     recordingMemory.retainedBytes(recorder),
-    { deferredCapture: true, acceptedEvidence: !!root, finalize: () => recordingMemory.discard(recorder) },
+    { deferredCapture: 'child', acceptedEvidence: !!root, finalize: () => recordingMemory.discard(recorder) },
   );
   if (!accepted) {
     recordingMemory.discard(recorder);
-    void incompleteChildEvidence(root);
+    if (root) void incompleteChildEvidence(root);
+    else reportRecordingFailure(undefined, { ...diagnostic, phase: 'admission' });
   }
 }

@@ -42,12 +42,12 @@ function createExecutionLookupRow() {
 }
 
 function createExecutionLookupPool() {
-  const queries: Array<{ text: string; params: unknown[] }> = [];
+  const queries: Array<{ text: string; name?: string; params: unknown[] }> = [];
   const row = createExecutionLookupRow();
 
   const pool = {
-    async query(text: string, params: unknown[] = []) {
-      queries.push({ text, params });
+    async query(sql: string | { name: string; text: string }, params: unknown[] = []) {
+      queries.push({ ...(typeof sql === 'string' ? { text: sql } : sql), params });
       return { rows: [row] };
     },
   } as unknown as Pool;
@@ -166,10 +166,39 @@ test('managed published execution lookup uses published endpoint rows and the pu
   assert.equal(result.pointer.revisionId, 'resolved-revision');
   assert.equal(queries.length, 1);
   assert.deepEqual(queries[0]?.params, ['public-live']);
+  assert.ok(queries[0]?.name);
 
   const normalizedSql = queries[0]!.text.replace(/\s+/g, ' ').trim();
   assert.match(normalizedSql, /JOIN workflow_revisions r ON r\.revision_id = w\.published_revision_id/);
   assert.match(normalizedSql, /WHERE e\.lookup_name = \$1 AND e\.is_published = TRUE$/);
+});
+
+test('a lost prepared statement falls back to fresh unnamed reads without masking other failures', async () => {
+  for (const code of ['26000', '42P05', '42501']) {
+    const calls: Array<[string, string]> = [];
+    const error = Object.assign(new Error('lookup failed'), { code });
+    const pool = {
+      async query(sql: string | { name: string }, [endpoint]: [string]) {
+        calls.push([typeof sql, endpoint]);
+        if (typeof sql !== 'string') throw error;
+        return { rows: [] };
+      },
+    } as unknown as Pool;
+    const db = createManagedWorkflowQueries(pool);
+    const lookup = (name: string) => db.resolveExecutionPointerFromDatabase(pool, 'published', name, true);
+    if (code === '42501') {
+      await assert.rejects(lookup('a'), (failure) => failure === error);
+      assert.deepEqual(calls, [['object', 'a']]);
+    } else {
+      assert.equal(await lookup('a'), null);
+      assert.equal(await lookup('b'), null);
+      assert.deepEqual(calls, [
+        ['object', 'a'],
+        ['string', 'a'],
+        ['string', 'b'],
+      ]);
+    }
+  }
 });
 
 test('fresh published lookups share only a future query and isolate missing and broken rows', async () => {
@@ -179,7 +208,8 @@ test('fresh published lookups share only a future query and isolate missing and 
   let access = 'public';
   const failure = Error('Public lookup query failed');
   const pool = {
-    async query(_sql: string, [names]: [string | string[]]) {
+    async query(sql: string | { name: string }, [names]: [string | string[]]) {
+      assert.equal(typeof sql, Array.isArray(names) ? 'string' : 'object');
       queries.push(names);
       if (Array.isArray(names) && names.includes('unavailable')) throw failure;
       const rows = (typeof names === 'string' ? [names] : names)

@@ -208,7 +208,12 @@ export function assertBenchmarkRequests(seen, batches) {
       assert.ok(!expected.has(id), 'Duplicate expected request');
       expected.add(id);
     }
-  assert.deepEqual(seen, expected, 'Missing or unexpected recorded request');
+  // A deep assertion can exhaust memory building a diff for a large loss.
+  // Check exact membership and report counts without formatting either set.
+  assert.ok(
+    seen.size === expected.size && expected.isSubsetOf(seen),
+    `Missing or unexpected recorded request (${seen.size} recorded, ${expected.size} expected)`,
+  );
 }
 
 export function assertBenchmarkResponse(actual, expected) {
@@ -236,6 +241,39 @@ export async function fingerprint(root) {
     }
   }
   return { full: hash.digest('hex'), serving: servingHash.digest('hex') };
+}
+
+// Finish both audits even if the first build lost recordings under load.
+export async function auditBenchmarkRecordings(runners, timeout) {
+  const audits = {};
+  const failures = [];
+  for (const runner of runners) {
+    try {
+      const audit = await runner.command('benchmark-audit', timeout, { batches: runner.batches });
+      assert.equal(audit.audited, runner.expected, 'Every accepted request must have a usable recording');
+      audits[runner.side] = audit;
+    } catch (error) {
+      failures.push(`${runner.side}: ${error.message}`);
+    }
+  }
+  if (failures.length) throw new Error(failures.join('\n'));
+  return audits;
+}
+
+// An attached --rm container can exit before Docker has finished removing
+// its network endpoint. Wait for removal before tearing down the network.
+export async function removeBenchmarkContainer(name, run = docker, wait = delay) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      run('container', 'rm', '-f', name);
+      return;
+    } catch (error) {
+      const message = String(error.stderr);
+      if (message.includes('No such container')) return;
+      if (attempt >= 7 || !/removal of container .* is already in progress/i.test(message)) throw error;
+      await wait(50 * 2 ** attempt);
+    }
+  }
 }
 
 async function compare() {
@@ -321,12 +359,7 @@ async function compare() {
         assert.notEqual(row.schedulerWithinBound, false, 'Load driver exceeded the declared scheduling-delay bound');
       }
     }
-    const audits = {};
-    for (const runner of runners) {
-      const audit = await runner.command('benchmark-audit', config['audit-timeout-ms'], { batches: runner.batches });
-      assert.equal(audit.audited, runner.expected, 'Every accepted request must have a usable recording');
-      audits[runner.side] = audit;
-    }
+    const audits = await auditBenchmarkRecordings(runners, config['audit-timeout-ms']);
     const result = {
       ...metadata,
       audits,
@@ -361,14 +394,9 @@ async function compare() {
     for (const item of owned.reverse()) {
       assert.ok(item.name.startsWith(prefix));
       try {
-        docker(
-          item.kind === 'network' ? 'network' : 'container',
-          'rm',
-          ...(item.kind === 'container' ? ['-f'] : []),
-          item.name,
-        );
+        if (item.kind === 'network') docker('network', 'rm', item.name);
+        else await removeBenchmarkContainer(item.name);
       } catch (error) {
-        if (item.kind === 'container' && String(error.stderr).includes('No such container')) continue;
         console.error(`Owned fixture cleanup failed: ${item.name}: ${error.message}`);
         process.exitCode = 1;
       }

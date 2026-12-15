@@ -7,6 +7,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { decodeManagedArtifact, prepareManagedTextArtifact } from '../routes/workflows/managed/artifact-descriptor.js';
 import { S3ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
+import { RecordingUploads } from '../routes/workflows/managed/recording-uploads.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
 
 // Verify the wire signature after emulating Google's modification of this header.
@@ -53,7 +54,7 @@ function verifyWireSignature(req: IncomingMessage): void {
   assert.equal(createHmac('sha256', key).update(stringToSign).digest('hex'), signature);
 }
 
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, recordingUploads = false) {
   const objects = new Map<string, { bytes: Buffer; gzip: boolean }>();
   const requests: Array<{ method: string; encoding: string | undefined }> = [];
   const failures: unknown[] = [];
@@ -69,6 +70,11 @@ async function fixture(t: test.TestContext) {
       if (key.includes('.artifact-v1.')) assert.equal(req.headers['if-none-match'], '*');
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (mode === 'stalled') {
+        res.on('close', () => closed.resolve());
+        stalled.resolve();
+        return;
+      }
       if (objects.has(key)) {
         res.writeHead(412, { 'content-type': 'application/xml' });
         res.end('<Error><Code>PreconditionFailed</Code></Error>');
@@ -146,7 +152,7 @@ async function fixture(t: test.TestContext) {
     objectStoragePrefix: '',
     objectStorageForcePathStyle: true,
   };
-  const store = new S3ManagedWorkflowBlobStore(config);
+  const store = new S3ManagedWorkflowBlobStore(config, 'workflows', { recordingUploads });
   t.after(async () => {
     store.dispose();
     server.closeAllConnections();
@@ -165,6 +171,66 @@ async function fixture(t: test.TestContext) {
     stalled: stalled.promise,
   };
 }
+
+test('execution trace uploads verify existing bytes and cancel stalled PUTs', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t, true);
+  const { descriptor, bytes } = await prepareManagedTextArtifact(
+    'workflow/recordings/run/recording.rivet-recording',
+    'payload'.repeat(1000),
+    true,
+  );
+  const upload = (signal?: AbortSignal) =>
+    f.store.putArtifact(descriptor, bytes, undefined, { recordingTrace: true, signal });
+  await upload();
+  await upload();
+  assert.deepEqual(f.objects.get(descriptor.key), { bytes, gzip: true });
+  f.setMode('corrupt');
+  await assert.rejects(upload(), /checksum/);
+  assert.deepEqual(
+    f.requests.map((r) => r.method),
+    ['PUT', 'PUT', 'GET', 'PUT', 'GET'],
+  );
+  f.setMode('stalled');
+  const controller = new AbortController();
+  const pending = assert.rejects(upload(controller.signal), /cancelled/);
+  await f.stalled;
+  controller.abort(new Error('cancelled'));
+  await pending;
+  await f.closed;
+});
+
+test(
+  'worker interruption rejects every pending upload without resending or detaching the caller buffer',
+  { timeout: 15_000 },
+  async (t) => {
+    const f = await fixture(t);
+    f.setMode('stalled');
+    const uploads = new RecordingUploads(f.config);
+    t.after(() => uploads.dispose());
+    const input = {
+      Bucket: 'bucket',
+      Key: 'trace',
+      Body: new Uint8Array([1, 2]),
+      ContentType: 'text/plain',
+      IfNoneMatch: '*' as const,
+    };
+    const signal = AbortSignal.timeout(10_000);
+    assert.equal(uploads.tryPut({ ...input, Body: new Uint8Array(1024 * 1024 + 1) }, signal), undefined);
+    const pending = Array.from({ length: 4 }, () => {
+      const result = uploads.tryPut(input, signal);
+      assert.ok(result);
+      return assert.rejects(result, { code: 'ECONNRESET' });
+    });
+    assert.equal(uploads.tryPut(input, signal), undefined);
+    await f.stalled;
+    uploads.dispose();
+    await Promise.all(pending);
+    await f.closed;
+    assert.deepEqual(input.Body, new Uint8Array([1, 2]));
+    assert.equal(uploads.tryPut(input, signal), undefined);
+    assert.ok(f.requests.length <= 4);
+  },
+);
 
 test('real S3 transport preserves compressed bytes and signatures without changing upload metadata', async (t) => {
   const f = await fixture(t);

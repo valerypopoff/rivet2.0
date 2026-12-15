@@ -8,7 +8,7 @@ import {
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { prepareRuntimeLibrariesForExecution } from '../runtime-libraries/backend.js';
 import { recordingMemory, type EncodedRecordingCapture } from '../routes/workflows/recording-memory.js';
-import type { ChildRecordingTransfer, ExecutionCapabilities } from './protocol.js';
+import type { ChildRecordingTransfer, ExecutionCapabilities, RootCaptureTurn } from './protocol.js';
 import type { EncodedSubgraphProjectRun } from '../routes/workflows/subgraph-recordings.js';
 import { acquireCaptureTurn } from './capture-turn.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
@@ -18,6 +18,7 @@ export type HostedRunServices = NodeCreateProcessorOptions & {
   onEncodedSubgraphProjectRun?: (run: EncodedSubgraphProjectRun) => void | Promise<void>;
 };
 const CHILD_RECORDING_QUEUE_YIELD_MS = 2;
+const ROOT_OFFER_CHARACTERS = 8192;
 
 /** Capabilities close over this accepted run's actual providers. They never
  * resolve a repository or global "current run" from an incoming worker ID. */
@@ -28,6 +29,7 @@ export class RunServices {
   readonly #datasets = new WeakMap<DatasetProvider, string>();
   readonly #runInContext = AsyncLocalStorage.snapshot();
   readonly #captures = new Map<string, EncodedRecordingCapture>();
+  #rootOffer?: { turnId: string; capture: EncodedRecordingCapture };
   readonly #captureTurns = new Map<string, ReturnType<typeof acquireCaptureTurn>>();
   readonly #childRecordings = new Map<string, { captureId: string; run: ChildRecordingTransfer['run'] }>();
   #open = true;
@@ -55,25 +57,42 @@ export class RunServices {
     };
     this.#add('runtime.prepare', prepareRuntimeLibrariesForExecution);
     if (runtime.appendWorkflowEvent) this.#add('events.append', runtime.appendWorkflowEvent);
-    this.#add('capture.begin', () => {
+    this.#add('capture.begin', (createdAt?: string) => {
       if (!this.#captureOpen) throw new Error('Recording handoff owner is closed.');
       const turn = acquireCaptureTurn();
       const id = `turn.${++this.#nextCapture}`;
       this.#captureTurns.set(id, turn);
-      return turn.ready.then(() => id);
+      return turn.ready.then(() => {
+        if (createdAt === undefined) return id;
+        // Only the active turn may hold an offer. Charge the overlap before
+        // any bytes cross IPC. Under pressure keep the exact-size protocol.
+        const capture = recordingMemory.offerEncodedCapture(ROOT_OFFER_CHARACTERS, createdAt);
+        if (capture) this.#rootOffer = { turnId: id, capture };
+        return { turnId: id, characters: capture?.characters ?? 0 } satisfies RootCaptureTurn;
+      });
     });
     this.#add('capture.end', (id: string) => this.#endCaptureTurn(id));
     if (runtime.storedValueStore) {
       this.#add('stored.get', runtime.storedValueStore.get.bind(runtime.storedValueStore));
       this.#add('stored.set', runtime.storedValueStore.set.bind(runtime.storedValueStore));
     }
-    this.#add('capture.reserve', (characters: number, createdAt: string) => {
+    this.#add('capture.reserve', (characters: number, createdAt: string, turnId?: string) => {
+      if (turnId !== undefined) this.#discardOffer(turnId);
       const capture = recordingMemory.reserveEncodedCapture(characters, createdAt);
       const id = `capture.${++this.#nextCapture}`;
       this.#captures.set(id, capture);
       return id;
     });
     this.#add('capture.accept', (id: string, serialized: string, child?: ChildRecordingTransfer) => {
+      if (this.#rootOffer && this.#rootOffer.turnId === id) {
+        const { capture } = this.#rootOffer;
+        if (child || typeof serialized !== 'string' || serialized.length > capture.characters)
+          throw new Error('Recording exceeds its root transfer offer.');
+        // Swap the bounded offer for an exact lease in the same synchronous
+        // step. The regular custody, abandonment and queue paths then apply.
+        this.#discardOffer(id);
+        this.#captures.set(id, recordingMemory.reserveEncodedCapture(serialized.length, capture.createdAt));
+      }
       const capture = this.#captures.get(id);
       if (!capture) throw new Error('Recording transfer is not owned by this run.');
       if (child) {
@@ -128,9 +147,15 @@ export class RunServices {
   #add<A extends unknown[], R>(name: string, method: (...args: A) => R): void {
     this.#methods.set(name, (args) => method(...(args as A)));
   }
+  #discardOffer(id: string): void {
+    if (!this.#rootOffer || this.#rootOffer.turnId !== id) return;
+    recordingMemory.discard(this.#rootOffer.capture);
+    this.#rootOffer = undefined;
+  }
   #endCaptureTurn(id: string): void {
     const turn = this.#captureTurns.get(id);
     if (!turn) throw new Error('Recording handoff turn is not owned by this run.');
+    this.#discardOffer(id);
     this.#captureTurns.delete(id);
     turn.release();
     const child = this.#childRecordings.get(id);
@@ -160,7 +185,9 @@ export class RunServices {
         }
       }),
     );
-    void this.#track(work, true);
+    // Queue callbacks keep the run alive, but no longer own the transfer
+    // turn. A slow child sink must not hold a later root turn at settlement.
+    void this.#track(work, false);
   }
   #track<T>(work: Promise<T>, capture: boolean): Promise<T> {
     this.#accepted.add(work);
@@ -230,7 +257,7 @@ export class RunServices {
     // bytes and metadata are already owned here; never replay or discard it as
     // an unregistered root capture after physical child loss.
     for (const id of this.#childRecordings.keys()) this.#endCaptureTurn(id);
-    await Promise.allSettled([...this.#captureWork]);
+    if (this.#rootOffer) this.#discardOffer(this.#rootOffer.turnId);
     for (const capture of this.#captures.values()) recordingMemory.discard(capture);
     this.#captures.clear();
     for (const turn of this.#captureTurns.values()) turn.release();

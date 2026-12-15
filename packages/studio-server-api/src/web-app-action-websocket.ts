@@ -68,7 +68,6 @@ import {
   executionRunEvidenceInput,
   type ExecutionEvidenceOwner,
 } from './routes/workflows/run-evidence.js';
-import { deferEvidenceWork } from './routes/workflows/recording-evidence-work.js';
 
 type WebAppSocketRoute = {
   routeKind: WebAppRouteKind;
@@ -652,9 +651,7 @@ export async function initializeWebAppActionWebSockets(
               const unfinished = entry.processor.isRunning;
               if (unfinished && entry.recorder) recordingMemory.discard(entry.recorder);
               const outcome = { state: unfinished ? ('unknown' as const) : status, durationMs, cost };
-              const evidenceCompletion = evidence
-                ? deferEvidenceWork(() => completeRunEvidence(evidence, outcome, correlationId))
-                : undefined;
+              const evidenceCompletion = evidence ? completeRunEvidence(evidence, outcome, correlationId) : undefined;
               enqueueWebAppActionRecording(
                 resolved.executionProject,
                 unfinished ? null : entry.recorder,

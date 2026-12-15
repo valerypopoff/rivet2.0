@@ -17,10 +17,12 @@ import {
   encodeExecutionMessage,
   type ExecutionMessage,
   type ExecutionResult,
+  type RootCaptureTurn,
 } from '../hosted-execution/protocol.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { encodeCaptureCredit, decodeCaptureCredit, packCaptureCredit } from '../hosted-execution/capture-credits.js';
 import { ExecutionFrameReader, writeExecutionFrame } from '../hosted-execution/frame-stream.js';
+import { acquireCaptureTurn } from '../hosted-execution/capture-turn.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -193,7 +195,15 @@ async function fixture(
     await flush();
     const start = child.sent.find((message) => message.type === 'start');
     assert.ok(start?.type === 'start');
-    return { worker, guard, child, start, id: start.id, outcome, settled: () => settled, close };
+    const invoke = async (callId: number, method: string, args: unknown[]) => {
+      child.receive({ type: 'call', id: start.id, callId, method, args });
+      await flush();
+      const result = child.sent.find((message) => message.type === 'reply' && message.callId === callId);
+      assert.ok(result?.type === 'reply');
+      assert.equal(result.error, undefined);
+      return result.value;
+    };
+    return { worker, guard, child, start, id: start.id, outcome, settled: () => settled, invoke, close };
   } catch (error) {
     await close();
     throw error;
@@ -229,6 +239,51 @@ void test('fragmented capture credits stay charged until a leaking execution phy
   }
 });
 
+void test('loss after root acceptance keeps the turn and both copies charged until physical settlement', async () => {
+  const incoming = new PassThrough();
+  const outgoing = new PassThrough();
+  const port = Duplex.from({ readable: incoming, writable: outgoing });
+  const before = recordingMemory.snapshot();
+  const run = await fixture(undefined, undefined, port);
+  try {
+    const reply = new Promise<Buffer>((resolve) => outgoing.once('data', resolve));
+    incoming.write(encodeCaptureCredit({ root: run.id, sequence: 1, value: packCaptureCredit(1024, 1) }));
+    assert.equal(decodeCaptureCredit(await reply).value, 1);
+    run.child.receive({ type: 'foreground', id: run.id, graphSettled: true, json: '{}', durationMs: 1 });
+    const offer = (await run.invoke(1, 'capture.begin', [terminal.createdAt])) as RootCaptureTurn;
+    assert.ok(offer.characters >= 3);
+    await run.invoke(2, 'capture.accept', [offer.turnId, 'raw']);
+    const charged = recordingMemory.snapshot();
+    assert.equal(charged.captures, before.captures + 2);
+    assert.ok(charged.estimatedBytes > before.estimatedBytes + 1024);
+
+    // No refund or terminal result. Acknowledged bytes alone cannot complete a root.
+    const next = acquireCaptureTurn();
+    let granted = false;
+    const ready = next.ready.then(() => {
+      granted = true;
+    });
+    try {
+      const retiring = run.worker.retire(new Error('Lost before root result'));
+      await flush();
+      assert.equal(granted, false);
+      assert.equal(run.settled(), false);
+      assert.deepEqual(recordingMemory.snapshot(), charged);
+      await run.close();
+      await retiring;
+      await assert.rejects(run.outcome, /Lost before root result/);
+      assert.equal(granted, true);
+      assert.deepEqual(recordingMemory.snapshot(), before);
+    } finally {
+      next.release();
+      await ready.catch(() => {});
+    }
+  } finally {
+    await run.close();
+    port.destroy();
+  }
+});
+
 void test('child-loss recovery refunds dead capture credits before retaining owned child metadata', async () => {
   const incoming = new PassThrough(),
     outgoing = new PassThrough();
@@ -256,17 +311,9 @@ void test('child-loss recovery refunds dead capture credits before retaining own
       }),
     );
     assert.equal(decodeCaptureCredit(await reply).value, 1);
-    const invoke = async (callId: number, method: string, args: unknown[]) => {
-      run.child.receive({ type: 'call', id: run.id, callId, method, args });
-      await flush();
-      const result = run.child.sent.find((message) => message.type === 'reply' && message.callId === callId);
-      assert.ok(result?.type === 'reply');
-      assert.equal(result.error, undefined);
-      return result.value;
-    };
-    const turnId = await invoke(1, 'capture.begin', []);
-    const captureId = await invoke(2, 'capture.reserve', [3, terminal.createdAt]);
-    await invoke(3, 'capture.accept', [
+    const turnId = await run.invoke(1, 'capture.begin', []);
+    const captureId = await run.invoke(2, 'capture.reserve', [3, terminal.createdAt]);
+    await run.invoke(3, 'capture.accept', [
       captureId,
       'raw',
       { turnId, run: { recordingId: 'owned-child', resolved: {} } },
@@ -367,24 +414,8 @@ for (const order of ['before', 'after'] as const)
     const before = recordingMemory.snapshot();
     const run = await fixture({ datasetProvider: provider });
     try {
-      run.child.receive({
-        type: 'call',
-        id: run.id,
-        callId: 1,
-        method: 'capture.reserve',
-        args: [3, terminal.createdAt],
-      });
-      await flush();
-      const offered = run.child.sent.find((message) => message.type === 'reply' && message.callId === 1);
-      assert.ok(offered?.type === 'reply');
-      run.child.receive({
-        type: 'call',
-        id: run.id,
-        callId: 2,
-        method: 'capture.accept',
-        args: [offered.value, 'raw'],
-      });
-      await flush();
+      const captureId = await run.invoke(1, 'capture.reserve', [3, terminal.createdAt]);
+      await run.invoke(2, 'capture.accept', [captureId, 'raw']);
       run.child.receive({
         type: 'call',
         id: run.id,
@@ -397,7 +428,7 @@ for (const order of ['before', 'after'] as const)
       const result = {
         type: 'result' as const,
         id: run.id,
-        result: { ...terminal, recordingId: String(offered.value) },
+        result: { ...terminal, recordingId: String(captureId) },
       };
       if (order === 'before') run.child.receive(result);
       const retirement = run.worker.retire(new Error('Owned retirement'));

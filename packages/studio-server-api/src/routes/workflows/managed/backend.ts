@@ -39,7 +39,11 @@ export class ManagedWorkflowBackend implements ManagedWorkflowResources {
   constructor(
     config: ManagedWorkflowStorageConfig,
     blobStore?: ManagedWorkflowBlobStore,
-    options?: { migrationMode?: 'copy' | 'verify'; createOperations?: ManagedWorkflowOperationsFactory },
+    options?: {
+      migrationMode?: 'copy' | 'verify';
+      createOperations?: ManagedWorkflowOperationsFactory;
+      recordingUploads?: boolean;
+    },
   ) {
     this.#runBackgroundTasks = options?.migrationMode === undefined;
     const context = createManagedWorkflowContext(config, blobStore, options);

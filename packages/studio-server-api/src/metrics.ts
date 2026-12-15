@@ -367,11 +367,13 @@ export class StudioMetrics {
   }
   setWorkflowRecordingPersistence(input: {
     activeWrites: number;
+    pendingHandoffs: number;
     maxPendingWrites: number | null;
     pendingWrites: number;
     memory?: { estimatedBytes: number; captures: number; rejections: number; maxBytes: number };
   }): void {
     this.setGauge('rivet_workflow_recording_persistence_queue_depth', {}, input.pendingWrites);
+    this.setGauge('rivet_workflow_recording_persistence_pending_handoffs', {}, input.pendingHandoffs);
     this.setGauge('rivet_workflow_recording_persistence_active_writes', {}, input.activeWrites);
     if (input.maxPendingWrites === null) this.#gauges.delete('rivet_workflow_recording_persistence_queue_limit');
     else this.setGauge('rivet_workflow_recording_persistence_queue_limit', {}, input.maxPendingWrites);

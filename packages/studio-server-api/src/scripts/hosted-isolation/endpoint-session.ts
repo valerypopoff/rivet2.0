@@ -3,7 +3,6 @@ import type { WorkflowEndpointSessionFactory } from '../../routes/workflows/exec
 import type { ExecutionSessionResult } from '../../routes/workflows/execution-session.js';
 import { createServingRuntimeOptions } from '../../routes/workflows/hosted-processor.js';
 import { completeRunEvidence, type ExecutionEvidenceOwner } from '../../routes/workflows/execution-evidence-owner.js';
-import { deferEvidenceWork } from '../../routes/workflows/recording-evidence-work.js';
 import { reportRecordingFailure } from '../../routes/workflows/recording-diagnostics.js';
 import { getRootPath } from '../../runtime-libraries/manifest.js';
 import type { PrototypeProcess } from './process-pool.js';
@@ -113,17 +112,14 @@ export function createEndpointPilotSession(child: PrototypeProcess): WorkflowEnd
         } finally {
           snapshot.durationMs = performance.now() - startedAt;
           if (evidence) {
-            const owner = evidence;
-            snapshot.evidenceCompletion = deferEvidenceWork(() =>
-              completeRunEvidence(
-                owner,
-                {
-                  state: settled ? snapshot.status : 'unknown',
-                  durationMs: snapshot.durationMs,
-                  cost: snapshot.cost,
-                },
-                options.evidence?.executionIdentity?.correlationId,
-              ),
+            snapshot.evidenceCompletion = completeRunEvidence(
+              evidence,
+              {
+                state: settled ? snapshot.status : 'unknown',
+                durationMs: snapshot.durationMs,
+                cost: snapshot.cost,
+              },
+              options.evidence?.executionIdentity?.correlationId,
             );
           }
         }

@@ -42,34 +42,43 @@ export function rootRunEvidence(correlationId: string | undefined) {
 export function incompleteChildEvidence(owner: ExecutionEvidenceOwner | undefined): Promise<void> {
   if (!owner || owner.incompleteChildren) return Promise.resolve();
   owner.incompleteChildren = true;
-  return deferEvidenceWork(async () => {
-    try {
-      await (await registeredEvidenceRepository(owner)).childIncomplete(owner.handle);
-    } catch (error) {
-      reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
-    }
-  });
+  return deferEvidenceWork(
+    async () => {
+      try {
+        await (await registeredEvidenceRepository(owner)).childIncomplete(owner.handle);
+      } catch (error) {
+        reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
+      }
+    },
+    { after: owner.registration },
+  );
 }
-export async function completeRunEvidence(
+export function completeRunEvidence(
   owner: ExecutionEvidenceOwner | undefined,
   outcome: RunEvidenceOutcome,
   correlationId?: string,
   unavailableReason?: RecordingUnavailableReason,
 ): Promise<void> {
-  if (!owner) return;
-  try {
-    const repository = await registeredEvidenceRepository(owner);
-    try {
-      await repository.outcome(owner.handle, outcome, owner.incompleteChildren === true);
-    } catch (error) {
-      reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
-    }
-    if (unavailableReason || outcome.state === 'unknown')
-      await repository.unavailable(owner.handle, unavailableReason ?? 'capture_incomplete');
-  } catch (error) {
-    reportRecordingFailure(error, { recordingId: owner.handle.id, phase: 'persistence' });
-  } finally {
-    owner.repository?.release(owner.handle);
-    if (correlationId && activeEvidenceOwners.get(correlationId) === owner) activeEvidenceOwners.delete(correlationId);
-  }
+  if (!owner) return Promise.resolve();
+  return deferEvidenceWork(
+    async () => {
+      try {
+        const repository = await registeredEvidenceRepository(owner);
+        try {
+          await repository.outcome(owner.handle, outcome, owner.incompleteChildren === true);
+        } catch (error) {
+          reportRecordingFailure(error, { correlationId, recordingId: owner.handle.id, phase: 'persistence' });
+        }
+        if (unavailableReason || outcome.state === 'unknown')
+          await repository.unavailable(owner.handle, unavailableReason ?? 'capture_incomplete');
+      } catch (error) {
+        reportRecordingFailure(error, { correlationId, recordingId: owner.handle.id, phase: 'persistence' });
+      } finally {
+        owner.repository?.release(owner.handle);
+        if (correlationId && activeEvidenceOwners.get(correlationId) === owner)
+          activeEvidenceOwners.delete(correlationId);
+      }
+    },
+    { after: owner.registration },
+  );
 }

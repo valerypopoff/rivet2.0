@@ -34,6 +34,7 @@ export type PublishedExecutionAdmissionDecision = Readonly<{
 }>;
 
 export type PublishedExecutionPermit = {
+  readonly enforced: boolean;
   release(): void;
 };
 
@@ -190,7 +191,7 @@ export function createPublishedExecutionAdmission(
       if (config.mode === 'disabled') {
         reportDecision({ kind: 'accepted', surface });
         reportSnapshot();
-        return { kind: 'accepted', permit: { release() {} } };
+        return { kind: 'accepted', permit: { enforced: false, release() {} } };
       }
 
       activeRuns += 1;
@@ -212,6 +213,7 @@ export function createPublishedExecutionAdmission(
       return {
         kind: 'accepted',
         permit: {
+          enforced: config.mode === 'enforce',
           release() {
             if (released) return;
             released = true;

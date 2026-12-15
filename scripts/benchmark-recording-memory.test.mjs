@@ -12,9 +12,11 @@ import {
   assertBenchmarkRecording,
   assertBenchmarkRequests,
   assertBenchmarkResponse,
+  auditBenchmarkRecordings,
   drainBenchmark,
   fingerprint,
   parseOptions,
+  removeBenchmarkContainer,
   requestBody,
   summarize,
   benchmarkWarmups,
@@ -22,6 +24,46 @@ import {
 } from './benchmark-recording-memory.mjs';
 
 const required = ['--original', 'before', '--candidate', 'after', '--output', 'results', '--image', 'local-image'];
+
+test('benchmark cleanup waits for Docker auto-removal and surfaces persistent or unrelated failures', async () => {
+  const name = 'rivet-rec-test-original-api';
+  const removing = `Error response from daemon: removal of container ${name} is already in progress`;
+  const absent = `Error response from daemon: No such container: ${name}`;
+  let retries = 0;
+  const wait = async () => {
+    retries++;
+  };
+  const clean = (...replies) => {
+    const run = (...args) => {
+      assert.deepEqual(args, ['container', 'rm', '-f', name]);
+      const stderr = replies.length > 1 ? replies.shift() : replies[0];
+      if (stderr) throw Object.assign(new Error(stderr), { stderr });
+    };
+    return removeBenchmarkContainer(name, run, wait);
+  };
+  await clean(removing, absent);
+  await clean(removing, undefined);
+  await assert.rejects(clean('denied'), /denied/);
+  assert.equal(retries, 2);
+  await assert.rejects(clean(removing), /in progress/);
+});
+
+test('recording audit reports failures from both builds and rejects an incomplete count', async () => {
+  const runners = [
+    {
+      side: 'original',
+      expected: 2,
+      command: async () => {
+        throw new Error('missing request');
+      },
+    },
+    { side: 'candidate', expected: 2, command: async () => ({ audited: 1 }) },
+  ];
+  await assert.rejects(
+    auditBenchmarkRecordings(runners, 1000),
+    /original: missing request\ncandidate: Every accepted request/,
+  );
+});
 
 test('benchmark transport reports fresh and reused socket resets without retrying requests', async () => {
   for (const reused of [false, true]) {
@@ -246,6 +288,10 @@ test('benchmark oracle checks complete values, identities and lifecycle order', 
   );
   assertBenchmarkRequests(new Set(['0:0']), [{ round: 0, count: 1 }]);
   assert.throws(() => assertBenchmarkRequests(new Set(['other']), [{ round: 0, count: 1 }]), /recorded request/);
+  assert.throws(() => assertBenchmarkRequests(new Set(['0:0']), [{ round: 0, count: 10_000 }]), {
+    message: 'Missing or unexpected recorded request (1 recorded, 10000 expected)',
+    actual: false,
+  });
   assert.throws(
     () =>
       assertBenchmarkRequests(new Set(['0:0', 'other']), [

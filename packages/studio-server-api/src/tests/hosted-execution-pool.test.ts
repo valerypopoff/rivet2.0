@@ -4,6 +4,7 @@ import {
   HostedExecutionSupervisor,
   EXECUTION_IDLE_GRACE_MS,
   EXECUTION_WORKER_WAIT_MS,
+  type ExecutionWorker,
   type SettledExecution,
   type ExecutionWorkerRetirement,
 } from '../hosted-execution/supervisor.js';
@@ -37,6 +38,7 @@ class Worker {
   acceptedOperations = 0;
   readonly startup = deferred();
   execution = deferred<SettledExecution>();
+  foreground?: Parameters<ExecutionWorker['run']>[3];
   retirementGate?: ReturnType<typeof deferred<void>>;
   #retirement?: Promise<void>;
   #ready = false;
@@ -71,8 +73,9 @@ class Worker {
   release() {
     this.reserved = false;
   }
-  async run() {
+  async run(...args: Parameters<ExecutionWorker['run']>) {
     this.runs++;
+    this.foreground = args[3];
     return this.execution.promise;
   }
   retire(error = new Error('Retired'), reason: ExecutionWorkerRetirement = 'failed') {
@@ -167,6 +170,69 @@ void test('admission-only polls do not start workers; bursts grow in parallel an
   }
 });
 
+void test('real work keeps one spare warm without retaining the rest of a burst', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { pool, workers } = fixture(4);
+  try {
+    await pool.prepare();
+    const burst = Array.from({ length: 4 }, () => run(pool));
+    await flush();
+    workers.forEach((worker) => worker.execution.resolve(result));
+    await Promise.all(burst);
+    t.mock.timers.tick(EXECUTION_IDLE_GRACE_MS - 1);
+    await run(pool);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(pool.stats.ready, 2);
+    await run(pool);
+    assert.equal(workers.length, 4, 'the next run must not restart the spare');
+    t.mock.timers.tick(EXECUTION_IDLE_GRACE_MS);
+    await flush();
+    assert.equal(pool.stats.workers, 1);
+  } finally {
+    await pool.close();
+  }
+});
+
+void test('brief overlap skips a speculative fork, sustained demand gets a spare and waiting work grows immediately', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const { pool, workers } = fixture(4);
+  try {
+    await pool.prepare();
+    const first = run(pool);
+    await flush();
+    const brief = run(pool);
+    await flush();
+    assert.equal(pool.stats.running, 2);
+    assert.equal(workers.length, 2);
+    workers[1]!.execution.resolve(result);
+    await brief;
+    t.mock.timers.tick(100);
+    await flush();
+    assert.equal(workers.length, 2);
+
+    workers[1]!.execution = deferred<SettledExecution>();
+    const second = run(pool);
+    await flush();
+    t.mock.timers.tick(49);
+    assert.equal(workers.length, 2);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(pool.stats.ready, 1);
+
+    const third = run(pool);
+    await flush();
+    assert.equal(workers.length, 3);
+    const fourth = run(pool);
+    await flush();
+    assert.equal(pool.stats.running, 4);
+    workers.forEach((worker) => worker.execution.resolve(result));
+    await Promise.all([first, second, third, fourth]);
+  } finally {
+    await pool.close();
+  }
+});
+
 void test('cold wait cancellation and deadline never invoke work or leak admission', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { pool, workers, manual } = fixture(3);
@@ -207,14 +273,57 @@ void test('cold wait cancellation and deadline never invoke work or leak admissi
   }
 });
 
+void test('one completed graph admits one replacement without reusing or multiplying its busy worker', async () => {
+  const { pool, workers } = fixture(1);
+  try {
+    await pool.prepare();
+    const worker = workers[0]!;
+    const firstCapture = worker.execution;
+    let releaseAdmission: (() => void) | undefined;
+    const first = pool
+      .reserve()
+      .run({} as ExecutionDefinition, {} as ExecutionInput, {} as HostedRunServices, (_, release) => {
+        releaseAdmission = release;
+        release?.();
+      });
+    await flush();
+    worker.foreground!({ type: 'foreground', id: 1, graphSettled: true, json: '{}', durationMs: 1 });
+    assert.ok(releaseAdmission);
+    assert.equal(pool.stats.active, 0);
+    assert.equal(pool.stats.leased, 1);
+    const replacement = run(pool);
+    await flush();
+    assert.equal(pool.stats.waiting, 1);
+    assert.equal(workers.length, 1);
+    assert.equal(worker.runs, 1);
+    assert.throws(() => pool.reserve(), HostedExecutionCapacityError);
+    worker.execution = deferred<SettledExecution>();
+    firstCapture.resolve(result);
+    await first;
+    await flush();
+    releaseAdmission(); // A late cleanup cannot release the replacement.
+    assert.equal(pool.stats.active, 1);
+    assert.equal(pool.stats.waiting, 0);
+    assert.equal(worker.runs, 2);
+    worker.execution.resolve(result);
+    await replacement;
+    assert.equal(pool.stats.active, 0);
+  } finally {
+    await pool.close();
+  }
+});
+
 void test('a durable lease keeps the same worker across roots and idle grace cannot reap it', async (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { pool, workers } = fixture(3);
   try {
     await pool.prepare();
     const lease = pool.reserveLease();
-    const first = lease.run({} as ExecutionDefinition, {} as ExecutionInput, {} as HostedRunServices);
+    const first = lease.run({} as ExecutionDefinition, {} as ExecutionInput, {} as HostedRunServices, (_, release) =>
+      assert.equal(release, undefined),
+    );
     await flush();
+    workers[0]!.foreground!({ type: 'foreground', id: 1, graphSettled: true, json: '{}', durationMs: 1 });
     workers[0]!.execution.resolve(result);
     await first;
     t.mock.timers.tick(EXECUTION_IDLE_GRACE_MS * 2);

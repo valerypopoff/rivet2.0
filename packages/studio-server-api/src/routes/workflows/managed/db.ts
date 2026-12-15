@@ -154,10 +154,10 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
     release_id?: string | null;
   };
 
-  function readPointers(client: Pool, published: boolean, names: string | string[]) {
-    return queryRows<PointerRow>(
-      client,
-      `
+  let preparePublishedLookup = true;
+
+  async function readPointers(client: Pool, published: boolean, names: string | string[]) {
+    const text = `
         SELECT e.lookup_name, w.workflow_id AS endpoint_workflow_id, w.relative_path, w.endpoint_access,
                r.workflow_id, r.revision_id, r.project_blob_key, r.dataset_blob_key, r.created_at
                ${published ? ', w.published_version_id, v.version_id AS history_version_id, v.release_id' : ''}
@@ -167,9 +167,24 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
         ${published ? 'LEFT JOIN workflow_published_versions v ON v.version_id = w.published_version_id AND v.workflow_id = w.workflow_id' : ''}
         WHERE e.lookup_name = ${typeof names === 'string' ? '$1' : 'ANY($1::text[])'}
           AND ${published ? 'e.is_published = TRUE' : 'e.is_draft = TRUE AND w.published_revision_id IS NOT NULL'}
-      `,
-      [names],
-    );
+      `;
+    // Reuse only the plan for the fixed, single-endpoint join. Each request
+    // still executes the SELECT with its own parameter and fresh snapshot.
+    if (preparePublishedLookup && published && typeof names === 'string') {
+      try {
+        const result = await withManagedDbRetry('database query', () =>
+          client.query<PointerRow>({ name: 'rivet_public_endpoint_v1', text }, [names]),
+        );
+        return result.rows;
+      } catch (error) {
+        // A pooling proxy may lose or collide with a session's statement.
+        // Retry only this read, unnamed, and avoid repeating the failing setup.
+        const code = (error as { code?: string } | null)?.code;
+        if (code !== '26000' && code !== '42P05') throw error;
+        preparePublishedLookup = false;
+      }
+    }
+    return queryRows<PointerRow>(client, text, [names]);
   }
 
   let pending: { names: Set<string>; rows: Promise<Map<string, PointerRow>> } | undefined;

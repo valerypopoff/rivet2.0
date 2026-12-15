@@ -36,10 +36,9 @@ export function createManagedWorkflowTransactionRunner(options: { pool: Pool; in
       let commitAttempted = false;
       let rolledBack = false;
       try {
-        await client.query('BEGIN');
-        // Bound lock contention independently of the statement's execution.
-        // LOCAL settings cannot leak into a subsequently leased connection.
-        await client.query("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'");
+        // Send the fixed setup in one round trip. Both limits remain local to
+        // this transaction and must succeed before the callback gets the lease.
+        await client.query("BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'");
         result = await run(client, hooks);
         commitAttempted = true;
         await client.query('COMMIT');

@@ -1,13 +1,13 @@
 import type { ExecutionSession, ExecutionSessionResult } from '../routes/workflows/execution-session.js';
 import { attachRivetWebAppActionErrorResponseTrace } from '@valerypopoff/rivet2-node';
 import { startExecutionEvidence, completeRunEvidence } from '../routes/workflows/execution-evidence-owner.js';
-import { deferEvidenceWork } from '../routes/workflows/recording-evidence-work.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
+import { recordStudioMetrics } from '../metrics.js';
 import type { RecordingUnavailableReason } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
-import type { ExecutionDefinition, ExecutionInput, ExecutionMessage, ExecutionResult } from './protocol.js';
+import type { ExecutionDefinition, ExecutionInput, ExecutionResult } from './protocol.js';
 import { restoreExecutionFailure } from './protocol.js';
 import type { HostedRunServices } from './run-services.js';
-import type { ExecutionReservation, SettledExecution, ExecutionObserver } from './supervisor.js';
+import type { ExecutionForeground, ExecutionReservation, SettledExecution, ExecutionObserver } from './supervisor.js';
 
 export type IsolatedSessionResult = ExecutionSessionResult & Pick<ExecutionResult, 'evaluation' | 'interactiveInput'>;
 
@@ -20,7 +20,7 @@ export async function runIsolatedSession(input: {
   runtime: HostedRunServices;
   options: ConstructorParameters<typeof ExecutionSession>[1];
   signal?: AbortSignal;
-  foreground?: (response: Extract<ExecutionMessage, { type: 'foreground' }>) => void;
+  foreground?: ExecutionForeground;
   observe?: (outcome: SettledExecution) => void;
   debugger?: ExecutionObserver;
 }): Promise<IsolatedSessionResult> {
@@ -79,6 +79,7 @@ export async function runIsolatedSession(input: {
     if (outcome.captureError)
       reportRecordingFailure(restoreExecutionFailure(outcome.captureError), {
         projectId: input.definition.project.metadata.id,
+        correlationId: input.request.correlationId,
         phase: 'serialization',
       });
     result.encodedRecording = outcome.recordingCapture;
@@ -102,18 +103,23 @@ export async function runIsolatedSession(input: {
     result.errorMessage = error instanceof Error ? error.message : String(error);
   } finally {
     result.durationMs = performance.now() - began;
+    if (result.invoked && input.options.recording && !result.encodedRecording) {
+      recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceFailure());
+      // Capture errors were diagnosed above. A lost worker may send no error
+      // or capture at all, including when durable evidence is unavailable.
+      if (!settled || unavailableReason === 'capture_incomplete')
+        reportRecordingFailure(undefined, { correlationId: input.request.correlationId, phase: 'cleanup' });
+    }
     if (evidence)
-      result.evidenceCompletion = deferEvidenceWork(() =>
-        completeRunEvidence(
-          evidence,
-          {
-            state: settled ? result.status : 'unknown',
-            durationMs: result.durationMs,
-            cost: result.cost,
-          },
-          input.options.evidence?.executionIdentity?.correlationId,
-          unavailableReason,
-        ),
+      result.evidenceCompletion = completeRunEvidence(
+        evidence,
+        {
+          state: settled ? result.status : 'unknown',
+          durationMs: result.durationMs,
+          cost: result.cost,
+        },
+        input.options.evidence?.executionIdentity?.correlationId,
+        unavailableReason,
       );
   }
   return result;

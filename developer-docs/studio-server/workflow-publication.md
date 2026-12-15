@@ -128,24 +128,42 @@ other foreground work and required Watch/Stop boundaries must settle too.
 Core also permits an early response while a Watch without a Stop drains, because
 that Watch cannot release additional foreground work through a Stop boundary.
 
-`executeWorkflowEndpoint` then awaits `waitForRunCompletion()` inside the same
-request handler. Do not replace that await with fire-and-forget execution: the
-outer handler owns the published execution permit, active HTTP execution registry
-entry, and retained parsed-body reservation. These remain held until the complete
-run settles, even when the client has received its response or disconnected.
-Normal shutdown drains that registry; its deadline aborts remaining branches.
+`executeWorkflowEndpoint` awaits the session in the original request handler.
+The active HTTP execution registry and retained parsed body remain owned through
+settlement, even after a reply or disconnect. Shutdown drains the registry and
+aborts unfinished branches at its deadline.
+
+With enforced admission, a hosted endpoint can reply as soon as the worker
+confirms the graph has finished. The API releases both the pool admission and
+the published execution permit before sending the result. A replacement can
+then enter the [bounded pool](adaptive-execution-pools.md#policy-and-invariants)
+while the original worker still owns its capture. That worker stays busy
+through transfer, credit return and accepted service calls. Only then can
+another graph use it. The handler still offers the capture to the
+[recording owner](recording-durability.md#numeric-bounds) and reports failures.
+Sessions without a separate worker to retain the capture defer a completed
+graph's reply until handoff and permit release.
+
+An early output with an active branch or watch sends the response immediately
+and keeps its execution permit. New arrivals above the active limit still get
+HTTP 429. A completed response never waits for recording storage and stays
+successful even if recording fails. Under sustained load, [a successful run
+can lack a replay or be absent from history](recording-durability.md#when-execution-outpaces-recording).
 
 The response's `durationMs` and `x-duration-ms` measure the HTTP request from
-its entry through response publication, including work before processor startup.
+its entry through response encoding, including work before processor startup.
+An isolated worker encodes the response at foreground readiness. The client
+also observes transport time. Recording settlement can continue after delivery.
 The optional `x-workflow-execute-ms` header measures processor execution through
 foreground output readiness. These request and processor windows must not be
 compared to each other as though they share a start time. Telemetry and returned
-cost describe work observed by response publication. Recordings are enqueued
-exactly once after full completion and include tail events, final status, and
+cost describe work observed by response publication. The server offers each
+completed capture once for persistence. Replays include tail events, final status, and
 full execution duration.
-Late failures are logged with correlation and endpoint identity and recorded as
-failures; they cannot replace a response already sent. Pre-response execution
-failures retain the existing HTTP error handling. Response serialization/transport
+Late failures are logged with correlation and endpoint identity. A saved
+recording reflects the failure even if the caller already received a successful
+response. Pre-response execution failures retain the existing HTTP error
+handling. Response serialization/transport
 failures must not prematurely release a running processor. Recording-disabled runs
 still retain the same execution ownership.
 
@@ -218,6 +236,7 @@ Project Settings exposes the following publication fields.
   - array of published web-app entries keyed by `uiGraphId`
   - each entry stores an opaque app-binding ID, the web app display name, public slug, published snapshot id, publish timestamp, and optional OAuth allowed-email list
 - `publicationVersion`
+
   - decimal string backed by a PostgreSQL `BIGINT`, initially `0` for existing projects. It increments once per committed publication, access or restore command.
 
 - Project responses use `settings.status` for the endpoint alone and
@@ -357,8 +376,8 @@ Each project has a derived status:
 | Status                | Meaning                                                                           |
 | --------------------- | --------------------------------------------------------------------------------- |
 | `unpublished`         | No published endpoint is currently active                                         |
-| `published` | The published and draft revisions match and their normalized endpoint names agree |
-| `unpublished_changes` | An endpoint is active and its revision or normalized name differs from the draft |
+| `published`           | The published and draft revisions match and their normalized endpoint names agree |
+| `unpublished_changes` | An endpoint is active and its revision or normalized name differs from the draft  |
 
 `managed/mappers.ts` derives endpoint status from the workflow row.
 
@@ -1505,6 +1524,7 @@ inside the workflow deletion transaction.
 In `managed` mode, shared services remain authoritative, but steady-state endpoint execution is intentionally local on each API replica that serves workflow execution:
 
 - the endpoint-pointer cache stores `runKind + normalizedEndpointName -> workflow id + relative path + revision id`
+- public endpoint requests bypass that cache. The single-name published lookup uses a named PostgreSQL statement to reuse the query plan. Each call still reads current ownership, access and publication state. Batched and draft lookups use distinct unnamed SQL. If a connection proxy loses or conflicts with the prepared statement, the repository retries that read unnamed and keeps using unnamed lookups for its lifetime.
 - `workflow_endpoints` stores ownership only for active published/latest public identities, not for fully unpublished saved draft endpoint names
 - endpoint sync prunes stale `workflow_endpoints` rows whose lookup no longer matches the owning workflow's active latest or published endpoint identity
 - the revision-materialization cache stores immutable raw project and dataset contents by `revisionId`
@@ -1574,15 +1594,15 @@ Every workflow endpoint execution and web-app action graph execution is eligible
 - published web-app action runs
 - latest web-app action runs
 
-Recording capture is intentionally best-effort observability:
+Recording capture is best effort. See [endpoint responses and async completion](#endpoint-responses-and-async-completion)
+for when an execution permit is released.
 
-- the endpoint response is sent first
 - recording persistence is queued in the background after execution finishes
 - queued recording work is deferred past the current request turn, so recorder serialization, replay-project serialization, compression, and object/file writes should not inflate endpoint `durationMs` or `x-duration-ms`
 - `x-workflow-execute-ms` ends when the foreground response becomes ready; recording duration ends when the complete processor run settles. They match for a fully foreground run except for normal timing precision, while a managed async branch makes the recording duration longer. Neither includes queued recording persistence or the rest of the HTTP request lifetime.
 - both successful and failed runs are eligible for recording
 - successful runs whose final `output` is `control-flow-excluded` are marked as `suspicious`
-- if the queue is full, new recordings are dropped so endpoint execution is not slowed or blocked
+- when the [queue and handoff limits](#recording-defaults-and-retention) prevent admission, Rivet reports the rejected recording and continues serving requests
 
 Endpoint execution uses the wrapper `ManagedCodeRunner` for API-side
 Code/Expression nodes. That runner now avoids runtime-library sync for plain JS
@@ -1626,13 +1646,20 @@ Legacy uncompressed bundles are still readable in `filesystem` mode. Startup rec
 
 ## Recording defaults and retention
 
-Recording history limits are wrapper-owned app settings, not deployment env. The dashboard exposes them under `Settings` -> `Run recordings`, and the API stores them as `settings/run-recordings.json` under `RIVET_APP_DATA_ROOT`. The saved settings are:
+The dashboard manages recording history limits in `Settings` → `Run recordings`. The API stores these values in a revisioned PostgreSQL App Settings row.
 
 | Setting                           | Purpose                                                                           | Default                       |
 | --------------------------------- | --------------------------------------------------------------------------------- | ----------------------------- |
-| `Queued recording writes`         | How many recording save jobs can wait in memory before new recordings are skipped | `100`                         |
+| `Queued recording writes`         | How many recording save jobs the write queue accepts behind its first job         | `100`                         |
 | `Runs kept per workflow endpoint` | Choose whether to keep every run for each endpoint or keep only the newest N runs | `Keep latest runs: 100`       |
 | `Days to keep recordings`         | Choose whether to keep recordings forever or delete them after N days             | `Keep for some time: 14 days` |
+
+The queue counts one head plus the configured pending writes. With the default
+limit, four active recordings leave room for 97 waiting jobs. Published workflow
+endpoints can also hand off up to 128 settled captures or 128 MiB per process
+while the queue is full. Both stages share the [recording memory budget](recording-durability.md#numeric-bounds).
+When either the handoff capacity or the memory budget runs out, live execution
+continues and the server reports the rejected recording.
 
 The legacy `RIVET_RECORDINGS_MAX_PENDING_WRITES`, `RIVET_RECORDINGS_MAX_RUNS_PER_ENDPOINT`, and `RIVET_RECORDINGS_RETENTION_DAYS` env vars are ignored so runtime retention policy comes only from the App Settings UI.
 

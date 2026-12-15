@@ -43,12 +43,17 @@ export type ExecutionObserver = {
   event(json: string, prompt?: number): void;
   settled(): void;
 };
+export type ExecutionForeground = (
+  message: Extract<ExecutionMessage, { type: 'foreground' }>,
+  /** A one-shot worker can keep custody of a completed graph while admitting its replacement. */
+  releaseAdmission?: () => void,
+) => void;
 export type ExecutionReservation = {
   run(
     definition: ExecutionDefinition,
     request: ExecutionInput,
     runtime: HostedRunServices,
-    foreground?: (message: Extract<ExecutionMessage, { type: 'foreground' }>) => void,
+    foreground?: ExecutionForeground,
     signal?: AbortSignal,
     observer?: ExecutionObserver,
   ): Promise<SettledExecution>;
@@ -562,8 +567,8 @@ type PoolWorker = Pick<
 >;
 type WorkerSlot = {
   worker?: PoolWorker;
-  /** A confirmed lease keeps this slot across sequential roots and recovery. */
-  reserved: boolean;
+  /** Both states keep exclusive worker custody. Only active leases consume admission. */
+  lease?: 'active' | 'settling';
   idleSince?: number;
   retirement?: 'idle' | 'capacity';
   replacements: number;
@@ -587,6 +592,7 @@ type SupervisorDependencies = {
 };
 export const EXECUTION_IDLE_GRACE_MS = 30_000;
 export const EXECUTION_WORKER_WAIT_MS = 30_000;
+const SPARE_START_DELAY_MS = 50;
 
 /** Admission is logical until run() confirms work. Each confirmed lease owns
  * one process; only admitted work may wait, and it is never replayed. */
@@ -611,6 +617,7 @@ export class HostedExecutionSupervisor {
   // Admission grants include empty polls and never size the physical pool.
   #admissions = 0;
   #timer?: ReturnType<typeof setTimeout>;
+  #spareDueAt?: number;
   #reconciling = false;
 
   constructor(
@@ -665,7 +672,7 @@ export class HostedExecutionSupervisor {
     if (this.#draining) throw new Error('Execution runtime is draining.');
   }
   #newSlot(): WorkerSlot {
-    const slot: WorkerSlot = { reserved: false, replacements: 0, fenced: false, exhausted: false };
+    const slot: WorkerSlot = { replacements: 0, fenced: false, exhausted: false };
     this.#slots.push(slot);
     return slot;
   }
@@ -761,8 +768,8 @@ export class HostedExecutionSupervisor {
       active: this.#admissions,
       running: this.#slots.filter((slot) => slot.worker?.reserved).length,
       waiting: this.#waiting.size,
-      leased: this.#slots.filter((slot) => slot.reserved).length,
-      ready: this.#slots.filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available).length,
+      leased: this.#slots.filter((slot) => slot.lease).length,
+      ready: this.#slots.filter((slot) => !slot.lease && !slot.retirement && slot.worker?.available).length,
       warming: this.#slots.filter((slot) => !slot.retirement && slot.worker?.state === 'warming').length,
       retiring: this.#slots.filter(
         (slot) => slot.worker && (slot.retirement || ['retiring', 'stopped'].includes(slot.worker.state)),
@@ -772,7 +779,7 @@ export class HostedExecutionSupervisor {
     };
   }
   #retire(slot: WorkerSlot, reason: 'idle' | 'capacity'): void {
-    if (!slot.worker || slot.reserved || slot.retirement || !slot.worker.available) return;
+    if (!slot.worker || slot.lease || slot.retirement || !slot.worker.available) return;
     slot.retirement = reason;
     slot.idleSince = undefined;
     void slot.worker
@@ -788,7 +795,7 @@ export class HostedExecutionSupervisor {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     if (this.#closing || this.#failure) return;
-    const idle = this.#slots.filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available);
+    const idle = this.#slots.filter((slot) => !slot.lease && !slot.retirement && slot.worker?.available);
     // An overdue retry blocked by startup/physical capacity is awakened by the
     // owning release callback; a zero-delay timer would busy-loop until then.
     // Use the reconciliation decision's clock. A retry that becomes due during
@@ -796,6 +803,7 @@ export class HostedExecutionSupervisor {
     const deadlines = this.#slots.flatMap((slot) =>
       slot.retryAt === undefined || slot.retryAt <= observedAt ? [] : [slot.retryAt],
     );
+    if (this.#spareDueAt !== undefined && this.#spareDueAt > observedAt) deadlines.push(this.#spareDueAt);
     if (idle.length > 1 && this.#waiting.size === 0)
       deadlines.push(...idle.map((slot) => (slot.idleSince ?? this.#now()) + EXECUTION_IDLE_GRACE_MS));
     if (!deadlines.length) return;
@@ -821,13 +829,15 @@ export class HostedExecutionSupervisor {
         }
         const slot =
           waiter.slot ??
-          this.#slots.find((candidate) => !candidate.reserved && !candidate.retirement && candidate.worker?.available);
+          this.#slots.find((candidate) => !candidate.lease && !candidate.retirement && candidate.worker?.available);
         if (!slot?.worker?.available || slot.retirement) continue;
-        slot.reserved = true;
+        slot.lease = 'active';
         slot.idleSince = undefined;
         waiter.resolve(slot, slot.worker);
       }
-      const bound = this.#slots.filter((slot) => slot.reserved).length;
+      // A replacement may already be waiting behind a settling worker.
+      // Counting both as demand would let the pool exceed its physical limit.
+      const bound = this.#slots.filter((slot) => slot.lease === 'active').length;
       const unboundWaiting = [...this.#waiting].filter((waiter) => !waiter.slot).length;
       const confirmed = bound + unboundWaiting;
       // Older grants may confirm work after a reduction. Protect that work,
@@ -835,10 +845,10 @@ export class HostedExecutionSupervisor {
       const physicalLimit = Math.max(this.#limit, confirmed);
       // Make room for a retained slot's replacement, even when an unleased
       // ready worker currently occupies the entire reduced process limit.
-      const missingRetained = this.#slots.filter((slot) => slot.reserved && !slot.worker && !slot.exhausted).length;
+      const missingRetained = this.#slots.filter((slot) => slot.lease && !slot.worker && !slot.exhausted).length;
       let owned = this.#slots.filter((slot) => slot.worker).length;
       const available = this.#slots
-        .filter((slot) => !slot.reserved && !slot.retirement && slot.worker?.available)
+        .filter((slot) => !slot.lease && !slot.retirement && slot.worker?.available)
         .sort((a, b) => (a.idleSince ?? now) - (b.idleSince ?? now));
       let availableCount = available.length;
       let excess = Math.max(
@@ -856,14 +866,21 @@ export class HostedExecutionSupervisor {
           availableCount--;
         }
       }
-      const spare = !this.#draining && confirmed < this.#limit ? 1 : 0;
-      const target = this.#prepared ? confirmed + spare : 1;
+      const allowSpare = !this.#draining && confirmed < this.#limit;
+      // Keep the first spare immediate. Once multiple workers are busy, a
+      // brief overlap (e.g. a GC pause) needn't fork on the dispatch path.
+      // A real waiter bypasses this delay and always counts toward confirmed.
+      if (allowSpare && confirmed > 1 && confirmed === owned && !this.#waiting.size)
+        this.#spareDueAt ??= now + SPARE_START_DELAY_MS;
+      else this.#spareDueAt = undefined;
+      const spare = allowSpare && (this.#spareDueAt === undefined || now >= this.#spareDueAt);
+      const target = this.#prepared ? confirmed + Number(spare) : 1;
       // A fenced owner/replacement consumes a target position. Do not evade
       // finite replacement retries by allocating a different slot endlessly.
-      const occupied = () => this.#slots.filter((slot) => slot.worker || slot.reserved || slot.fenced).length;
+      const occupied = () => this.#slots.filter((slot) => slot.worker || slot.lease || slot.fenced).length;
       for (const slot of this.#slots) {
         if (slot.worker || !slot.fenced || slot.exhausted || slot.retryAt === undefined || slot.retryAt > now) continue;
-        if (!slot.reserved && occupied() > target) {
+        if (!slot.lease && occupied() > target) {
           slot.fenced = false;
           slot.retryAt = undefined;
           slot.replacements = 0;
@@ -879,7 +896,7 @@ export class HostedExecutionSupervisor {
         const permit = this.#startups.tryAcquire();
         if (!permit) break;
         const slot =
-          this.#slots.find((candidate) => !candidate.worker && !candidate.reserved && !candidate.fenced) ??
+          this.#slots.find((candidate) => !candidate.worker && !candidate.lease && !candidate.fenced) ??
           this.#newSlot();
         this.#launch(slot, permit);
         owned = this.#slots.filter((candidate) => candidate.worker).length;
@@ -894,10 +911,9 @@ export class HostedExecutionSupervisor {
     signal?.throwIfAborted();
     this.#assertOpen();
     const available =
-      slot ??
-      this.#slots.find((candidate) => !candidate.reserved && !candidate.retirement && candidate.worker?.available);
+      slot ?? this.#slots.find((candidate) => !candidate.lease && !candidate.retirement && candidate.worker?.available);
     if (available?.worker?.available && !available.retirement) {
-      available.reserved = true;
+      available.lease = 'active';
       available.idleSince = undefined;
       this.#reconcile();
       return Promise.resolve({ slot: available, worker: available.worker });
@@ -936,7 +952,7 @@ export class HostedExecutionSupervisor {
     });
   }
   reserve(): ExecutionReservation {
-    const lease = this.reserveLease();
+    const lease = this.#reserveLease(true);
     let used = false;
     return {
       async run(...args) {
@@ -952,6 +968,9 @@ export class HostedExecutionSupervisor {
     };
   }
   reserveLease(): ExecutionLease {
+    return this.#reserveLease(false);
+  }
+  #reserveLease(singleRun: boolean): ExecutionLease {
     this.#assertAccepting();
     if (!this.#prepared) throw new Error('Execution runtime is not ready.');
     if (this.#admissions >= this.#limit) {
@@ -962,11 +981,23 @@ export class HostedExecutionSupervisor {
     let slot: WorkerSlot | undefined;
     let running = false;
     let disposed = false;
-    const released = () => {
+    const releaseAdmission = () => {
+      if (!running || slot?.lease !== 'active') return;
+      slot.lease = 'settling';
       this.#admissions--;
+    };
+    const released = () => {
+      if (slot?.lease !== 'settling') this.#admissions--;
       if (slot) {
-        slot.reserved = false;
-        if (slot.worker?.available) slot.idleSince = this.#now();
+        if (slot.worker?.available) {
+          const now = this.#now();
+          slot.idleSince = now;
+          // The spare was needed until this lease finished. Age it from
+          // here too, or steady traffic repeatedly retires and forks it.
+          const spare = this.#slots.find((other) => !other.lease && !other.retirement && other.worker?.available);
+          if (spare) spare.idleSince = now;
+        }
+        slot.lease = undefined;
         this.#reconcile();
       }
       // An empty polling reservation has no physical lifecycle to reconcile.
@@ -995,7 +1026,14 @@ export class HostedExecutionSupervisor {
               failure: executionFailure(error),
             };
           }
-          const result = await worker.run(definition, request, runtime, foreground, signal, observer);
+          const result = await worker.run(
+            definition,
+            request,
+            runtime,
+            (message) => foreground(message, singleRun && message.graphSettled ? releaseAdmission : undefined),
+            signal,
+            observer,
+          );
           slot.replacements = 0;
           return result;
         } finally {

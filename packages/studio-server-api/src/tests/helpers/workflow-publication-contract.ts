@@ -77,6 +77,8 @@ export async function verifyWorkflowPublicationContract(
   assert.equal((await backend.publications.listWorkflowPublishedVersions(item.relativePath)).versions.length, 0);
   item = await publish(conditions(item));
   assert.equal(item.settings.status, 'published');
+  const freshTarget = () => backend.execution.resolvePublishedExecutionTarget(endpointName, true);
+  assert.equal((await freshTarget())?.endpointAccess, 'public');
   assert.ok(await backend.execution.loadPublishedExecutionProject(endpointName));
   await assert.rejects(
     backend.publications.publishWorkflowProjectItem(other.relativePath, { endpointName }, conditions(other)),
@@ -104,6 +106,7 @@ export async function verifyWorkflowPublicationContract(
   assert.notEqual(draftRevision, reviewed.expectedDraftRevisionId);
   item = await backend.publications.updateWorkflowEndpointAccess(item.relativePath, 'internal', reviewed);
   assert.equal(item.settings.endpointAccess, 'internal');
+  assert.equal((await freshTarget())?.endpointAccess, 'internal');
   assert.equal(item.revisionId, draftRevision);
   await assert.rejects(backend.publications.unpublishWorkflowProjectItem(item.relativePath, reviewed), {
     status: 409,
@@ -120,6 +123,7 @@ export async function verifyWorkflowPublicationContract(
   assert.equal(item.revisionId, draftRevision);
   assert.deepEqual(item.settings.publishedWebApps, apps);
   assert.equal(await backend.execution.loadPublishedExecutionProject(endpointName), null);
+  assert.equal(await freshTarget(), null);
   assert.ok(await backend.execution.loadPublishedWebAppExecutionProject(slug));
   await assertNoEndpointAccess(); // Retained endpoint history is not a live route.
   const history = (await backend.publications.listWorkflowPublishedVersions(item.relativePath)).versions;

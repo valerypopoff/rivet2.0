@@ -37,6 +37,7 @@ import {
   type ExecutionResult,
   type ExecutionProfile,
   type ChildRecordingTransfer,
+  type RootCaptureTurn,
 } from './protocol.js';
 
 if (!process.send) throw new Error('An execution worker requires its parent IPC channel.');
@@ -273,7 +274,7 @@ async function run(
   const session = new ExecutionSession(processor, { recording: request.recording, recorderOptions });
   const executionBegan = profile ? performance.now() : 0;
   if (profile) profile.setupMs = executionBegan - began;
-  const snapshot = await session.run((outputs) => {
+  const snapshot = await session.run((outputs, graphSettled) => {
     if (request.httpAction) {
       actionResult = {
         outputs,
@@ -308,6 +309,7 @@ async function run(
     send({
       type: 'foreground',
       id: owner.id,
+      graphSettled,
       json,
       durationMs,
       telemetry: readTelemetry(),
@@ -362,17 +364,26 @@ async function run(
   }
   try {
     if (snapshot.recorder) {
-      result.recordingId = await transferCapture(snapshot.recorder, async () => {
-        const serialized = recordingMemory.serialize(snapshot.recorder!);
-        const id = await call<string>('capture.reserve', [serialized.length, snapshot.createdAt]);
+      let turn: RootCaptureTurn | undefined;
+      try {
+        turn = await call<RootCaptureTurn>('capture.begin', [snapshot.createdAt]);
+        const serialized = recordingMemory.serialize(snapshot.recorder);
+        const id =
+          turn.characters && serialized.length <= turn.characters
+            ? turn.turnId
+            : await call<string>('capture.reserve', [serialized.length, snapshot.createdAt, turn.turnId]);
         await call('capture.accept', [id, serialized]);
-        return id;
-      });
+        result.recordingId = id;
+      } finally {
+        recordingMemory.discard(snapshot.recorder);
+        // Terminal settlement releases the turn. If outstanding service
+        // calls may themselves need it, release it before waiting for them.
+        if (turn && owner.work.size) await call('capture.end', [turn.turnId]);
+      }
     }
   } catch (error) {
     result.captureError = executionFailure(error);
   } finally {
-    if (snapshot.recorder) recordingMemory.discard(snapshot.recorder);
     if (profile) profile.captureMs = performance.now() - captureBegan;
     observations?.detach(processor.processor);
     owner.prompts.clear();

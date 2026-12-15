@@ -18,6 +18,7 @@ import {
   maybeGetLatestWorkflowRemoteDebugger,
 } from '../../latestWorkflowRemoteDebugger.js';
 import { trackLLMProfileHealthRecordingOutcome } from '../../llm-profile-health/recording-outcomes.js';
+import { recordStudioMetrics } from '../../metrics.js';
 import { getRequestCorrelationId, RIVET_CORRELATION_HEADER } from '../../request-correlation.js';
 import { type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
 import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
@@ -231,13 +232,10 @@ function reportLLMProfileHealthRecordingOutcome(
 ): Promise<void> {
   const correlationId = executionIdentity?.correlationId;
   if (!correlationId) return Promise.resolve();
-  return trackLLMProfileHealthRecordingOutcome(
-    getLLMProfileHealthStore()
-      .then((store) => store.recordRecordingOutcome({ correlationId, availability, recordingId }))
-      .catch((error) => {
-        reportRecordingFailure(error, { correlationId, phase: 'notification' });
-      }),
-  );
+  return trackLLMProfileHealthRecordingOutcome(async () => {
+    const store = await getLLMProfileHealthStore();
+    await store.recordRecordingOutcome({ correlationId, availability, recordingId });
+  }).catch((error) => reportRecordingFailure(error, { correlationId, phase: 'notification' }));
 }
 
 export function awaitWebAppActionPreflight<T>(
@@ -447,36 +445,77 @@ export async function createWebAppProcessorOptions(
   return { ...runtime, context: getWebAppWorkflowExecutionContext(req) };
 }
 
+type ExecutionRecordingOptions = {
+  endpointName: string;
+  runKind: 'published' | 'latest';
+  executionIdentity?: WorkflowRecordingExecutionIdentity;
+};
+
 export function enqueueExecutionRecording(
   executionProject: WorkflowExecutionProject,
   recording: WorkflowExecutionRecordingSnapshot,
-  options: {
-    endpointName: string;
-    runKind: 'published' | 'latest';
-    executionIdentity?: WorkflowRecordingExecutionIdentity;
-  },
+  options: ExecutionRecordingOptions,
 ): void {
-  const { project, attachedData, datasetProvider, projectVirtualPath } = executionProject;
   const recorder = recording.encodedRecording ?? recording.recorder;
-  // Do not retain the caller's larger session result (outputs/failure/processor).
-  const { evidenceHandle, evidenceCompletion, status, durationMs, cost, errorMessage } = recording;
-
-  if (!recorder || !recordingMemory.retain(recorder, [project, attachedData])) {
-    if (recorder) {
-      recordingMemory.discard(recorder);
-      if (evidenceHandle)
-        void deferEvidenceWork(async () => {
-          await evidenceCompletion;
-          await unavailableRunEvidence(evidenceHandle, 'capacity');
-        });
-    }
+  const { evidenceHandle, evidenceCompletion } = recording;
+  if (!recorder) {
+    // The session owns the reason when the worker never delivered a capture.
     void reportLLMProfileHealthRecordingOutcome(
       options.executionIdentity,
-      recorder || evidenceHandle ? 'persistence-failed' : 'disabled',
+      evidenceHandle ? 'persistence-failed' : 'disabled',
     );
     return;
   }
 
+  const correlationId = options.executionIdentity?.correlationId;
+  let reason: 'capacity' | 'capture_incomplete' = 'capacity';
+  let availability: RecordingEvidenceAvailability = 'persistence-failed';
+  try {
+    if (recordingMemory.retain(recorder, [executionProject.project, executionProject.attachedData])) {
+      if (submitExecutionRecording(executionProject, recording, recorder, options)) return;
+      availability = 'queue-dropped';
+    } else {
+      recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceDrop());
+    }
+  } catch (error) {
+    reason = 'capture_incomplete';
+    recordStudioMetrics((metrics) => metrics.recordWorkflowRecordingPersistenceFailure());
+    reportRecordingFailure(error, { correlationId, phase: 'admission' });
+  }
+
+  // No transfer took place. Reclaim the charge now, even if storage is down.
+  try {
+    recordingMemory.discard(recorder);
+  } catch (error) {
+    reportRecordingFailure(error, { correlationId, phase: 'cleanup' });
+  }
+  if (evidenceHandle) {
+    void deferEvidenceWork(
+      async () => {
+        await evidenceCompletion?.catch((error) =>
+          reportRecordingFailure(error, { correlationId, phase: 'persistence' }),
+        );
+        await unavailableRunEvidence(evidenceHandle, reason);
+      },
+      { after: evidenceCompletion },
+    );
+  } else if (reason === 'capacity') {
+    // No evidence row can identify this loss. The queue warning is sampled
+    // and deployments can disable the metrics registry.
+    reportRecordingFailure(undefined, { correlationId, phase: 'admission' });
+  }
+  void reportLLMProfileHealthRecordingOutcome(options.executionIdentity, availability);
+}
+
+function submitExecutionRecording(
+  executionProject: WorkflowExecutionProject,
+  recording: WorkflowExecutionRecordingSnapshot,
+  recorder: ExecutionRecorder | EncodedRecordingCapture,
+  options: ExecutionRecordingOptions,
+): boolean {
+  const { project, attachedData, datasetProvider, projectVirtualPath } = executionProject;
+  // Do not retain the caller's larger session result (outputs/failure/processor).
+  const { evidenceHandle, evidenceCompletion, status, durationMs, cost, errorMessage } = recording;
   const createdAt =
     recording.createdAt ??
     (recorder instanceof EncodedRecordingCapture ? recorder.createdAt : getWorkflowRecordingCreatedAt(recorder.events));
@@ -488,7 +527,7 @@ export function enqueueExecutionRecording(
     runKind: options.runKind,
     phase: 'serialization',
   };
-  const accepted = enqueueWorkflowExecutionRecordingPersistence(
+  return enqueueWorkflowExecutionRecordingPersistence(
     async () => {
       let captureReason: 'capture_incomplete' | 'serialization_failed' = 'capture_incomplete';
       try {
@@ -520,9 +559,11 @@ export function enqueueExecutionRecording(
             cost,
             errorMessage,
             executionIdentity: options.executionIdentity,
-            onPersisted: async (recordingId) => {
-              await reportLLMProfileHealthRecordingOutcome(options.executionIdentity, 'available', recordingId);
-            },
+            // Durable publication owns availability notification and its recovery.
+            onPersisted: evidenceHandle
+              ? undefined
+              : (recordingId) =>
+                  reportLLMProfileHealthRecordingOutcome(options.executionIdentity, 'available', recordingId),
           },
           recorder,
         );
@@ -544,17 +585,13 @@ export function enqueueExecutionRecording(
     },
     diagnostic,
     recordingMemory.retainedBytes(recorder),
-    { deferredCapture: true, acceptedEvidence: !!evidenceHandle, finalize: () => recordingMemory.discard(recorder) },
+    {
+      deferredCapture: 'root',
+      publishedEndpoint: options.runKind === 'published' && options.executionIdentity?.surface === 'workflow_endpoint',
+      acceptedEvidence: !!evidenceHandle,
+      finalize: () => recordingMemory.discard(recorder),
+    },
   );
-  if (!accepted) {
-    recordingMemory.discard(recorder);
-    if (evidenceHandle)
-      void deferEvidenceWork(async () => {
-        await evidenceCompletion;
-        await unavailableRunEvidence(evidenceHandle, 'capacity');
-      });
-    void reportLLMProfileHealthRecordingOutcome(options.executionIdentity, 'queue-dropped');
-  }
 }
 
 export function enqueueWebAppActionRecording(

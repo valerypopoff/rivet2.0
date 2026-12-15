@@ -19,6 +19,7 @@ import { getManagedWorkflowProjectVirtualPath } from '../routes/workflows/virtua
 import { ManagedRecordingEvidence } from '../routes/workflows/managed/recording-evidence.js';
 import { ManagedWorkflowBackend } from '../routes/workflows/managed/backend.js';
 import { completeRunEvidence, incompleteChildEvidence } from '../routes/workflows/execution-evidence-owner.js';
+import { deferEvidenceWork, flushEvidenceWork } from '../routes/workflows/recording-evidence-work.js';
 import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import type { RunEvidenceHandle } from '@valerypopoff/rivet-studio-server-shared/workflow-run-evidence.js';
 import { serializeProject, ExecutionRecorder, type DataId, type Project } from '@valerypopoff/rivet2-node';
@@ -608,6 +609,166 @@ async function measureSnapshotSharing(options: Parameters<typeof startAsyncWorkf
   }
 }
 
+async function verifyNotificationReceipts(
+  context: ReturnType<typeof createManagedWorkflowContext>,
+  recovery: ManagedRecordingEvidence,
+) {
+  const { pool } = context;
+  for (const fail of [false, true]) {
+    const writer = new ManagedRecordingEvidence(context);
+    const handles = await Promise.all([writer.begin(input), writer.begin(input)]);
+    const read = async () =>
+      (
+        await pool.query(
+          'SELECT availability, notified, xmin::text AS tx FROM workflow_run_evidence WHERE run_id=ANY($1::text[])',
+          [handles.map(({ id }) => id)],
+        )
+      ).rows;
+    // Hold both metadata workers so the two deliveries must share a batch.
+    await flushEvidenceWork();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const blockers = [deferEvidenceWork(() => gate), deferEvidenceWork(() => gate)];
+    try {
+      for (const handle of handles) {
+        await writer.outcome(handle, { state: 'succeeded', durationMs: 300 });
+        await writer.persist(recording, handle);
+      }
+      const pending = await read();
+      assert.equal(pending.length, 2);
+      assert.ok(pending.every((row) => row.availability === 'available' && !row.notified));
+      const late = fail ? undefined : await writer.begin(input);
+      if (late) await writer.outcome(late, { state: 'succeeded', durationMs: 300 });
+      if (fail)
+        await pool.query(
+          'ALTER TABLE workflow_run_evidence ADD CONSTRAINT reject_receipt CHECK (NOT notified) NOT VALID',
+        );
+      let drained = false;
+      const closing = writer.dispose().then(() => {
+        drained = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(drained, false);
+      if (late) {
+        // Already accepted, but publication finishes after metadata drain starts.
+        await writer.persist(recording, late);
+        const result = await pool.query('SELECT notified FROM workflow_run_evidence WHERE run_id=$1', [late.id]);
+        assert.equal(result.rows[0].notified, true);
+      }
+      release();
+      await closing;
+    } finally {
+      release();
+      await Promise.all(blockers);
+      await writer.dispose();
+      if (fail) await pool.query('ALTER TABLE workflow_run_evidence DROP CONSTRAINT IF EXISTS reject_receipt');
+    }
+    const rows = await read();
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((row) => row.availability === 'available' && row.notified === !fail));
+    if (fail) {
+      await recovery.recover();
+      assert.equal((await read()).filter((row) => row.notified).length, 2);
+    } else {
+      assert.equal(rows[0].tx, rows[1].tx, 'Receipts should share a commit');
+    }
+  }
+}
+
+async function verifyPendingBudget(pool: Pool, evidence: ManagedRecordingEvidence, charge: number) {
+  const limit = 1024 ** 3;
+  const total = async () =>
+    Number(
+      (
+        await pool.query(
+          "SELECT COALESCE(SUM(pending_bytes),0) AS n FROM workflow_run_evidence WHERE availability='pending'",
+        )
+      ).rows[0].n,
+    );
+  const initial = await total();
+  const seed = await evidence.begin({ ...input, projectId: 'other-budget-workflow' });
+  const handles = await Promise.all([evidence.begin(input), evidence.begin(input)]);
+  const setRemaining = (bytes: number) =>
+    pool.query('UPDATE workflow_run_evidence SET pending_bytes=$2 WHERE run_id=$1', [seed.id, limit - initial - bytes]);
+  const gate = await pool.connect();
+  const store = evidence.context.blobStore;
+  const put = store.putArtifact!;
+  let uploads = 0;
+  store.putArtifact = async (...args) => {
+    uploads++;
+    return put.call(store, ...args);
+  };
+  try {
+    await setRemaining(charge);
+    await gate.query('BEGIN');
+    await gate.query("SELECT pg_advisory_xact_lock(hashtext('rivet-recording-pending-bytes'))");
+    // Keep the winning reservation pending by withholding its outcome until both writers finish.
+    const attempts = Promise.allSettled(handles.map((handle) => evidence.persist(recording, handle)));
+    let results: Awaited<typeof attempts>;
+    try {
+      const deadline = Date.now() + 3500;
+      while (true) {
+        const waiting = await gate.query(`SELECT 1 FROM pg_locks held JOIN pg_locks waiter
+          USING (locktype, database, classid, objid, objsubid)
+          WHERE held.pid=pg_backend_pid() AND held.locktype='advisory' AND NOT waiter.granted`);
+        if (waiting.rowCount === 2) break;
+        assert.ok(Date.now() < deadline, 'Both writers must be waiting on the budget lock');
+        await delay(10);
+      }
+    } finally {
+      await gate.query('ROLLBACK');
+      results = await attempts;
+    }
+    const index = results.findIndex(
+      (r) => r.status === 'rejected' && r.reason.status === 409 && r.reason.code === 'recording_outcome_pending',
+    );
+    assert.ok(index >= 0);
+    const winner = handles[index]!,
+      loser = handles[1 - index]!;
+    const capacity = { status: 503, message: 'Pending recording capacity is exhausted.' };
+    const rejected = results[1 - index]!;
+    assert.equal(rejected.status, 'rejected');
+    assert.equal(rejected.reason.status, capacity.status);
+    assert.equal(rejected.reason.message, capacity.message);
+    assert.equal(uploads, 1);
+    assert.equal((await evidence.read(winner)).handoffReady, true);
+    assert.deepEqual(
+      (
+        await pool.query('SELECT manifest_json, pending_bytes::int FROM workflow_run_evidence WHERE run_id=$1', [
+          loser.id,
+        ])
+      ).rows,
+      [{ manifest_json: null, pending_bytes: 0 }],
+    );
+    assert.equal(await total(), limit);
+    await assert.rejects(evidence.persist(recording, winner), { status: 409, code: 'recording_outcome_pending' });
+    assert.equal(await total(), limit);
+    await setRemaining(2 * charge - 1);
+    await assert.rejects(evidence.persist(recording, loser), capacity);
+    for (const handle of [winner, loser]) {
+      await evidence.outcome(handle, { state: 'succeeded', durationMs: 300 });
+      assert.equal(await evidence.persist(recording, handle), handle.id);
+      assert.equal((await evidence.read(handle)).availability, 'available');
+      assert.equal(await total(), limit - 2 * charge + 1);
+    }
+    assert.equal(
+      (
+        await pool.query('SELECT recording_id FROM workflow_recordings WHERE recording_id=ANY($1)', [
+          handles.map((h) => h.id),
+        ])
+      ).rowCount,
+      2,
+    );
+  } finally {
+    store.putArtifact = put;
+    gate.release(true);
+    await evidence.deletePending(seed.id);
+  }
+  assert.equal(await total(), initial);
+}
+
 async function main() {
   const measurePerformance = process.argv.includes('--measure');
   const owned: string[] = [],
@@ -851,17 +1012,39 @@ async function main() {
     });
     assert.equal(exit, 71, stderr);
     const crashed = JSON.parse(output.trim().split('\n').at(-1)!) as RunEvidenceHandle;
+    // A crash before publication must not require a second pre-publication commit.
+    assert.equal((await evidence.read(crashed)).handoffReady, false);
     const fresh = createManagedWorkflowContext(config, undefined, { migrationMode: 'verify' });
     contexts.push(fresh);
     const recovered = new ManagedRecordingEvidence(fresh);
     await recovered.recover();
-    assert.equal((await recovered.read(crashed)).availability, 'available');
+    const restored = await recovered.read(crashed);
+    assert.equal(restored.availability, 'available');
+    assert.equal(restored.handoffReady, true);
     const crashedReplayKey = (
       await pool.query('SELECT replay_project_blob_key FROM workflow_recordings WHERE recording_id=$1', [crashed.id])
     ).rows[0].replay_project_blob_key;
     assert.ok(isRecordingProjectSnapshotKey(crashedReplayKey));
     assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM durability_side_effects')).rows[0].n, 1);
     console.log('Abrupt process exit after real uploads recovered with a fresh owner; no business replay.');
+
+    const interrupted = await evidence.begin({ ...input, endpointName: 'publication-failure' });
+    await evidence.outcome(interrupted, { state: 'succeeded', durationMs: 300 });
+    const originalInsert = context.revisions.insertRecordingRow;
+    context.revisions.insertRecordingRow = async () => {
+      throw new Error('Injected publication failure');
+    };
+    try {
+      await assert.rejects(evidence.persist(recording, interrupted), /Injected publication failure/);
+    } finally {
+      context.revisions.insertRecordingRow = originalInsert;
+    }
+    const receipt = await evidence.read(interrupted);
+    assert.equal(receipt.availability, 'pending');
+    assert.equal(receipt.handoffReady, true);
+    await recovered.recover();
+    assert.equal((await recovered.read(interrupted)).availability, 'available');
+    await verifyNotificationReceipts(context, recovered);
 
     const lost = await evidence.begin({ ...input, endpointName: 'lost-owner' });
     await evidence.childIncomplete(lost);
@@ -891,9 +1074,40 @@ async function main() {
     await assert.rejects(evidence.persist(recording, unknown), /confirmed execution outcome/);
     assert.equal((await evidence.read(unknown)).handoffReady, true);
     assert.equal((await evidence.read(unknown)).availability, 'pending');
+    const pending = (
+      await pool.query(
+        "SELECT pending_bytes::int AS charge, manifest_json ? 'replayProjectDigest' AS shared FROM workflow_run_evidence WHERE run_id=$1",
+        [unknown.id],
+      )
+    ).rows[0];
+    assert.ok(pending.shared && pending.charge > 0);
     await evidence.outcome(unknown, { state: 'succeeded', durationMs: 300 });
+    // Keep the correct fingerprint but remove the manifest inside the
+    // publication transaction. Its rollback must leave the handoff recoverable.
+    for (const missing of [null, 'null']) {
+      const transaction = context.withTransaction;
+      let calls = 0;
+      context.withTransaction = (operation) =>
+        transaction(async (client, hooks) => {
+          if (++calls === 2)
+            await client.query('UPDATE workflow_run_evidence SET manifest_json=$2::jsonb WHERE run_id=$1', [
+              unknown.id,
+              missing,
+            ]);
+          return operation(client, hooks);
+        });
+      try {
+        await assert.rejects(evidence.persist(recording, unknown), /publication was deleted or its content differs/);
+        assert.equal(calls, 2);
+        assert.equal((await evidence.read(unknown)).availability, 'pending');
+      } finally {
+        context.withTransaction = transaction;
+      }
+    }
     await recovered.recover();
     assert.equal((await evidence.read(unknown)).availability, 'available');
+    await verifyPendingBudget(pool, evidence, pending.charge);
+    console.log('Concurrent manifest reservations, exact capacity, retry and release passed.');
 
     const parent = await evidence.begin({ ...input, endpointName: 'family-parent' });
     const childHandle = await evidence.begin({
@@ -941,14 +1155,24 @@ async function main() {
       const canShare = evidence.canShareReplayProject;
       if (!sharing) evidence.canShareReplayProject = () => false;
       let transactions = 0;
+      let committed: unknown;
       context.withTransaction = async (operation) => {
         const value = await transaction(operation);
-        if (++transactions === failAfter)
+        if (++transactions === failAfter) {
+          committed = (
+            await pool!.query(
+              "SELECT availability, manifest_json ? 'replayProjectDigest' AS shared FROM workflow_run_evidence WHERE run_id=$1",
+              [uncertain.id],
+            )
+          ).rows[0];
           throw Object.assign(new Error('committed acknowledgement lost'), { code: 'ECONNRESET' });
+        }
         return value;
       };
       try {
         assert.equal(await evidence.persist(recording, uncertain), uncertain.id);
+        assert.deepEqual(committed, { availability: failAfter === 1 ? 'pending' : 'available', shared: sharing });
+        assert.equal((await evidence.read(uncertain)).availability, 'available');
       } finally {
         context.withTransaction = transaction;
         evidence.canShareReplayProject = canShare;
@@ -1164,7 +1388,8 @@ async function main() {
     const finishBy = Date.now() + 15_000;
     for (;;) {
       const accepted = await pool.query('SELECT * FROM workflow_run_evidence WHERE workflow_id=$1', [api.projectId]);
-      if (accepted.rows.some((row) => row.state === 'succeeded' && row.availability === 'available')) break;
+      if (accepted.rows.some((row) => row.state === 'succeeded' && row.availability === 'available' && row.notified))
+        break;
       assert.ok(Date.now() < finishBy, api.logs);
       await delay(50);
     }
@@ -1308,25 +1533,42 @@ async function main() {
     await api.command('durability-on');
     const blockedRequestMs = await Promise.all(Array.from({ length: 4 }, timedRequest));
     await waitIdle();
+    // The entire write queue is now occupied. A second wave must release
+    // all execution permits while both registration writers remain blocked.
+    await Promise.all(Array.from({ length: 4 }, timedRequest));
+    await waitIdle();
+    assert.equal((await api.command<{ activeRuns: number }>('execution-admission')).activeRuns, 0);
+    const blocked = await api.command<{ registrations: number; pendingHandoffs: number }>('recording-work-state');
+    assert.ok(blocked.registrations > 0);
+    assert.equal(blocked.pendingHandoffs, 4);
+    await api.command('fill-recording-handoffs');
+    await timedRequest();
+    await waitIdle();
+    assert.equal((await api.command<{ activeRuns: number }>('execution-admission')).activeRuns, 0);
     assert.equal(
       (await pool.query('SELECT COUNT(*)::int AS n FROM workflow_run_evidence WHERE workflow_id=$1', [api.projectId]))
         .rows[0].n,
       0,
     );
-    assert.ok((await api.command<{ registrations: number }>('recording-work-state')).registrations > 0);
     await api.command('release-recording-work');
     await api.command('scheduled-recordings');
+    assert.equal((await api.command<{ pendingHandoffs: number }>('recording-work-state')).pendingHandoffs, 0);
     assert.equal(
       (
         await pool.query(
-          "SELECT COUNT(*)::int AS n FROM workflow_run_evidence WHERE workflow_id=$1 AND availability='available'",
+          "SELECT COUNT(*)::int AS n FROM workflow_run_evidence WHERE workflow_id=$1 AND availability='available' AND notified",
           [api.projectId],
         )
       ).rows[0].n,
-      4,
+      8,
     );
+    const overflow = await pool.query(
+      "SELECT state,availability,reason FROM workflow_run_evidence WHERE workflow_id=$1 AND availability <> 'available'",
+      [api.projectId],
+    );
+    assert.deepEqual(overflow.rows, [{ state: 'succeeded', availability: 'unavailable', reason: 'capacity' }]);
     console.log(
-      'Four public requests completed and released execution slots while recording writes were blocked; recordings caught up after release.',
+      'Eight recordings caught up after a stall. The overflow request succeeded with explicit capacity evidence.',
     );
     const lockedRegistry = await pool.connect();
     try {
