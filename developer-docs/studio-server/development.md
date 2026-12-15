@@ -1736,7 +1736,11 @@ are authoritative. `yarn studio-server:verify:repo-structure` rejects version
 drift between the API, web, executor, shared, and bootstrap manifests; root
 `yarn test:style` also executes that same owner.
 Bump all five manifests together even when only one workspace has runtime
-changes; run the repository-structure check before building a release candidate.
+changes. Run the repository-structure check before building a release candidate.
+
+Review [changes since the last server version bump](../PACKAGES.md).
+Use a patch for compatible fixes and a minor bump for new capabilities,
+including operational endpoints such as the [release echo](release.md#production-execution-smoke).
 
 These private package versions are release metadata, not npm publication or
 container selectors. Studio Server images are built together from one Git
