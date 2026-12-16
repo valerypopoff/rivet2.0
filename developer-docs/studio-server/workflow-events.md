@@ -302,11 +302,13 @@ before Match on, and scrolls to the top on entry. When the switcher moves,
 keyboard focus follows the selected view. Align result
 status and analytics counts under the actions, outside the scrollable table.
 The time controls are the only range display. Omit the query timestamp and
-range summary in every view. When no events match, show the empty report
-message alone. Keep the counts when events matched, even if invalid IDs or
-unavailable measurements left the report without rows.
+range summary in every view. Show only positive counts in the status line.
+Entity analytics checks matches, invalid IDs or groups and unavailable
+measurements independently, even when the report has no rows. Combine shows
+an empty message in the table when no combinations match. Keep zero values
+in result cells and CSV exports, including counts for empty time buckets.
 Use amber for warnings about stale data. The bar owns the shared action
-and status layout and disables both actions for the duration of a run or export.
+and status layout and disables Run and CSV for the duration of a run or export.
 
 **Exact dates** uses local date inputs with a 60-second step separated by an
 em dash. Accessible names identify the local start and exclusive local end.
@@ -638,9 +640,62 @@ Switching to a single-value operator keeps the first entry. `EventConditions.tsx
 prepares stable Query Builder rule IDs for restored filters so editing a value
 or opening a selector keeps focus. These IDs stay out of saved definitions.
 
+## Result charts
+
+The **Chart** button between Run and CSV toggles a chart above the table.
+It follows the last successful run, including its time split and applied
+filters. Editing a draft leaves the previous result in place until the next
+run. Chart controls are local to the open view. They leave saved definitions,
+table columns, pagination and CSV output unchanged.
+
+| View | What the chart measures |
+| --- | --- |
+| Events | Count events across all pages. Group by event name by default, by source for a single named event, or by time alone for a split query. Pick a field to compare groups. |
+| Summary | Use the returned counts or distinct counts at the requested grouping level. Keep both group keys together. Adding distinct counts across groups can double-count a value. |
+| Combine events | Count the final combined rows by matched sources, or by time alone for a split query. Group by a projected scalar or choose the average of a numeric column. Each row contributes once regardless of source match counts. |
+| Entity analytics | Plot the returned statistic. Switch to the number of contributing entities, events or intervals to check sample size. For distributions, plot the frequency of each value within its group. |
+
+The Events chart needs a separate Summary read because the table loads
+one page at a time. The other views reuse their complete results.
+Use the original run's absolute bounds, even for **Last**, and omit the page
+cursor and query-specific outcome snapshot. Newly recorded events or late
+run outcomes can affect that read. Keep the applied query separate from the
+current page so paging and loading run columns reuse the chart. Running the
+query again refreshes it, even for unchanged exact dates. Closing the chart
+cancels a pending read. Access denial clears the results.
+Keep truncated summaries out of charts and direct the user to narrow the query.
+
+Combine's default grouping follows the applied time split. Keep explicit
+group and metric selections while the projected columns stay the same. If a
+new result has no numeric measurements for a selected average, keep that
+average selected and explain the missing data. Count unsupported group
+values and missing numeric measurements separately, omitting each row once.
+
+Without a time split, show a single value for an overall result and ranked
+horizontal bars for categories. Timestamp results use positions on a UTC
+scale. Distributions start in the server's typed value order. With a split,
+use lines or columns in bucket order. Keep explicit zeros, break lines at
+missing observations and mark compressed gaps between reported periods.
+Compare up to six series at once, initially those with the largest absolute
+result peaks. Switching to contributor counts keeps the same groups and
+colors so the two measurements can be compared directly.
+The series picker can replace any of them.
+
+Keep result mapping in `dashboard/workflowEventChartData.ts`. Group on
+typed keys and index buckets by their start instant. Two timestamp strings
+can name the same instant, and a repeated local hour can contain two
+different buckets. Format the axis in the query's time zone using the same
+formatter as the table. Quote ambiguous label parts and keep full timestamp
+precision in distributions when different instants share a minute label.
+
+`dashboard/WorkflowEventCharts.tsx` owns chart controls and the Events
+Summary request. `dashboard/EventTimeline.tsx` renders split results.
+Keep the measurement and its contributor count separate in both the
+ranked bars and the timeline tooltip.
+
 ## CSV export
 
-The arrow button beside Run has a tooltip and accessible name of **Download CSV**
+The arrow button beside Chart has a tooltip and accessible name of **Download CSV**
 or **Export CSV**. It shows a spinner during export.
 **Download CSV** executes the current query and downloads all matching event
 pages using the columns selected at click time. Summary exports contain the
@@ -852,6 +907,16 @@ applies to event counts. A distinct user can appear on multiple dates.
 | Split a rolling month by week, then export the report. | Summary, Entity analytics and CSV agree on Monday starts and counts. |
 
 ### Browser checks
+
+Open Chart on a multi-page Events result. Verify one Summary request with
+the applied bounds and filters, including after paging back and adding a run
+column. Check cancellation and denied access. For a split report with seven
+groups ranked differently by measurement and sample size, switch between the
+two and confirm the same six labels stay in order. Swap in the seventh
+group. Check the keyboard tooltip and chart type on split data. In Combine,
+average a price from an optional source, then rerun with no matches from
+that source. Verify the chart keeps the average selected and reports the
+omitted rows. Switching to row counts should include the unmatched rows.
 
 Advance a fixed browser clock between pages of a rolling query. Verify the
 next page keeps the first request's bounds and a fresh export advances both

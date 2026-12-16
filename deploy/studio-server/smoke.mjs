@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { clearInterval, setInterval } from 'node:timers';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import echo from '../../packages/studio-server-api/src/routes/workflows/release-echo.json' with { type: 'json' };
 import staging from './installations/staging.json' with { type: 'json' };
@@ -82,6 +83,40 @@ export function authenticatedClient(baseUrl, key, fetcher = fetch) {
       throw Error(`${label}; invalid JSON`);
     }
   };
+}
+
+/** Staging must stay reachable through the public editor route, even if a
+ * later post-upgrade smoke succeeds. Don't interrupt Helm's atomic rollback. */
+export async function checkEditorDuring(baseUrl, key, upgrade, fetcher = fetch, intervalMs = 1000) {
+  const request = authenticatedClient(baseUrl, key, fetcher);
+  await request('/__rivet_auth', { method: 'POST', body: JSON.stringify({ key: key.trim() }) });
+  let samples = 0;
+  const probe = async () => {
+    const { body } = await request('/api/config', { signal: AbortSignal.timeout(5000) });
+    assert.ok(body?.publishedWorkflowsBasePath, 'Missing editor configuration');
+    samples++;
+  };
+  await probe();
+  let pending, failure;
+  const timer = setInterval(() => {
+    if (pending || failure) return;
+    pending = probe()
+      .catch((error) => {
+        failure = error;
+      })
+      .finally(() => {
+        pending = undefined;
+      });
+  }, intervalMs);
+  try {
+    await upgrade();
+  } finally {
+    clearInterval(timer);
+    await pending;
+  }
+  if (failure) throw Error(`Editor availability check failed during upgrade: ${failure.message}`);
+  await probe();
+  console.log(`Editor availability passed (${samples} authenticated configuration reads).`);
 }
 
 export async function seedFixture(request, tree) {

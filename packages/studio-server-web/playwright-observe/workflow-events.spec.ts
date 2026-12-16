@@ -286,6 +286,143 @@ test('a retained analytics draft cannot overwrite a newer report after switching
   await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
 });
 
+test('charts count all pages, respect applied filters and reuse the returned summary for time series', async ({
+  page,
+}) => {
+  await setup(page);
+  const requests: WorkflowEventQuery[] = [];
+  await page.route('**/api/workflow-events/query', (route) => {
+    const q = route.request().postDataJSON() as WorkflowEventQuery;
+    requests.push(q);
+    if (q.mode === 'events') return route.fulfill({ json: { ...result(), nextCursor: 'next' } });
+    const group = (event: string, count: number, bucketStart?: string) => ({
+      keys: [{ type: 'string', value: event }],
+      count: String(count),
+      bucketStart,
+    });
+    const groups = q.timeBucket
+      ? Array.from({ length: 10 }, (_, i) => {
+          const date = new Date(Date.UTC(2026, 11, i + 1)).toISOString();
+          return [group('generationStart', 3 + ((i * 5) % 14), date), group('storyComplete', i % 4, date)];
+        }).flat()
+      : [group('generationStart', 136), group('storyComplete', 27)];
+    return route.fulfill({ json: { ...result([]), groups } });
+  });
+  await open(page);
+  await expect(page.getByRole('button', { name: 'Next page' })).toBeEnabled();
+  const toggle = page.getByRole('button', { name: 'Chart', exact: true });
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  await expect(chart).toHaveCount(0);
+  await page.getByLabel('Event name', { exact: true }).fill('unapplied');
+  await toggle.click();
+  const bars = chart.getByRole('listitem');
+  await expect(bars.locator('span')).toHaveText(['generationStart', 'storyComplete']);
+  await expect(bars.locator('strong')).toHaveText(['136', '27']);
+  expect(requests).toEqual([
+    requests[0],
+    {
+      from: requests[0]!.from,
+      to: requests[0]!.to,
+      mode: 'summary',
+      metric: 'count',
+      groupBy: [{ kind: 'metadata', name: 'eventName' }],
+    },
+  ]);
+  await page.getByRole('button', { name: 'Next page' }).click();
+  await expect(page.getByRole('button', { name: 'Previous page' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Previous page' }).click();
+  await expect(page.getByRole('button', { name: 'Next page' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Previous page' })).toBeDisabled();
+  await expect(bars).toHaveCount(2);
+  expect(requests.filter((q) => q.mode === 'summary')).toHaveLength(1);
+  await page.getByLabel('Event name', { exact: true }).fill('');
+  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await chooseEventOption(page, 'Group by 1', 'eventName');
+  await chooseEventOption(page, 'Split by time', 'Day');
+  await submitQuery(page);
+  await expect(chart.locator('.recharts-line-curve')).toHaveCount(2);
+  const plot = chart.locator('.recharts-surface').first();
+  await plot.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(chart.locator('.event-chart-tooltip')).toContainText('generationStart');
+  await chart.getByRole('button', { name: 'Remove storyComplete' }).click();
+  await expect(chart.locator('.recharts-line-curve')).toHaveCount(1);
+  await chart.getByRole('button', { name: 'Reset series' }).click();
+  await expect(chart.locator('.recharts-line-curve')).toHaveCount(2);
+  await chart.getByRole('button', { name: 'Columns', exact: true }).click();
+  await expect(chart.locator('.recharts-bar-rectangle').first()).toBeVisible();
+  await page.setViewportSize({ width: 520, height: 760 });
+  await expect.poll(() => chart.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await toggle.click();
+  await expect(chart).toHaveCount(0);
+  expect(requests.filter((q) => q.mode === 'summary')).toHaveLength(2);
+});
+
+test('the chart keeps the same six stories when comparing results with contributor counts', async ({ page }) => {
+  await setupAnalytics(page, [
+    { name: 'User', field: { kind: 'data', path: ['user'] } },
+    { name: 'Story', field: { kind: 'data', path: ['story'] } },
+  ]);
+  await open(page);
+  await openAnalytics(page);
+  await chooseEventOption(page, 'Group results by', 'Story');
+  await chooseEventOption(page, 'One contribution per', 'User');
+  await chooseEventOption(page, 'Split by time', 'Day');
+  const stories = Array.from({ length: 7 }, (_, i) => 'Story ' + (i + 1));
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({
+      json: {
+        mode: 'analytics',
+        matched: '84',
+        invalidKeys: '0',
+        excluded: '0',
+        queriedAt: result().queriedAt,
+        rows: stories.map((group, i) => ({ bucketStart: row.recordedAt, group, value: 7 - i, count: String(i + 1) })),
+      },
+    }),
+  );
+  await submitReport(page);
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  const selected = chart.locator('.workflow-event-select__multi-value__label');
+  await expect(selected).toHaveText(stories.slice(0, 6));
+  await chart.getByRole('button', { name: 'Entities', exact: true }).click();
+  await expect(selected).toHaveText(stories.slice(0, 6));
+  await chart.getByRole('button', { name: 'Remove Story 6' }).click();
+  await chart.getByRole('combobox', { name: 'Chart series' }).click();
+  await page.locator('.workflow-event-select__menu').getByText('Story 7', { exact: true }).click();
+  await expect(selected).toHaveText([...stories.slice(0, 5), 'Story 7']);
+});
+
+test('editing custom fields leaves the displayed event chart grouped by its chosen field', async ({ page }) => {
+  const queries = await setup(page);
+  await open(page);
+  await page.getByLabel('Data field path').fill('campaign');
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  await chooseEventOption(page, 'Chart group by', 'Data: campaign');
+  await expect.poll(() => queries.at(-1)?.groupBy).toEqual([{ kind: 'data', path: ['campaign'] }]);
+  await page.getByRole('button', { name: 'Remove custom field campaign' }).click();
+  await expect(eventSelectControl(page, 'Chart group by')).toContainText('Data: campaign');
+});
+
+test('closing the chart cancels its read and authorization loss also clears the table', async ({ page }) => {
+  await setup(page);
+  await open(page);
+  const toggle = page.getByRole('button', { name: 'Chart', exact: true });
+  const table = page.getByRole('cell', { name: 'workflow_step', exact: true });
+  await expect(table).toBeVisible();
+  await expectCancelledRead(page, toggle, () => toggle.click());
+  await expect(table).toBeVisible();
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({ status: 403, json: { error: 'Access denied.' } }),
+  );
+  await toggle.click();
+  await expect(table).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Access to workflow events was denied.');
+  await expect(page.getByRole('region', { name: 'Result chart' })).toHaveCount(0);
+});
+
 test('edit a report sentence from an entity measurement to an interval without resetting it', async ({ page }) => {
   await setupAnalytics(page, [
     { name: 'User', field: { kind: 'data', path: ['thread', 'userId'] } },
@@ -351,13 +488,23 @@ test('edit a report sentence from an entity measurement to an interval without r
   });
   const results = page.getByRole('table', { name: 'Analytics results' });
   await expect(results.getByRole('cell')).toHaveText(['Story A', '9', '1']);
-  await expect(page.locator('.workflow-events-result-status')).toHaveText(
-    '2 matching events · 0 missing or invalid IDs or groups · 0 unavailable measurements',
-  );
+  await expect(page.locator('.workflow-events-result-status')).toHaveText('2 matching events');
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  const toggleChart = page.getByRole('button', { name: 'Chart', exact: true });
+  await toggleChart.click();
+  const bar = chart.getByRole('listitem');
+  await expect(bar.locator('span')).toHaveText('Story A');
+  await expect(bar.locator('strong')).toHaveText('9');
+  await expect(bar.locator('small')).toHaveText('Entities · 1');
+  await chart.getByRole('button', { name: 'Entities' }).click();
+  await expect(bar.locator('strong')).toHaveText('1');
   await chooseEventOption(page, 'One contribution per', 'Thread');
   await chooseEventOption(page, 'Across threads, show', 'Distribution');
   await expectSentence(page, 'for each thread, then show the distribution across threads.');
   await submitReport(page);
+  await expect(bar.locator('span')).toHaveText('Story A / 9');
+  await expect(bar.locator('strong')).toHaveText('1');
+  await toggleChart.click();
   const toggle = results.getByRole('button', { name: 'Choose columns' });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
@@ -954,10 +1101,16 @@ test(
 test('run outcomes arrive later, support typed filters, and export numeric durations', async ({ page }) => {
   await setup(page);
   let finalResult: string | null = null;
+  let chartReads = 0;
   const projections: (boolean | undefined)[] = [];
   const metadata = Promise.withResolvers<void>();
   await page.route('**/api/workflow-events/query', async (route) => {
     const query: WorkflowEventQuery = route.request().postDataJSON();
+    if (query.mode === 'summary') {
+      chartReads++;
+      const groups = [{ keys: [{ type: 'string', value: row.eventName }], count: String(chartReads) }];
+      return route.fulfill({ json: { ...result([]), groups } });
+    }
     projections.push(query.includeRunMetadata);
     if (query.includeRunMetadata) await metadata.promise;
     const rootRunId = finalResult === null || finalResult === 'successful' ? 'successful-run' : `${finalResult}-run`;
@@ -981,16 +1134,23 @@ test('run outcomes arrive later, support typed filters, and export numeric durat
   });
   await open(page);
   await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+  const chartToggle = page.getByRole('button', { name: 'Chart', exact: true });
+  const count = page.getByRole('region', { name: 'Result chart' }).getByRole('listitem').locator('strong');
+  await chartToggle.click();
+  await expect(count).toHaveText('1');
   // Both columns must share the first read, even while it is in flight.
   await toggleColumns(page, ['Run result', 'Run time']);
   metadata.resolve();
   await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
   await expect(page.getByRole('cell', { name: 'Not available yet', exact: true })).toHaveCount(2);
   expect(projections).toEqual([undefined, true]);
+  await expect(count).toHaveText('1');
   finalResult = 'successful';
   await page.getByRole('button', { name: 'Run query', exact: true }).click();
   await expect(page.getByRole('cell', { name: 'Successful', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: '1.25s', exact: true })).toBeVisible();
+  await expect(count).toHaveText('2');
+  await chartToggle.click();
   await page.getByRole('button', { name: '+ Rule', exact: true }).click();
   await chooseEventOption(page, 'Field', 'Run result');
   await chooseEventOption(page, 'Operator', 'equals');
@@ -2343,10 +2503,13 @@ test('removing a field used by folded result conditions blocks Combine until the
   await run.click();
   await expect.poll(() => queries.length).toBe(1);
   expect(queries[0]!.filter).toMatchObject({ rules: [{ operator: 'in', value: [100, 200, 300] }] });
-  await expect(run).toBeEnabled();
+  await expect(modal.getByRole('cell', { name: 'No matching combinations.' })).toBeVisible();
+  const status = modal.locator('.workflow-events-result-status');
+  await expect(status).toBeEmpty();
 
   await conditions.getByRole('heading', { level: 3 }).getByRole('button').click();
   await base.getByRole('button', { name: 'Remove amount', exact: true }).click();
+  await expect(status).toHaveText('Query changed. Run again to update.');
   await run.click();
   await expect(modal.getByRole('alert')).toContainText('Choose a current source and field');
   expect(queries).toHaveLength(1);
@@ -2429,6 +2592,52 @@ test('a closed Combine export cannot download or repopulate rows after reopening
   await run.click();
   await expect(modal.getByRole('cell', { name: 'Fresh', exact: true })).toBeVisible();
   expect(downloads).toBe(0);
+});
+
+test('Combine charts follow the time split and preserve explicit choices when matches disappear', async ({ page }) => {
+  await setup(page, { combine: true });
+  await open(page);
+  await startCombine(page);
+  const source = page.getByRole('region', { name: 'Source 2', exact: true });
+  await source.getByLabel('Data path', { exact: true }).fill('price');
+  await source.getByRole('button', { name: 'Add field' }).click();
+  await chooseEventOption(page, 'Field for column 2', 'Source 2 · Data: price');
+  await page.getByLabel('Column heading', { exact: true }).nth(1).fill('Price');
+  let matched = true;
+  let requests = 0;
+  await page.route('**/api/workflow-events/query', (route) => {
+    requests++;
+    const { timeBucket } = route.request().postDataJSON() as CombineQuery;
+    const rows = [
+      {
+        counts: [1, matched ? 1 : 0],
+        cells: [[row.recordedAt], matched ? [17] : []],
+        bucketStart: timeBucket ? row.recordedAt : undefined,
+      },
+    ];
+    return route.fulfill({ json: { mode: 'combine', queriedAt: result().queriedAt, invalidKeys: [0, 0], rows } });
+  });
+  await submitQuery(page);
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  await expect(chart.getByRole('listitem').locator('span')).toHaveText('Source 1 / Source 2');
+  await chooseEventOption(page, 'Chart show', 'Average · Price');
+  await expect(chart.getByRole('listitem').locator('strong')).toHaveText('17');
+  await chooseEventOption(page, 'Split by time', 'Day');
+  await submitQuery(page);
+  await expect(chart.getByRole('application')).toBeVisible();
+  await expect(eventSelectControl(page, 'Chart group by')).toHaveText('No grouping');
+  await chooseEventOption(page, 'Chart group by', 'Matched sources');
+  await expect(chart).toContainText('Source 1 / Source 2');
+  await chooseEventOption(page, 'Chart group by', 'No grouping');
+  await chooseEventOption(page, 'Split by time', 'No split');
+  matched = false;
+  await submitQuery(page);
+  await expect(chart).toContainText('1 row omitted (no numeric value)');
+  await expect(eventSelectControl(page, 'Chart show')).toHaveText('Average · Price');
+  await chooseEventOption(page, 'Chart show', 'Combined rows');
+  await expect(chart.locator('.event-chart-single strong')).toHaveText('1');
+  expect(requests).toBe(3);
 });
 
 test('Combine field discovery ignores stale responses and clears suggestions on denial', async ({ page }) => {

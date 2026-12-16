@@ -244,7 +244,7 @@
 }
 .workflow-events-results-bar {
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 6px;
 }
 .workflow-events-actions {
@@ -252,10 +252,10 @@
   gap: 8px;
   margin: 0 0 0 auto;
 }
-.workflow-events-actions .workflow-events-download {
+.workflow-events-actions .workflow-events-icon-action {
   width: 40px;
 }
-.workflow-events-download > span > svg {
+.workflow-events-icon-action > span > svg {
   display: block;
   margin: auto;
   width: 24px;
@@ -295,7 +295,7 @@
   min-width: 110px;
 }
 .workflow-events-results-bar .workflow-events-split {
-  min-width: 136px;
+  min-width: 126px;
 }
 .workflow-events-filters input {
   width: 100%;

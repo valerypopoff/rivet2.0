@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import {
   analysisFields,
+  analysisSummary,
   visibleAnalysisColumns,
   analysisTable,
   buildAnalysis,
@@ -49,6 +50,13 @@ import {
   restoreCombine,
 } from '../dashboard/workflowEventsCombineDraft';
 import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
+import {
+  analysisChart,
+  chartTimeline,
+  combineChart,
+  eventChartQuery,
+  summaryChart,
+} from '../dashboard/workflowEventChartData';
 
 const csvQuery = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' as const };
 const csvRow = {
@@ -224,6 +232,182 @@ test('analytics displays UTC minutes while exporting the original timestamp', ()
   };
   assert.deepEqual(analysisTable(query, result, { display: true }).cells, [['2026-12-01 10:00 UTC', '1']]);
   assert.deepEqual(analysisTable(query, result).cells, [[csvRow.recordedAt, '1']]);
+});
+
+test('event charts count the applied scope afresh and refuse partial summaries', () => {
+  const field = { kind: 'metadata', name: 'runResult' } as const;
+  const scope = {
+    from: csvQuery.from,
+    to: csvQuery.to,
+    eventName: 'turn',
+    filter: { field, operator: 'eq', value: 'successful' } as const,
+    timeBucket: { unit: 'day', timeZone: 'Asia/Tbilisi' } as const,
+  };
+  const query = eventChartQuery(
+    { ...scope, mode: 'events', limit: 1, cursor: 'next', outcomeView: 'old', includeRunMetadata: true },
+    field,
+  );
+  assert.deepEqual(query, { ...scope, mode: 'summary', metric: 'count', groupBy: [field] });
+  const partial = summaryChart(query, { ...csvPage([]), truncated: true, groups: [{ keys: [], count: '2' }] });
+  assert.deepEqual(partial.points, []);
+  assert.match(partial.note!, /incomplete/);
+});
+
+test('time charts distinguish repeated hours, preserve explicit zeros and leave gaps between observations', () => {
+  const timeBucket = { unit: 'hour', timeZone: 'America/New_York' } as const;
+  const group = (n: string | number, at: number, count: string) => ({
+    bucketStart: new Date(Date.UTC(2026, 10, 1, at)).toISOString(),
+    keys: [{ type: typeof n, value: n }],
+    count,
+  });
+  const chart = summaryChart(
+    { ...csvQuery, mode: 'summary', timeBucket, groupBy: [{ kind: 'data', path: ['id'] }] },
+    {
+      ...csvPage([]),
+      groups: [
+        group(1, 8, '2'),
+        group(1, 5, '0'),
+        { ...group('1', 5, '3'), bucketStart: '2026-11-01T05:00:00.000000Z' },
+        group(1, 6, '1'),
+      ],
+    },
+  );
+  const { rows, series } = chartTimeline(chart.points, timeBucket);
+  assert.equal(series.length, 2);
+  assert.equal(rows[0]!.values.size, 2);
+  assert.notEqual(rows[0]!.label, rows[1]!.label);
+  assert.deepEqual(
+    rows.map((r) => r.values.get(series[1]!.value)?.value),
+    [0, 1, undefined, 2],
+  );
+  assert.equal(rows[1]!.values.has(series[0]!.value), false);
+  assert.equal(rows[2]!.values.size, 0);
+});
+
+test('adjacent Monday buckets never acquire a gap from fractional week arithmetic', () => {
+  const points = ['1970-01-12', '1970-01-19', '1970-02-02'].map((day) => ({
+    key: 'all',
+    label: '',
+    period: day + 'T00:00:00Z',
+    value: 1,
+  }));
+  const { rows } = chartTimeline(points, { unit: 'week', timeZone: 'UTC' });
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    ['1970-01-12', '1970-01-19', '…', '1970-02-02'],
+  );
+});
+
+test('summary chart labels distinguish composite keys and preserve the returned distinct counts', () => {
+  const groups = [
+    ['A / B', 'C'],
+    ['A', 'B / C'],
+    ['1', 'B'],
+    ['1 (text)', 'B'],
+  ].map((pair, i) => ({ keys: pair.map((value) => ({ type: 'string', value })), count: String(i + 1) }));
+  const chart = summaryChart(
+    {
+      ...csvQuery,
+      mode: 'summary',
+      metric: 'distinct',
+      distinctField: { kind: 'data', path: ['user'] },
+      groupBy: [
+        { kind: 'metadata', name: 'eventName' },
+        { kind: 'metadata', name: 'source' },
+      ],
+    },
+    { ...csvPage([]), groups },
+  );
+  assert.equal(new Set(chart.points.map((p) => p.label)).size, groups.length);
+  assert.deepEqual(
+    chart.points.map((p) => p.value),
+    [1, 2, 3, 4],
+  );
+});
+
+test('analytics charts keep signed measurements, sample sizes and grouped distribution frequencies separate', () => {
+  const query: AnalysisQuery = {
+    mode: 'analytics',
+    source: csvQuery,
+    property: 'change',
+    statistic: 'average',
+    entity: { kind: 'data', path: ['user'] },
+    input: { field: { kind: 'data', path: ['scene'] }, type: 'number' },
+    breakdown: { kind: 'data', path: ['story'] },
+  };
+  const result = {
+    mode: 'analytics' as const,
+    queriedAt: csvPage().queriedAt,
+    matched: '25',
+    invalidKeys: '0',
+    excluded: '0',
+    rows: [
+      { group: 'A', value: -2, count: '7' },
+      { group: 'B', value: -2, count: '5' },
+    ],
+  };
+  assert.deepEqual(
+    analysisChart(query, result).points.map((p) => p.value),
+    [-2, -2],
+  );
+  assert.deepEqual(
+    analysisChart(query, result, true).points.map((p) => p.value),
+    [7, 5],
+  );
+  const distribution = analysisChart(
+    { ...query, statistic: 'distribution' },
+    { ...result, rows: [...result.rows, { group: 'B', value: 0, count: '4' }] },
+  );
+  assert.deepEqual(
+    distribution.points.map((p) => [p.label, p.value]),
+    [
+      ['A / -2', 7],
+      ['B / -2', 5],
+      ['B / 0', 4],
+    ],
+  );
+  const times = analysisChart(
+    { mode: 'analytics', source: csvQuery, property: 'time', statistic: 'distribution', breakdown: query.breakdown },
+    { ...result, rows: result.rows.map((row, i) => ({ ...row, group: 'A', value: `2026-12-01T10:00:0${i}Z` })) },
+  );
+  assert.notEqual(times.points[0]!.label, times.points[1]!.label);
+});
+
+test('Combine charts count joined rows once and exclude non-numeric cells only from averages', () => {
+  const draft = newCombineDraft();
+  for (const s of draft.sources) s.selector = { kind: 'event', eventName: 'order' };
+  const query = captureCombine(draft);
+  query.columns = [{ alias: query.sources[1]!.id, label: 'Price', field: { kind: 'data', path: ['price'] } }];
+  const result = {
+    mode: 'combine' as const,
+    queriedAt: csvPage().queriedAt,
+    invalidKeys: [0, 0],
+    rows: [[], [], [null], [0], [6], ['9'], [{ price: 3 }]].map((cell, i) => ({
+      counts: [1, i ? 2 : 0],
+      cells: [cell as [] | [unknown]],
+    })),
+  };
+  const groups = combineChart(query, result, '0', '');
+  assert.deepEqual(
+    groups.points.map((p) => p.label),
+    ['No match', 'Missing', 'Null', '0', '6', '9 (text)'],
+  );
+  assert.equal(groups.note, '1 row omitted (group is an object or array).');
+  assert.equal(combineChart(query, result, '', '').points[0]!.value, 7);
+  const mean = combineChart(query, result, '', '0');
+  assert.equal(mean.points[0]!.value, 3);
+  assert.equal(mean.note, '5 rows omitted (no numeric value).');
+});
+
+test('analytics omits zero counts independently without leaving extra separators', () => {
+  assert.equal(
+    analysisSummary({ matched: '3', invalidKeys: '0', excluded: '1' }),
+    '3 matching events · 1 unavailable measurement',
+  );
+  assert.equal(
+    analysisSummary({ matched: '3', invalidKeys: '3', excluded: '0' }),
+    '3 matching events · 3 missing or invalid IDs or groups',
+  );
 });
 
 test('event reports validate totals and allow multiple values only for distributions', async (t) => {

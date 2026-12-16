@@ -21,7 +21,7 @@ export function timeBucketColumn(bucket?: EventTimeBucket) {
     ...(intraday && { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'shortOffset' }),
   });
   const name = unit === 'week' ? 'Week of' : unit[0]!.toUpperCase() + unit.slice(1);
-  return { label: `${name} (${timeZone})`, format: (value: string) => formatter.format(new Date(value)) };
+  return { label: `${name} (${timeZone})`, format: (value: string | number) => formatter.format(new Date(value)) };
 }
 
 export function workflowEventColumnLabel(column: WorkflowEventColumn): string {

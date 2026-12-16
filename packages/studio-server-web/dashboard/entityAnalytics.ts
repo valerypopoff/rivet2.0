@@ -204,6 +204,41 @@ export function reportFields(d: AnalysisDraft, fields: AnalysisFields) {
 
 export const propertyNames = Object.keys(properties) as AnalysisProperty[];
 
+export function analysisSummary({
+  matched,
+  invalidKeys,
+  excluded,
+}: Pick<AnalysisResult, 'matched' | 'invalidKeys' | 'excluded'>) {
+  return [
+    Number(matched) > 0 && `${matched} matching event${matched === '1' ? '' : 's'}`,
+    Number(invalidKeys) > 0 &&
+      `${invalidKeys} missing or invalid ${invalidKeys === '1' ? 'ID or group' : 'IDs or groups'}`,
+    Number(excluded) > 0 && `${excluded} unavailable measurement${excluded === '1' ? '' : 's'}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function analysisPresentation(query: AnalysisQuery) {
+  const { kind, label, unit } = propertyInfo(query.property, query.input?.type);
+  const statistic = query.statistic;
+  const distribution = statistic === 'distribution';
+  const measuring = statistic !== 'count' && statistic !== 'distinct';
+  const input = query.input?.field;
+  const caption = label + (input ? ` · ${rawEventColumnLabel(input)}` : '');
+  const heading =
+    (distribution || query.property === 'events' ? caption : `${statistics[statistic]} · ${caption}`) +
+    (measuring && kind === 'seconds' ? ' (s)' : '');
+  return {
+    dateValue: measuring && kind === 'time',
+    labels: {
+      group: query.breakdown ? rawEventColumnLabel(query.breakdown) : '',
+      value: heading,
+      count: unit === 'entity' ? 'Entities' : unit === 'interval' ? 'Intervals' : 'Events',
+    },
+  };
+}
+
 export function analysisTable(
   query: AnalysisQuery,
   result: AnalysisResult,
@@ -215,20 +250,7 @@ export function analysisTable(
     display?: boolean;
   } = {},
 ) {
-  const { kind, label, unit } = propertyInfo(query.property, query.input?.type);
-  const statistic = query.statistic;
-  const distribution = statistic === 'distribution';
-  const measuring = statistic !== 'count' && statistic !== 'distinct';
-  const input = query.input?.field;
-  const caption = label + (input ? ` · ${rawEventColumnLabel(input)}` : '');
-  const heading =
-    (distribution || query.property === 'events' ? caption : `${statistics[statistic]} · ${caption}`) +
-    (measuring && kind === 'seconds' ? ' (s)' : '');
-  const labels = {
-    group: query.breakdown ? rawEventColumnLabel(query.breakdown) : '',
-    value: heading,
-    count: unit === 'entity' ? 'Entities' : unit === 'interval' ? 'Intervals' : 'Events',
-  };
+  const { labels, dateValue } = analysisPresentation(query);
   const option = (value: AnalysisColumn) => ({ value, label: labels[value] });
   const keys = analysisColumns(query);
   const columns = (selection ?? keys).map(option);
@@ -241,7 +263,7 @@ export function analysisTable(
       if (column.value === 'period') return column.format(row.bucketStart!);
       if (column.value === 'group') return format(row.group);
       if (column.value === 'count') return row.count;
-      if (measuring && kind === 'time') return display ? eventTimeMinute(String(row.value)) : String(row.value);
+      if (dateValue) return display ? eventTimeMinute(String(row.value)) : String(row.value);
       return typeof row.value === 'number' ? row.value : format(row.value);
     }),
   );
