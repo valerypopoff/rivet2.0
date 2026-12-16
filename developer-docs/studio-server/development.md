@@ -113,6 +113,11 @@ Core/Node regressions, builds and App/API typechecks. The channel policy/HA test
 are enrolled in the default API manifest; five managed browser journeys are in
 the weighted editor CI shards. Preserve enrollment when adding/renaming tests.
 
+Run `yarn studio-server:ui:ci --list` to check test discovery after changing
+shared API imports. Both Playwright configurations leave JSON modules to
+Node. Otherwise Playwright parses the release graph as JavaScript when
+loading the bundle and hosted subgraph fixtures, before any test runs.
+
 Start an isolated frontend on an unused port and use the required runner:
 
 ```powershell

@@ -13,6 +13,8 @@ const testMatch = [...selected.specs];
 const suffix = shard === undefined ? '' : `-${shard[0]}`;
 
 export default defineConfig({
+  // Let Node load JSON imports from API fixtures without Playwright's JavaScript transform.
+  build: { external: ['**/*.json'] },
   testDir: './playwright-observe',
   globalSetup: './playwright-observe/hostedStoreCleanup.ts',
   testMatch,

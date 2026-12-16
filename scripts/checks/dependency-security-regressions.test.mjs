@@ -173,7 +173,7 @@ test('desktop and hosted development both resolve the patched Vite 6 line', () =
     const consumer = createRequire(new URL(`../../packages/${workspace}/package.json`, import.meta.url));
     const [major, minor, patch] = consumer('vite/package.json').version.split('.').map(Number);
     assert.equal(major, 6, 'do not silently combine a security repair with a Vite major migration');
-    assert.ok(minor > 4 || (minor === 4 && patch >= 4), 'Vite must include the Windows editor-launch fix');
+    assert.ok(minor > 4 || (minor === 4 && patch >= 6), 'Vite must include the development server security fixes');
   }
 });
 

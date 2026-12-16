@@ -6,6 +6,8 @@ const headless = process.env.PLAYWRIGHT_HEADLESS === '1';
 const privateQualificationArtifacts = process.env.RIVET_QUALIFICATION_BROWSER_ARTIFACTS;
 
 export default defineConfig({
+  // Let Node load JSON imports from API fixtures without Playwright's JavaScript transform.
+  build: { external: ['**/*.json'] },
   testDir: './playwright-observe',
   globalSetup: './playwright-observe/hostedStoreCleanup.ts',
   grepInvert: process.env.WORKFLOW_EVENTS_TEST_API ? undefined : /@managed-workflow-events/,
