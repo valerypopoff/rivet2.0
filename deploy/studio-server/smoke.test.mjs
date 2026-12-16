@@ -3,9 +3,21 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import echo from '../../packages/studio-server-api/src/routes/workflows/release-echo.json' with { type: 'json' };
-import { authenticatedClient, checkEditorDuring, fixtureName, seedFixture, smoke, waitForReady } from './smoke.mjs';
+import {
+  authenticatedClient,
+  checkEditorDuring,
+  checkPublicRoutes,
+  fixtureName,
+  seedFixture,
+  smoke,
+  waitForReady,
+} from './smoke.mjs';
 
 const { id: echoId, mainGraphId: graphId } = echo.data.metadata;
+const healthyProbe = ({ pathname }) =>
+  pathname === '/readyz'
+    ? Response.json({ ok: true })
+    : new Response('login', { headers: { 'content-type': 'text/html; charset=utf-8' } });
 const completedTrace = (value) => ({
   version: 1,
   recording: { events: [{ type: 'done', data: { results: { output: { type: 'string', value } } } }] },
@@ -87,7 +99,7 @@ test('one authenticated client checks the actual execution recording without rep
       res.writeHead(204);
       return res.end();
     }
-    if (req.url === '/readyz') return res.end('{}');
+    if (req.url === '/readyz') return res.end('{"ok":true}');
     if (req.url === '/api/config') return res.end('{"publishedWorkflowsBasePath":"/workflows"}');
     if (req.url === '/api/workflows/tree') return res.end(JSON.stringify({ folders: [], projects: [published] }));
     if (req.url === '/workflows/ci-smoke') {
@@ -141,7 +153,7 @@ test('a staging upgrade must preserve the original publication without repairs',
     const calls = [];
     const fetcher = async ({ pathname }) => {
       calls.push(pathname);
-      if (pathname === '/readyz') return new Response('ok');
+      if (pathname === '/readyz') return Response.json({ ok: true });
       if (pathname === '/__rivet_auth')
         return new Response(null, { status: 204, headers: { 'set-cookie': 'rivet_ui_token=session' } });
       if (pathname === '/api/config') return Response.json({ publishedWorkflowsBasePath: '/workflows' });
@@ -165,7 +177,7 @@ test('the default recovery check signs in and reads the library without executin
       res.writeHead(204);
       return res.end();
     }
-    res.end(req.url === '/api/workflows/tree' ? '{"folders":[],"projects":[]}' : '{}');
+    res.end(req.url === '/api/workflows/tree' ? '{"folders":[],"projects":[]}' : '{"ok":true}');
   });
   await smoke({ baseUrl, key: 'test' });
   assert.deepEqual(requests, ['GET /readyz', 'POST /__rivet_auth', 'GET /api/config', 'GET /api/workflows/tree']);
@@ -203,7 +215,7 @@ test('production calls only the system echo and never replays an uncertain execu
       const fetcher = async (url, options) => {
         const path = url.pathname;
         if (options.method) writes.push(options.method + ' ' + path);
-        if (path === '/readyz') return new Response('ok');
+        if (path === '/readyz') return Response.json({ ok: true });
         if (path === '/__rivet_auth')
           return new Response(null, { status: 204, headers: { 'set-cookie': 'rivet_ui_token=session' } });
         if (path === '/api/config') return Response.json({ publishedWorkflowsBasePath: '/custom' });
@@ -326,13 +338,31 @@ test('fixture seeding resumes an unpublished server-assigned project without upl
   assert.ok(!calls.some((route) => route.endsWith('/upload')));
 });
 
+test('an invalid HTTP 200 blocks the product smoke but only warns on the public edge', async (t) => {
+  const origin = 'https://example.test';
+  const warnings = t.mock.method(console, 'warn', () => {});
+  await checkPublicRoutes(origin, healthyProbe);
+  assert.equal(warnings.mock.callCount(), 0);
+  for (const [route, badResponse] of [
+    ['/readyz', () => Response.json({ ok: false })],
+    ['/readyz', () => new Response('private data', { headers: { 'content-type': 'application/json' } })],
+    ['/__rivet_auth/prompt', () => Response.json({ ok: true })],
+  ]) {
+    const fetcher = (url) => (url.pathname === route ? badResponse() : healthyProbe(url));
+    await assert.rejects(waitForReady(authenticatedClient(origin, 'secret', fetcher), 1000), /Unexpected GET/);
+    await checkPublicRoutes(origin, fetcher);
+    assert.match(warnings.mock.calls.at(-1).arguments[0], new RegExp('::warning::.*' + route + '.*HTTP 200$'));
+  }
+  assert.equal(warnings.mock.callCount(), 3);
+});
+
 test('gateway readiness retries transient reads but authentication stops immediately', async () => {
   const calls = [];
   const request = authenticatedClient('https://example.test', 'secret', async (url) => {
     calls.push(url.pathname);
     if (calls.length === 1) throw new Error('network unavailable');
     if (calls.length === 2) return new Response('', { status: 500, headers: { 'content-type': 'text/plain' } });
-    return new Response('', { status: calls.length === 4 ? 503 : 200 });
+    return calls.length === 4 ? new Response('', { status: 503 }) : healthyProbe(url);
   });
   await waitForReady(request, 5000, 1);
   assert.deepEqual(calls, ['/readyz', '/readyz', '/readyz', '/__rivet_auth/prompt', '/readyz', '/__rivet_auth/prompt']);
@@ -358,9 +388,9 @@ test('gateway readiness retries transient reads but authentication stops immedia
         baseUrl: 'https://example.test',
         key: 'secret',
         readinessTimeoutMs: 5000,
-        fetcher: async (_url, { method }) => {
+        fetcher: async (url, { method }) => {
           methods.push(method ?? 'GET');
-          return new Response('', { status: method === 'POST' ? 503 : 200 });
+          return method === 'POST' ? new Response('', { status: 503 }) : healthyProbe(url);
         },
       }),
     /POST .*HTTP 503/,

@@ -3,10 +3,14 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { promisify } from 'node:util';
 import { parse, parseAllDocuments, stringify } from 'yaml';
 import {
   installation,
+  prepareProductionSmoke,
   schemaBaseline,
   deploy,
   stagedRelease,
@@ -212,7 +216,7 @@ test('an editor handoff fails closed and only cleans up a Job created by this ru
   }
 });
 
-test('one run stages the real predecessor, then backs up and deploys the same images after approval', async () => {
+test('one run stages the real predecessor, then backs up and deploys the same images after approval', async (t) => {
   // test-style: fixture-read: synthesize the Helm get values --all response from chart defaults.
   const defaults = parse(fs.readFileSync('deploy/studio-server/helm/values.yaml', 'utf8'));
   const previousImages = { ...images, api: { ...images.api, digest: 'sha256:' + 'd'.repeat(64) } };
@@ -237,6 +241,8 @@ test('one run stages the real predecessor, then backs up and deploys the same im
   let backupAllowed = false;
   let cluster;
   let stagingInstall;
+  let proxy;
+  let smokeName;
   const backend = installedBackend(previousImages);
   const command = (binary, args, options) => {
     if (binary === 'gh') {
@@ -306,6 +312,10 @@ test('one run stages the real predecessor, then backs up and deploys the same im
           if (staging) {
             assert.match(manifest, /staging-postgres/);
             assert.doesNotMatch(manifest, /rivet-db-password|rivet-shared-key|rivet-storage/);
+          } else {
+            proxy = documents.find(
+              (doc) => doc.kind === 'Service' && doc.metadata.labels?.['app.kubernetes.io/component'] === 'proxy',
+            );
           }
         }
         if (cluster === 'rivet-staging') {
@@ -334,6 +344,16 @@ test('one run stages the real predecessor, then backs up and deploys the same im
       if (options?.background) {
         const namespace = cluster === 'rivet-staging' ? 'rivet-staging-app' : 'rivet';
         assert.deepEqual(args.slice(0, 4), ['--context', cluster, '-n', namespace]);
+        if (args[5] === `job/${smokeName}`) {
+          events.push(args[4] + ' smoke');
+          if (args[4] === 'get')
+            return JSON.stringify({
+              metadata: { name: smokeName, uid: 'smoke-uid' },
+              status: { conditions: [{ type: 'Complete', status: 'True' }] },
+            });
+          assert.equal(args[4], 'logs');
+          return 'Smoke passed';
+        }
         if (args[4] === 'get') {
           backend.metadata.namespace = namespace;
           return JSON.stringify({ items: [backend] });
@@ -342,6 +362,26 @@ test('one run stages the real predecessor, then backs up and deploys the same im
           const job = JSON.parse(options.input);
           assert.equal(job.kind, 'Job');
           assert.equal(job.metadata.namespace, namespace);
+          if (job.metadata.name.startsWith('rivet-smoke-')) {
+            assert.equal(cluster, 'rivet-cluster');
+            smokeName = job.metadata.name;
+            const pod = job.spec.template.spec;
+            assert.equal(job.spec.backoffLimit, 0);
+            assert.equal(job.spec.podReplacementPolicy, 'Failed');
+            assert.ok(job.spec.activeDeadlineSeconds > 300);
+            assert.ok(job.spec.ttlSecondsAfterFinished > job.spec.activeDeadlineSeconds + 60);
+            assert.equal(pod.automountServiceAccountToken, false);
+            assert.equal(pod.restartPolicy, 'Never');
+            const [container] = pod.containers;
+            assert.equal(container.image, `${images.api.repository}@${images.api.digest}`);
+            assert.deepEqual(container.env, [
+              { name: 'RIVET_SMOKE_KEY', valueFrom: { secretKeyRef: { name: 'rivet-shared-key', key: 'RIVET_KEY' } } },
+            ]);
+            assert.equal(proxy.spec.ports[0].port, 80);
+            assert.deepEqual(container.args, ['--base-url', 'http://' + proxy.metadata.name, '--echo']);
+            events.push('create smoke');
+            return 'smoke-uid';
+          }
           assert.ok(job.spec.activeDeadlineSeconds > (cluster === 'rivet-staging' ? 30 : 80) * 60);
           const { metadata, spec } = job.spec.template;
           assert.deepEqual(metadata, backend.spec.template.metadata);
@@ -382,8 +422,10 @@ test('one run stages the real predecessor, then backs up and deploys the same im
         assert.notEqual(secret.stringData.RIVET_KEY, secret.stringData.postgresPassword);
       }
       if (cluster === 'rivet-cluster') assert.ok(!args.some((a) => ['apply', 'create', 'patch', 'delete'].includes(a)));
-      if (args.includes('secret'))
+      if (args.includes('secret')) {
+        assert.equal(cluster, 'rivet-staging');
         return JSON.stringify({ data: { RIVET_KEY: Buffer.from('fixture').toString('base64') } });
+      }
     }
     return '';
   };
@@ -396,7 +438,22 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     events.push(cluster + (verifyEcho ? ' smoke with echo' : ' smoke'));
     if (seed) return { publication: original };
   };
-  const fetcher = async (url) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const fetcher = async (url, options) => {
+    if (cluster === 'rivet-cluster') {
+      assert.equal(url.origin, installation('production').url);
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.headers, undefined);
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert.ok(options.signal);
+      events.push('public ' + url.pathname);
+      if (url.pathname === '/readyz')
+        return new Response('private body', {
+          status: 403,
+          headers: { 'cf-ray': '123-TEST', 'cf-mitigated': 'challenge' },
+        });
+      throw Error('private network details');
+    }
     assert.equal(url.origin, installation('staging').url);
     if (url.pathname === '/__rivet_auth')
       return new Response(null, { status: 204, headers: { 'set-cookie': 'rivet_ui_token=session' } });
@@ -431,8 +488,135 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     'rivet-staging smoke with echo',
     'backup',
     ...handoff('rivet-cluster'),
-    'rivet-cluster smoke with echo',
+    'create smoke',
+    'get smoke',
+    'logs smoke',
+    'public /readyz',
+    'public /__rivet_auth/prompt',
   ]);
+  const messages = warnings.mock.calls.map((call) => call.arguments[0]).join('\n');
+  assert.match(messages, /::warning::.*readyz.*403.*challenge.*123-TEST/);
+  assert.match(messages, /::warning::.*prompt.*timed out/);
+  assert.doesNotMatch(messages, /private/);
+});
+
+const localSmoke = (command) =>
+  prepareProductionSmoke({
+    config: installation('production'),
+    context: 'test',
+    image: images.api,
+    command,
+    pollMs: 1,
+  });
+
+test('lost Kubernetes replies only retry reads of this smoke Job', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const calls = [];
+  let metadata;
+  let reads = 0;
+  const command = (_, args, options) => {
+    const verb = args[4];
+    if (verb === 'create') {
+      metadata = { ...JSON.parse(options.input).metadata, uid: 'original' };
+      calls.push([verb, 'job/' + metadata.name]);
+      throw Error('create response lost');
+    }
+    calls.push([verb, args[5]]);
+    if (verb === 'logs') throw Error('logs unavailable');
+    if (++reads === 1) throw Error('status read lost');
+    if (reads === 2) return JSON.stringify({ metadata, status: { active: 1 } });
+    return JSON.stringify({ metadata, status: { conditions: [{ type: 'Complete', status: 'True' }] } });
+  };
+  await localSmoke(command)({ verifyEcho: true });
+  assert.deepEqual(
+    calls,
+    ['create', 'get', 'get', 'get', 'logs'].map((verb) => [verb, 'job/' + metadata.name]),
+  );
+  assert.match(warnings.mock.calls[0].arguments[0], /Could not confirm creation/);
+  assert.match(warnings.mock.calls[1].arguments[0], /Could not read logs/);
+});
+
+test('missing or replaced smoke Jobs cannot pass the release check', async () => {
+  for (const missing of [true, false]) {
+    let name;
+    const check = localSmoke((_, args, options) => {
+      if (args[4] === 'create') {
+        name = JSON.parse(options.input).metadata.name;
+        return 'original';
+      }
+      if (missing) return '';
+      return JSON.stringify({
+        metadata: { name, uid: 'replacement' },
+        status: { conditions: [{ type: 'Complete', status: 'True' }] },
+      });
+    });
+    await assert.rejects(check({ verifyEcho: true }), missing ? /Job missing/ : /Unexpected Job/);
+  }
+});
+
+test('the standalone smoke Job checks both routes, skips baseline execution and fails on a rejected echo', async (t) => {
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push(req.method + ' ' + req.url);
+    if (req.headers.authorization !== 'Bearer local') return res.writeHead(401).end();
+    if (req.url === '/readyz') return res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+    if (req.url === '/__rivet_auth/prompt') return res.writeHead(200, { 'content-type': 'text/html' }).end('login');
+    if (req.url === '/__rivet_auth')
+      return res.writeHead(204, { 'set-cookie': 'rivet_ui_token=session; HttpOnly' }).end();
+    if (req.url === '/workflows/-/release-echo') return res.writeHead(403).end();
+    res.setHeader('content-type', 'application/json');
+    res.end(
+      req.url === '/api/workflows/tree'
+        ? '{"folders":[],"projects":[]}'
+        : '{"publishedWorkflowsBasePath":"/workflows"}',
+    );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  let metadata;
+  let exit;
+  const command = async (_, args, options) => {
+    if (args[4] === 'create') {
+      const job = JSON.parse(options.input);
+      assert.notEqual(job.metadata.name, metadata?.name);
+      metadata = { ...job.metadata, uid: 'fixture-id' };
+      const [container] = job.spec.template.spec.containers;
+      // Emulate Kubernetes argument expansion. Run the actual program with
+      // just Node, a fixture key and the loopback proxy instead of cluster DNS.
+      const [node, ...program] = container.command.map((arg) => arg.replaceAll('$$', '$'));
+      assert.equal(node, 'node');
+      container.args[1] = `http://127.0.0.1:${server.address().port}`;
+      exit = await promisify(execFile)(process.execPath, [...program, ...container.args], {
+        env: { RIVET_SMOKE_KEY: 'local' },
+        timeout: 10_000,
+      }).catch((error) => {
+        if (error.code !== 1) throw error;
+        return error;
+      });
+      return metadata.uid;
+    }
+    assert.equal(args[5], `job/${metadata.name}`);
+    if (args[4] === 'logs') return exit.stdout + exit.stderr;
+    assert.equal(args[4], 'get');
+    return JSON.stringify({
+      metadata,
+      status: { conditions: [{ type: exit.code ? 'Failed' : 'Complete', status: 'True' }] },
+    });
+  };
+  const check = localSmoke(command);
+  await check({ verifyEcho: false });
+  const reads = [
+    'GET /readyz',
+    'GET /__rivet_auth/prompt',
+    'POST /__rivet_auth',
+    'GET /api/config',
+    'GET /api/workflows/tree',
+  ];
+  assert.deepEqual(requests, reads);
+  await assert.rejects(check({ verifyEcho: true }), /Production smoke failed/);
+  assert.match(exit.stderr, /HTTP 403/);
+  assert.deepEqual(requests, [...reads, ...reads, 'POST /workflows/-/release-echo']);
 });
 
 test('a newer red, pending or foreign build cannot authorize images', () => {

@@ -6,21 +6,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { buildSync } from 'esbuild';
 import { parse, stringify } from 'yaml';
 import { withEditor } from './editor-handoff.mjs';
 import { resolveImages, shaPattern, validateImages } from './images.mjs';
-import { checkEditorDuring, smoke } from './smoke.mjs';
+import { checkEditorDuring, checkPublicRoutes, pollRead, smoke } from './smoke.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // Seven serial worker replacements can each consume 270s of grace before
 // startup. Give Helm its own rollback window before the parent times out.
 const productionMinutes = 40;
 const stagingMinutes = 15;
+const readinessTimeoutMs = 5 * 60_000;
 const helmDeadline = (minutes, windows) => (windows * minutes + 5) * 60_000;
 const cleanupTimeout = '5m';
 const cleanupDeadline = 6 * 60_000;
 
-export function run(binary, args, { input, quiet = false, timeout = 120_000, background = false } = {}) {
+export function run(binary, args, { input, quiet = false, timeout = 120_000, background = false, signal } = {}) {
   const options = { cwd: root, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 };
   // Never include secret-bearing arguments, input or output in exceptions.
   const failure = (status, stderr) => {
@@ -30,7 +32,7 @@ export function run(binary, args, { input, quiet = false, timeout = 120_000, bac
   // Let the staging editor probe run while Helm and kubectl are waiting.
   if (background) {
     return new Promise((resolve, reject) => {
-      const child = execFile(binary, args, options, (error, stdout, stderr) =>
+      const child = execFile(binary, args, { ...options, signal }, (error, stdout, stderr) =>
         error ? reject(failure(error.code, stderr)) : resolve(stdout),
       );
       child.stdin.on('error', (error) => reject(failure(error.code)));
@@ -280,7 +282,7 @@ function resetStaging(config, context, command) {
   });
 }
 
-function smokeKey(config, context, command) {
+function stagingSmokeKey(config, context, command) {
   const value = json(
     command,
     'kubectl',
@@ -288,6 +290,98 @@ function smokeKey(config, context, command) {
     { quiet: true },
   );
   return Buffer.from(value.data.RIVET_KEY, 'base64').toString('utf8').trim();
+}
+
+// Package the dispatch checkout's client and JSON fixtures before making any
+// changes. Even an older candidate image only needs to provide Node.
+export function prepareProductionSmoke({ config, context, image, command, pollMs = 2000 }) {
+  const { outputFiles } = buildSync({
+    stdin: {
+      resolveDir: import.meta.dirname,
+      contents: `import { runSmokeCli } from './smoke.mjs'; await runSmokeCli(process.argv.slice(1), ${readinessTimeoutMs});`,
+    },
+    platform: 'node',
+    format: 'esm',
+    bundle: true,
+    write: false,
+  });
+  // Kubernetes expands $(VAR) in arguments and turns $$ back into a literal $.
+  const script = outputFiles[0].text.replaceAll('$', () => '$$');
+  const scope = ['--context', context, '-n', config.namespace];
+  const kubectl = (args, options) => command('kubectl', [...scope, ...args], { background: true, ...options });
+  return async ({ verifyEcho }) => {
+    // Choose the name before submitting. A lost create response must never
+    // require a second submission, even for the same revision.
+    const name = `${config.release}-smoke-${randomBytes(12).toString('hex')}`;
+    const resource = `job/${name}`;
+    const container = {
+      name: 'smoke',
+      image: `${image.repository}@${image.digest}`,
+      command: ['node', '--input-type=module', '--eval', script, '--'],
+      args: ['--base-url', `http://${config.release}-rivet-proxy`, ...(verifyEcho ? ['--echo'] : [])],
+      env: [{ name: 'RIVET_SMOKE_KEY', valueFrom: { secretKeyRef: { name: config.smokeSecret, key: 'RIVET_KEY' } } }],
+      securityContext: {
+        runAsNonRoot: true,
+        runAsUser: 10001,
+        allowPrivilegeEscalation: false,
+        readOnlyRootFilesystem: true,
+        capabilities: { drop: ['ALL'] },
+        seccompProfile: { type: 'RuntimeDefault' },
+      },
+      resources: { requests: { cpu: '250m', memory: '256Mi' } },
+    };
+    const job = {
+      apiVersion: 'batch/v1',
+      kind: 'Job',
+      metadata: { name, namespace: config.namespace },
+      spec: {
+        backoffLimit: 0,
+        podReplacementPolicy: 'Failed',
+        activeDeadlineSeconds: 12 * 60,
+        // Keep early results readable throughout the runner's observation window.
+        ttlSecondsAfterFinished: 15 * 60,
+        template: { spec: { restartPolicy: 'Never', automountServiceAccountToken: false, containers: [container] } },
+      },
+    };
+    console.log(`Starting production smoke in ${resource}.`);
+    let uid;
+    try {
+      uid = (
+        await kubectl(['create', '-f', '-', '-o', 'jsonpath={.metadata.uid}'], { input: JSON.stringify(job) })
+      ).trim();
+    } catch {
+      console.warn(`::warning::Could not confirm creation of ${resource}. Checking its status.`);
+    }
+    const result = await pollRead(
+      (job.spec.activeDeadlineSeconds + 60) * 1000,
+      pollMs,
+      async (signal) => {
+        let response;
+        try {
+          response = await kubectl(['get', resource, '-o', 'json', '--ignore-not-found'], { signal });
+        } catch {
+          return; // Only retry the status read.
+        }
+        assert.ok(response.trim(), `Production smoke Job missing: ${resource}`);
+        const { metadata, status } = JSON.parse(response);
+        assert.ok(
+          metadata.name === name && metadata.uid && (!uid || uid === metadata.uid),
+          `Unexpected Job: ${resource}`,
+        );
+        uid = metadata.uid;
+        return status?.conditions?.find(
+          ({ type, status }) => status === 'True' && (type === 'Complete' || type === 'Failed'),
+        );
+      },
+      `Timed out waiting for production smoke in ${resource}`,
+    );
+    try {
+      console.log((await kubectl(['logs', resource, '--pod-running-timeout=5s'], { timeout: 15_000 })).trim());
+    } catch {
+      console.warn(`::warning::Could not read logs from ${resource}.`);
+    }
+    assert.equal(result.type, 'Complete', `Production smoke failed in ${resource}: ${result.reason ?? 'Failed'}`);
+  };
 }
 
 const stagingProfile = {
@@ -452,14 +546,14 @@ export async function deploy({
     let previousRevision = current.revision;
     let key;
     let publication;
-    const check = (options) => test({ baseUrl: config.url, key, readinessTimeoutMs: 300_000, ...options });
+    let check;
     if (environment === 'production') {
       const protection = json(command, 'gh', ['api', `repos/${repository}/environments/${config.githubEnvironment}`]);
       assert.ok(
         protection.protection_rules?.some((rule) => rule.type === 'required_reviewers' && rule.reviewers?.length),
         'Production environment must require reviewer approval',
       );
-      key = smokeKey(config, context, command);
+      check = prepareProductionSmoke({ config, context, image: candidate.images.api, command });
       const description = `Rivet ${sha} run ${env.GITHUB_RUN_ID} attempt ${env.GITHUB_RUN_ATTEMPT ?? '1'}`;
       command(
         'gcloud',
@@ -535,7 +629,8 @@ export async function deploy({
         ],
         { timeout: helmDeadline(minutes, 2) },
       );
-      key = smokeKey(config, context, command);
+      key = stagingSmokeKey(config, context, command);
+      check = (options) => test({ baseUrl: config.url, key, readinessTimeoutMs, ...options });
       // Carry the predecessor's publication through every upgrade in this job.
       ({ publication } = await check({ seed: true }));
       assert.ok(publication?.id && publication.version, 'Missing staging publication identity');
@@ -562,6 +657,8 @@ export async function deploy({
       previousRevision = installed(config, context, command).revision;
     }
     await upgrade(valuesFile, { verifyEcho: true });
+    // The public route is diagnostic only, outside the rollback boundary.
+    if (!staging) await checkPublicRoutes(config.url, fetcher);
     console.log(
       `Healthy ${environment} deployment of ${sha}. Verify Helm history before retrying if Actions loses this result.`,
     );
