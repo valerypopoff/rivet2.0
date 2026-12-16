@@ -887,7 +887,7 @@ a crawler, credentials, or a server-side search API.
 
 ### Package metadata
 
-- Version: `2.34.2`
+- Version: `2.34.3`
 - Private: yes
 
 ### Script surface
