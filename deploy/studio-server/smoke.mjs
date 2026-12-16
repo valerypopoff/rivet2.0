@@ -187,7 +187,7 @@ function fixturePublication(project) {
 }
 
 // Poll only reads. The deadline also bounds in-flight requests.
-async function pollRead(timeoutMs, pollMs, read, missing) {
+export async function pollRead(timeoutMs, pollMs, read, missing) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const signal = AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - Date.now())));
@@ -202,17 +202,61 @@ async function pollRead(timeoutMs, pollMs, read, missing) {
   }
 }
 
+const workerReady = '/readyz';
+const editorPrompt = '/__rivet_auth/prompt';
+
+// The same response must mean the same thing inside and outside the cluster.
+// A login page or an unhealthy JSON snapshot can arrive with HTTP 200.
+function isReady(route, response, body) {
+  if (response.status !== 200 || response.headers.get('cf-mitigated') === 'challenge') return false;
+  const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (route === editorPrompt) return type === 'text/html' && Boolean(body?.trim());
+  try {
+    return type === 'application/json' && JSON.parse(body)?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function requireReady(request, route, signal) {
+  const { response, body } = await request(route, { json: false, signal });
+  assert.ok(isReady(route, response, body), `Unexpected GET ${route} response (HTTP ${response.status})`);
+}
+
 export async function waitForReady(request, timeoutMs, pollMs = 3000) {
   await pollRead(
     timeoutMs,
     pollMs,
     async (signal) => {
-      // The worker answers /readyz. The read-only prompt goes to the control backend.
-      await request('/readyz', { json: false, signal });
-      await request('/__rivet_auth/prompt', { json: false, signal });
+      await requireReady(request, workerReady, signal);
+      await requireReady(request, editorPrompt, signal);
       return true;
     },
     'Gateway readiness timed out',
+  );
+}
+
+// The public edge can reject a hosted runner even when the release is healthy.
+// Observe both routes without sending the production key or following redirects.
+export async function checkPublicRoutes(baseUrl, fetcher = fetch) {
+  await Promise.all(
+    [workerReady, editorPrompt].map(async (route) => {
+      try {
+        const response = await fetcher(new URL(route, baseUrl), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5000),
+        });
+        if (response.status === 200) {
+          if (isReady(route, response, await response.text())) return;
+        } else await response.body?.cancel();
+        const ray = response.headers.get('cf-ray');
+        const detail = response.headers.get('cf-mitigated') === 'challenge' ? ' (Cloudflare challenge)' : '';
+        const id = ray && /^[a-zA-Z0-9-]+$/.test(ray) ? ` (CF-Ray ${ray})` : '';
+        console.warn(`::warning::Unexpected public GET ${route} response: HTTP ${response.status}${detail}${id}`);
+      } catch {
+        console.warn(`::warning::Public GET ${route} failed or timed out.`);
+      }
+    }),
   );
 }
 
@@ -300,7 +344,7 @@ export async function smoke({
   }
   const request = authenticatedClient(baseUrl, key, fetcher);
   if (readinessTimeoutMs) await waitForReady(request, readinessTimeoutMs);
-  else await request('/readyz', { json: false });
+  else await requireReady(request, workerReady);
   await request('/__rivet_auth', { method: 'POST', body: JSON.stringify({ key: key.trim() }) });
   const { body: config } = await request('/api/config');
   assert.ok(config && typeof config === 'object', 'Configuration is unavailable');
@@ -326,17 +370,23 @@ export async function smoke({
   return { publication, recordingId };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+export async function runSmokeCli(args, readinessTimeoutMs) {
   const { values } = parseArgs({
+    args,
     options: { 'base-url': { type: 'string' }, seed: { type: 'boolean' }, echo: { type: 'boolean' } },
   });
-  smoke({
+  await smoke({
     baseUrl: values['base-url'],
     key: process.env.RIVET_SMOKE_KEY,
     seed: values.seed,
     verifyEcho: values.echo,
+    readinessTimeoutMs,
   }).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
   });
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await runSmokeCli(process.argv.slice(2));
 }

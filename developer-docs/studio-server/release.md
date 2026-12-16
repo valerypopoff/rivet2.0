@@ -18,8 +18,9 @@
    Allow room for one temporary backend during replacement. In **Review deployments**,
    `valerypopoff` approves `rivet-production` in the same run. A second dispatch
    starts staging over.
-4. Confirm that production logged a successful `rivet-release-echo-v1` execution
-   and recording, and that the candidate Helm revision is deployed and healthy.
+4. Confirm that Helm deployed the candidate revision and the final production
+   smoke Job passed. The Job verifies the `rivet-release-echo-v1` execution and
+   recording. Check the deployment log for public access warnings.
 
 ## Pull request verification
 
@@ -42,7 +43,9 @@ probes through the public Gateway and obtain approval before production.
 After editing release scripts, run `yarn node scripts/ci/verify-repository-policy.mjs`
 to catch undeclared names that Node may provide as globals during tests.
 Run `yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs`
-with Helm 3 available to check the handoff and the failure cases locally.
+with Helm 3 available. These tests run the bundled Job command against a loopback
+server and simulate Kubernetes status changes and public edge failures.
+They do not require cluster access.
 
 ## Read-only preflight
 
@@ -93,22 +96,42 @@ blocks promotion even if the subsequent smoke passes. The staging Gateway
 checks `/__rivet_auth/prompt` so replacement of its single execution worker
 does not take the editor route offline. Production keeps its worker health check.
 
-After each install or upgrade in either environment, the smoke test allows
-five minutes for the public Gateway to serve the worker's `GET /readyz` and
-the backend's read-only `GET /__rivet_auth/prompt` in the same pass. Route
-synchronization can return a plain-text 500 or a 503 after Helm reports success. A JSON 500
-from the application fails immediately. Sign-in and publication get one attempt.
-A failed smoke after an upgrade triggers rollback.
+Staging runs its smoke tests through the public Gateway. Both environments
+allow five minutes for the worker's `GET /readyz` and the backend's read-only
+`GET /__rivet_auth/prompt` to pass together. The worker must return JSON
+with `ok: true` and the prompt must return nonempty HTML. Both require
+HTTP 200. Route synchronization can return a plain-text 500 or a 503 after
+Helm reports success. A JSON 500 from the application fails immediately.
+Sign-in and publication get one attempt.
 
 **Production** rechecks the installed revision, takes a synchronous
 [Cloud SQL backup](https://docs.cloud.google.com/sdk/gcloud/reference/sql/backups/create)
-and runs `helm upgrade --atomic --wait --timeout 40m`. Its smoke checks
-`/readyz`, sign-in, configuration and the workflow library. The final upgrade
-also checks execution and recording. Production uses its existing
-Kubernetes secrets. The chart's migration hook stays enabled. Same-schema
-releases need one upgrade. Compatible schema expansions first prepare a
-rollback revision using the installed images. Changes outside
-the rollback window require a maintenance release.
+and runs `helm upgrade --atomic --wait --timeout 40m`. After each upgrade
+a temporary Job checks readiness, sign-in, configuration and the workflow
+library through `http://rivet-rivet-proxy` in the `rivet` namespace.
+The final upgrade also checks execution and recording. The chart's migration
+hook stays enabled. Same-schema releases need one upgrade.
+Compatible schema expansions first prepare a rollback revision using the
+installed images. Changes outside the rollback window require a maintenance release.
+
+The runner bundles the same [smoke client](../../deploy/studio-server/smoke.mjs)
+and fixtures from the workflow checkout before backup. The Job uses Node in
+the staged API image pinned by digest, including for the rollback baseline.
+It reads `RIVET_KEY` from `rivet-shared-key` via `secretKeyRef`. The key stays
+in the cluster. The Job has no service account token and a 12-minute deadline.
+
+The runner names the Job before submitting it once. If the creation reply
+is lost, it looks up that name and tracks the Job by UID. It retries status
+reads for up to 13 minutes. Only a `Complete=True` condition passes the check.
+Missing logs after confirmed success only produce a warning. Kubernetes
+retains completed Jobs for 15 minutes so the runner can recover their results.
+
+After the final Job passes, the runner checks both public readiness paths
+without credentials, with a five-second timeout and redirects disabled.
+These checks only emit warnings. An edge rejection can be specific to the
+runner, and the in-cluster smoke does not establish external availability.
+If a warning appears, verify the public site from a user network and check
+the gateway or Cloudflare events using the logged path and Ray ID when present.
 
 ### Editor availability
 
@@ -169,9 +192,15 @@ is restricted to disposable staging and loopback.
 
 ## Failure and recovery
 
-Helm rolls back upgrade failures. A failed post-upgrade smoke rolls back to
-the preceding revision directly so recovery never depends on starting another
-copy of a failed candidate. This emergency rollback and manual Helm operations
+Helm rolls back upgrade failures. After an upgrade the runner rolls back to
+the preceding revision if the staging smoke fails or the production Job fails,
+disappears, is replaced or cannot be verified. If the runner could not retrieve
+the logs, use the Job name printed in Actions to inspect the result before
+cleanup. Run `kubectl -n rivet describe job/<smoke-job-name>` and
+`kubectl -n rivet logs job/<smoke-job-name>` in the production context.
+
+Recovery never depends on starting another copy of a failed candidate.
+This emergency rollback and manual Helm operations
 can interrupt the editor. After interruption or a lost Actions result, check
 `helm history rivet -n rivet` and `helm status rivet -n rivet` on the intended
 production context before retrying. For a known native revision use
