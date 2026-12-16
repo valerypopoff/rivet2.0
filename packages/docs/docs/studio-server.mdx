@@ -67,9 +67,14 @@ by up to two fields. No database schema setup is needed for your event fields.
 
 Choose the time period beside **Run query** or **Run report**, just above the
 results. Select **Last** and enter a number of hours, days, weeks or months. For
-example, **Last 7 days** covers the 168 hours leading up to each run or export.
-Choose **Exact dates** for fixed local start and end times. The end time is
-exclusive. Switching back to **Last** restores the amount and unit you entered.
+example, **Last 7 days** covers the 168 hours ending when you click Run.
+Each new run or export counts back from the current time.
+
+Switch to **Exact dates** to reuse the local start and end times of the last
+run. For example, if you run **Last 2 hours** at 12:23 and switch at 13:00,
+the inputs still show 10:23 and 12:23. The end time is exclusive.
+If you select a new period and switch before running it, the range ends
+when you switch. Switching back to **Last** restores the amount and unit.
 Saved queries and reports remember the active period. Results show
 timestamps in UTC to the minute. CSV exports retain the full timestamps.
 

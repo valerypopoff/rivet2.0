@@ -128,10 +128,10 @@ async function submitQuery(page: Page) {
   return (await request).postDataJSON() as WorkflowEventQuery | CombineQuery;
 }
 
-async function expectCancelledRead(
+async function whileReadPending(
   page: Page,
   trigger: Locator,
-  cancel: () => Promise<void>,
+  action: (() => Promise<void>) | undefined,
   json: unknown = result(),
   url = '**/api/workflow-events/query',
 ) {
@@ -146,11 +146,15 @@ async function expectCancelledRead(
   );
   const [request] = await Promise.all([page.waitForRequest(url), trigger.click()]);
   try {
-    await cancel();
+    await action?.();
   } finally {
     gate.resolve();
   }
-  expect(await request.response()).toBeNull();
+  return request.response();
+}
+
+async function expectCancelledRead(...args: Parameters<typeof whileReadPending>) {
+  expect(await whileReadPending(...args)).toBeNull();
 }
 
 async function expectFullWidthColumns(page: Page) {
@@ -208,6 +212,12 @@ async function chooseLast(page: Page, amount: number, unit: 'hours' | 'days' | '
   await bar.getByRole('button', { name: 'Last', exact: true }).click();
   await chooseEventOption(page, 'Period unit', unit);
   await bar.getByRole('spinbutton', { name: 'Period length' }).fill(String(amount));
+}
+
+async function expectExactDates(page: Page, from: string, to: string) {
+  await page.getByRole('button', { name: 'Exact dates' }).click();
+  await expect(page.getByLabel('From (local time)', { exact: true })).toHaveValue(from);
+  await expect(page.getByLabel('To (exclusive, local time)', { exact: true })).toHaveValue(to);
 }
 
 async function submitReport(page: Page) {
@@ -1630,6 +1640,36 @@ test.describe('Workflow event date ranges', () => {
     },
   );
 
+  test('Summary refreshes Last on each click and Exact dates reuses the latest run', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-03-31T16:00:00Z'));
+    await setup(page);
+    await open(page);
+    await page.getByRole('button', { name: 'Summary', exact: true }).click();
+    await chooseLast(page, 1, 'months');
+    for (const time of ['16:08:10.111', '16:23:45.678']) {
+      await page.clock.setFixedTime(new Date(`2026-03-31T${time}Z`));
+      expect(await submitQuery(page)).toMatchObject({ mode: 'summary', to: `2026-03-31T${time}Z` });
+    }
+    await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+    await page.clock.setFixedTime(new Date('2026-03-31T17:00:00Z'));
+    await expectExactDates(page, '2026-02-28T12:23', '2026-03-31T12:23');
+    await page.getByRole('button', { name: 'Last', exact: true }).click();
+    await expectExactDates(page, '2026-02-28T12:23', '2026-03-31T12:23');
+    await expect(page.locator('datalist option[value="workflow_step"]')).toHaveCount(1);
+    await expect(page.locator('.workflow-events-warning')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close workflow events' }).click();
+    expect(await reopenEventsAndWaitForQuery(page)).toMatchObject({
+      from: '2026-02-28T17:23:45.678Z',
+      to: '2026-03-31T16:23:45.678Z',
+    });
+    await page.getByRole('button', { name: 'Last', exact: true }).click();
+    await page.getByRole('button', { name: 'Close workflow events' }).click();
+    expect(await reopenEventsAndWaitForQuery(page)).toMatchObject({ to: '2026-03-31T17:00:00.000Z' });
+    await expectExactDates(page, '2026-02-28T13:00', '2026-03-31T13:00');
+    await page.getByLabel('From (local time)', { exact: true }).fill('2026-02-27T12:23');
+    await expect(page.locator('.workflow-events-warning')).toBeVisible();
+  });
+
   test('rolling periods advance on run and export but stay fixed across pages and discovery', async ({ page }) => {
     const now = '2026-11-01T06:30:42.123Z';
     const later = '2026-11-01T08:00:00.456Z';
@@ -1664,6 +1704,10 @@ test.describe('Workflow event date ranges', () => {
     const fresh = { from: '2026-10-31T08:00:00.456Z', to: later };
     expect((await exported).postDataJSON()).toMatchObject(fresh);
     await download;
+    // The export ran later. The inputs still show the query's local range.
+    await expectExactDates(page, '2026-10-31T02:30', '2026-11-01T01:30');
+    await expect(page.locator('.workflow-events-warning')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Last', exact: true }).click();
     await page.getByRole('button', { name: 'Close workflow events' }).click();
     const reopened = await reopenEventsAndWaitForQuery(page);
     expect(reopened).toMatchObject(fresh);
@@ -1690,12 +1734,17 @@ test.describe('Workflow event date ranges', () => {
     await toggleColumns(page, ['Event count']);
     await expect(page.getByRole('button', { name: 'Export CSV' })).toBeEnabled();
     await expect(page.getByText(/Settings changed. Run the report/)).toHaveCount(0);
-    await page.getByRole('button', { name: 'Exact dates' }).click();
-    await expect(page.getByText(/Settings changed. Run the report/)).toBeVisible();
-    await expect(page.getByLabel('From (local time)', { exact: true })).toBeVisible();
+    await page.clock.setFixedTime(new Date('2026-11-01T09:17:21.789Z'));
+    await expectExactDates(page, '2026-10-18T04:00', '2026-11-01T03:00');
+    await expect(status).toBeEmpty();
+    expect((await submitReport(page)).source).toEqual(report.source);
     await page.getByRole('button', { name: 'Last', exact: true }).click();
     await expect(page.getByLabel('Period length')).toHaveValue('2');
     await expect(eventSelectControl(page, 'Period unit')).toContainText('weeks');
+    expect((await submitReport(page)).source).toEqual({
+      from: '2026-10-18T09:17:21.789Z',
+      to: '2026-11-01T09:17:21.789Z',
+    });
     await expect(status).toBeEmpty();
   });
 
@@ -1743,15 +1792,11 @@ test.describe('Workflow event date ranges', () => {
     });
     await open(page);
     await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
+    const suggest = page
+      .getByRole('region', { name: 'Source 1', exact: true })
+      .getByRole('button', { name: 'Suggest fields' });
     for (const mode of ['events', 'combine']) {
-      if (mode === 'combine') {
-        await page.getByRole('button', { name: 'Combine events', exact: true }).click();
-        for (const n of [1, 2])
-          await page
-            .getByRole('region', { name: `Source ${n}`, exact: true })
-            .getByRole('combobox', { name: 'Event name', exact: true })
-            .fill(`parts-${n}`);
-      }
+      if (mode === 'combine') await startCombine(page);
       const from = page.getByLabel('From (local time)', { exact: true });
       const to = page.getByLabel('To (exclusive, local time)', { exact: true });
       await from.fill('2026-03-08T02:30');
@@ -1761,9 +1806,6 @@ test.describe('Workflow event date ranges', () => {
       await page.getByRole('button', { name: 'Run query', exact: true }).click();
       await expect(page.getByText('Choose a valid local date and time.', { exact: true })).toBeVisible();
       expect(queries).toHaveLength(before);
-      const suggest = page
-        .getByRole('region', { name: 'Source 1', exact: true })
-        .getByRole('button', { name: 'Suggest fields' });
       if (mode === 'combine') {
         const beforeFields = fields.length;
         await suggest.click();
@@ -1785,6 +1827,26 @@ test.describe('Workflow event date ranges', () => {
       await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
       expect(queries).toHaveLength(before + 1);
     }
+
+    // A query queued behind field discovery still uses the instant Run was clicked.
+    await chooseLast(page, 2, 'hours');
+    const range = { from: '2026-03-08T05:30:42.000Z', to: '2026-03-08T07:30:42.000Z' };
+    const run = page.getByRole('button', { name: 'Run query', exact: true });
+    await whileReadPending(
+      page,
+      suggest,
+      async () => {
+        await run.click();
+        await page.clock.setFixedTime(new Date('2026-03-08T08:11:00Z'));
+        await expectExactDates(page, '2026-03-08T00:30', '2026-03-08T03:30');
+      },
+      { sampled: true, truncated: false, fields: [], eventNames: [] },
+      '**/api/workflow-events/fields',
+    );
+    await expect(run).toBeEnabled();
+    expect(queries.at(-1)).toMatchObject(range);
+    await expect(page.locator('.workflow-events-warning')).toHaveCount(0);
+    expect(await submitQuery(page)).toMatchObject(range);
   });
 });
 
@@ -2651,30 +2713,18 @@ test('Combine field discovery ignores stale responses and clears suggestions on 
   const url = '**/api/workflow-events/fields';
   const field = source.getByText('score', { exact: true });
   const discover = async (edit?: () => Promise<void>) => {
-    const gate = Promise.withResolvers<void>();
-    await page.route(
-      url,
-      async (route) => {
-        await gate.promise;
-        await route.fulfill({
-          json: {
-            sampled: true,
-            truncated: false,
-            eventNames: ['parts'],
-            fields: [{ field: { kind: 'data', path: ['score'] }, types: ['number', 'null'] }],
-          },
-        });
+    await whileReadPending(
+      page,
+      suggest,
+      edit,
+      {
+        sampled: true,
+        truncated: false,
+        eventNames: ['parts'],
+        fields: [{ field: { kind: 'data', path: ['score'] }, types: ['number', 'null'] }],
       },
-      { times: 1 },
+      url,
     );
-    const pending = page.waitForRequest(url);
-    try {
-      await suggest.click();
-      await pending;
-      await edit?.();
-    } finally {
-      gate.resolve();
-    }
     await expect(suggest).toBeEnabled();
   };
   const from = page.getByLabel('From (local time)', { exact: true });

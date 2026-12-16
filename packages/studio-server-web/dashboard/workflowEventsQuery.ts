@@ -227,11 +227,13 @@ export function toTypedEventFilter<F>(
   };
 }
 
-export type EventPeriod = {
-  from: string;
-  to: string;
+type EventRange = { from: string; to: string };
+
+export type EventPeriod = EventRange & {
   last?: EventLookback;
   timeBucket?: EventTimeBucket;
+  // Submitted bounds for the rolling selection, independent of edits to the date inputs.
+  lastRun?: EventRange & { last: EventLookback };
   // Remember the inactive choice while editing exact dates. Never sent or saved.
   previousLast?: EventLookback;
 };
@@ -285,16 +287,43 @@ export function parseWorkflowEventRange(from: string, to: string) {
   return range;
 }
 
-export function resolveEventPeriod(period: EventPeriod, now = Date.now()) {
-  if (!period.last) return parseWorkflowEventRange(period.from, period.to);
-  const start = eventLookbackStart(period.last, now);
-  if (!start) throw new Error('Enter a positive whole number for the period. The range must start in year 1 or later.');
-  return { from: start.toISOString(), to: new Date(now).toISOString() };
+function rollingRange(last: EventLookback, now: number) {
+  const start = eventLookbackStart(last, now);
+  return start && { from: start.toISOString(), to: new Date(now).toISOString() };
 }
 
-// Compare the selected period, independent of the instant a rolling query ran.
-export function periodIdentity<T extends { from: string; to: string }>(query: T, last?: EventLookback) {
-  return last ? { ...query, from: undefined, to: undefined, last } : query;
+export function resolveEventPeriod(period: EventPeriod, now = Date.now()) {
+  if (!period.last) return parseWorkflowEventRange(period.from, period.to);
+  const range = rollingRange(period.last, now);
+  if (!range) throw new Error('Enter a positive whole number for the period. The range must start in year 1 or later.');
+  return range;
+}
+
+export function sameLookback(a: EventLookback | undefined, b: EventLookback | undefined) {
+  return !!a && !!b && a.amount === b.amount && a.unit === b.unit;
+}
+
+// An automatic refresh may replay a result while a different period is being edited.
+export function withEventRunRange<T extends EventPeriod>(draft: T, last: EventLookback, { from, to }: EventRange): T {
+  return sameLookback(draft.last, last) ? { ...draft, lastRun: { last, from, to } } : draft;
+}
+
+function submittedRange({ last, lastRun }: EventPeriod) {
+  return sameLookback(lastRun?.last, last) ? lastRun : undefined;
+}
+
+export function exactEventPeriod(draft: EventPeriod, now = Date.now()): Partial<EventPeriod> {
+  const { last } = draft;
+  if (!last) return {};
+  const { from, to } = submittedRange(draft) ?? rollingRange(last, now) ?? draft;
+  return { from, to, last: undefined, previousLast: last };
+}
+
+// Compare the draft with the actual result bounds. An unrun selection has no matching bounds.
+export function periodIdentity<T extends EventRange>(query: T, draft?: EventPeriod) {
+  if (!draft?.last) return query;
+  const range = submittedRange(draft);
+  return { ...query, from: range?.from, to: range?.to };
 }
 
 export type EventFieldSource = EventPeriod & { eventName?: string };
@@ -357,9 +386,9 @@ export function buildWorkflowEventQuery(
   };
 }
 
-export function workflowEventQueryIdentity(query: WorkflowEventQuery, last?: EventLookback): string {
+export function workflowEventQueryIdentity(query: WorkflowEventQuery, draft?: EventPeriod): string {
   return JSON.stringify({
-    ...periodIdentity(query, last),
+    ...periodIdentity(query, draft),
     cursor: undefined,
     limit: undefined,
     outcomeView: undefined,

@@ -1,18 +1,18 @@
 import { useCallback, useState } from 'react';
 import type { TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import { workflowEventsRequest } from './workflowEventsApi';
-import { eventFieldSource, sampledEventType, type EventFieldSource } from './workflowEventsQuery';
+import { eventFieldSource, sameLookback, sampledEventType, type EventFieldSource } from './workflowEventsQuery';
 
 type Entry = { source: EventFieldSource; sample: TypedField[]; eventNames: string[] };
 const maxSamples = 8;
 
-function samePeriod(a: EventFieldSource, b: EventFieldSource) {
-  if (a.last || b.last) return a.last?.amount === b.last?.amount && a.last?.unit === b.last?.unit;
+function sameBounds(a: EventFieldSource, b: EventFieldSource) {
   return a.from === b.from && a.to === b.to;
 }
 
 export function sameFieldSource(a: EventFieldSource, b: EventFieldSource) {
-  return samePeriod(a, b) && a.eventName === b.eventName;
+  if (a.eventName !== b.eventName) return false;
+  return a.last || b.last ? sameLookback(a.last, b.last) : sameBounds(a, b);
 }
 
 // Keep only server suggestions for this modal. Custom fields and pinned
@@ -41,7 +41,11 @@ export function useWorkflowEventDiscovery() {
       // Date inputs can be incomplete while editing. Validate on explicit requests.
       return { source: undefined, sample: undefined, eventNames: [] };
     }
-    const range = entries.filter((e) => samePeriod(e.source, source));
+    // Exact dates can reuse a rolling sample at those instants. A rolling
+    // lookup stays keyed by amount and unit as the clock advances.
+    const range = entries.filter(({ source: sample }) =>
+      source.last ? sameLookback(sample.last, source.last) : sameBounds(sample, source),
+    );
     let sample = range.find((e) => e.source.eventName === source.eventName)?.sample;
     // Events has no separate Find fields action. While narrowing the initial
     // query, keep suggestions if every sampled event had the selected name.

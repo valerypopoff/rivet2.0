@@ -9,7 +9,7 @@ import {
 } from '../../studio-server-shared/workflow-events-types';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
-import { localTime, type EventPeriod } from './workflowEventsQuery';
+import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventsQuery';
 
 type PeriodProps = {
   period: EventPeriod;
@@ -138,10 +138,7 @@ function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
   return (
     <>
       <SegmentedControl label="Time range">
-        <SegmentedControlButton
-          selected={!last}
-          onClick={() => last && onChange({ last: undefined, previousLast: last })}
-        >
+        <SegmentedControlButton selected={!last} onClick={() => last && onChange(exactEventPeriod(period))}>
           Exact dates
         </SegmentedControlButton>
         <SegmentedControlButton
