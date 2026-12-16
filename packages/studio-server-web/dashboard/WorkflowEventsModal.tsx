@@ -21,6 +21,7 @@ import { formatRunActivityDuration } from '../../studio-server-shared/run-durati
 import { eventTimeMinute, type EventFieldSource } from './workflowEventsQuery';
 import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
+import { EventsChart, SummaryChart } from './WorkflowEventCharts';
 import {
   workflowEventCellText,
   workflowEventColumns,
@@ -370,6 +371,15 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                     onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
                     onRun={c.submit}
                     onExport={c.downloadCsv}
+                    chart={
+                      result &&
+                      applied &&
+                      (applied.mode === 'summary' ? (
+                        <SummaryChart query={applied} result={result} />
+                      ) : (
+                        <EventsChart query={applied} fields={fieldOptions} onError={c.onChartError} />
+                      ))
+                    }
                     running={c.busy}
                     canExport={c.canExport}
                     exporting={c.exporting}

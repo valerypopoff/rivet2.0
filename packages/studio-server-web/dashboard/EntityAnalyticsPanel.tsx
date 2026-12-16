@@ -4,12 +4,13 @@ import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './Workfl
 import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { EntityMeasurements } from './EntityMeasurements';
 import { EventConditions } from './EventConditions';
-import { analysisLayout, analysisTable, visibleAnalysisColumns } from './entityAnalytics';
+import { analysisLayout, analysisSummary, analysisTable, visibleAnalysisColumns } from './entityAnalytics';
 import { useEntityAnalytics, type AnalyticsProps } from './useEntityAnalytics';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { encodeEventField } from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
+import { AnalyticsChart } from './WorkflowEventCharts';
 
 export function EntityAnalyticsPanel(
   props: AnalyticsProps & { canSplitByTime: boolean | null; onDraggingChange: (dragging: boolean) => void },
@@ -234,17 +235,13 @@ export function EntityAnalyticsPanel(
         canExport={visibleAnalysisColumns(d)?.length !== 0}
         onRun={() => c.run('report')}
         onExport={() => c.run('export')}
+        chart={c.report && <AnalyticsChart query={c.report.query} result={c.report.result} />}
       >
         {c.busy === 'fields' && <div>Finding fields…</div>}
         {c.stale && (
           <div className="workflow-events-warning">Settings changed. Run the report to update the results.</div>
         )}
-        {c.report && c.report.result.matched !== '0' && (
-          <div>
-            {c.report.result.matched} matching events · {c.report.result.invalidKeys} missing or invalid IDs or groups ·{' '}
-            {c.report.result.excluded} unavailable measurements
-          </div>
-        )}
+        {c.report && analysisSummary(c.report.result)}
       </WorkflowEventResultsBar>
       {c.error && <p role="alert">{c.error}</p>}
       {table && (

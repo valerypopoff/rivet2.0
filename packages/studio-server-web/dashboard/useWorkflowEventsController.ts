@@ -63,13 +63,14 @@ export function useWorkflowEventsController({
   const { source, sample, eventNames } = discovery.lookup(draft, { allowNarrowing: true });
   const [manualFields, setManualFields] = useState<TypedField[]>([]);
   const [snapshot, setSnapshot] = useState<{
-    query: WorkflowEventQuery;
+    applied: WorkflowEventQuery;
+    page: WorkflowEventQuery;
     result: WorkflowEventQueryResult;
     pages: WorkflowEventQuery[];
     last?: EventLookback;
   } | null>(null);
   const result = snapshot?.result;
-  const applied = snapshot?.query;
+  const page = snapshot?.page;
   const pages = snapshot?.pages ?? [];
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -107,7 +108,8 @@ export function useWorkflowEventsController({
   const matchesApplied =
     snapshot &&
     desired.query &&
-    workflowEventQueryIdentity(desired.query, draft.last) === workflowEventQueryIdentity(snapshot.query, snapshot.last);
+    workflowEventQueryIdentity(desired.query, draft.last) ===
+      workflowEventQueryIdentity(snapshot.applied, snapshot.last);
 
   const cancelReads = useCallback(() => {
     metadataRequested.current = false;
@@ -152,6 +154,12 @@ export function useWorkflowEventsController({
     };
   }, [cancelReads, clear, scope]);
   const { clearDeniedResults } = access;
+  const onChartError = useCallback(
+    (error: unknown) => {
+      if (clearDeniedResults(error)) setError('Access to workflow events was denied.');
+    },
+    [clearDeniedResults],
+  );
 
   // Re-evaluate rolling periods only for new reads. Pagination and projection
   // changes must use the bounds of the displayed result.
@@ -161,9 +169,17 @@ export function useWorkflowEventsController({
 
   async function run(
     query: WorkflowEventQuery,
-    last: EventLookback | undefined,
-    previous: WorkflowEventQuery[],
-    discover = false,
+    {
+      last,
+      pages = [],
+      discover,
+      applied,
+    }: {
+      last?: EventLookback;
+      pages?: WorkflowEventQuery[];
+      discover?: boolean;
+      applied?: WorkflowEventQuery;
+    },
   ) {
     cancelReads();
     setExportError('');
@@ -174,12 +190,8 @@ export function useWorkflowEventsController({
     try {
       const next = await workflowEventsRequest('query', query, owner.signal);
       if (owner.signal.aborted) return;
-      setSnapshot({
-        query: { ...query, outcomeView: next.outcomeView },
-        result: next,
-        pages: previous,
-        last,
-      });
+      const current = { ...query, outcomeView: next.outcomeView };
+      setSnapshot({ applied: applied ?? current, page: current, result: next, pages, last });
       if (discover) {
         try {
           await discovery.refresh(query, owner.signal, last);
@@ -198,9 +210,14 @@ export function useWorkflowEventsController({
     }
   }
 
+  // Paging and run-column projections share one applied query and one chart read.
+  function readPage(query: WorkflowEventQuery, pages: WorkflowEventQuery[]) {
+    if (snapshot) void run(query, { last: snapshot.last, pages, applied: snapshot.applied });
+  }
+
   // Reopening can replay a split from an earlier server. Only those reads
   // must wait for this opening's capabilities. Ordinary reads start immediately.
-  const queryToRefresh = applied ?? desired.query;
+  const queryToRefresh = page ?? desired.query;
   const splitBlocked = !!queryToRefresh?.timeBucket && !canSplitByTime;
   const waitingForSplit = splitBlocked && canSplitByTime === null;
   useEffect(() => {
@@ -217,7 +234,7 @@ export function useWorkflowEventsController({
     if (query) {
       const restart = last || query.outcomeView;
       const current = restart ? { ...freshQuery(query, last), cursor: undefined, outcomeView: undefined } : query;
-      void run(current, last, restart ? [] : pages, !!last || !discovery.lookup(query).sample);
+      void run(current, { last, pages: restart ? [] : pages, discover: !!last || !discovery.lookup(query).sample });
     } else setError(desired.error);
     return cancelReads;
     // Each visit owns its reads. Drafts and results remain mounted across closes.
@@ -232,17 +249,17 @@ export function useWorkflowEventsController({
     if (
       matchesApplied &&
       desired.query?.includeRunMetadata &&
-      !snapshot.query.includeRunMetadata &&
+      !snapshot.page.includeRunMetadata &&
       !error &&
       !exportError
     ) {
-      const { from, to } = snapshot.query;
-      void run({ ...desired.query, from, to }, snapshot.last, []);
+      const { from, to } = snapshot.applied;
+      readPage({ ...desired.query, from, to }, []);
     }
   });
 
   function submit() {
-    if (desired.query) void run(freshQuery(desired.query, draft.last), draft.last, [], true);
+    if (desired.query) void run(freshQuery(desired.query, draft.last), { last: draft.last, discover: true });
     else setError(desired.error);
   }
 
@@ -289,10 +306,11 @@ export function useWorkflowEventsController({
     setManualFields,
     discovery,
     // Only hand off a valid source from an active or successfully loaded view.
-    eventSource: busy || applied ? source : undefined,
+    eventSource: busy || page ? source : undefined,
     eventNames,
     result,
-    applied,
+    applied: snapshot?.applied,
+    onChartError,
     busy: busy || waitingForSplit,
     exporting,
     exportError,
@@ -322,11 +340,10 @@ export function useWorkflowEventsController({
     hasPrevious: pages.length > 0,
     previous: () => {
       const query = pages.at(-1);
-      if (query) void run(query, snapshot?.last, pages.slice(0, -1));
+      if (query) readPage(query, pages.slice(0, -1));
     },
     next: () => {
-      if (applied && result?.nextCursor)
-        void run({ ...applied, cursor: result.nextCursor }, snapshot?.last, [...pages, applied]);
+      if (page && result?.nextCursor) readPage({ ...page, cursor: result.nextCursor }, [...pages, page]);
     },
   };
 }

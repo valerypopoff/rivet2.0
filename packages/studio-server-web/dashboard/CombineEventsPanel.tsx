@@ -30,6 +30,7 @@ import {
 } from './workflowEventsCombineDraft';
 import { eventTimeMinute, periodIdentity, resolveEventPeriod, sampledEventType } from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
+import { CombineChart } from './WorkflowEventCharts';
 import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
 import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
@@ -180,6 +181,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
     });
   const resultOpts = resultFields(d);
   const bucket = timeBucketColumn(shown?.q.timeBucket);
+  const rowCount = shown?.result.rows.length ?? 0;
   const recentSources = useMemo(() => recentCombineSources(recent), [recent]);
   const currentKeyCount = d.sources[0]!.keys.length;
   const resizeKeys = (n: number) =>
@@ -311,12 +313,11 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
         exporting={busy === 'csv'}
         onRun={() => run(false)}
         onExport={() => run(true)}
+        chart={shown && <CombineChart key={JSON.stringify(shown.q.columns)} query={shown.q} result={shown.result} />}
       >
-        {shown && (
-          <>
-            {shown.result.rows.length} combined rows
-            {stale && <span className="workflow-events-warning"> · Query changed. Run again to update.</span>}
-          </>
+        {rowCount > 0 && `${rowCount} combined row${rowCount === 1 ? '' : 's'}`}
+        {stale && (
+          <span className="workflow-events-warning">{rowCount > 0 && ' · '}Query changed. Run again to update.</span>
         )}
       </WorkflowEventResultsBar>
       {error && <p role="alert">{error}</p>}
@@ -341,6 +342,11 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
               </tr>
             </thead>
             <tbody>
+              {rowCount === 0 && (
+                <tr>
+                  <td colSpan={shown.q.columns.length + (bucket ? 2 : 1)}>No matching combinations.</td>
+                </tr>
+              )}
               {shown.result.rows.slice(page * 50, page * 50 + 50).map((r, i) => (
                 <tr key={i}>
                   <td>
@@ -367,7 +373,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
             <Button isDisabled={!page} onClick={() => setPage(page - 1)}>
               Previous page
             </Button>
-            <Button isDisabled={(page + 1) * 50 >= shown.result.rows.length} onClick={() => setPage(page + 1)}>
+            <Button isDisabled={(page + 1) * 50 >= rowCount} onClick={() => setPage(page + 1)}>
               Next page
             </Button>
           </div>

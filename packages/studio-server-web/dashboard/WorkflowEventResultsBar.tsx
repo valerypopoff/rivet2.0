@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
-import { LoadingButton } from '@atlaskit/button';
+import { useId, useState, type ReactNode } from 'react';
+import Button, { LoadingButton } from '@atlaskit/button';
 import ArrowDownIcon from 'majesticons/line/arrow-down-line.svg?react';
+import ChartIcon from 'majesticons/line/presentation-chart-line.svg?react';
 import {
   eventBucketUnits,
   eventPeriodUnits,
@@ -24,6 +25,7 @@ type Props = PeriodProps & {
   canExport?: boolean;
   onRun: () => void;
   onExport: () => void;
+  chart: ReactNode;
   children: ReactNode;
 };
 
@@ -36,11 +38,15 @@ export function WorkflowEventResultsBar({
   canExport = true,
   onRun,
   onExport,
+  chart,
   children,
   period,
   onChange,
 }: Props) {
   const label = report ? 'Export CSV' : 'Download CSV';
+  const [chartOpen, setChartOpen] = useState(false);
+  const chartId = useId();
+  const showingChart = chartOpen && !!chart;
   const busy = disabled || running || exporting || (!!period.timeBucket && !canSplitByTime);
   return (
     <>
@@ -72,8 +78,21 @@ export function WorkflowEventResultsBar({
           <LoadingButton appearance="primary" isDisabled={busy} isLoading={running} onClick={onRun}>
             {report ? 'Run report' : 'Run query'}
           </LoadingButton>
+          <Button
+            className="workflow-events-icon-action"
+            spacing="none"
+            aria-label="Chart"
+            title={!chart ? 'Run to see a chart' : chartOpen ? 'Hide chart' : 'Show chart'}
+            isDisabled={!chart}
+            isSelected={showingChart}
+            aria-expanded={showingChart}
+            aria-controls={showingChart ? chartId : undefined}
+            onClick={() => setChartOpen(!chartOpen)}
+          >
+            <ChartIcon aria-hidden="true" />
+          </Button>
           <LoadingButton
-            className="workflow-events-download"
+            className="workflow-events-icon-action"
             spacing="none"
             aria-label={label}
             title={label}
@@ -96,6 +115,11 @@ export function WorkflowEventResultsBar({
         )}
         {children}
       </div>
+      {showingChart && (
+        <section id={chartId} aria-label="Result chart" className="event-chart">
+          {chart}
+        </section>
+      )}
     </>
   );
 }
