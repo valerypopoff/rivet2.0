@@ -49,6 +49,11 @@ export const BASETEN_DEFAULT_CREDENTIAL_NAMES: ClassifierCredentialNames = {
   environmentVariableName: 'BASETEN_API_KEY',
 };
 
+export const GOOGLE_DEFAULT_CREDENTIAL_NAMES: ClassifierCredentialNames = {
+  programmaticName: 'googleApiKey',
+  environmentVariableName: 'GOOGLE_GENERATIVE_AI_API_KEY',
+};
+
 const programmaticNamePattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const environmentVariableNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

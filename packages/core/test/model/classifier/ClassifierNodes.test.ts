@@ -382,6 +382,7 @@ test('Classifier Evaluate preserves arrays, exposes trailing question input, and
     { value: 'perplexity', label: 'Perplexity' },
     { value: 'subq', label: 'SubQ' },
     { value: 'baseten', label: 'Baseten' },
+    { value: 'google', label: 'Google' },
   ]);
   assert.deepEqual(
     instance.getOutputDefinitions().map((output) => output.id),
@@ -419,7 +420,10 @@ test('Classifier failure ports depend only on Catch all failures for every provi
           return new Response('Rejected test request', { status: 400 });
         };
         const execution = node.process(
-          { question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Question?' } } },
+          {
+            state: { type: 'string', value: 'Evidence' },
+            question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Question?' } },
+          },
           context({ settings: { classifierProviders: { [provider.id]: { apiKey: 'test-key' } } } }),
         );
         if (catchRequestFailed === true || errorOnNon200 === false) {
@@ -816,6 +820,7 @@ test('Liquid AI evaluates existing text, list and object questions without rewri
     'PERPLEXITY_API_KEY',
     'SUBQ_API_KEY',
     'BASETEN_API_KEY',
+    'GOOGLE_GENERATIVE_AI_API_KEY',
   ]);
 });
 
@@ -833,7 +838,10 @@ test('Decision AI model catalogs contain unique real IDs and defaults without re
     }
   }
   const liquid = classifierProviders.find(({ id }) => id === 'liquid')!;
-  assert.deepEqual(liquid.modelOptions!.map(({ value }) => value), ['d1', 'd1.1', 'd1.3-ultra']);
+  assert.deepEqual(
+    liquid.modelOptions!.map(({ value }) => value),
+    ['d1', 'd1.1', 'd1.3-ultra'],
+  );
   for (const { value, aggregateTokenUsageOnly } of liquid.modelOptions!) {
     assert.equal(liquid.supportsImages?.(value), true, value);
     assert.equal(aggregateTokenUsageOnly, true, value);

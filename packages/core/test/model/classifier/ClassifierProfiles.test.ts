@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
+import { noulReply } from './Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl } from '../../../src/model/nodes/ClassifierEvaluateNode.js';
 import { ClassifierProfileNodeImpl } from '../../../src/model/nodes/ClassifierProfileNode.js';
 import { InMemoryRivetLLMProfileHealthStore } from '../../../src/model/chat-v2/llmProfileHealthStore.js';
@@ -135,18 +136,7 @@ const profile = (provider = 'jev', configuration: Record<string, unknown> = {}):
   credential: { value: 'private-key' },
   sourceNodeId: `profile-${provider}` as never,
 });
-const reply = (provider: string) =>
-  new Response(
-    JSON.stringify({
-      model: getClassifierProvider(provider).defaultModel,
-      answers:
-        provider === 'openai'
-          ? [{ name: 'q', type: 'predicate', probability: 0.8 }]
-          : { q: { type: 'noul', noul: 0.8 } },
-      usage: { input_tokens: 1000, output_tokens: 0 },
-    }),
-    { headers: { 'Content-Type': 'application/json' } },
-  );
+const reply = (provider: string) => noulReply(getClassifierProvider(provider));
 
 void test('Missing profile credentials use Decision AI diagnostics without renaming classes or authored profile identities', async () => {
   let calls = 0;
@@ -680,7 +670,8 @@ void test('Every classifier provider has inline/profile normalized State, diagno
     assert.equal(requests.length, 2, provider);
     for (const [index, outputs] of [inline, fromProfile].entries()) {
       const request = requests[index]!;
-      const sentState = provider === 'openai' ? JSON.parse(request.input as string) : request.state;
+      const sentState =
+        provider === 'openai' || provider === 'google' ? JSON.parse(request.input as string) : request.state;
       assert.deepEqual(sentState, { keep: 'evidence', nested: [null, 1] }, provider);
       assert.deepEqual(outputs.requestBody!.value, request);
       const usage = outputs.usage!.value as Record<string, unknown>;
@@ -776,8 +767,23 @@ void test('Unreached profiles are recorded without provider calls or inflating f
   assert.equal(trace.summary.fallbackCount, 0);
 });
 
+test('Empty State skips Gemini locally and reaches the next compatible profile', async () => {
+  const requests: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    requests.push(JSON.parse(String(init?.body)).model);
+    return reply('jev');
+  };
+  const output = await evaluate(
+    [profile('google'), profile('openrouter', { model: 'google/gemini-decision-2' }), profile('jev')],
+    context(),
+    { state: { type: 'string', value: '' } },
+  );
+  assert.deepEqual(requests, ['jev-latest']);
+  assert.deepEqual(output.answers!.value, { q: { type: 'noul', noul: 0.8 } });
+});
+
 void test('Failed answer batches retain safe usage, while unpriced or unavailable failed receipts remain unknown', async () => {
-  for (const provider of ['jev', 'liquid', 'openai']) {
+  for (const provider of ['jev', 'liquid', 'openai', 'google']) {
     for (const receipt of ['priced', 'unpriced', 'unsafe', 'unreadable']) {
       const events: LLMProfileAttemptTraceEvent[] = [];
       const fallback = provider === 'jev' ? 'liquid' : 'jev';
@@ -785,13 +791,16 @@ void test('Failed answer batches retain safe usage, while unpriced or unavailabl
       globalThis.fetch = async () => {
         if (++calls > 1) return reply(fallback);
         if (receipt === 'unreadable') return new Response('invalid JSON');
-        return new Response(
-          JSON.stringify({
-            model: receipt === 'unpriced' ? 'unpriced-model' : getClassifierProvider(provider).defaultModel,
-            answers: provider === 'openai' ? [] : {},
-            usage: { input_tokens: receipt === 'unsafe' ? -1 : 1000, output_tokens: 0 },
-          }),
-        );
+        const tokens = receipt === 'unsafe' ? -1 : 1000;
+        const model = receipt === 'unpriced' ? 'unpriced-model' : getClassifierProvider(provider).defaultModel;
+        return Response.json({
+          model: provider === 'google' && receipt !== 'unpriced' ? undefined : model,
+          answers: provider === 'openai' ? [] : {},
+          usage:
+            provider === 'google'
+              ? { total_input_tokens: tokens, total_output_tokens: 0 }
+              : { input_tokens: tokens, output_tokens: 0 },
+        });
       };
       const output = await evaluate(
         [profile(provider), profile(fallback)],

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { afterEach, test } from 'node:test';
+import { noulReply } from './Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl } from '../../../src/model/nodes/ClassifierEvaluateNode.js';
 import { ClassifierQuestionNodeImpl } from '../../../src/model/nodes/ClassifierQuestionNode.js';
 import { classifierProviders } from '../../../src/model/classifier/providers.js';
@@ -83,22 +84,19 @@ test('Every direct provider normalizes object and array State and reports the ex
         timeoutMs: 1000,
         fetchImplementation: async (_url, options) => {
           requests.push(JSON.parse(options!.body as string));
-          return Response.json({
-            model: provider.defaultModel,
-            answers:
-              provider.id === 'openai'
-                ? [{ name: 'q', type: 'predicate', probability: 0.8 }]
-                : { q: { type: 'noul', noul: 0.8 } },
-            usage: { input_tokens: 1, output_tokens: 0 },
-          });
+          return noulReply(provider);
         },
       });
       assert.equal(requests.length, 1);
       const wire = requests[0]!;
-      const sent = provider.id === 'openai' ? JSON.parse(wire.input as string) : wire.state;
+      const sent = provider.id === 'openai' || provider.id === 'google' ? JSON.parse(wire.input as string) : wire.state;
       assert.deepEqual(sent, array ? [null, expected] : expected, `${provider.id}/${array ? 'array' : 'object'}`);
       assert.deepEqual(result.requestBody, wire);
-      assert.deepEqual(result.response.answers.q, { type: 'noul', noul: 0.8 });
+      assert.deepEqual(result.response.answers.q, {
+        type: 'noul',
+        noul: 0.8,
+        ...(provider.id === 'google' && { confidence: 0.8 }),
+      });
     }
   }
 });

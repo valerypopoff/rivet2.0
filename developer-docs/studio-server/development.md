@@ -427,6 +427,15 @@ model ID appears once in the display label (`pplx-decider-v1.1 (27b)`). Unknown
 sizes stay unlabeled; saved IDs and executor requests do not contain display suffixes.
 There is no hosted override or network catalog fetch. Keep saved custom names and
 Model-input connections intact; see the [model-selection contract](../CLASSIFIER-NODES.md#model-selection-ui).
+Gemini Decision 2 is available through Google and OpenRouter in Decision AI run
+and Decision AI Profile. Configure the corresponding execution-host key
+(`GOOGLE_GENERATIVE_AI_API_KEY` or `OPENROUTER_API_KEY`) or save it in Decision AI
+settings. Both routes require nonempty State. Google defaults to
+`gemini-decision-2`. OpenRouter requires selecting `google/gemini-decision-2`
+explicitly. When switching providers, check for an existing pinned model or
+a connected Model input, since either takes precedence over the default. See the
+[Gemini Decision 2 contract](../CLASSIFIER-NODES.md#gemini-decision-2).
+
 Microsoft Decision-1 uses the `openrouter` provider and the native OpenRouter
 Decisions API, default model `microsoft/microsoft-decision-1`. Follow the
 [OpenRouter classifier contract](../CLASSIFIER-NODES.md#microsoft-decision-1-through-openrouter)

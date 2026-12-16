@@ -1,23 +1,7 @@
 import type { PreparedClassifierEvaluation } from './providers.js';
-import { systemOneState, type PreparedClassifierState } from './state.js';
 import { inspectClassifierImage } from './images.js';
 
 export const PERPLEXITY_DECISION_MODELS = ['pplx-decider-v1.1-27b', 'pplx-decider-v1-27b'];
-
-/** Native inline image parts; a top-level images field is not accepted. */
-export function perplexityDecisionState(state: PreparedClassifierState): unknown {
-  if (state.kind === 'json') return state.value;
-  if (!state.images.length) return systemOneState({ state: '', stateMessages: state.messages }).state;
-  const parts: (string | { type: 'image_url'; image_url: { url: string } })[] = [];
-  for (const [messageIndex, message] of state.messages.entries()) {
-    if (messageIndex) parts.push('\n\n');
-    for (const [partIndex, part] of message.parts.entries()) {
-      if (partIndex) parts.push('\n');
-      parts.push(part.type === 'text' ? part.text : { type: 'image_url', image_url: { url: part.dataUrl } });
-    }
-  }
-  return parts;
-}
 
 /** Provider capability limits, not shared input errors or provider outages. */
 export function assertPerplexityDecisionLimits(

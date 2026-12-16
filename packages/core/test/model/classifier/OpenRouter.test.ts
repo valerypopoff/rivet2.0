@@ -24,7 +24,7 @@ import {
 import { testProcessContext } from '../../testUtils.js';
 
 const provider = getClassifierProvider('openrouter');
-const endpoint = 'https://openrouter.ai/api/alpha/decisions';
+const endpoint = 'https://openrouter.ai/api/v1/decisions';
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -164,7 +164,7 @@ test('OpenRouter rejects Browser execution before reading credentials', async ()
   );
 });
 
-test('OpenRouter rejects image evidence before sending credentials', async () => {
+test('Microsoft Decision-1 rejects image evidence before sending credentials', async () => {
   let calls = 0;
   const fetchImplementation: typeof fetch = async () => {
     calls++;
@@ -234,20 +234,15 @@ test('OpenRouter retries rate limits with identical native requests but never re
 });
 
 test('OpenRouter pricing requires recognized requested and returned models; health identity remains secret-free', async () => {
-  assert.equal(
+  const cost = (responseModel: string) =>
     calculateClassifierUsageCost(provider, responseBody.usage, {
-      requestedModel: 'microsoft/microsoft-decision-1',
-      responseModel: 'microsoft/microsoft-decision-1',
-    }),
-    0.000042,
-  );
-  assert.equal(
-    calculateClassifierUsageCost(provider, responseBody.usage, {
-      requestedModel: 'microsoft/microsoft-decision-1',
-      responseModel: 'other-model',
-    }),
-    undefined,
-  );
+      requestedModel: provider.defaultModel,
+      responseModel,
+    });
+  assert.equal(cost('microsoft/microsoft-decision-1'), 0.000042);
+  assert.equal(cost('microsoft/microsoft-decision-1-20261009'), 0.000042);
+  assert.equal(cost('microsoft/microsoft-decision-1-future'), undefined);
+  assert.equal(cost('google/gemini-decision-2'), undefined);
   const ctx = context();
   const node = ClassifierProfileNodeImpl.create();
   node.data.provider = provider.id;

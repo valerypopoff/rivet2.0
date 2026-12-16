@@ -780,6 +780,13 @@ test('OpenAI Decisions selection exposes its model, credentials and single multi
 
 for (const { label, defaultModel, modelLabel, keyName, environmentVariable } of [
   {
+    label: 'Google',
+    defaultModel: 'gemini-decision-2',
+    modelLabel: 'Gemini Decision 2',
+    keyName: 'googleApiKey',
+    environmentVariable: 'GOOGLE_GENERATIVE_AI_API_KEY',
+  },
+  {
     label: 'OpenRouter',
     defaultModel: 'microsoft/microsoft-decision-1',
     modelLabel: 'Microsoft Decision-1 (9b)',
@@ -921,6 +928,7 @@ for (const savedModel of ['missing', 'blank']) {
         ['Perplexity', 'pplx-decider-v1.1 (27b)'],
         ['SubQ', 'Snap 1.3'],
         ['Baseten', 'Elephant-1 (9b)'],
+        ['Google', 'Gemini Decision 2'],
       ] as const) {
         const provider = editor.getByRole('combobox', { name: 'Provider', exact: true });
         await provider.fill(providerName);
@@ -1048,7 +1056,8 @@ test('Decision AI model selectors preserve custom names and input ports across a
     ['Jev', 'jev-latest', ['jev-latest', 'jev-preview', 'jev-1.14.0', 'jev-1.13.0']],
     ['Liquid AI', 'd1', ['d1', 'd1.1']],
     ['OpenAI', 'gpt-6-luna', ['gpt-6-luna']],
-    ['OpenRouter', 'microsoft/microsoft-decision-1', ['Microsoft Decision-1 (9b)']],
+    ['OpenRouter', 'microsoft/microsoft-decision-1', ['Microsoft Decision-1 (9b)', 'Gemini Decision 2']],
+    ['Google', 'gemini-decision-2', ['Gemini Decision 2']],
     ['Perplexity', 'pplx-decider-v1.1-27b', ['pplx-decider-v1.1 (27b)', 'pplx-decider-v1 (27b)']],
     ['SubQ', 'subq-snap-1.3', ['Snap 1.3', 'Snap latest', 'Snap 1.2 (deprecated)', 'Snap 1.1 (deprecated)']],
     ['Baseten', 'decision-models/baseten-elephant-9b-latest', ['Elephant-1 (9b)', 'Mammoth-1 (27b)', 'Joey-1 (2b)']],

@@ -225,6 +225,8 @@ void test('Unsupported Box models, absent visible images and explicit criteria a
     ['baseten'],
     ['perplexity'],
     ['openrouter'],
+    ['google'],
+    ['openrouter', 'google/gemini-decision-2'],
   ] as const) {
     const provider = getClassifierProvider(id);
     await assert.rejects(

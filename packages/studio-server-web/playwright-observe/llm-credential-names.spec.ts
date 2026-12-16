@@ -239,7 +239,7 @@ for (const nodeName of ['LLM Profile', 'Decision AI Profile', 'LLM Chat', 'Decis
     await expect(editor.locator(`[id="${labelledBy}"]`)).toHaveCount(1);
     await expect(pricing.getByLabel('Default token prices')).toContainText('Default rates: Input: $');
     await expect(pricing).toContainText('Price overrides are optional.');
-    const usageNotice = pricing.getByText(/This model reports aggregate input\/output tokens only/);
+    const usageNotice = pricing.getByText(/Cache rates require separate cache counts/);
     if (nodeName.startsWith('Decision AI')) await expect(usageNotice).toBeVisible();
     else await expect(usageNotice).toHaveCount(0);
     await expect(pricing).not.toContainText('Rivet rates');
@@ -351,12 +351,14 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
     await addNode(editor, nodeName);
     await editor.getByRole('button', { name: 'Token pricing', exact: true }).and(editor.locator('button')).click();
     const pricing = editor.getByRole('region', { name: 'Token pricing', exact: true });
-    const usageNotice = pricing.getByText(/This model reports aggregate input\/output tokens only/);
+    const usageNotice = pricing.getByText(/Cache rates require separate cache counts/);
     await expect(usageNotice).toBeVisible(); // An unset model resolves to Jev's default.
     for (const [providerName, modelLabel, showNotice] of [
       ['Jev', 'jev-1.13.0', true],
       ['Liquid AI', 'd1.1', true],
       ['OpenRouter', 'Microsoft Decision-1 (9b)', true],
+      ['OpenRouter', 'Gemini Decision 2', true],
+      ['Google', 'Gemini Decision 2', true],
       ['OpenAI', 'gpt-6-luna', false],
       ['Perplexity', 'pplx-decider-v1.1 (27b)', true],
       ['SubQ', 'Snap 1.3', true],
@@ -370,6 +372,8 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
       await model.press('Enter');
       if (showNotice) await expect(usageNotice).toBeVisible();
       else await expect(usageNotice).toHaveCount(0);
+      if (modelLabel === 'Gemini Decision 2')
+        await expect(pricing.getByLabel('Default token prices')).toContainText('Input: $0.1');
       if (providerName === 'SubQ') {
         const prices = pricing.getByLabel('Default token prices');
         const expected =
