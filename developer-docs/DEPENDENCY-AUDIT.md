@@ -115,7 +115,9 @@ upstream patches, without adding exceptions or weakening the blocking gate:
   headers and custom sensitive names containing regex metacharacters must not
   leak credentials across hosts.
 - Resolve Docusaurus/webpack's `launch-editor` to **2.14.2** and require **Vite
-  6.4.4 or newer within 6.x** in both desktop and hosted-web manifests. Vite embeds
+  6.4.6 or newer within 6.x** in both desktop and hosted-web manifests. This
+  floor also covers the network-exposed development server vulnerability
+  reported by npm advisory 1253286. Vite embeds
   its editor launcher, so updating the standalone transitive package alone does
   not fix both development servers. These address
   [GHSA-587h-7wmj-h5pm](https://github.com/advisories/GHSA-587h-7wmj-h5pm).
