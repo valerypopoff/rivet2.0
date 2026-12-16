@@ -14,7 +14,7 @@ export const scannerImage =
 export const runtimeNodeImage =
   'node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53';
 export const esbuildCompilerImage =
-  'golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280';
+  'golang:1.27.5-alpine@sha256:cf40e1b34de12ac6ed54971f02603801f1ae6071e4cf469d34af8b5f7ac5be3b';
 export const imagePlatforms = Object.freeze({
   proxy: ['linux/amd64', 'linux/arm64'],
   web: ['linux/amd64', 'linux/arm64'],

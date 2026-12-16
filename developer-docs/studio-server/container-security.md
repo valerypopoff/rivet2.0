@@ -187,9 +187,9 @@ ineligible for reuse. The platform-specific artifact scans still gate promotion.
 ## Go and NGINX security updates: November 19, 2026
 
 Build Images reported [CVE-2026-97054](https://pkg.go.dev/vuln/GO-2026-6859)
-in the Go standard library linked into esbuild, Helm and kubectl. API, executor
-and qualification actor builds now use the same digest-pinned Go 1.27.4
-compiler. The esbuild JavaScript API, Helm and kubectl upstream versions and
+in the Go standard library linked into esbuild, Helm and kubectl. That update
+used Go 1.27.4 for the API, executor and qualification actor builds.
+The esbuild JavaScript API, Helm and kubectl upstream versions and
 locked module graphs retain their existing compatibility. Verify both esbuild
 entry points and the actor's reported Go versions before scanning the final
 images.
@@ -503,12 +503,12 @@ candidate. The follow-up keeps the strict scanner policy unchanged:
   npm 11.21.1 still bundles Undici 6.29.0; replace only that dependency with
   **6.29.1** (which has no dependencies), retaining the rest of npm's installation.
   Do not reinstall npm's entire development dependency tree to accomplish this.
-- The six esbuild platform packages retain **0.25.12**, its source and JavaScript
-  API. Their Go runtime is rebuilt with digest-pinned **Go 1.27.4**, using Go's
-  module checksum database. Both the platform binary and npm's executable copy
-  are replaced. The compiler/source-version policy is checked against the root
-  resolution. This avoids combining a security fix with an esbuild API migration
-  or raising native desktop requirements. No compiler is copied to final images.
+- The API and executor rebuild **esbuild 0.25.12** with digest-pinned
+  **Go 1.27.5** and verify the source through Go's module checksum database.
+  Keep both Dockerfiles and `esbuildCompilerImage` in sync. Check the platform
+  binary and npm's executable copy with `go version -m` in the `esbuild-security`
+  build stage. Both embed the Go standard library. The JavaScript API stays
+  unchanged and the compiler stays out of the final images.
   The compiler runs on `BUILDPLATFORM`; `TARGETARCH` selects the final npm CLI
   copy. Previously that copy was hard-coded to x64, which mismatched ARM64 builds
   even though the JavaScript API could select its separate ARM64 package. The
