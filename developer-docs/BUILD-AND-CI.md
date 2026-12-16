@@ -607,6 +607,9 @@ the `.mjs` file directly unless that output is already present and current.
 The same checker derives bounded summaries from the checked node-reference
 pages into
 [`graph-builder-node-help.generated.json`](../packages/app/graphs/graph-builder-node-help.generated.json).
+After editing a node reference overview, regenerate both files before the
+final style check. A summary change also changes the node specification
+and catalog fingerprint. Include both generated diffs with the source docs.
 The live catalog consumes that help map so every built-in has useful search/read
 context without loading source files or full documentation at runtime; the
 node-spec file remains the deterministic freshness and packaging snapshot.
