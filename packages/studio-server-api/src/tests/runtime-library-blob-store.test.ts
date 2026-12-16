@@ -103,6 +103,33 @@ test('managed blob stores accept a bucket created by another process after their
   }
 });
 
+test('cleanup rejects keys outside the requested prefix and never rewrites a listed key for deletion', async () => {
+  let foreign = true;
+  let deletion = '';
+  const listener = await listenTestServer(http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/xml' });
+    if (request.method === 'GET') {
+      const key = foreign ? 'other/releases/live.tar' : 'runtime-libraries//releases/live.tar';
+      response.end(
+        '<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>' + key + '</Key></Contents></ListBucketResult>',
+      );
+      return;
+    }
+    request.on('data', (chunk) => { deletion += chunk; });
+    request.once('end', () => response.end('<DeleteResult/>'));
+  }));
+  try {
+    const config = createConfig(listener.baseUrl);
+    await assert.rejects(listRuntimeLibrariesBlobObjects(config), /outside.*prefix/);
+    foreign = false;
+    const objects = await listRuntimeLibrariesBlobObjects(config);
+    assert.equal(await deleteRuntimeLibrariesBlobObjects(config, objects.map((object) => object.key)), 1);
+    assert.ok(deletion.includes('<Key>runtime-libraries//releases/live.tar</Key>'), deletion);
+  } finally {
+    await listener.close();
+  }
+});
+
 test('managed runtime-library deletion fails visibly when S3 partially rejects a batch', async () => {
   const server = http.createServer((request, response) => {
     request.resume();

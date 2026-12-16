@@ -38,9 +38,10 @@ yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-openai-cache-sim
 Run both in the same network context and stop the listener afterwards. The
 [simulation evidence](../postman/simulations/rivet-openai-cache.context.yaml)
 separates the verified client behavior from untested live-provider assumptions.
-The pricing editor's aggregate-only notice is model-specific. Core catalog
+The pricing editor explains when Rivet prices total input and output tokens
+without cache rates. Providers may still report a modality breakdown. Core catalog
 entries use optional `aggregateTokenUsageOnly` metadata for the verified Jev,
-Liquid, OpenRouter Decision-1, Perplexity, SubQ and Baseten models. Only a matched
+Liquid, Microsoft Decision-1, Gemini Decision 2, Perplexity, SubQ and Baseten models. Only a matched
 static model shows the notice; absent/blank Model resolves to its provider
 default. OpenAI and unverified custom models do not show that claim. Model input
 ports hide it because the actual model is determined at runtime. This metadata
@@ -367,7 +368,7 @@ a combined notice rather than claiming all omissions were decisions. Legacy
 request counts inferred from capped rows are labelled **retained evidence only**;
 explicit summary counts continue to represent the pre-cap total.
 
-The end-to-end Core graph regression runs the real Profile → Array → Evaluate path in normal and split modes, and after serialization, prefab resolution, bundle validation and cross-project profile loading. Only node settings are serialized; resolved credentials are runtime-only. `helpers/classifier-health-contract.ts` exercises competing stores, single recovery ownership, renewal, stale-result/reset fencing and recording contributor links against two SQLite connections and real PostgreSQL pools in `test:async-managed`. `test:migration-managed` verifies exact classifier-family health JSON, suspension identity and recording evidence through both legacy and live SQLite operational transfer; these use the existing health table, not a second storage schema.
+The end-to-end Core graph regression runs the real Profile → Array → Evaluate path in normal and split modes, and after serialization, prefab resolution, bundle validation and cross-project profile loading. Only node settings are serialized; resolved credentials are runtime-only. `helpers/classifier-health-contract.ts` exercises competing stores, single recovery ownership, renewal, stale-result/reset fencing and recording contributor links against independent PostgreSQL pools in `test:async-managed`.
 
 Successful chains emit `outcome: skipped, skipReason: unreached` for remaining profiles. These events appear as **not reached**, not as suspension, and do not inflate the Response Inspector fallback counter. Run Activity retains both `failureKind` and `skipReason` during live execution and replay; neither carries provider bodies or credentials.
 
@@ -520,16 +521,76 @@ input with a mixed batch including Box. Keep the inline settings distinct from
 the Profile so ignoring the Profile cannot accidentally pass. Stop the listener
 afterwards.
 
+### Gemini Decision 2
+
+Decision AI run and Decision AI Profile share two explicit routes. Both use
+the Node executor and the existing model, key-source, custom pricing and
+fallback controls. Selecting one route never sends credentials to the other.
+
+| Provider | Model ID | Automatic credential names | HTTP request |
+| --- | --- | --- | --- |
+| Google (provider ID `google`) | `gemini-decision-2` (default) | `googleApiKey` / `GOOGLE_GENERATIVE_AI_API_KEY` | `POST https://generativelanguage.googleapis.com/v1beta/decisions` with `x-goog-api-key` |
+| OpenRouter | `google/gemini-decision-2` | `openRouterApiKey` / `OPENROUTER_API_KEY` | OpenRouter Decisions v1 with Bearer authentication |
+
+The Google key follows the same naming convention as Google LLM Chat.
+**Decision AI settings** reads only `settings.classifierProviders.google.apiKey`.
+For an API key stored under a different environment variable such as
+`GEMINI_API_KEY`, set that name in Automatic mode.
+
+`classifier/gemini.ts` maps Rivet questions to the
+[Gemini Decisions API](https://ai.google.dev/gemini-api/docs/decisions) and
+[OpenRouter multimodal Decisions](https://openrouter.ai/docs/guides/community/multimodal-decisions).
+Google uses `input`, typed text blocks, inline image bytes and MIME types, and
+`true_description` / `false_description` for Noul criteria. OpenRouter uses
+`state` and `true` / `false`. Its multimodal arrays contain plain strings
+interleaved with `image_url` parts, just like Perplexity. Keep caption and
+message separators in `inlineDecisionMessages`. Both routes serialize structured
+entries as JSON text and keep explicit JSON State inert. Only shared State
+accepts images. Empty State, invalid keys, empty Score levels, image instructions
+and Bounding Box questions fail locally as capability errors so a compatible
+profile can still run. Keep the original question IDs and answer probabilities.
+
+Google omits the model in its documented response. Use the submitted ID when
+absent and map `usage.total_input_tokens` / `total_output_tokens` once for
+validation, Usage and attempt accounting, including rejected answers. Preserve
+the original Response Body with its modality counts. Both
+[Google](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-decision-2/)
+and [OpenRouter](https://openrouter.ai/google/gemini-decision-2) list $0.10 per
+million input tokens and free output. Accept both `google/gemini-decision-2`
+and `google/gemini-decision-2-20261215` on OpenRouter for requests and receipts.
+Verify exact IDs against the [OpenRouter Decisions catalog](https://openrouter.ai/api/v1/models?endpoints=/api/v1/decisions)
+before adding aliases. Unknown IDs keep automatic cost unknown.
+
+#### Verifying Gemini integration
+
+Run the classifier suite from the repository root with the pinned Node version.
+The tests mock HTTP and require no provider credentials.
+
+```sh
+yarn workspace @valerypopoff/rivet2-core run test:files "test/model/classifier/*.test.ts"
+```
+
+Check both routes when changing the request format. `GeminiDecisions.test.ts`
+checks the actual JSON bodies, authentication headers and cost estimates.
+`ClassifierProfiles.test.ts` distinguishes local rejection before HTTP from
+a billed request with invalid answers. Only the latter contributes a usage
+receipt when the next profile succeeds.
+
+Use the Studio Server Playwright observer with `jev-nodes.spec.ts` and
+`llm-credential-names.spec.ts` to check saved credentials, profile extraction,
+model selection and default pricing in both editors. These checks verify the
+editor and request contracts. Live access depends on the executor's provider
+account.
+
 ### Microsoft Decision-1 through OpenRouter
 
 `openrouter` is the fourth built-in provider. Its default model is
 `microsoft/microsoft-decision-1`; explicit authored models and Model input
 wiring are preserved when switching providers. It uses OpenRouter's native
-`POST https://openrouter.ai/api/alpha/decisions` with Bearer authentication
+`POST https://openrouter.ai/api/v1/decisions` with Bearer authentication
 through the shared bounded System One runner, not chat completions or a prompt
 that asks a generative model to imitate classifier answers. See the
-[Decisions API reference](https://openrouter.ai/docs/api/api-reference/alphadecisions/submit-a-decisions-request).
-This API is alpha; live availability and access remain OpenRouter-owned.
+[Decisions API reference](https://openrouter.ai/docs/guides/features/decisions).
 
 Configured credentials are `openRouterApiKey` / `OPENROUTER_API_KEY`; saved
 Classifier settings use `settings.classifierProviders.openrouter.apiKey`.
@@ -544,11 +605,10 @@ retain existing mapping; image evidence fails before IO instead of being
 silently dropped. Choice, Score and Noul IDs, criteria and answer shapes use
 the existing exact validation. Native response fields such as `id`,
 `provider` and `usage.cost` remain available in Response Body. The Cost output
-and physical-attempt receipts retain the shared conservative estimate:
-$0.042/MTok input and free output only for the recognized requested/returned
-`microsoft/microsoft-decision-1` pair. Unknown IDs or returned aliases keep
-cost unknown, not zero. OpenRouter's reported charge is not substituted for
-this estimate and can differ from it; inspect the raw response for billing.
+and physical-attempt receipts estimate $0.042/MTok input and free output
+when both IDs match `microsoft/microsoft-decision-1` or its canonical
+`microsoft/microsoft-decision-1-20261009` slug. Unknown or mismatched models
+keep cost unknown. Inspect the raw response for OpenRouter's actual charge.
 [Model rates](https://openrouter.ai/microsoft/microsoft-decision-1).
 
 `OpenRouter.test.ts` covers native batch/Bearer headers, inline/profile parity,

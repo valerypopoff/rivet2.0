@@ -8,7 +8,7 @@ sidebar_label: Decision AI Question
 
 Builds one serializable typed question for a Decision AI provider. It does not make a network request. **Question ID** is preserved exactly and becomes the key in Decision AI run's aggregate **Answers** object.
 
-The same Choice, Score and Noul text/JSON question format works with **Jev**, **Liquid AI**, **OpenAI Decisions**, **Microsoft Decision-1 through OpenRouter**, **Perplexity Decisions**, and **SubQ Snap**. Choose the provider in Decision AI run; no manual question conversion is needed. Bounding Box works with Jev 1.14 and Liquid d1.3-ultra. OpenAI serializes structured entries as text and maps Noul to its native predicate type. Image Instructions require a compatible provider as described below. Provider limits still apply: Perplexity rejects null Score levels and allows at most 128 questions per request. See [provider setup and limits](./classifier-evaluate.mdx).
+The same Choice, Score and Noul text/JSON question format works with **Jev**, **Liquid AI**, **OpenAI Decisions**, [Gemini Decision 2 through Google or OpenRouter](./classifier-evaluate.mdx#using-gemini-decision-2), **Microsoft Decision-1 through OpenRouter**, **Perplexity Decisions**, and **SubQ Snap**. Choose the provider in Decision AI run; no manual question conversion is needed. Bounding Box works with Jev 1.14 and Liquid d1.3-ultra. OpenAI serializes structured entries as text and maps Noul to its native predicate type. Image Instructions require a compatible provider as described below. Provider limits still apply: Perplexity rejects null Score levels and allows at most 128 questions per request. See [provider setup and limits](./classifier-evaluate.mdx).
 
 ## Settings
 

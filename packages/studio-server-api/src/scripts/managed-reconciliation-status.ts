@@ -1,23 +1,12 @@
 import 'dotenv/config';
 
-import { Pool } from 'pg';
-
-import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
 import { getManagedReconciliationStatus } from '../routes/workflows/managed/reconciliation.js';
-import { getManagedWorkflowStorageConfig, getWorkflowStorageBackendMode } from '../routes/workflows/storage-config.js';
+import { readInstalledWorkflowStorageConfig, withReadOnlyWorkflowCatalog } from '../operator-storage.js';
 
 async function main(): Promise<void> {
-  if (getWorkflowStorageBackendMode() !== 'managed') {
-    throw new Error('This command only works when Settings -> Storage uses Object storage.');
-  }
-
-  const pool = new Pool(getManagedDbPoolConfig(getManagedWorkflowStorageConfig()));
-  try {
-    const status = await getManagedReconciliationStatus(pool);
-    process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
-  } finally {
-    await pool.end();
-  }
+  const config = await readInstalledWorkflowStorageConfig();
+  const status = await withReadOnlyWorkflowCatalog(config, getManagedReconciliationStatus);
+  process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
 }
 
 void main().catch((error) => {

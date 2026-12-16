@@ -19,10 +19,9 @@ These are open questions. Verify current behavior and ownership before starting 
   [active-run metric](runtime-autoscaling.md).
 - Check whether existing installations still need the optional Helm
   `appSettings.legacyImport.existingClaimName` mount before retiring it.
-  Managed settings initialization does not import domains from that mount. Use the
-  [offline import procedure](vm-to-managed-migration.md) for data transfers.
+  Managed settings initialization does not import domains from that mount.
 - Check remaining gaps in transferring settings, libraries, recordings and
-  evaluation history across installations using the [migration guide](vm-to-managed-migration.md).
+  evaluation history across PostgreSQL and S3 installations.
 
 ## Workflow authoring and execution
 

@@ -32,7 +32,7 @@ import type {
   WorkflowRunStatisticsCatalogResponse,
   WorkflowRunStatisticsQuery,
   WorkflowRunStatisticsResponse,
-  WorkflowRunStatisticsSurface,
+  WorkflowRunStatisticsView,
   WorkflowPublishedVersionRestoreResponse,
   WorkflowPublishedVersionCommentResponse,
   WorkflowPublishedVersionStarResponse,
@@ -397,15 +397,24 @@ export async function fetchRecordingSubRuns(
 }
 
 export async function fetchWorkflowRunStatisticsCatalog(
-  surface: WorkflowRunStatisticsSurface,
+  view: WorkflowRunStatisticsView,
   options: { signal?: AbortSignal } = {},
 ): Promise<WorkflowRunStatisticsCatalogResponse> {
-  const query = new URLSearchParams({ surface });
+  const query = new URLSearchParams(
+    view === 'web_app' ? { surface: 'web_app' } : { surface: 'endpoint', groupBy: view },
+  );
   const response = await fetch(`${API}/workflows/run-statistics/targets?${query}`, {
     cache: 'no-store',
     signal: options.signal,
   });
-  return workflowJsonResponse<WorkflowRunStatisticsCatalogResponse>(response);
+  const catalog = await workflowJsonResponse<WorkflowRunStatisticsCatalogResponse>(response);
+  // An older API ignores groupBy and returns projects. Never label a project as a combined history.
+  if (view === 'endpoint' && catalog.targets.some(({ target }) =>
+    target.surface !== 'endpoint' || !target.endpointName || target.workflowId !== undefined
+  )) {
+    throw new Error('This server does not support statistics by endpoint yet. Select Projects to view project statistics.');
+  }
+  return catalog;
 }
 
 export async function fetchWorkflowRunStatistics(

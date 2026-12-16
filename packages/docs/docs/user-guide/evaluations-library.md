@@ -2,11 +2,9 @@
 
 The desktop/browser workspace and the public package share the same portable evaluation model, but separate Rivet installations do not share a storage backend automatically.
 
-The app-level `EvaluationStore` owns the complete Evaluations database: reusable suites, datasets, compact baselines, legacy migration markers, project-scoped run history, immutable dataset snapshots, recording references, and recording artifacts. Desktop Rivet backs it with app-local SQLite; browser Rivet uses IndexedDB. A hosted wrapper can supply one implementation backed by its own tenant database, so Rivet does not require that database to be exposed through a separate server. The narrower `EvaluationRunStore` remains useful to CLI and programmatic callers that persist only run evidence. The public package does not assume a browser, filesystem, executor, or hosted store.
+The app-level `EvaluationStore` owns suites, datasets, compact baselines, migration markers, project-scoped runs, dataset snapshots, recording references and recordings. Desktop and standalone browser Rivet each use IndexedDB in their own profile. See [where Evaluations are stored](./features/evaluations.md#where-evaluations-are-stored) for desktop upgrades and recovery.
 
-Rivet Studio Server supplies a shared PostgreSQL-backed library. People using
-the same server share its suites, datasets, and history; the desktop SQLite
-store and standalone browser IndexedDB store are separate installations.
+Studio Server supplies a shared PostgreSQL-backed library. People using the same server share its suites, datasets and history. Other hosted wrappers can supply their own store. The narrower `EvaluationRunStore` remains useful to CLI and programmatic callers that persist only run evidence. The public package works independently of any particular storage engine.
 
 ## Programmatic API
 

@@ -41,7 +41,6 @@ export async function listRecordingHistory(
   let normalScope = recordingWorkflowScopeClause(
     query.workflowId,
     !!query.includeSubgraphRuns,
-    'managed',
     1,
     query.runScope,
     query.statusFilter,

@@ -1,4 +1,9 @@
 import { Pool, type PoolConfig } from 'pg';
+import {
+  normalizePostgresConnectionString,
+  POSTGRES_QUERY_TIMEOUTS,
+  reportIdlePostgresError,
+} from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
 
 import { parsePositiveInt } from './utils/env-parsing.js';
 
@@ -13,16 +18,7 @@ type ManagedPostgresPoolEntry = {
 
 export function createPostgresPool(config: PoolConfig): Pool {
   const pool = new Pool(config);
-  // pg removes a failed idle connection and emits an error on the pool. An
-  // unobserved event would kill otherwise accepted executions during an outage.
-  pool.on('error', (error: Error & { code?: string }) => {
-    const code = /^[A-Z0-9_]{1,32}$/.test(error.code ?? '') ? error.code : 'connection_lost';
-    try {
-      console.warn(`[managed-postgres] Idle connection lost (${code}); future operations will reconnect.`);
-    } catch {
-      /* Diagnostics never affect pool ownership or accepted executions. */
-    }
-  });
+  pool.on('error', reportIdlePostgresError);
   return pool;
 }
 
@@ -69,28 +65,15 @@ export function withManagedPostgresPoolMax(config: PoolConfig, env: NodeJS.Proce
     ...withAuthoritativePostgresTls(config),
     // Bound ordinary reads as well as transaction-local writes. The driver's
     // slightly longer deadline also covers a server/network that stops replying.
-    statement_timeout: config.statement_timeout ?? 60_000,
-    query_timeout: config.query_timeout ?? 65_000,
+    statement_timeout: config.statement_timeout ?? POSTGRES_QUERY_TIMEOUTS.statement_timeout,
+    query_timeout: config.query_timeout ?? POSTGRES_QUERY_TIMEOUTS.query_timeout,
     max: getManagedPostgresPoolMax(env),
   };
 }
 
-/** pg parses URL TLS options after the explicit SSL object. Never allow a URL
- * to silently weaken the deployment policy. sslmode is the legacy UI hint;
- * Rivet's separate policy owns it, so remove it rather than reinterpret it. */
 export function withAuthoritativePostgresTls(config: PoolConfig): PoolConfig {
   if (!config.connectionString) return config;
-  const url = new URL(config.connectionString);
-  for (const key of url.searchParams.keys()) {
-    if (key.toLowerCase() === 'sslmode') continue;
-    if (key.toLowerCase().startsWith('ssl') || key.toLowerCase() === 'uselibpqcompat') {
-      throw new Error('PostgreSQL URL TLS overrides are not supported. Configure Rivet database SSL mode instead.');
-    }
-  }
-  for (const key of [...url.searchParams.keys()]) {
-    if (key.toLowerCase() === 'sslmode') url.searchParams.delete(key);
-  }
-  return { ...config, connectionString: url.toString(), ssl: config.ssl ?? false };
+  return { ...config, connectionString: normalizePostgresConnectionString(config.connectionString), ssl: config.ssl ?? false };
 }
 
 export class ManagedPostgresPoolRegistry {

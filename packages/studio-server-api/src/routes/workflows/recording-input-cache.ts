@@ -77,10 +77,8 @@ type WorkflowRecordingInputCacheOptions = {
 type RecordingInputCacheEvent = 'hit' | 'miss' | 'shared' | 'load' | 'evicted' | 'expired' | 'oversized';
 
 /**
- * Short-lived, process-local extracted-input cache. Recording artifacts remain
- * authoritative: keys include the managed storage owner plus immutable blob
- * key, or a filesystem artifact's path and stat identity; malformed artifacts
- * are never cached.
+ * Extracted inputs are keyed by storage owner and immutable blob key.
+ * Recording objects remain authoritative. Malformed inputs are never cached.
  */
 export class WorkflowRecordingInputCache {
   readonly #events = { hit: 0, miss: 0, shared: 0, load: 0, evicted: 0, expired: 0, oversized: 0 };
@@ -257,15 +255,6 @@ export class WorkflowRecordingInputCache {
     if (inFlight) {
       this.#deleteInFlightIfCurrent(key, inFlight);
       if (inFlight.consumers === 0) inFlight.controller.abort();
-    }
-  }
-
-  invalidateByPrefix(prefix: string): void {
-    const keys = new Set([...this.#entries.keys(), ...this.#requestIds.keys(), ...this.#inFlight.keys()]);
-    for (const key of keys) {
-      if (key.startsWith(prefix)) {
-        this.invalidate(key);
-      }
     }
   }
 
@@ -507,15 +496,6 @@ export const workflowRecordingInputCache = new WorkflowRecordingInputCache({
     }),
 });
 
-export function getFilesystemRecordingInputCacheKey(options: {
-  recordingPath: string;
-  encoding: string;
-  size: number;
-  mtimeMs: number;
-}): string {
-  return `filesystem:${options.recordingPath}\0${options.encoding}\0${options.size}\0${options.mtimeMs}`;
-}
-
 export function getManagedRecordingInputCacheKey(storageOwner: object, recordingBlobKey: string): string {
   let namespace = managedStorageNamespaces.get(storageOwner);
   if (namespace == null) {
@@ -527,10 +507,6 @@ export function getManagedRecordingInputCacheKey(storageOwner: object, recording
   // Blob keys are only unique within a managed storage owner. Keep independent
   // hosted tenants and test stores from ever sharing extracted input by key.
   return `managed:${namespace}:${recordingBlobKey}`;
-}
-
-export function invalidateFilesystemRecordingInputCache(recordingPath: string): void {
-  workflowRecordingInputCache.invalidateByPrefix(`filesystem:${recordingPath}\0`);
 }
 
 function serializeInput(input: WorkflowRecordingExtractedInput): Buffer {

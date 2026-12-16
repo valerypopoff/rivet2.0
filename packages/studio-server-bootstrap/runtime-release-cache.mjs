@@ -147,20 +147,6 @@ export function selectRuntimeLibrarySource(root, manifest = readRuntimeCacheMani
   return { manifest, directory, snapshot: undefined };
 }
 
-/** SQLite uses its catalog, not manifest.json. Its confined link points to a complete cache. */
-export function readRuntimeSnapshotLink(root, manifest) {
-  const current = path.join(root, 'current');
-  if (!lstatSync(current).isSymbolicLink()) throw new Error('SQLite runtime-library activation link is invalid.');
-  const directory = realpathSync.native(current);
-  if (path.dirname(directory) !== realpathSync.native(root) || !cacheName.test(path.basename(directory)))
-    throw new Error('Runtime-library activation link escapes its cache root.');
-  if (!manifest) {
-    const marker = readJson(path.join(directory, markerName));
-    manifest = { packages: marker.packages, activeReleaseId: marker.releaseId ?? undefined };
-  }
-  return readSnapshot(root, manifest, directory);
-}
-
 /** Validate only filesystem shape/links; never execute authored package code. */
 export async function inspectRuntimeLibraryDirectory(directory) {
   const root = physicalDirectory(directory);

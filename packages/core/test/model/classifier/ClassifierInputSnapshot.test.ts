@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { noulReply } from './Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl, type DataValue, type InternalProcessContext } from '../../../src/index.js';
 import { classifierProviders, getClassifierProvider } from '../../../src/model/classifier/providers.js';
 import { normalizeClassifierState } from '../../../src/model/classifier/state.js';
@@ -301,26 +302,17 @@ test('Optional undefined criteria and JSON data named toJSON remain valid and st
       fetchImplementation: async (_url, options) => {
         calls++;
         request = JSON.parse(options!.body as string);
-        return Response.json(
-          id === 'openai'
-            ? {
-                model: provider.defaultModel,
-                answers: [{ name: 'q', type: 'predicate', probability: 0.8 }],
-                usage: { input_tokens: 1, output_tokens: 0 },
-              }
-            : {
-                model: provider.defaultModel,
-                answers: { q: { type: 'noul', noul: 0.8 } },
-                usage: { input_tokens: 1, output_tokens: 0 },
-              },
-        );
+        return noulReply(provider);
       },
     });
     assert.equal(calls, 1);
     assert.ok(request);
     const sent = id === 'openai' ? request.questions[0] : request.questions.q;
     assert.equal('criteria' in sent, false);
-    assert.deepEqual(sent.instructions, id === 'openai' ? JSON.stringify(instructions) : instructions);
+    assert.deepEqual(
+      sent.instructions,
+      id === 'openai' || id === 'google' ? JSON.stringify(instructions) : instructions,
+    );
     assert.ok(result.response.answers.q);
   }
 });

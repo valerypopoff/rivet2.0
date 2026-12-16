@@ -1,16 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { WorkflowRunStatisticsQuery as StatisticsRequest } from '../../studio-server-shared/workflow-recording-types';
 
 import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 
-type StatisticsRequest = {
-  target: { surface: string; workflowId: string; uiGraphId?: string; componentId?: string };
-  period: { from: string; to: string };
-  runKind: string;
-  includeFailed: boolean;
-  includeWarnings: boolean;
-  aggregation: 'auto' | 'day' | 'week';
-  costAggregation?: 'auto' | 'day' | 'week';
-};
 type CostMode = 'available' | 'partial' | 'unknown' | 'none';
 
 async function expectTimeChartLayout(chart: Locator) {
@@ -127,33 +119,57 @@ async function installRunStatisticsRoutes(
     if (request.method() === 'GET' && url.pathname.endsWith('/targets')) {
       catalogRequests.push(url);
       const surface = url.searchParams.get('surface');
-      const targets = surface === 'web_app'
-        ? [{
-          target: { surface: 'web_app', workflowId: 'workflow-a', uiGraphId: 'ui-report', componentId: 'generate' },
-          projectName: 'Report project',
-          projectRelativePath: 'Reports/Report project.rivet-project',
-          uiGraphName: 'Summary app',
-          componentType: 'button',
-          componentLabel: 'Generate summary',
-          latestRunAt: '2026-08-04T12:00:00.000Z',
-          totalRuns: 3,
-        }]
-        : [
-          {
-            target: { surface: 'endpoint', workflowId: 'workflow-a' },
-            projectName: 'Report project',
-            projectRelativePath: 'Reports/Report project.rivet-project',
-            latestRunAt: '2026-08-04T12:00:00.000Z',
-            totalRuns: 3,
-          },
-          {
-            target: { surface: 'endpoint', workflowId: 'workflow-b' },
-            projectName: 'Archive project',
-            projectRelativePath: 'Archive/Archive project.rivet-project',
-            latestRunAt: '2026-08-04T11:00:00.000Z',
-            totalRuns: 2,
-          },
-        ];
+      const targets =
+        surface === 'web_app'
+          ? [
+              {
+                target: {
+                  surface: 'web_app',
+                  workflowId: 'workflow-a',
+                  uiGraphId: 'ui-report',
+                  componentId: 'generate',
+                },
+                projectName: 'Report project',
+                projectRelativePath: 'Reports/Report project.rivet-project',
+                uiGraphName: 'Summary app',
+                componentType: 'button',
+                componentLabel: 'Generate summary',
+                latestRunAt: '2026-08-04T12:00:00.000Z',
+                totalRuns: 3,
+              },
+            ]
+          : url.searchParams.get('groupBy') === 'endpoint'
+            ? [
+                {
+                  target: { surface: 'endpoint', endpointName: 'reports' },
+                  endpointNameAtExecution: 'Reports',
+                  projectName: 'Report project',
+                  projectRelativePath: 'Reports/Report project.rivet-project',
+                  totalRuns: 5,
+                },
+                {
+                  target: { surface: 'endpoint', endpointName: 'old-reports' },
+                  endpointNameAtExecution: 'Old-Reports',
+                  projectName: 'Archive project',
+                  totalRuns: 3,
+                },
+              ]
+            : [
+                {
+                  target: { surface: 'endpoint', workflowId: 'workflow-a' },
+                  projectName: 'Report project',
+                  projectRelativePath: 'Reports/Report project.rivet-project',
+                  latestRunAt: '2026-08-04T12:00:00.000Z',
+                  totalRuns: 3,
+                },
+                {
+                  target: { surface: 'endpoint', workflowId: 'workflow-b' },
+                  projectName: 'Archive project',
+                  projectRelativePath: 'Archive/Archive project.rivet-project',
+                  latestRunAt: '2026-08-04T11:00:00.000Z',
+                  totalRuns: 2,
+                },
+              ];
       if (surface === 'web_app') await webAppCatalogReady;
       await route.fulfill({
         status: 200,
@@ -171,7 +187,7 @@ async function installRunStatisticsRoutes(
       statisticsRequests.push(body);
       if (body.target.workflowId === 'workflow-b') await archiveStatisticsReady;
       await beforeQuery?.(body);
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({...getStatisticsResponse(body, costMode), incompleteRuns}) });
+      await route.fulfill({ json: { ...getStatisticsResponse(body, costMode), incompleteRuns } });
       return;
     }
 
@@ -212,7 +228,7 @@ test.describe('Run statistics modal', () => {
       });
       await page.goto('/', { waitUntil: 'domcontentloaded' });
       await authenticateIfNeeded(page);
-      await waitForDashboardReady(page);
+      await waitForDashboardReady(page, { expandActions: false });
       await page.locator('.project-row').filter({ hasText: name }).click({ button: 'right' });
       const menu = page.getByRole('menu', { name: `Actions for ${name}` });
       const menuActions = menu.locator('[role="menuitem"], [role="separator"]');
@@ -239,6 +255,7 @@ test.describe('Run statistics modal', () => {
         releaseCatalog();
       }
       await expect(modal.locator('.run-statistics-target-select__single-value')).toHaveText(name);
+      await expect(modal.getByRole('button', { name: 'Projects' })).toHaveAttribute('aria-pressed', 'true');
       await expect(modal.locator('.run-statistics-selected-project-path')).toHaveText(
         empty ? 'Empty project.rivet-project' : 'Archive/Archive project.rivet-project',
       );
@@ -253,7 +270,10 @@ test.describe('Run statistics modal', () => {
       } else await expect(modal.getByRole('region', { name: 'Timing statistics' })).toBeVisible();
 
       await modal.getByRole('button', { name: 'Close run statistics' }).click();
+      await page.getByRole('button', { name: 'Show all actions', exact: true }).click();
       await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+      await expect(modal.getByRole('combobox', { name: 'Endpoint', exact: true })).toBeVisible();
+      await modal.getByRole('button', { name: 'Projects' }).click();
       await expect(modal.locator('.run-statistics-target-select__single-value')).toHaveText('Report project');
       await expect(modal.locator('.run-statistics-selected-project-path')).toHaveText('Reports/Report project.rivet-project');
       await modal.locator('label[for="run-statistics-target-select"]').click();
@@ -269,6 +289,106 @@ test.describe('Run statistics modal', () => {
       await expect.poll(() => statisticsRequests.at(-1)?.target.workflowId).toBe('workflow-b');
     });
   }
+
+  test('endpoint names span projects and each view keeps its own selection with shared filters', async ({ page }) => {
+    const { catalogRequests, statisticsRequests } = await installRunStatisticsRoutes(page);
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
+    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+    const modal = page.getByTestId('run-statistics-modal');
+    const selected = modal.locator('.run-statistics-target-select__single-value');
+    await expect(selected).toHaveText('Reports');
+    await expect(modal.locator('.run-statistics-selected-project-path')).toHaveCount(0);
+    expect(catalogRequests[0]?.searchParams.get('groupBy')).toBe('endpoint');
+    await expect.poll(() => statisticsRequests[0]?.target).toEqual({ surface: 'endpoint', endpointName: 'reports' });
+    await modal.getByText('Endpoint', { exact: true }).click();
+    const picker = modal.getByRole('combobox', { name: 'Endpoint', exact: true });
+    await expect(picker).toBeFocused();
+    await picker.press('ArrowDown');
+    const menu = page.locator('.run-statistics-target-select__menu');
+    await expect(menu.locator('.run-statistics-target-option > div')).toHaveText([
+      'Reports',
+      '5 recorded runs',
+      'Old-Reports',
+      '3 recorded runs',
+    ]);
+    await picker.fill('OLD');
+    await picker.press('Enter');
+    await expect(selected).toHaveText('Old-Reports');
+    await modal.getByRole('button', { name: 'Both', exact: true }).click();
+    await modal.getByLabel('Include failed runs').check();
+    await expect
+      .poll(() => statisticsRequests.at(-1))
+      .toMatchObject({
+        target: { endpointName: 'old-reports' },
+        runKind: 'both',
+        includeFailed: true,
+      });
+    const previous = statisticsRequests.at(-1)!;
+    await modal.getByRole('button', { name: 'Projects' }).click();
+    await expect(selected).toHaveText('Report project');
+    expect(catalogRequests.at(-1)?.searchParams.get('groupBy')).toBe('project');
+    await expect
+      .poll(() => statisticsRequests.at(-1))
+      .toEqual({
+        ...previous,
+        target: { surface: 'endpoint', workflowId: 'workflow-a' },
+      });
+    await modal.getByRole('button', { name: 'Endpoints' }).click();
+    await expect(selected).toHaveText('Old-Reports');
+    await expect.poll(() => statisticsRequests.at(-1)).toEqual(previous);
+  });
+
+  test('an empty endpoint catalog shows one explanation and makes no query', async ({ page }) => {
+    const { statisticsRequests } = await installRunStatisticsRoutes(page);
+    await page.route(
+      (url) => url.searchParams.get('groupBy') === 'endpoint',
+      (route) => route.fulfill({ json: { surface: 'endpoint', targets: [] } }),
+    );
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await waitForDashboardReady(page);
+    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+    const modal = page.getByTestId('run-statistics-modal');
+    await expect(modal.locator('.run-statistics-empty-state')).toHaveText(['No retained recorded runs.']);
+    await expect(modal.getByRole('combobox')).toHaveCount(0);
+    expect(statisticsRequests).toHaveLength(0);
+    await modal.getByRole('button', { name: 'Projects' }).click();
+    await expect(modal.locator('.run-statistics-period-label')).toHaveText(/^3 runs,/);
+  });
+
+  test('a project-only server cannot present one project as an entire endpoint history', async ({ page }) => {
+    const { statisticsRequests } = await installRunStatisticsRoutes(page);
+    await page.route(
+      (url) => url.pathname === '/api/workflows/run-statistics/targets',
+      (route) =>
+        route.fulfill({
+          json: {
+            surface: 'endpoint',
+            targets: [
+              {
+                target: { surface: 'endpoint', workflowId: 'workflow-a' },
+                projectName: 'Report project',
+                endpointNameAtExecution: 'reports',
+                totalRuns: 3,
+              },
+            ],
+          },
+        }),
+    );
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await authenticateIfNeeded(page);
+    await waitForDashboardReady(page);
+    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+    const modal = page.getByTestId('run-statistics-modal');
+    await expect(modal.getByText(/does not support statistics by endpoint/)).toBeVisible();
+    expect(statisticsRequests).toHaveLength(0);
+    await modal.getByRole('button', { name: 'Projects' }).click();
+    await expect(modal.locator('.run-statistics-target-select__single-value')).toHaveText('Report project');
+    await expect
+      .poll(() => statisticsRequests.map(({ target }) => target))
+      .toEqual([{ surface: 'endpoint', workflowId: 'workflow-a' }]);
+  });
 
   test('custom period edits preserve both dates without retaining React events', async ({ page }) => {
     const errors: string[] = [];
@@ -561,15 +681,23 @@ test.describe('Run statistics modal', () => {
     });
   }
 
-  test('explains incomplete execution telemetry separately from known cost totals',async({page})=>{
-    await installRunStatisticsRoutes(page,'partial',2);
-    await page.goto('/',{waitUntil:'domcontentloaded'});
+  test('explains incomplete attempts even when there are no completed runs', async ({ page }) => {
+    await installRunStatisticsRoutes(page, 'partial', 2);
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
     await waitForDashboardReady(page);
-    await page.getByRole('button',{name:'Run statistics',exact:true}).click();
-    const modal=page.getByTestId('run-statistics-modal');
-    await expect(modal.getByRole('status').filter({hasText:'2 run attempts have incomplete execution telemetry and are excluded from these totals.'})).toBeVisible();
-    await expect(modal.getByRole('region',{name:'Cost statistics'})).toContainText('Known subtotal');
+    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+    const modal = page.getByTestId('run-statistics-modal');
+    const warning = modal
+      .getByRole('status')
+      .filter({ hasText: 'Excluded 2 run attempts with incomplete execution telemetry.' });
+    await expect(warning).toBeVisible();
+    await expect(modal.getByRole('region', { name: 'Cost statistics' })).toContainText('Known subtotal');
     await expect(modal.locator('.run-statistics-period-label')).toHaveText(/^3 runs, .+ to .+$/);
+    await modal.getByRole('button', { name: 'Latest', exact: true }).click();
+    await expect(modal.locator('.run-statistics-period-label')).toHaveText(/^0 runs,/);
+    await expect(warning).toBeVisible();
+    await expect(modal.getByText(/No runs for this target/)).toHaveCount(0);
+    await expect(modal.getByRole('region', { name: /Cost statistics|Timing statistics/ })).toHaveCount(0);
   });
 
   test('shows only enabled outcome cards and centers shared filters beside the switchers', async ({ page }) => {
@@ -585,16 +713,20 @@ test.describe('Run statistics modal', () => {
     await expect(modal).toHaveCSS('background-color', 'rgb(31, 31, 34)');
     await expect(page.getByTestId('run-statistics-modal--body')).toHaveCSS('padding-top', '0px');
     await expect(modal.locator('.run-statistics-header-row')).toHaveCSS('padding-bottom', '14px');
-    const runTypeSwitcher = modal.locator('.run-statistics-header-row').getByRole('group', { name: 'Run type' });
+    const runTypeSwitcher = modal.locator('.run-statistics-header-row').getByRole('group', { name: 'Statistics view' });
     await expect(runTypeSwitcher).toBeVisible();
     await expect(runTypeSwitcher).toHaveClass(/segmented-control/);
     await expect(runTypeSwitcher.getByRole('button', { name: 'Endpoints' })).toHaveCSS('height', '28px');
     await expect(runTypeSwitcher.getByRole('button', { name: 'Endpoints' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(modal.locator('.run-statistics-content').getByRole('group', { name: 'Run type' })).toHaveCount(0);
+    await expect(modal.locator('.run-statistics-content').getByRole('group', { name: 'Statistics view' })).toHaveCount(
+      0,
+    );
     const headerLeadBox = await modal.locator('.run-statistics-help').boundingBox();
     const switcherBox = await runTypeSwitcher.boundingBox();
     expect(switcherBox?.y).toBeGreaterThan(headerLeadBox?.y ?? Number.POSITIVE_INFINITY);
     expect(switcherBox?.x).toBeCloseTo(headerLeadBox?.x ?? Number.NaN, 0);
+    await expect(modal.locator('.run-statistics-metric-card').first()).toContainText('1.25 s');
+    await runTypeSwitcher.getByRole('button', { name: 'Projects' }).click();
     const targetSelect = modal.getByRole('combobox', { name: 'Project', exact: true });
     await expect(targetSelect).toBeVisible();
     await expect(modal.locator('.run-statistics-target-select__single-value')).toHaveText('Report project');
@@ -662,12 +794,15 @@ test.describe('Run statistics modal', () => {
     expect(catalogRequests[0]?.searchParams.get('runKind')).toBeNull();
     expect(statisticsRequests[0]?.includeFailed).toBe(false);
     expect(statisticsRequests[0]?.aggregation).toBe('day');
-    expect(statisticsRequests).toHaveLength(1);
+    expect(statisticsRequests.map(({ target }) => target)).toEqual([
+      { surface: 'endpoint', endpointName: 'reports' },
+      { surface: 'endpoint', workflowId: 'workflow-a' },
+    ]);
 
     await modal.getByRole('button', { name: 'Latest' }).click();
     await expect(modal.getByText('No runs for this target match the selected period and version.')).toBeVisible();
     await expect(modal.locator('.run-statistics-target-select__single-value')).toHaveText('Report project');
-    expect(catalogRequests).toHaveLength(1);
+    expect(catalogRequests).toHaveLength(2);
     await modal.getByRole('button', { name: 'Published' }).click();
     await expect(modal.locator('.run-statistics-metric-card').first()).toContainText('1.25 s');
 

@@ -6,6 +6,7 @@ import { requireAuth } from '../../middleware/auth.js';
 import { badRequest } from '../../utils/httpError.js';
 import {
   WORKFLOW_RECORDING_INPUT_FILTER_OPERATORS,
+  getRecordedEndpointKey,
   type WorkflowRunStatisticsQuery,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
 import { prepareWorkflowRecordingInputExtractor } from './recording-input-extractor.js';
@@ -45,7 +46,13 @@ const recordingsRunsQuerySchema = z.object({
 });
 
 const runStatisticsTargetSchema = z.union([
-  z.object({ surface: z.literal('endpoint'), workflowId: z.string().min(1) }),
+  z
+    .object({
+      surface: z.literal('endpoint'),
+      endpointName: z.string().trim().min(1).transform(getRecordedEndpointKey),
+    })
+    .strict(),
+  z.object({ surface: z.literal('endpoint'), workflowId: z.string().min(1) }).strict(),
   z.object({
     surface: z.literal('web_app'),
     workflowId: z.string().min(1),
@@ -66,6 +73,8 @@ const runStatisticsPeriodSchema = z.object({
 
 const runStatisticsCatalogQuerySchema = z.object({
   surface: z.enum(['endpoint', 'web_app']),
+  // Existing dashboards expect an immutable project ID for each endpoint target.
+  groupBy: z.enum(['project', 'endpoint']).default('project'),
 });
 
 const runStatisticsAggregationSchema = z.enum(['auto', 'day', 'week']);
@@ -109,7 +118,9 @@ export function registerWorkflowRecordingHttpRoutes(
     asyncHandler(async (req, res) => {
       const query = runStatisticsCatalogQuerySchema.parse(req.query);
       const recordings = await getWorkflowRecordingReader();
-      res.json(await recordings.listWorkflowRunStatisticsCatalog(query.surface));
+      res.json(
+        await recordings.listWorkflowRunStatisticsCatalog(query.surface === 'web_app' ? 'web_app' : query.groupBy),
+      );
     }),
   );
 

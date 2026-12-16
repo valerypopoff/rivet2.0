@@ -1,8 +1,7 @@
 # Workflow Publication
 
 The server uses PostgreSQL and S3-compatible object storage, including
-PostgreSQL and MinIO for local development. Filesystem and SQLite formats
-are inputs to [offline migration and restore](vm-to-managed-migration.md).
+PostgreSQL and MinIO for local development. See [upgrading older installations](server-stack.md#upgrading-older-installations).
 
 Missing or invalid linked library definitions in reachable graphs are rejected
 before publishing endpoints or selected web-app actions. Captured endpoint
@@ -229,7 +228,7 @@ Project Settings exposes the following publication fields.
   - the editable draft endpoint name shown in the UI
 - `publishedEndpointName`
   - the endpoint name currently exposed by the public routes
-- The active endpoint revision and history entry are selected by `published_revision_id` and `published_version_id` on the workflow row. Historical file imports resolve `publishedSnapshotId` and `publishedStateHash` from the source sidecar.
+- `published_revision_id` and `published_version_id` on the workflow row select its active endpoint revision and history entry.
 - `lastPublishedAt`
   - ISO timestamp of the last successful publish operation
 - `publishedWebApps`
@@ -259,8 +258,7 @@ Project Settings exposes the following publication fields.
   unpublished draft name; each recording retains its own historical endpoint
   identity.
 
-  Regression coverage lives in `managed-mappers.test.ts` and the
-  SQLite-to-managed migration fixture.
+  Regression coverage lives in `managed-mappers.test.ts`.
   Headless browser coverage lives in `project-settings-modal.spec.ts`,
   `workflow-library-layout.spec.ts` and `run-recordings-modal.spec.ts`. The
   compact-status fallback has a pure regression in `published-items.test.ts`.
@@ -387,34 +385,6 @@ Tree statistics live on immutable `workflow_revisions` rows. The tree lazily
 backfills older revisions that lack statistics. It uses revision identity and
 endpoint names to determine publication status independently of those counts.
 
-### Recovering historical file-backed sources
-
-During a file-backed `migrate`, the [offline importer](vm-to-managed-migration.md#file-backed-source)
-initializes transaction recovery before copying projects. Keep writers stopped
-and preserve the whole root, including project and dataset sidecars, settings,
-`.published` and all three journal directories.
-
-- `.rivet-transactions` covers a project and its optional dataset as one generation.
-- `.rivet-publication-transactions` covers frozen artifacts, history metadata
-  and the settings pointer.
-- `.rivet-move-transactions` covers the old and new project paths and sidecars,
-  including case-only renames. Recovery checks the move journal directory
-  before cleanup.
-
-Recovery requires exclusive file creation, durable flushes and same-device
-renames. It restores the checksummed old generation for an uncommitted
-transaction and verifies the new generation before cleaning up a committed
-one. If evidence is ambiguous, preserve the journal, backups and canonical
-files for inspection. Resolve conflicting files, storage or permission errors
-before retrying. An ID-only commit marker without its journal cannot establish
-which bytes were committed.
-
-The history importer validates ownership and metadata IDs before copying.
-A current snapshot without a metadata sidecar can supply a legacy entry.
-Corrupt metadata, missing snapshot bytes or conflicting ownership stop import.
-The transaction tests cover interruptions and rollback. The migration suite
-checks both file-backed and SQLite sources.
-
 ### Project Settings
 
 - `Published` and `Unpublished changes` show `Last published at ...` directly beside the status pill
@@ -442,7 +412,12 @@ Managed storage uses versioned reference summaries attached atomically to immuta
 The request joins current draft/endpoint/web-app pointers in one PostgreSQL snapshot, filters matches in SQL,
 and downloads no project blobs. Missing/outdated/invalid summaries produce a prompt partial review with reasons
 and checked-project counts. Existing active revisions are populated by the separately invoked
-`yarn studio-server:workflow-references:backfill` command. Neither API startup nor a Delete click runs it.
+`yarn studio-server:workflow-references:backfill` command. Check the
+[storage configuration for standalone commands](server-stack.md#standalone-storage-commands)
+before running a backfill. Both standalone and replicated installations use
+the workflow database and object storage in the installed settings. The command
+writes its JSON coverage report to stdout and schema diagnostics to stderr.
+Backfill runs only on explicit invocation.
 Backfill retains PostgreSQL's exact previous summary value for conditional writes,
 including literal JSON `null` and large numeric fields. Its final active coverage
 determines readiness; earlier failed reads remain reported when a concurrent
@@ -593,9 +568,7 @@ The latest web-app route cannot see unsaved in-browser editor state until the ed
 
 Each `workflow_web_apps` row points to the immutable revision selected at
 publication. A matching `workflows.current_draft_revision_id` gives the app
-its `Published` status. File-backed migration imports the pinned snapshot
-and dataset so an existing `/apps/<slug>` route continues serving the same
-content after cutover.
+its `Published` status.
 
 ## Save flow after publish
 
@@ -789,18 +762,11 @@ Current duplication behavior:
 - for `unpublished`, the dashboard duplicates the saved live file immediately
 - for `published`, the dashboard duplicates the published snapshot immediately
 - for `unpublished_changes`, the dashboard opens a chooser so the user can duplicate either the published snapshot or the saved live file with unpublished changes
-- the server loads the chosen saved source version, assigns a fresh `project.metadata.id`, updates `project.metadata.title` to the generated duplicate name, and serializes a brand-new `.rivet-project` file
-- the duplicate is therefore an independent workflow project, not a filesystem clone that still shares the original project ID
+- the server creates a draft revision under a new `project.metadata.id`, sets the title to the duplicate name and remaps the selected revision's datasets to the new owner
 - the dashboard refreshes the tree after duplication but does not auto-select, auto-open, auto-expand folders, highlight, or otherwise change the current editor session
 
-What duplication does **not** copy:
-
-- the settings sidecar (`*.wrapper-settings.json`)
-- the dataset sidecar (`*.rivet-data`)
-- published snapshots under `.published/`
-- execution recording history
-
-That means a duplicated published project starts as a normal unpublished workflow with no endpoint draft, no published endpoint, no snapshot, and no copied recording history.
+The new workflow starts unpublished. Its endpoint settings, web-app publications,
+published version history and recording history are independent of the original.
 
 ## Project uploading
 
@@ -813,17 +779,12 @@ Current upload behavior:
 - the custom upload action currently exists only on folder rows
 - the dashboard opens a browser file picker and reads the chosen `.rivet-project` file locally before sending it to the API
 - some browsers do not reliably pre-filter Rivet's custom `.rivet-project` extension in that picker, so the dashboard validates the selected filename after picking and the API validates it again
-- the server parses the uploaded project, assigns a fresh `project.metadata.id`, updates `project.metadata.title` to the final saved name, and writes a brand-new `.rivet-project` file into the selected folder
+- the server parses the uploaded project, assigns a fresh `project.metadata.id`, sets the title to the final saved name and creates a draft revision in the selected folder
 - name collisions are resolved as `Name`, then `Name 1`, `Name 2`, and so on
 - the uploaded project starts as a normal unpublished workflow because only the project file is imported
 - the dashboard refreshes the tree after upload but does not auto-select, auto-open, auto-expand folders, highlight, or otherwise change the current editor session
 
-What upload does **not** copy:
-
-- the source machine's settings sidecar (`*.wrapper-settings.json`)
-- the source machine's dataset sidecar (`*.rivet-data`)
-- published snapshots under `.published/`
-- execution recording history
+A single-file upload excludes datasets, publication settings and history, and recording history.
 
 ## Project downloading
 
@@ -895,9 +856,6 @@ PostgreSQL stores stars and comments on `workflow_published_versions`.
 
 - rows without a comment show a secondary `Comment` button; rows with a comment show the saved label as text that switches into an editor when clicked
 - the dashboard updates stars optimistically and saves comments on blur/Enter, cancels draft edits on Escape, then replaces the row with the API response, so the API remains the durable source of truth
-
-During file-backed migration, the metadata filename supplies the expected
-version ID. A mismatched internal ID stops the import for repair.
 
 **Preview** switches the project tree into History preview and opens the root
 revision in a detached, read-only editor tab. Each captured project tab uses
@@ -1615,34 +1573,15 @@ caching request values. This keeps recording behavior unchanged: recordings
 still attach before `processor.run()`, while CodeRunner telemetry is additive
 diagnostics only.
 
-Each bundle stores:
+The PostgreSQL `workflow_recordings` row holds timestamps, endpoint, run kind,
+verdict, duration, encoding and byte counts. Its blob keys reference immutable
+objects in S3-compatible storage.
 
-```text
-<RIVET_WORKFLOW_RECORDINGS_ROOT>/
-  <workflowId>/
-    <recordingId>/
-      metadata.json
-      recording.rivet-recording.gz
-      replay.rivet-project.gz
-      replay.rivet-data.gz     # only when dataset snapshots are enabled and data was present
-```
-
-That on-disk layout is the `filesystem`-mode representation.
-
-In `managed` mode, the same logical recording artifacts are stored as object blobs referenced by the `workflow_recordings` row:
-
-- `recording_blob_key`
-- `replay_project_blob_key`
-- `replay_dataset_blob_key`
-
-- `recording.rivet-recording.gz` is the serialized `ExecutionRecorder` output
-- `replay.rivet-project.gz` is an immutable replay snapshot of the executed project state
-- `replay.rivet-data.gz` is the dataset snapshot, when present
-- `metadata.json` stores timestamp, endpoint, run kind, verdict, duration, encoding, and byte counts
+- `recording_blob_key` references the serialized `ExecutionRecorder` output.
+- `replay_project_blob_key` references a snapshot of the executed project state.
+- `replay_dataset_blob_key` references the optional dataset snapshot.
 
 Bundles are keyed by the source workflow metadata ID, so recordings stay attached across project renames, moves, and endpoint-name changes. Project deletion removes that recording history as part of workflow cleanup.
-
-Legacy uncompressed bundles are still readable in `filesystem` mode. Startup reconciliation rebuilds the SQLite index from on-disk metadata and normalizes old `version: 1` metadata into the current index shape there. Retention cleanup during that reconciliation is best-effort: a stale bundle that cannot be removed logs a warning but does not block API startup. In `managed` mode, the source of truth is the Postgres row plus the recording/replay blob keys in object storage.
 
 ## Recording defaults and retention
 
@@ -1717,107 +1656,13 @@ loading a revision and verifies the embedded ID as well. Stale hints fall back
 to ID lookup. Storage failures and foreign revision content fail visibly.
 Invalidation retries repeat these checks.
 
-### Local SQLite workflow tree
+### Workflow tree and recording catalog
 
-SQLite catalogs belong to offline migration. The serving tree uses managed
-storage. In the offline reader, `LocalWorkflowCatalog.readTreeProjection`
-reads a consistent SQL snapshot that supplies folders, project
-settings, the current publication pointer and web-app metadata. Tree reads do
-not enumerate retained publication history or read its bodies, and do not touch
-recording artifacts. Web-app freshness compares immutable draft/dataset references
-with each app's published references; endpoint and aggregate status retain the
-existing publication contract.
-
-Normal imports and project writes store an optional `treeIndex` (graph/node/app
-counts and the existing `fs-sha256` draft-plus-datasets revision). Indexed trees
-need no artifact reads. Existing catalogs without this field read only current
-draft/dataset bodies to derive the same summary, with at most eight projects in
-flight per tree. A bounded 1,024-entry, process-local cache stores summaries and
-shares pending reads by immutable artifact references; it does not retain project
-bodies. Each metadata snapshot captures its existing cache hits before cold reads
-can evict them. Trees larger than the cache therefore reread only missing summaries,
-not every body on each ordered scan. Returned statistics are independent copies, so a consumer cannot mutate
-another tree or its cached summary. Failed reads are evicted and retryable.
-Existing databases, including read-only certified candidates, are not backfilled
-or rewritten on a tree read; a real project write persists its summary. After a
-process restart, old unsaved rows pay this cold-read cost again.
-
-The tree validates metadata/access rules and the current publication pointer,
-then checks its metadata stamp before responding. Concurrent changes fail with
-a retryable conflict instead of returning mixed state. The stamp excludes
-recording activity and unrelated historical publications, and its final check
-does not parse and validate all metadata a second time. This projection is
-discovery, not an integrity certificate: full project reads and migration/serving
-verification still read and verify the required artifacts and retained history.
-Serving verification compares the tree revision and all three statistics against
-the source draft/datasets too; a well-formed but stale summary cannot be certified.
-It also checks each app's freshness against its own published bytes and checks
-the aggregate project status, including mixed fresh/stale app publications.
-
-Use `local-workflow-catalog.test.ts` to check historical catalogs, including
-older rows without summaries. Run `test:migration-managed` to verify transfer
-to PostgreSQL and object storage.
-
-### Local SQLite browsing and selected payloads
-
-Project opening, hosted text reads, relative/library references, subgraph targets,
-project downloads and the web-app settings list use `readProjectPayload`. They
-materialize only the selected immutable project/datasets pair, not every retained
-publication or sibling app body. Version preview/download selects one version
-by its owning workflow ID. Current-pointer/access validation and post-I/O
-concurrency guards remain in place; caller-owned version selections are captured
-before I/O. Missing or corrupt selected artifacts still fail without legacy fallback.
-Related project, current/specified version and app metadata are read in one short
-synchronous SQLite snapshot. Route and stable-ID lookup participate in the same
-snapshot as their owner metadata. The shared savepoint helper is safe inside
-mutation transactions and nested metadata reads, and releases on validation
-failure too. It never holds a read lock while waiting for artifact files; a
-post-I/O comparison still detects later changes.
-Execution cache hits similarly validate only current publication metadata, not
-the complete retained history.
-
-History listing and hosted path existence are metadata-only. Existence means a
-catalog reference exists, not that its bytes have been integrity-certified.
-History listing can still display a version whose body is missing; opening that
-version fails. Full snapshots remain the mutation/CAS and migration/serving
-verification boundary, where every required historical body is checked.
-
-The local SQLite recordings workflow selector uses one SQL `GROUP BY` query with
-`COUNT`, conditional `SUM` and `MAX` for counts and the latest timestamp. Only one
-compact row per workflow crosses into JavaScript, not every run's metadata. The
-query checks recording/owner identity, canonical UTC timestamps and status,
-and refuses the response if any contributing row is invalid (including malformed
-JSON); invalid rows are never silently dropped. Full recording/artifact-reference
-validation remains at import, run-page, artifact-read and migration boundaries,
-not on the metadata-only picker path. `readRecordingWorkflowProjection` reads the
-aggregates and their current owner metadata in one synchronous SQLite snapshot,
-so a competing writer cannot pair old counts with newly changed owner settings.
-It reads current metadata only for recording owners, omitting unused graph statistics and draft
-revision IDs. No project, dataset, publication or replay bodies are loaded, even
-for old catalogs without `treeIndex`. This avoids a full-project read plus an
-all-runs array per project. SQL still scans recording metadata to calculate exact
-counts, but there is no per-run JavaScript parsing or counting. The former
-selector read every full project snapshot (including publication history) and
-materialized all its recording rows just to build this small list. The browser
-waits for the workflow selector before requesting its initial run page, so that
-wasted work delayed the entire modal. No second cache or catalog reset is needed.
-Ordinary run pages retain bounded SQL windows, and input filtering alone reads run bodies
-incrementally. Runtime-library manifests already use the startup-materialized
-authority, rather than decompressing package archives on each UI read.
-
-Run the disposable synthetic benchmark with
-`yarn workspace @valerypopoff/rivet-studio-server-api exec tsx src/scripts/benchmark-local-workflow-reads.ts`.
-It creates its own temporary catalog/artifacts, asserts artifact-read budgets and
-identical owner counts/latest timestamps, then cleans up. It never opens a
-production catalog. A Windows/Node 22.22.3 sample with 100 projects, five historical
-versions each, 128 KiB descriptions, one seed/template project and 10,000 recordings
-measured 621.97 ms/601 artifact reads (75.23 MiB) for the former recordings selector,
-versus 41.97 ms/zero reads for SQL aggregation. Indexed tree discovery took
-2.32 ms/zero reads versus 558.13 ms/601 reads for full-snapshot discovery.
-These are single synthetic local samples with OS-cache effects, not production
-VM latency or resource qualification. The headless browser fixture opens the
-modal against a real SQLite catalog containing 10,000 recordings and checks its
-count and pagination without loading project/replay bodies.
+The tree reads folders, project revision summaries and web-app publications
+from PostgreSQL. The recording selector uses metadata counts and timestamps.
+Neither listing requires reading replay objects. The headless
+`managed-workflow-tree.spec.ts` fixture checks the tree after a reload and
+paginates a project with 10,000 PostgreSQL recording rows and no replay objects.
 
 Both `/recordings/workflows` and its compatibility alias expose
 `Server-Timing: recording_catalog;dur=...` for backend selector work, and
@@ -1826,28 +1671,7 @@ backend initialization when needed, but exclude earlier auth/proxy/network wait.
 They help compare the same production request before and after deployment;
 neither measurement requires logging project contents or resetting storage.
 
-The focused backend regressions enforce selected-pair reads, missing-history versus
-selected-body behavior, captured selections, concurrent-mutation rejection and
-metadata-only recording counts with corrupt-row refusal. They check that SQL
-returns one aggregate per owner, empty catalogs, latest timestamps, malformed
-JSON, mismatched identities, invalid statuses and non-string/invalid timestamps,
-plus immediate recovery after repair. Recording timestamps must be parseable
-UTC strings in Rivet's `YYYY-MM-DDTHH:mm:ss.sssZ` format, not numbers accepted
-through JavaScript coercion, SQLite-relative dates such as `now`, offsets or
-overflowing dates. This is the format both legacy and SQLite recorders already
-write. Import rejects a noncanonical timestamp before creating artifact files;
-SQL aggregation and individual run reads agree on refusal. Exact source values
-are preserved, never silently normalized during migration. The timestamp checks
-also cover leap days and millisecond ordering, and a competing-connection test
-checks that recording counts and owner metadata cannot come from different commits.
-An interleaved real second-connection writer (WAL fixture) also checks that owner and
-app metadata cannot come from different commits and that failed reads release
-their snapshots. Production DELETE-journal mode instead delays a competing
-commit until the short metadata read completes. History listing retains the
-same project-path validation as project opening, and the web-app settings
-response computes its draft revision once for both returned fields.
-
-Completed bundle publication is crash-aware. Filesystem metadata becomes visible only after all artifacts are written; the completion marker is published by atomic rename, and the corresponding workflow/run index rows are inserted in one SQLite transaction. Recorder serialization and storage remain background work so they do not inflate endpoint response timing. Graceful API shutdown drains queued recording writes after active WebSocket actions are interrupted and their terminal hooks have run, then closes managed workflow storage. This protects accepted recordings during normal Docker/Kubernetes rollouts; forced process termination and queue overflow remain explicit loss boundaries and are logged.
+Recorder serialization and storage remain background work so they do not inflate endpoint response timing. Graceful API shutdown drains queued recording writes after active WebSocket actions are interrupted and their terminal hooks have run, then closes managed workflow storage. This protects accepted recordings during normal Docker/Kubernetes rollouts; forced process termination and queue overflow remain explicit loss boundaries and are logged.
 
 The main recordings routes are:
 
@@ -1859,7 +1683,7 @@ The main recordings routes are:
 - `GET /api/workflows/recordings/:recordingId/replay-project`
 - `GET /api/workflows/recordings/:recordingId/replay-dataset`
 - `DELETE /api/workflows/recordings/:recordingId`
-- `GET /api/workflows/run-statistics/targets?surface=endpoint|web_app`
+- `GET /api/workflows/run-statistics/targets?surface=endpoint&groupBy=endpoint` for historical endpoint names, `groupBy=project` for project IDs (also the compatibility default), or `surface=web_app` for actions
 - `POST /api/workflows/run-statistics/query`
 
 `GET /api/workflows/recordings` still exists as a compatibility alias for the workflow-list response, but the dashboard uses `/recordings/workflows`.
@@ -1972,7 +1796,7 @@ derives unused project/graph names or duration, nor subscribes to project edits;
 it does not copy/reverse the entire event history to find the final root outcome.
 
 Verification: presentation unit tests, existing playback ownership/history
-regressions, real recording-summary HTTP tests, SQLite and managed repository
+regressions, real recording-summary HTTP tests, PostgreSQL repository
 tests, plus headless `recording-playback-history.spec.ts` cover saved success,
 failure and warning colors, metadata retention through repeated playback and
 ordinary controls in neighboring tabs. Browser playback assertions require actual
@@ -1999,7 +1823,9 @@ Plain Tab toggles the sidebar belonging to the focused document: the server side
 
 The dashboard exposes `Run recordings` in the left-panel footer. Runtime-library administration lives separately under `Settings` -> `Runtime libraries`. The text-only `Published` action opens a live catalog derived from the authoritative workflow tree. It lists every currently published workflow endpoint and web app in separate modal-level `Endpoints (n)` and `Web apps (n)` tabs, where each counter is derived from that same live catalog. The title, description, tabs, and corner close control occupy the fixed modal header; only the selected tab's inset item list scrolls. Each endpoint row uses the currently published endpoint name, not a renamed but unpublished draft; an internal-only endpoint shows and copies its deployment-specific private URL, while public endpoints and web apps show their configured public routes. The copy control writes an absolute URL to the clipboard, reveals a copy icon immediately before that route on hover or keyboard focus, and provides a separate `Project: ...` reference: the `Project:` label is muted and the project name is bright. Activating that project reference closes the catalog and opens the project persistently in the editor through the normal project-opening path. Rows do not repeat their publication type. Their names and project references share a consistent left edge, with the labeled freshness badge below both: green means the item is published from the current draft, while amber means it remains published but the project has unpublished changes. The workflow tree carries freshness for each web-app publication independently, so a stale endpoint or sibling app cannot mislabel another app. Older tree responses without per-app freshness are displayed conservatively as published. Endpoint drafts whose endpoint publication status is `unpublished` are excluded even when the same project owns published web apps; the tree's `publishedWebApps` entries remain independently visible. The dashboard does not cache a second publication index or infer endpoint publication from the aggregate project status.
 
-It also exposes a separate `Run statistics` action. It uses indexed recording metadata only; it never reads or decompresses replay bundles just to calculate timings. Its target dropdown is the complete retained endpoint or web-app action catalog for the selected surface, independent of period, version, and outcome filters. The modal defaults to the last seven days of successful published runs and lets a developer switch among those targets, choose 24-hour/7-day/30-day/90-day/custom periods, include failed or warning (`suspicious`) runs, and select Published, Latest, or Both. When the selected target has no runs under those filters, it stays selected and the modal says so below the filters. It reports count, median, P95, average, fastest, and slowest processor execution time for the selected period only. A colored Run outcomes section always shows the succeeded, error, and warning counts and percentages for every matching run, even when errors or warnings are excluded from duration metrics. The chart uses hour/day/week/month buckets according to the selected span.
+The footer's **Run statistics** action opens **Endpoints**. Selecting a name combines retained runs from all projects that served that name, including a former project after unpublishing. Names match case-insensitively. Renaming an endpoint separates its histories by name. Switch to **Projects** to follow one project's endpoint runs across renames, or open **Run statistics** directly from that project's context menu. **Web apps** selects an action within its project.
+
+The modal defaults to the last seven days of successful published runs. Select 24 hours, 7, 30 or 90 days, or a custom period. Published, Latest and Both apply to the selected history. The catalog remains independent of those filters. Failed and warning (`suspicious`) runs can be included in the counts, timing and estimated cost. [Run statistics by endpoint and project](./recording-search-performance.md#run-statistics-by-endpoint-and-project) covers the metadata-only queries, retention limits and chart grouping.
 
 New recording rows snapshot an execution identity before they are persisted: endpoint graph identity, or web-app UI graph/component identity and labels. This keeps web-app action statistics grouped by the stable UI graph and component IDs even after a project, app, or button is renamed. Older rows without that identity are shown as a `Legacy action` when their recorded endpoint path begins with `/`; other identity-less historical rows are treated as workflow endpoint runs. Malformed historical rows that identify themselves as web-app actions but lack either stable UI graph or component ID are also shown as a `Legacy action`, regardless of the old route shape. Statistics are therefore an observability view over retained historical data, not a claim about the project currently published at a matching slug.
 
@@ -2022,7 +1848,7 @@ Current browser behavior:
 - `useRunRecordingsController.ts` owns workflow loading, run paging/filtering, and delete flow
 - `RecordingWorkflowSelect.tsx` and `RecordingRunsTable.tsx` render the focused UI slices instead of leaving all of that state and rendering in `RunRecordingsModal.tsx`
 
-Input filtering does not change how recordings are created. When `inputPath` is present, the API reads existing recording artifacts after the workflow/status filter, newest first, extracts the recorded root graph input value from the `start` or `graphStart` event, restores Rivet string-table references only inside that input, and applies the JSON-path/operator/value predicate. It never reconstructs all recording events or assets merely to compare the request. The extractor keeps endpoint compatibility by preferring `inputs.input.value`; when a web-app action or other graph run records only named input ports, it searches an object of all captured input values instead. The API fetches at most a bounded metadata candidate window per cursor request and, for the initial cursor, reads the single newest artifact first. A short-lived process-local cache reuses valid extracted inputs for repeated searches; it is keyed by a managed storage owner plus immutable blob key, or by a filesystem artifact's path and stat identity, retains only the small extracted input, expires after five minutes, and is only an optimization—recording artifacts remain the source of truth. Malformed artifacts are not cached. Cold artifact extraction is also capped process-wide, so parallel browser searches cannot fan out unbounded decompression or object-store reads. The API transfers filesystem and built-in managed-store bytes into that bounded worker, where decompression, decoding, JSON parsing, and extraction happen off the API event loop. A normal filesystem deletion race is skipped, but an unexpected filesystem or object-store read error fails the request rather than being misreported as a non-match. The response may return before the full history has been exhausted, even when the current scan window has no matches; in that case `totalRunsExact` is `false`, `hasMore` is `true`, and `nextInputCursor` can be passed back as `inputCursor` to continue searching older recordings. The dashboard uses that cursor automatically, appending each newly found run to the same filtered list and showing a searching/completed/stopped status. This keeps old recordings readable, avoids adding wrapper-specific fields to the recording write path, and makes recent-request lookups responsive even when historical artifacts live in object storage. The browser request is abortable: the API waits only for the current small read batch, removes any of that search's cold reads still queued behind the process-wide cap, and stops when the user explicitly closes the modal, stops the search, clears or hides the filter, or navigates away. Temporary dismissal retains the search session. Supported operators are `==`, `!=`, `>`, `>=`, `<`, `<=`, `contains`, `exists`, and `not_exists`. When `contains` receives a filter value that parses as a string, including single-quoted text such as `'request_id'`, the resolved left operand is treated as a string too; objects and arrays are JSON-stringified, so `$ contains 'request_id'` searches the whole recorded input object. A missing JSON path matches `not_exists`, does not match `exists`, and resolves to actual `undefined` for the other operators; the filter value literal `undefined` also parses as `undefined`. Ordering comparisons with `undefined` do not match.
+Input filtering does not change how recordings are created. When `inputPath` is present, the API reads existing recording artifacts after the workflow/status filter, newest first, extracts the recorded root graph input value from the `start` or `graphStart` event, restores Rivet string-table references only inside that input, and applies the JSON-path/operator/value predicate. It never reconstructs all recording events or assets merely to compare the request. The extractor keeps endpoint compatibility by preferring `inputs.input.value`; when a web-app action or other graph run records only named input ports, it searches an object of all captured input values instead. The API fetches at most a bounded metadata candidate window per cursor request and, for the initial cursor, reads the single newest artifact first. A short-lived process-local cache reuses valid extracted inputs for repeated searches. It keys entries by storage owner and immutable blob key. See [recording search performance](recording-search-performance.md) for cache budgets and expiry. Malformed artifacts are not cached. Cold artifact extraction is also capped process-wide, so parallel browser searches cannot fan out unbounded decompression or object-store reads. The API transfers object bytes into that bounded worker, where decompression, decoding, JSON parsing, and extraction happen off the API event loop. An unexpected object-store read error fails the request rather than being misreported as a non-match. The response may return before the full history has been exhausted, even when the current scan window has no matches; in that case `totalRunsExact` is `false`, `hasMore` is `true`, and `nextInputCursor` can be passed back as `inputCursor` to continue searching older recordings. The dashboard uses that cursor automatically, appending each newly found run to the same filtered list and showing a searching/completed/stopped status. This keeps old recordings readable, avoids adding wrapper-specific fields to the recording write path, and makes recent-request lookups responsive even when historical artifacts live in object storage. The browser request is abortable: the API waits only for the current small read batch, removes any of that search's cold reads still queued behind the process-wide cap, and stops when the user explicitly closes the modal, stops the search, clears or hides the filter, or navigates away. Temporary dismissal retains the search session. Supported operators are `==`, `!=`, `>`, `>=`, `<`, `<=`, `contains`, `exists`, and `not_exists`. When `contains` receives a filter value that parses as a string, including single-quoted text such as `'request_id'`, the resolved left operand is treated as a string too; objects and arrays are JSON-stringified, so `$ contains 'request_id'` searches the whole recorded input object. A missing JSON path matches `not_exists`, does not match `exists`, and resolves to actual `undefined` for the other operators; the filter value literal `undefined` also parses as `undefined`. Ordering comparisons with `undefined` do not match.
 
 Deleting a run removes its PostgreSQL metadata and schedules removal of
 its recording and replay objects. The workflow itself remains discoverable
@@ -2043,21 +1869,17 @@ When a run is opened, the hosted editor:
 
 ## Project rename, move, and delete behavior
 
-When a project or folder is renamed, moved, duplicated, uploaded, downloaded, or deleted, sidecars and publication artifacts stay consistent:
-
 - **Folder rename/move**
   - recomputes every affected project path under that folder
   - returns `movedProjectPaths` so the dashboard/editor bridge can retarget already-open tabs
   - does not create new workflow IDs or copy project contents
 - **Folder delete**
   - succeeds only when the folder is empty
-  - never implicitly deletes child projects, snapshots, sidecars, or recordings
-- **Rename/move**
-  - `moveProjectWithSidecars()` commits the project, `.rivet-data`, and `.wrapper-settings.json` at the destination through the recoverable move journal
-  - folder moves calculate all affected absolute project paths so the dashboard/editor bridge can retarget open tabs
+  - leaves project deletion and recording cleanup to the explicit project action
+- **Project rename/move**
   - a project rename changes only the catalog name and storage path; it does not
     rewrite project YAML, create a draft revision, or alter a published snapshot
-  - renaming or moving a project to its existing location is a no-op, with no move journal or tree invalidation
+  - renaming or moving a project to its existing location leaves the tree unchanged
   - published endpoints and web apps retain the same immutable revision, so a
     rename alone leaves them callable and published
   - hosted editor titles are derived from normal project paths, so open and
@@ -2065,18 +1887,14 @@ When a project or folder is renamed, moved, duplicated, uploaded, downloaded, or
     a later real project save may persist the normal filename/title alignment
     and therefore correctly become unpublished changes
 - **Duplicate**
-  - creates only a new `.rivet-project` file in the same folder
-  - can duplicate either the saved live file or the published snapshot when both exist
-  - gives the duplicate a fresh workflow metadata ID and updates its stored title
-  - does not copy `.rivet-data`, `.wrapper-settings.json`, `.published/`, published version history, or any recording history
+  - creates a new workflow ID from the chosen saved draft or published snapshot and remaps its datasets
+  - leaves publications and recordings with the source workflow
 - **Upload**
-  - creates only a new `.rivet-project` file in the selected folder
-  - gives the uploaded project a fresh workflow metadata ID and updates its stored title to the final saved filename base
-  - does not create `.rivet-data`, `.wrapper-settings.json`, `.published/`, published version history, or any recording history
+  - creates an unpublished workflow with a new identity and the final saved name
 - **Download**
   - reads either the saved live project file or the published snapshot
   - never downloads unsaved editor state
-  - never bundles `.rivet-data`, `.wrapper-settings.json`, `.published/`, or any recording history
+  - excludes datasets, publication history and recordings from the single-project download
 - **Delete**
   - removes the saved workflow, versions and associated recordings after the publication checks
   - queues unreferenced project, dataset, recording and replay blobs for cleanup
@@ -2099,15 +1917,11 @@ The workflow-publication UI now follows the same controller-versus-view split as
 ## Key files
 
 - `packages/studio-server-api/src/routes/workflows/endpoint-names.ts` - shared endpoint-name validation and case-insensitive lookup normalization
-- `packages/studio-server-api/src/routes/workflows/publication.ts` - offline settings, snapshot resolution and historical content hashes
 - `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation
 - `packages/studio-server-api/src/routes/workflows/publication-inspector.ts` - bounded publication preparation/parser lifetime, outside endpoint execution
 - `packages/studio-server-api/src/routes/workflows/publication-graph-walk.ts` - shared reachable-graph and dependency inspection
 - `packages/studio-server-api/src/routes/workflows/publication-command.ts` - exhaustive reviewed-state requirements for active-publication commands
-- `packages/studio-server-api/src/routes/workflows/filesystem-project-move-transactions.ts` - crash-safe project-and-sidecar moves and restart recovery
-- `packages/studio-server-api/src/routes/workflows/filesystem-transaction-primitives.ts` - shared durable filesystem transaction operations
 - `packages/studio-server-api/src/routes/workflows/local-editor-recordings.ts` - authenticated replay import/outcome resolution for health-correlated hosted editor runs
-- `packages/studio-server-api/src/routes/workflows/published-versions.ts` - offline history validation and import, including legacy current snapshots
 - `packages/studio-server-api/src/routes/workflows/execution.ts` - public/latest/internal execution handlers and recording enqueue path
 - `packages/studio-server-api/src/routes/workflows/hosted-project-contents.ts` - hosted project parsing and title normalization
 - `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - lifecycle, operational stores, health and reconciliation
@@ -2127,17 +1941,10 @@ The workflow-publication UI now follows the same controller-versus-view split as
 - `packages/studio-server-api/src/routes/workflows/managed/execution-service.ts` - managed published/latest execution loading and debug info production
 - `packages/studio-server-api/src/routes/workflows/recording-persistence.ts` - process-owned live recording queue and policy binding
 - `packages/studio-server-api/src/routes/workflows/recording-persistence-queue.ts` - shared bounded persistence sequencing
-- `packages/studio-server-api/src/routes/workflows/recordings.ts` - offline legacy recording-format orchestrator
-- `packages/studio-server-api/src/routes/workflows/recordings-artifacts.ts` - filesystem recording artifact path/read/write helpers
-- `packages/studio-server-api/src/routes/workflows/recordings-metadata.ts` - filesystem recording metadata normalization and legacy metadata reads
-- `packages/studio-server-api/src/routes/workflows/recordings-maintenance.ts` - filesystem retention cleanup, index rebuild, and run deletion helpers
-- `packages/studio-server-api/src/routes/workflows/recordings-store.ts` - offline recording-index readiness/cleanup owner
 - `packages/studio-server-api/src/routes/workflows/recordings-config.ts` - recording env/app-settings parsing and defaults
-- `packages/studio-server-api/src/routes/workflows/recordings-db.ts` - SQLite index for offline legacy recording compatibility
 - `packages/studio-server-api/src/routes/workflows/managed/project-creation.ts` - create, copy and upload individual projects
 - `packages/studio-server-api/src/routes/workflows/managed/namespace-mutations.ts` - identity-guarded rename, move and deletion
 - `packages/studio-server-api/src/routes/workflows/workflow-download.ts` - attachment header formatting for project and history downloads
-- `packages/studio-server-api/src/routes/workflows/workflow-query.ts` - offline folder discovery and recording catalog reads
 - `packages/studio-server-api/src/routes/workflows/managed-virtual-io.ts` - managed virtual-path helpers used by hosted native IO
 - `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only endpoint measurement helper for route-timing diagnosis
 - `packages/studio-server-web/dashboard/useWorkflowLibraryController.ts` - workflow-tree controller

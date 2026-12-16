@@ -12,16 +12,15 @@ import {
   type XAxisTickContentProps,
   YAxis,
 } from 'recharts';
-import { useEffect, useMemo, useState, type FC } from 'react';
+import { useEffect, useState, type FC } from 'react';
 
 import type {
   WorkflowProjectItem,
   WorkflowRunStatisticsStatusCounts,
-  WorkflowRunStatisticsCatalogResponse,
   WorkflowRunStatisticsAggregation,
   WorkflowRunStatisticsPeriod,
   WorkflowRunStatisticsResponse,
-  WorkflowRunStatisticsSurface,
+  WorkflowRunStatisticsView as StatisticsView,
   WorkflowRunStatisticsTargetSummary,
 } from './types';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
@@ -32,6 +31,13 @@ import './RunStatisticsModal.css';
 type PeriodPreset = '24h' | '7d' | '30d' | '90d' | 'custom';
 type RunKind = 'published' | 'latest' | 'both';
 type ChartGrouping = Exclude<WorkflowRunStatisticsAggregation, 'auto'>;
+
+const targetLabels = { endpoint: 'Endpoint', project: 'Project', web_app: 'Web app action' };
+const viewDescriptions = {
+  endpoint: 'Includes retained runs from every project that served the selected endpoint.',
+  project: 'Includes the selected project’s endpoint runs across all endpoint names.',
+  web_app: 'Compare duration and estimated AI cost for the selected web app action.',
+};
 
 type RunStatisticsModalProps = {
   isOpen: boolean;
@@ -128,46 +134,32 @@ function formatAxisDuration(value: number): string {
 }
 
 function formatTargetLabel(summary: WorkflowRunStatisticsTargetSummary): string {
-  if (summary.target.surface === 'endpoint') return summary.projectName;
+  if (summary.target.surface === 'endpoint') {
+    return summary.target.endpointName === undefined
+      ? summary.projectName
+      : summary.endpointNameAtExecution?.trim() || summary.target.endpointName;
+  }
   if (summary.isLegacy) return `Legacy action - ${summary.endpointNameAtExecution ?? 'unknown route'}`;
   const component = summary.componentLabel || summary.componentType || 'Action';
   return `${summary.uiGraphName || 'Web app'} - ${component}`;
 }
 
-function getTargetDescription(summary: WorkflowRunStatisticsTargetSummary): string {
-  if (summary.target.surface === 'endpoint') {
-    return `${summary.totalRuns.toLocaleString()} recorded ${summary.totalRuns === 1 ? 'run' : 'runs'}`;
-  }
-  return `${summary.projectName} - ${summary.totalRuns.toLocaleString()} recorded ${summary.totalRuns === 1 ? 'run' : 'runs'}`;
+function targetOption(summary: WorkflowRunStatisticsTargetSummary): StatisticsTargetOption {
+  const { target, totalRuns } = summary;
+  const count = `${totalRuns.toLocaleString()} recorded ${totalRuns === 1 ? 'run' : 'runs'}`;
+  return {
+    target,
+    value: getWorkflowRunStatisticsTargetKey(target),
+    label: formatTargetLabel(summary),
+    description: target.surface === 'web_app' ? `${summary.projectName} - ${count}` : count,
+    path: target.workflowId === undefined ? undefined : summary.projectRelativePath,
+  };
 }
 
 function hasValidPeriod(period: WorkflowRunStatisticsPeriod): boolean {
   const from = Date.parse(period.from);
   const to = Date.parse(period.to);
   return Number.isFinite(from) && Number.isFinite(to) && from < to;
-}
-
-function getCatalogQueryKey(
-  surface: WorkflowRunStatisticsSurface,
-): string {
-  return surface;
-}
-
-function getStatisticsPopulationKey(
-  target: WorkflowRunStatisticsTargetSummary['target'],
-  period: WorkflowRunStatisticsPeriod,
-  runKind: RunKind,
-  includeFailed: boolean,
-  includeWarnings: boolean,
-): string {
-  return JSON.stringify([
-    getWorkflowRunStatisticsTargetKey(target),
-    period.from,
-    period.to,
-    runKind,
-    includeFailed,
-    includeWarnings,
-  ]);
 }
 
 function updateDateTimePeriod(
@@ -238,6 +230,7 @@ function OutcomeCard({
 }
 
 type StatisticsTargetOption = {
+  target: WorkflowRunStatisticsTargetSummary['target'];
   description: string;
   label: string;
   path?: string;
@@ -245,35 +238,24 @@ type StatisticsTargetOption = {
 };
 
 function StatisticsTargetSelect({
-  surface,
-  targets,
-  selectedTargetKey,
+  view,
+  options,
+  selected,
   onSelect,
 }: {
-  surface: WorkflowRunStatisticsSurface;
-  targets: WorkflowRunStatisticsTargetSummary[];
-  selectedTargetKey: string;
+  view: StatisticsView;
+  options: StatisticsTargetOption[];
+  selected: StatisticsTargetOption | null;
   onSelect: (key: string) => void;
 }) {
-  const options = useMemo<StatisticsTargetOption[]>(
-    () => targets.map((summary) => ({
-      description: getTargetDescription(summary),
-      label: formatTargetLabel(summary),
-      path: summary.projectRelativePath,
-      value: getWorkflowRunStatisticsTargetKey(summary.target),
-    })),
-    [targets],
-  );
-  const label = surface === 'endpoint' ? 'Project' : 'Web app action';
-
   return (
     <Select
       inputId="run-statistics-target-select"
       className="run-statistics-target-select"
       classNamePrefix="run-statistics-target-select"
       options={options}
-      value={options.find((option) => option.value === selectedTargetKey) ?? null}
-      onChange={(option: StatisticsTargetOption | null) => onSelect(option?.value ?? '')}
+      value={selected}
+      onChange={(option: StatisticsTargetOption | null) => { if (option) onSelect(option.value); }}
       formatOptionLabel={(option: StatisticsTargetOption, { context }: { context: 'menu' | 'value' }) => (
         <div className="run-statistics-target-option">
           <div className="run-statistics-target-option-label">{option.label}</div>
@@ -289,13 +271,13 @@ function StatisticsTargetSelect({
       menuPlacement="auto"
       menuPortalTarget={typeof document === 'undefined' ? undefined : document.body}
       menuPosition="fixed"
-      aria-label={label}
+      aria-label={targetLabels[view]}
     />
   );
 }
 
 export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initialProject = null, onClose }) => {
-  const [surface, setSurface] = useState<WorkflowRunStatisticsSurface>('endpoint');
+  const [view, setView] = useState<StatisticsView>(initialProject ? 'project' : 'endpoint');
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('7d');
   const [period, setPeriod] = useState<WorkflowRunStatisticsPeriod>(() => getPeriod('7d'));
   const [runKind, setRunKind] = useState<RunKind>('published');
@@ -303,13 +285,12 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
   const [costGrouping, setCostGrouping] = useState<ChartGrouping>('day');
   const [includeFailed, setIncludeFailed] = useState(false);
   const [includeWarnings, setIncludeWarnings] = useState(false);
-  const [catalog, setCatalog] = useState<WorkflowRunStatisticsCatalogResponse | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogResultKey, setCatalogResultKey] = useState<string | null>(null);
-  const [selectedTargetKey, setSelectedTargetKey] = useState(() => initialProject
-    ? getWorkflowRunStatisticsTargetKey({ surface: 'endpoint', workflowId: initialProject.id })
-    : '');
+  const [catalogResult, setCatalogResult] = useState<{
+    view: StatisticsView;
+    options: StatisticsTargetOption[];
+    error?: string;
+  } | null>(null);
+  const [selections, setSelections] = useState<Partial<Record<StatisticsView, string>>>({});
   const [statisticsResult, setStatisticsResult] = useState<{
     data: WorkflowRunStatisticsResponse;
     populationKey: string;
@@ -319,18 +300,10 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
   const [statisticsRefresh, setStatisticsRefresh] = useState(0);
 
   const validPeriod = hasValidPeriod(period);
-  const catalogQueryKey = getCatalogQueryKey(surface);
-  const catalogReady = Boolean(catalog && !catalogLoading && catalogResultKey === catalogQueryKey);
-  const selectedTarget = useMemo(
-    () => (
-      catalogReady
-        ? catalog?.targets.find((candidate) => getWorkflowRunStatisticsTargetKey(candidate.target) === selectedTargetKey) ?? null
-        : null
-    ),
-    [catalog, catalogReady, selectedTargetKey],
-  );
+  const catalog = catalogResult?.view === view ? catalogResult : null;
+  const selectedTarget = catalog?.options.find(({ value }) => value === selections[view]) ?? null;
   const statisticsPopulationKey = selectedTarget
-    ? getStatisticsPopulationKey(selectedTarget.target, period, runKind, includeFailed, includeWarnings)
+    ? JSON.stringify([selectedTarget.value, period.from, period.to, runKind, includeFailed, includeWarnings])
     : null;
   const statisticsQueryKey = statisticsPopulationKey
     ? JSON.stringify([statisticsPopulationKey, durationGrouping, costGrouping])
@@ -346,43 +319,37 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
   useEffect(() => {
     if (!isOpen) return;
     const controller = new AbortController();
-    const requestKey = catalogQueryKey;
-    setCatalogLoading(true);
-    setCatalogError(null);
-    void fetchWorkflowRunStatisticsCatalog(surface, { signal: controller.signal })
-      .then((nextCatalog) => {
+    setCatalogResult(null);
+    void fetchWorkflowRunStatisticsCatalog(view, { signal: controller.signal })
+      .then(({ targets }) => {
         if (controller.signal.aborted) return;
-        const project = surface === 'endpoint' ? initialProject : null;
-        const targets: WorkflowRunStatisticsTargetSummary[] = project
-          && !nextCatalog.targets.some((target) => target.target.workflowId === project.id)
-          ? [{
-              target: { surface: 'endpoint', workflowId: project.id },
-              projectName: project.name,
-              projectRelativePath: project.relativePath,
-              totalRuns: 0,
-            }, ...nextCatalog.targets]
-          : nextCatalog.targets;
-        setCatalog({ ...nextCatalog, targets });
-        setCatalogResultKey(requestKey);
-        const defaultTarget = (project && targets.find((target) => target.target.workflowId === project.id)) || targets[0];
-        setSelectedTargetKey((current) => (
-          targets.some((target) => getWorkflowRunStatisticsTargetKey(target.target) === current)
-            ? current
-            : (defaultTarget ? getWorkflowRunStatisticsTargetKey(defaultTarget.target) : '')
-        ));
+        const options = targets.map(targetOption);
+        const project = view === 'project' ? initialProject : null;
+        const requested = project && options.find(({ target }) => target.workflowId === project.id);
+        if (project && !requested) {
+          options.unshift(targetOption({
+            target: { surface: 'endpoint', workflowId: project.id },
+            projectName: project.name,
+            projectRelativePath: project.relativePath,
+            totalRuns: 0,
+          }));
+        }
+        setCatalogResult({ view, options });
+        setSelections((current) => {
+          if (options.some(({ value }) => value === current[view])) return current;
+          return { ...current, [view]: requested?.value ?? options[0]?.value };
+        });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setCatalog(null);
-        setCatalogResultKey(requestKey);
-        setSelectedTargetKey('');
-        setCatalogError(error instanceof Error ? error.message : 'Unable to load run statistics targets.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCatalogLoading(false);
+        setCatalogResult({
+          view,
+          options: [],
+          error: error instanceof Error ? error.message : 'Unable to load run statistics targets.',
+        });
       });
     return () => controller.abort();
-  }, [catalogQueryKey, initialProject, isOpen, surface]);
+  }, [initialProject, isOpen, view]);
 
   useEffect(() => {
     if (!isOpen || !selectedTarget || !validPeriod || !statisticsPopulationKey || !statisticsQueryKey) {
@@ -427,9 +394,8 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
   if (!isOpen) return null;
 
   const currentStatusTotal = statistics ? getStatusTotal(statistics.currentStatusCounts) : 0;
-  const includedStatusTotal = statistics ? statistics.currentStatusCounts.succeeded
-    + (includeFailed ? statistics.currentStatusCounts.failed : 0)
-    + (includeWarnings ? statistics.currentStatusCounts.suspicious : 0) : 0;
+  const includedStatusTotal = statistics?.current.runCount ?? 0;
+  const incompleteRuns = statisticsReady ? statistics?.incompleteRuns ?? 0 : 0;
   const selectedPeriodLabel = validPeriod
     ? `${timestampFormatter.format(new Date(period.from))} to ${timestampFormatter.format(new Date(period.to))}`
     : 'Choose a valid period';
@@ -443,11 +409,12 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
               <div className="run-statistics-header-content">
                 <div className="project-settings-modal-heading run-statistics-heading">
                   <div className="project-settings-modal-title run-statistics-title">Run statistics</div>
-                  <div className="run-statistics-help">Compare duration and estimated AI cost across retained run recordings.</div>
+                  <div className="run-statistics-help">{viewDescriptions[view]}</div>
                 </div>
-                <SegmentedControl className="run-statistics-surface-switcher" label="Run type">
-                  <SegmentedControlButton selected={surface === 'endpoint'} onClick={() => setSurface('endpoint')}>Endpoints</SegmentedControlButton>
-                  <SegmentedControlButton selected={surface === 'web_app'} onClick={() => setSurface('web_app')}>Web apps</SegmentedControlButton>
+                <SegmentedControl className="run-statistics-surface-switcher" label="Statistics view">
+                  <SegmentedControlButton selected={view === 'endpoint'} onClick={() => setView('endpoint')}>Endpoints</SegmentedControlButton>
+                  <SegmentedControlButton selected={view === 'project'} onClick={() => setView('project')}>Projects</SegmentedControlButton>
+                  <SegmentedControlButton selected={view === 'web_app'} onClick={() => setView('web_app')}>Web apps</SegmentedControlButton>
                 </SegmentedControl>
               </div>
               <button type="button" className="project-settings-close-button" onClick={onClose} aria-label="Close run statistics">&times;</button>
@@ -455,16 +422,24 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
 
             <div className="project-settings-modal-content run-statistics-content">
               <div className="run-statistics-target-control">
-                <label className="run-recordings-field-label" htmlFor="run-statistics-target-select">{surface === 'endpoint' ? 'Project' : 'Web app action'}</label>
-                {catalogLoading ? <div className="run-statistics-empty-state">Loading available runs...</div> : null}
-                {catalogReady && catalog?.targets.length === 0 ? <div className="run-statistics-empty-state">No retained recorded runs.</div> : null}
-                {catalogReady && catalog ? (
-                  <StatisticsTargetSelect surface={surface} targets={catalog.targets} selectedTargetKey={selectedTargetKey} onSelect={setSelectedTargetKey} />
+                <label className="run-recordings-field-label" htmlFor="run-statistics-target-select">{targetLabels[view]}</label>
+                {!catalog ? (
+                  <div className="run-statistics-empty-state">Loading available runs...</div>
+                ) : catalog.error ? (
+                  <div className="project-settings-error" role="alert">{catalog.error}</div>
+                ) : catalog.options.length === 0 ? (
+                  <div className="run-statistics-empty-state">No retained recorded runs.</div>
+                ) : (
+                  <StatisticsTargetSelect
+                    view={view}
+                    options={catalog.options}
+                    selected={selectedTarget}
+                    onSelect={(key) => setSelections((current) => ({ ...current, [view]: key }))}
+                  />
+                )}
+                {view === 'project' && selectedTarget?.path ? (
+                  <div className="run-statistics-selected-project-path">{selectedTarget.path}</div>
                 ) : null}
-                {surface === 'endpoint' && selectedTarget?.projectRelativePath ? (
-                  <div className="run-statistics-selected-project-path">{selectedTarget.projectRelativePath}</div>
-                ) : null}
-                {catalogError && catalogResultKey === catalogQueryKey ? <div className="project-settings-error">{catalogError}</div> : null}
               </div>
 
               <div className="run-statistics-controls">
@@ -532,7 +507,7 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
               ) : null}
 
               {!validPeriod ? <div className="project-settings-error">The period end must be after its start.</div> : null}
-              {statisticsReady && currentStatusTotal === 0 ? (
+              {statisticsReady && currentStatusTotal === 0 && incompleteRuns === 0 ? (
                 <div className="run-statistics-empty-state">No runs for this target match the selected period and version.</div>
               ) : null}
               {statisticsError && statisticsError.queryKey === statisticsQueryKey ? (
@@ -543,11 +518,15 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
                 </div>
               ) : null}
               <section className="run-statistics-details" aria-live="polite" aria-busy={statisticsLoading}>
-                {catalogReady && !selectedTarget ? <div className="run-statistics-empty-state">Choose a target with recorded runs.</div> : null}
                 {selectedTarget ? (
                   <>
                     <div className="run-statistics-period-label">{statisticsReady ? `${includedStatusTotal.toLocaleString()} ${includedStatusTotal === 1 ? 'run' : 'runs'}, ` : ''}{selectedPeriodLabel}</div>
                     {statisticsLoading && !statisticsReady ? <div className="run-statistics-empty-state">Calculating statistics...</div> : null}
+                    {incompleteRuns > 0 ? (
+                      <div className="run-statistics-warning" role="status">
+                        Excluded {incompleteRuns.toLocaleString()} {incompleteRuns === 1 ? 'run attempt' : 'run attempts'} with incomplete execution telemetry.
+                      </div>
+                    ) : null}
                     {statisticsReady && statistics && currentStatusTotal > 0 ? (
                       <>
                           {includeFailed || includeWarnings ? <div className="run-statistics-outcomes" role="region" aria-label="Run outcomes">
@@ -556,9 +535,6 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
                               {includeFailed ? <OutcomeCard label="Errors" tone="failed" count={statistics.currentStatusCounts.failed} total={includedStatusTotal} /> : null}
                               {includeWarnings ? <OutcomeCard label="Warnings" tone="warning" count={statistics.currentStatusCounts.suspicious} total={includedStatusTotal} /> : null}
                             </div>
-                          </div> : null}
-                          {statistics.incompleteRuns ? <div className="run-statistics-warning" role="status">
-                            {statistics.incompleteRuns} run attempts have incomplete execution telemetry and are excluded from these totals.
                           </div> : null}
                           <section className="run-statistics-section" role="region" aria-label="Timing statistics">
                             <div className="run-statistics-chart-heading">Duration</div>

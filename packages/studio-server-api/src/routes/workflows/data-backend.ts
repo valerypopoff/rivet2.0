@@ -44,7 +44,7 @@ import type {
   WorkflowRunStatisticsCatalogResponse,
   WorkflowRunStatisticsQuery,
   WorkflowRunStatisticsResponse,
-  WorkflowRunStatisticsSurface,
+  WorkflowRunStatisticsView,
 } from '@valerypopoff/rivet-studio-server-shared/workflow-recording-types.js';
 import type {
   RunEvidenceHandle,
@@ -367,9 +367,7 @@ export interface WorkflowRecordingRepository {
   getWorkflowRecordingSummary(recordingId: string): Promise<WorkflowRecordingRunSummary>;
   listWorkflowRecordingWorkflows(includeEvidence?: boolean): Promise<WorkflowRecordingWorkflowListResponse>;
   listWorkflowRecordingRunsPage(query: WorkflowRecordingPageQuery): Promise<WorkflowRecordingRunsPageResponse>;
-  listWorkflowRunStatisticsCatalog(
-    surface: WorkflowRunStatisticsSurface,
-  ): Promise<WorkflowRunStatisticsCatalogResponse>;
+  listWorkflowRunStatisticsCatalog(view: WorkflowRunStatisticsView): Promise<WorkflowRunStatisticsCatalogResponse>;
   getWorkflowRunStatistics(query: WorkflowRunStatisticsQuery): Promise<WorkflowRunStatisticsResponse>;
   readWorkflowRecordingArtifact(
     recordingId: string,

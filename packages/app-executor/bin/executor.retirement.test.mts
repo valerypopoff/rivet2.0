@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,7 +67,7 @@ for (const resumable of [0, 1, 2])
             RIVET_HA_PROTOCOL: resumable ? '1' : '',
             RIVET_PROCESS_INCARNATION: incarnation,
             RIVET_RUNTIME_PROCESS_ROLE: 'executor',
-            RIVET_VM_MIGRATION_CONTROL_ROOT: '',
+            RIVET_VM_MIGRATION_CONTROL_ROOT: root,
             RIVET_EXECUTOR_HOST: '127.0.0.1',
             RIVET_EXECUTOR_PORT: String(port),
             RIVET_CODE_RUNNER_WORKER_POOL_SIZE: '1',
@@ -137,9 +137,17 @@ for (const resumable of [0, 1, 2])
         },
       };
       send('set-dynamic-data', { project, settings: {} });
+      const marker = join(root, 'vm-migration-maintenance.json');
+      await writeFile(marker, '{}');
+      send('run', { requestId: 'paused', graphId: 'main' });
+      const paused = await waitMessage('error', 'paused');
+      assert.ok(paused.message === 'error');
+      assert.match(paused.data.error, /paused for storage migration/);
+      await rm(marker);
       const preparing = ipcMessage(child, (message) => message.type === 'test-preparing', t.signal);
       send('run', { requestId: 'accepted', graphId: 'main' });
       await preparing;
+      await assert.rejects(access(join(root, 'vm-migration-active-editor-runs')), { code: 'ENOENT' });
       const begin = await command('rivet-retire');
       assert.equal(begin.state, 'draining', 'preparation must be owned before a processor is registered');
       assert.equal((await command('rivet-retirement-query')).state, 'draining');

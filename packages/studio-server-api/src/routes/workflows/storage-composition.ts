@@ -7,7 +7,6 @@ import { flushWorkflowExecutionRecordingPersistence } from './recording-persiste
 import { getManagedWorkflowStorageConfig } from './storage-config.js';
 import { WorkflowStorageServices } from './storage-services.js';
 
-/** The sole serving backend. Historical readers belong to offline migration only. */
 export function createWorkflowStorageServices(): WorkflowStorageServices {
   const config = getManagedWorkflowStorageConfig();
   return new WorkflowStorageServices({

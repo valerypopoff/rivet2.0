@@ -1,3 +1,5 @@
+import { normalizePostgresConnectionString, postgresConnectionConfig } from './postgres.mjs';
+
 function parseEnv(rawValue, parser, fallback) {
   const normalized = rawValue?.trim();
   if (!normalized) {
@@ -35,16 +37,6 @@ function normalizePositiveInt(value, fallback) {
     },
     fallback,
   );
-}
-
-function stripDatabaseSslQueryOptions(rawConnectionString) {
-  try {
-    const url = new URL(rawConnectionString);
-    url.searchParams.delete('sslmode');
-    return url.toString();
-  } catch {
-    return rawConnectionString;
-  }
 }
 
 function parseManagedStorageUrl(rawUrl) {
@@ -195,19 +187,17 @@ export function getManagedRuntimeLibrariesConfig(runtimeSettings) {
     throw new Error(
       'Runtime libraries require authoritative PostgreSQL/S3 settings. Local settings files are retired.',
     );
+  if (!runtimeSettings.databaseConnectionString?.trim()) {
+    throw new Error('Managed runtime-library sync requires a PostgreSQL connection string in deployment storage.');
+  }
   const storageConfig = {
     databaseMode: runtimeSettings.databaseMode,
-    databaseUrl: stripDatabaseSslQueryOptions(runtimeSettings.databaseConnectionString),
+    databaseUrl: normalizePostgresConnectionString(runtimeSettings.databaseConnectionString),
     databaseSslMode: runtimeSettings.databaseSslMode,
     storageUrl: runtimeSettings.storageUrl,
     objectStorageAccessKeyId: runtimeSettings.storageAccessKeyId,
     objectStorageSecretAccessKey: runtimeSettings.storageAccessKey,
   };
-  const databaseUrl = storageConfig.databaseUrl;
-  if (!databaseUrl) {
-    throw new Error('Managed runtime-library sync requires a PostgreSQL connection string in Settings -> Storage');
-  }
-
   const parsedStorageUrl = runtimeSettings?.objectStorageBucket
     ? null
     : storageConfig.storageUrl
@@ -235,7 +225,7 @@ export function getManagedRuntimeLibrariesConfig(runtimeSettings) {
 
   return {
     databaseMode: storageConfig.databaseMode,
-    databaseUrl,
+    databaseUrl: storageConfig.databaseUrl,
     databaseSslMode: storageConfig.databaseSslMode,
     objectStorageBucket,
     objectStorageRegion,
@@ -257,22 +247,5 @@ export function getManagedRuntimeLibrariesConfig(runtimeSettings) {
 }
 
 export function getManagedRuntimeLibrariesPoolConfig(config) {
-  const sharedConfig = {
-    connectionString: config.databaseUrl,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    max: 2,
-  };
-
-  if (config.databaseSslMode === 'disable') {
-    return sharedConfig;
-  }
-
-  return {
-    ...sharedConfig,
-    ssl: {
-      rejectUnauthorized: config.databaseSslMode === 'verify-full',
-    },
-  };
+  return { ...postgresConnectionConfig(config.databaseUrl, config.databaseSslMode), max: 2 };
 }

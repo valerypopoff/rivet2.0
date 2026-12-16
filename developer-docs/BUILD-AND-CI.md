@@ -404,9 +404,9 @@ reported for review rather than rejected by this checker. A reported skipped tes
 is not execution evidence. Do not interpret the report-only policy as meaning
 that output pruning is parked: Skip unused outputs has active per-node coverage.
 
-Test-owned generated artifacts, such as temporary SQLite journals and damaged
-JSON markers used to verify byte preservation, also require the fixture-read
-annotation. Review every filesystem read in an annotated file: the exception
+Test-owned generated artifacts, such as damaged JSON markers used to verify
+byte preservation, also require the fixture-read annotation. Review every
+filesystem read in an annotated file: the exception
 does not authorize mixed production-source assertions. Run the root
 `yarn test:style` gate before committing test changes; the narrower
 `yarn studio-server:verify:test-style` check validates Studio Server suite
@@ -607,6 +607,9 @@ the `.mjs` file directly unless that output is already present and current.
 The same checker derives bounded summaries from the checked node-reference
 pages into
 [`graph-builder-node-help.generated.json`](../packages/app/graphs/graph-builder-node-help.generated.json).
+After editing a node reference overview, regenerate both files before the
+final style check. A summary change also changes the node specification
+and catalog fingerprint. Include both generated diffs with the source docs.
 The live catalog consumes that help map so every built-in has useful search/read
 context without loading source files or full documentation at runtime; the
 node-spec file remains the deterministic freshness and packaging snapshot.
@@ -1381,13 +1384,14 @@ every approved finding. CI accepts only the scanner's normal exit codes 0/1
 before policy validation; unexpected exits and termination remain failures even
 if JSON has already been written. The configured audit still runs afterward.
 
-The November 9, 2026 SQLite repair upgrades the native evaluation-store dependency
-to `rusqlite 0.41.1` / `libsqlite3-sys 0.39.1`, bundling SQLite 3.54.1. This fixes
-[RUSTSEC-2026-0459](https://github.com/rustsec/advisory-db/blob/main/crates/libsqlite3-sys/RUSTSEC-2026-0459.md)
-without an ignore. The SQLite dependency requires Rust 1.89; the desktop now
-declares Rust 1.90 for Tauri 2. Desktop CI uses stable Rust. The existing evaluation-store
-transaction/import tests also check the actual SQLite runtime is at least 3.54.0.
-Keep that runtime check, the lockfile and the fresh unfiltered audit together.
+Desktop CI uses stable Rust. The app declares Rust 1.90 for Tauri 2.
+Evaluations use IndexedDB. The desktop binary bundles no SQLite engine or
+driver crate. The [upgrade reader](EVALUATIONS.md#desktop-upgrades) loads
+the platform library for old data only. Run
+`cargo test --manifest-path packages/app/src-tauri/Cargo.toml --locked`
+on a machine with the system reader available. The tests create temporary
+legacy files and exercise read-only import with committed WAL data. Keep
+the locked dependency checks and fresh unfiltered audit in place.
 
 The November 30 desktop migration replaces Tauri 1 with Tauri 2.12.7,
 its maintained HTTP/updater plugins, and the existing native platform wrappers.

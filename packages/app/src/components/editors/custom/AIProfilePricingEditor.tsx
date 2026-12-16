@@ -118,10 +118,7 @@ export const AIProfilePricingEditor: FC<SharedEditorProps> = ({ node, onChange, 
           <div>Preview rates are for the configured model; the runtime input may select a different model.</div>
         )}
         {aggregateTokenUsageOnly && (
-          <div>
-            This model reports aggregate input/output tokens only; cache rates cannot apply without a reported
-            breakdown.
-          </div>
+          <div>Rivet uses total input and output tokens for this model. Cache rates require separate cache counts.</div>
         )}
       </div>
       <label>

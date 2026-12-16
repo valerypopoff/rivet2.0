@@ -67,9 +67,14 @@ by up to two fields. No database schema setup is needed for your event fields.
 
 Choose the time period beside **Run query** or **Run report**, just above the
 results. Select **Last** and enter a number of hours, days, weeks or months. For
-example, **Last 7 days** covers the 168 hours leading up to each run or export.
-Choose **Exact dates** for fixed local start and end times. The end time is
-exclusive. Switching back to **Last** restores the amount and unit you entered.
+example, **Last 7 days** covers the 168 hours ending when you click Run.
+Each new run or export counts back from the current time.
+
+Switch to **Exact dates** to reuse the local start and end times of the last
+run. For example, if you run **Last 2 hours** at 12:23 and switch at 13:00,
+the inputs still show 10:23 and 12:23. The end time is exclusive.
+If you select a new period and switch before running it, the range ends
+when you switch. Switching back to **Last** restores the amount and unit.
 Saved queries and reports remember the active period. Results show
 timestamps in UTC to the minute. CSV exports retain the full timestamps.
 
@@ -283,8 +288,8 @@ shows a warning rather than presenting an incomplete history as complete.
 Do not replace a running file/SQLite installation with the new images in place.
 Export or transfer data with its previous working release first. Keep old data
 and encryption keys until the new server is verified.
-For a complete filesystem copy or an intact SQLite generation, follow the
-[offline migration and verification procedure](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/vm-to-managed-migration.md#offline-cli-sequence).
+The [upgrade instructions](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/server-stack.md#upgrading-older-installations)
+identify the last revision with the offline importer and its verification guide.
 
 Old file/SQLite Compose, bare-host and tunnel server launch commands are retired. Existing
 running containers are not stopped or deleted by this change.
@@ -415,6 +420,21 @@ While the project is published, `/workflows-latest/<draft-name>` runs the latest
 For a published endpoint, **Endpoint access** controls where _both_ the published and latest routes can be reached. **External** is the default, including for projects published before this control was added. **Internal network only** removes those routes from the external entry point; callers inside the server network can use the internal addresses shown in Project settings. For example, Docker Compose uses `http://api/internal/workflows/<name>` and `http://api/internal/workflows-latest/<draft-name>`; Kubernetes uses service-specific internal addresses instead. This setting takes effect immediately and does not publish draft changes. “External” describes network reachability, **not** anonymous access: the separate bearer-key requirement is under **App Settings → Workflow endpoints → Access control**. Keep that requirement enabled unless another trusted layer protects the routes.
 
 If someone saves the project after you open Project settings, a Publish, Update, or restore action that would capture executable content is rejected as stale. If someone changes its publication settings, any publication or access action from the older view is rejected. Nothing changes because of a rejected action. Refresh and review the current state, then explicitly try again if you still want the change. This prevents accidentally publishing a colleague's new draft. Moving or renaming a project in the editor keeps its published endpoint name and access policy; changing the endpoint name with **Update** changes its URL.
+
+### Follow an endpoint across projects
+
+Open **Run statistics** in the footer and select **Endpoints**. For example,
+if you unpublish `orders` from Project 1 and publish `orders` from Project 2,
+selecting `orders` shows retained runs from both projects. Choose a date range
+that spans the switch. The default view covers successful published runs
+from the last seven days.
+
+To compare the projects separately, switch to **Projects** or open **Run
+statistics** from a project's context menu. This view follows the project
+even if you rename its endpoint.
+
+Keep the old project unpublished if you need its history. Deleting the
+project removes its recordings, and the server's retention rules still apply.
 
 ## Maintenance handover during server updates
 

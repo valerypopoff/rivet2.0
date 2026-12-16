@@ -7,7 +7,7 @@ The [user documentation](../packages/docs/docs/) covers product features.
 
 | Task | Guides |
 | --- | --- |
-| Run a server | [Installation](../deploy/studio-server/README.md) · [Supported stack](studio-server/server-stack.md) · [Move an existing installation](studio-server/vm-to-managed-migration.md) |
+| Run a server | [Installation](../deploy/studio-server/README.md) · [Supported stack](studio-server/server-stack.md) · [Move an existing installation](studio-server/server-stack.md#upgrading-older-installations) |
 | Change the server | [Repository structure](studio-server/repo-structure.md) · [Architecture](studio-server/architecture.md) · [Development and tests](studio-server/development.md) |
 | Ship a release | [Release and recovery](studio-server/release.md) · [Build selection](studio-server/ci-performance.md) · [Container security](studio-server/container-security.md) |
 | Manage a cluster | [Kubernetes](studio-server/kubernetes.md) · [External storage](studio-server/external-storage-deployment.md) · [Capacity](studio-server/resource-sizing.md) · [Autoscaling](studio-server/runtime-autoscaling.md) |

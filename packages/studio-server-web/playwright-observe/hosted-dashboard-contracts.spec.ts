@@ -189,9 +189,7 @@ test('hosted dialogs render the shared theme and project health uses the metadat
         case '/api/workflows/run-statistics/targets':
           json = { surface: 'endpoint', targets: [] };
           break;
-        case '/api/app-settings/local-upgrade/setup':
-          json = { eligible: false };
-          break;
+
         default:
           await route.fulfill({ status: 503, json: { error: 'Unavailable in this isolated UI fixture' } });
           return;

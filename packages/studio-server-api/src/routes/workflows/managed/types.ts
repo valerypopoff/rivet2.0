@@ -210,16 +210,6 @@ export type ImportManagedWorkflowPublishedVersionOptions = {
   datasetsContents: string | null;
 };
 
-/** Raw imported state used only by the offline migration verifier. */
-export type ManagedWorkflowMigrationSnapshot = Omit<
-  ImportManagedWorkflowOptions,
-  'updatedAt' | 'publishedWebApps' | 'publishedVersions' | 'forceSeparatePublishedRevision'
-> & {
-  updatedAt: string;
-  publishedWebApps: ImportManagedWorkflowPublishedWebAppOptions[];
-  publishedVersions: ImportManagedWorkflowPublishedVersionOptions[];
-};
-
 export type ImportManagedWorkflowRecordingOptions = {
   recordingId: string;
   workflowId: string;

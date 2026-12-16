@@ -234,7 +234,8 @@ test(
     try {
       await writeFile(
         dotenv,
-        'RIVET_RELEASE_MAINTENANCE=false\nRIVET_SCHEMA_MIGRATION_RELEASE=other\nRIVET_MANAGED_MAINTENANCE_ENABLED=true\n' +
+        'RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN=old\nRIVET_LOCAL_METADATA_ENCRYPTION_KEY=old\n' +
+          'RIVET_RELEASE_MAINTENANCE=false\nRIVET_SCHEMA_MIGRATION_RELEASE=other\nRIVET_MANAGED_MAINTENANCE_ENABLED=true\n' +
           'RIVET_ROLLING_RETIREMENT_PROTOCOL=other\nRIVET_ROLLING_RETIREMENT_TOKEN=other\nRIVET_PROCESS_INCARNATION=other\n' +
           'RIVET_HA_PROTOCOL=other\nRIVET_POD_NAME=other\nRIVET_HA_HEADLESS_SERVICE=other\nRIVET_HA_BACKEND_NAME=other\nRIVET_BACKEND_API_PORT=9000\nRIVET_BACKEND_EXECUTOR_PORT=9001\n',
       );
@@ -247,7 +248,11 @@ test(
           fileURLToPath(new URL('../lib/load-env.sh', import.meta.url)),
           dotenv,
           process.execPath,
-          JSON.stringify(Object.keys(selected)),
+          JSON.stringify([
+            ...Object.keys(selected),
+            'RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN',
+            'RIVET_LOCAL_METADATA_ENCRYPTION_KEY',
+          ]),
         ],
         { env: { ...process.env, ...selected, RIVET_DEPLOYMENT_TOPOLOGY: 'replicated' }, encoding: 'utf8' },
       );
@@ -275,7 +280,6 @@ function environment({ apiPort, executorPort, healthPort }) {
   };
   // Each behavior fixture owns its control state; never inherit an operator's
   // opt-in production/recovery root from the shell running these tests.
-  delete env.RIVET_LOCAL_METADATA_CONTROL_ROOT;
   return env;
 }
 
@@ -353,7 +357,15 @@ async function waitForHealthStatus(port, status) {
 
 test('combined backend keeps the child environments and loopback configuration separate', async () => {
   const env = environment(await ports());
-  const children = childEnvironments(env);
+  const children = childEnvironments({
+    ...env,
+    RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN: 'retired-supervisor',
+    RIVET_LOCAL_METADATA_ENCRYPTION_KEY: 'retired-key',
+  });
+  for (const child of [children.api, children.executor]) {
+    assert.equal(child.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN, undefined);
+    assert.equal(child.RIVET_LOCAL_METADATA_ENCRYPTION_KEY, undefined);
+  }
   assert.throws(
     () => childEnvironments({ ...env, RIVET_RUNNER_SLOT_ID: 'runtime-2', RIVET_EXECUTION_STARTUP_FENCE: 'runtime-2' }),
     /startup-fenced/,

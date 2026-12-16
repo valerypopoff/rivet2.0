@@ -1,4 +1,5 @@
 import {
+  getRecordedEndpointKey,
   getWorkflowRunStatisticsTargetKey,
   readWorkflowRunCost,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
@@ -14,13 +15,14 @@ import type {
   WorkflowRunStatisticsQuery,
   WorkflowRunStatisticsResponse,
   WorkflowRunStatisticsStatusCounts,
-  WorkflowRunStatisticsSurface,
+  WorkflowRunStatisticsView,
   WorkflowRunStatisticsTarget,
   WorkflowRunStatisticsTargetSummary,
   WorkflowRunCost,
   WorkflowRunCostStatistics,
   WorkflowRunCostBucket,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
+import { releaseEchoId, releaseEchoPath } from './endpoint-names.js';
 
 export type WorkflowRecordingStatisticsRow = {
   workflowId: string;
@@ -45,13 +47,13 @@ type StatisticsBucket = { from: string; to: string; rows: WorkflowRecordingStati
 
 export function buildWorkflowRunStatisticsCatalog(
   rows: readonly (WorkflowRecordingStatisticsRow & { totalRuns?: number })[],
-  surface: WorkflowRunStatisticsSurface,
+  view: WorkflowRunStatisticsView,
 ): WorkflowRunStatisticsCatalogResponse {
   const targets = new Map<string, WorkflowRunStatisticsTargetSummary>();
 
   for (const row of rows) {
-    const target = getTargetForRow(row);
-    if (!target || target.surface !== surface) continue;
+    const target = getTargetForRow(row, view);
+    if (!target) continue;
 
     const key = getWorkflowRunStatisticsTargetKey(target);
     const existing = targets.get(key);
@@ -69,13 +71,17 @@ export function buildWorkflowRunStatisticsCatalog(
       componentLabel: isLatestRow
         ? row.executionIdentity?.componentLabel ?? existing?.componentLabel
         : existing?.componentLabel,
-      endpointNameAtExecution: isLatestRow ? row.endpointNameAtExecution : existing?.endpointNameAtExecution,
+      endpointNameAtExecution: isLatestRow
+        ? view === 'endpoint'
+          ? endpointLabel(row)
+          : row.endpointNameAtExecution
+        : existing?.endpointNameAtExecution,
       isLegacy: existing?.isLegacy ?? isLegacyWebAppRow(row),
     });
   }
 
   return {
-    surface,
+    surface: view === 'web_app' ? 'web_app' : 'endpoint',
     targets: [...targets.values()].sort((left, right) => {
       const latestDifference = (right.latestRunAt ?? '').localeCompare(left.latestRunAt ?? '');
       if (latestDifference) return latestDifference;
@@ -95,7 +101,14 @@ export function buildWorkflowRunStatistics(
 ): WorkflowRunStatisticsResponse {
   const fromMs = parseTime(query.period.from);
   const toMs = parseTime(query.period.to);
-  const currentRows = rows.filter((row) => isInPeriod(row, fromMs, toMs) && matchesQuery(row, query));
+  const matchesTarget = targetFilter(query.target);
+  const currentRows = rows.filter(
+    (row) =>
+      row.runKind !== 'editor' &&
+      (query.runKind === 'both' || row.runKind === query.runKind) &&
+      isInPeriod(row, fromMs, toMs) &&
+      matchesTarget(row),
+  );
   const currentIncluded = currentRows.filter((row) => shouldIncludeStatus(row.status, query));
   const current = summarizeDurations(currentIncluded);
   const aggregation = query.aggregation ?? 'auto';
@@ -191,19 +204,29 @@ export function getStatisticsQueryPeriod(input: { from: string; to: string }): W
   return { from: from.toISOString(), to: to.toISOString() };
 }
 
-function getTargetForRow(row: WorkflowRecordingStatisticsRow): WorkflowRunStatisticsTarget | null {
+function endpointLabel(row: WorkflowRecordingStatisticsRow): string {
+  return row.workflowId === releaseEchoId && row.endpointNameAtExecution === releaseEchoId
+    ? releaseEchoPath
+    : row.endpointNameAtExecution;
+}
+
+function isEndpointRow(row: WorkflowRecordingStatisticsRow): boolean {
+  return row.executionIdentity?.surface === 'workflow_endpoint' || (!row.executionIdentity && !isLegacyWebAppRow(row));
+}
+
+function getTargetForRow(
+  row: WorkflowRecordingStatisticsRow,
+  view: WorkflowRunStatisticsView,
+): WorkflowRunStatisticsTarget | null {
   const identity = row.executionIdentity;
   // Local editor evidence exists solely to make a suspension diagnosable. It
   // must never create a production endpoint or web-app analytics target.
-  if (
-    row.runKind === 'editor' ||
-    identity?.surface === 'editor_local' ||
-    identity?.surface === 'subgraph_project' ||
-    identity?.surface === 'scheduled'
-  )
-    return null;
-  if (identity?.surface === 'workflow_endpoint') {
-    return { surface: 'endpoint', workflowId: row.workflowId };
+  if (row.runKind === 'editor') return null;
+  if (view !== 'web_app') {
+    if (!isEndpointRow(row)) return null;
+    if (view === 'project') return { surface: 'endpoint', workflowId: row.workflowId };
+    const endpointName = getRecordedEndpointKey(endpointLabel(row));
+    return endpointName ? { surface: 'endpoint', endpointName } : null;
   }
   if (hasStableWebAppActionIdentity(identity)) {
     return {
@@ -216,12 +239,12 @@ function getTargetForRow(row: WorkflowRecordingStatisticsRow): WorkflowRunStatis
   if (isLegacyWebAppRow(row)) {
     return { surface: 'web_app', workflowId: row.workflowId, legacyEndpointName: row.endpointNameAtExecution };
   }
-  return { surface: 'endpoint', workflowId: row.workflowId };
+  return null;
 }
 
 function isLegacyWebAppRow(row: WorkflowRecordingStatisticsRow): boolean {
   return (
-    (!row.executionIdentity && row.endpointNameAtExecution.startsWith('/')) ||
+    (!row.executionIdentity && row.endpointNameAtExecution.trimStart().startsWith('/')) ||
     (row.executionIdentity?.surface === 'web_app_action' && !hasStableWebAppActionIdentity(row.executionIdentity))
   );
 }
@@ -236,25 +259,25 @@ function hasStableWebAppActionIdentity(
   return identity?.surface === 'web_app_action' && Boolean(identity.uiGraphId && identity.componentId);
 }
 
-function matchesQuery(row: WorkflowRecordingStatisticsRow, query: WorkflowRunStatisticsQuery): boolean {
-  if (!matchesTarget(row, query.target)) return false;
-  return query.runKind === 'both' || row.runKind === query.runKind;
-}
-
-function matchesTarget(row: WorkflowRecordingStatisticsRow, target: WorkflowRunStatisticsTarget): boolean {
-  if (row.runKind === 'editor' || row.workflowId !== target.workflowId) return false;
-  const identity = row.executionIdentity;
+function targetFilter(target: WorkflowRunStatisticsTarget): (row: WorkflowRecordingStatisticsRow) => boolean {
   if (target.surface === 'endpoint') {
-    return identity?.surface === 'workflow_endpoint' || (!identity && !row.endpointNameAtExecution.startsWith('/'));
+    if (target.endpointName === undefined) {
+      return (row) => row.workflowId === target.workflowId && isEndpointRow(row);
+    }
+    const name = getRecordedEndpointKey(target.endpointName);
+    return (row) => isEndpointRow(row) && getRecordedEndpointKey(endpointLabel(row)) === name;
   }
   if ('legacyEndpointName' in target) {
-    return isLegacyWebAppRow(row) && row.endpointNameAtExecution === target.legacyEndpointName;
+    return (row) =>
+      row.workflowId === target.workflowId &&
+      isLegacyWebAppRow(row) &&
+      row.endpointNameAtExecution === target.legacyEndpointName;
   }
-  return (
-    identity?.surface === 'web_app_action' &&
-    identity.uiGraphId === target.uiGraphId &&
-    identity.componentId === target.componentId
-  );
+  return (row) =>
+    row.workflowId === target.workflowId &&
+    row.executionIdentity?.surface === 'web_app_action' &&
+    row.executionIdentity.uiGraphId === target.uiGraphId &&
+    row.executionIdentity.componentId === target.componentId;
 }
 
 function shouldIncludeStatus(status: WorkflowRecordingStatus, query: WorkflowRunStatisticsQuery): boolean {

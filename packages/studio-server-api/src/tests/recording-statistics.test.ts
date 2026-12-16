@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readWorkflowRunCost } from '../../../studio-server-shared/workflow-recording-types.js';
+import { statisticsSqlRow, type RecordingStatisticsSqlRow } from '../routes/workflows/recording-statistics-sql.js';
+import {
+  getWorkflowRunStatisticsTargetKey,
+  readWorkflowRunCost,
+} from '../../../studio-server-shared/workflow-recording-types.js';
 
 import {
   buildWorkflowRunStatistics,
@@ -101,7 +105,10 @@ test('independent duration and cost grouping uses the same included population',
       cost: { status: 'complete', knownCostUsd: 0.25 },
     }),
   );
-  for (const [aggregation, costAggregation] of [['day', 'week'], ['week', 'day']] as const) {
+  for (const [aggregation, costAggregation] of [
+    ['day', 'week'],
+    ['week', 'day'],
+  ] as const) {
     const query = {
       target: { surface: 'endpoint' as const, workflowId: 'workflow-a' },
       period: { from: '2026-08-03T00:00:00.000Z', to: '2026-08-10T00:00:00.000Z' },
@@ -368,6 +375,84 @@ test('run statistics can group chart buckets by UTC day or ISO week', () => {
   );
 });
 
+test('endpoint statistics follow a name across projects while project statistics follow a project across names', () => {
+  const rows = [
+    row({ endpointNameAtExecution: ' Endpoint ', cost: { status: 'complete', knownCostUsd: 1 } }),
+    row({
+      workflowId: 'workflow-b',
+      sourceProjectName: 'Project B',
+      createdAt: '2026-08-04T14:00:00.000Z',
+      endpointNameAtExecution: 'ENDPOINT',
+      executionIdentity: { surface: 'workflow_endpoint' },
+      durationMs: 300,
+      cost: { status: 'complete', knownCostUsd: 2 },
+    }),
+    row({ endpointNameAtExecution: 'other', durationMs: 900 }),
+    row({ endpointNameAtExecution: 'endpoint', runKind: 'latest', durationMs: 600 }),
+    row({ endpointNameAtExecution: 'endpoint', status: 'failed', durationMs: 700 }),
+    row({ endpointNameAtExecution: 'endpoint', executionIdentity: { surface: 'web_app_action' } }),
+    row({ endpointNameAtExecution: 'endpoint', executionIdentity: { surface: 'scheduled' } }),
+    row({ endpointNameAtExecution: 'endpoint', executionIdentity: { surface: 'subgraph_project' } }),
+    row({ endpointNameAtExecution: 'endpoint', runKind: 'editor' }),
+    row({ endpointNameAtExecution: '/apps/endpoint' }),
+    row({ endpointNameAtExecution: '\t/apps/endpoint' }),
+    row({ endpointNameAtExecution: '' }),
+  ];
+  const endpoints = buildWorkflowRunStatisticsCatalog(rows, 'endpoint');
+  const endpoint = { surface: 'endpoint', endpointName: 'endpoint' } as const;
+  assert.deepEqual(
+    endpoints.targets.map(({ target, totalRuns }) => [target, totalRuns]),
+    [
+      [endpoint, 4],
+      [{ surface: 'endpoint', endpointName: 'other' }, 1],
+    ],
+  );
+  assert.equal(endpoints.targets[0]?.endpointNameAtExecution, 'ENDPOINT');
+  assert.equal(endpoints.targets[0]?.projectName, 'Project B');
+  const projects = buildWorkflowRunStatisticsCatalog(rows, 'project');
+  assert.deepEqual(
+    projects.targets.map(({ target, totalRuns }) => [target.workflowId, totalRuns]),
+    [
+      ['workflow-b', 1],
+      ['workflow-a', 5],
+    ],
+  );
+  assert.notEqual(
+    getWorkflowRunStatisticsTargetKey(endpoint),
+    getWorkflowRunStatisticsTargetKey({ surface: 'endpoint', workflowId: 'endpoint' }),
+  );
+  const query = {
+    target: endpoint,
+    period,
+    runKind: 'published',
+    includeFailed: false,
+    includeWarnings: false,
+  } as const;
+  const result = buildWorkflowRunStatistics(rows, query, { includeCost: true });
+  assert.deepEqual(result.currentStatusCounts, { succeeded: 2, failed: 1, suspicious: 0 });
+  assert.equal(result.current.medianDurationMs, 200);
+  assert.equal(result.cost?.knownCostUsd, 3);
+  assert.equal(result.cost?.averageCompleteCostUsd, 1.5);
+  assert.deepEqual(
+    result.buckets.map((bucket) => bucket.runCount),
+    [1, 1],
+  );
+  assert.deepEqual(
+    result.costBuckets?.map((bucket) => bucket.knownCostUsd),
+    [1, 2],
+  );
+  assert.equal(
+    buildWorkflowRunStatistics(rows, { ...query, runKind: 'both', includeFailed: true }).current.runCount,
+    4,
+  );
+  const project = buildWorkflowRunStatistics(rows, {
+    ...query,
+    target: { surface: 'endpoint', workflowId: 'workflow-a' },
+  });
+  assert.equal(project.current.runCount, 3);
+  assert.equal(project.current.maxDurationMs, 900);
+});
+
 test('statistics catalog keeps endpoints, known web-app actions, and incomplete legacy web-app actions distinct', () => {
   const rows = [
     row(),
@@ -389,7 +474,7 @@ test('statistics catalog keeps endpoints, known web-app actions, and incomplete 
     }),
   ];
 
-  const endpointCatalog = buildWorkflowRunStatisticsCatalog(rows, 'endpoint');
+  const endpointCatalog = buildWorkflowRunStatisticsCatalog(rows, 'project');
   assert.equal(endpointCatalog.targets.length, 1);
   assert.deepEqual(endpointCatalog.targets[0]?.target, { surface: 'endpoint', workflowId: 'workflow-a' });
 
@@ -475,7 +560,7 @@ test('statistics catalog keeps retained targets when the selected query has no m
     runKind: 'latest',
   });
 
-  const catalog = buildWorkflowRunStatisticsCatalog([retainedRow], 'endpoint');
+  const catalog = buildWorkflowRunStatisticsCatalog([retainedRow], 'project');
   assert.deepEqual(
     catalog.targets.map((entry) => entry.target),
     [{ surface: 'endpoint', workflowId: 'workflow-history' }],
@@ -539,7 +624,7 @@ test('statistics catalog excludes local editor and called-project replays', () =
         executionIdentity: { surface: 'subgraph_project', graphId: 'child' },
       }),
     ],
-    'endpoint',
+    'project',
   );
 
   assert.equal(catalog.targets.length, 1);
@@ -558,10 +643,11 @@ test('editor runs never become production statistics, even with missing or confl
     }),
     row({ runKind: 'editor', endpointNameAtExecution: '/apps/legacy' }),
   ];
-  for (const surface of ['endpoint', 'web_app'] as const) {
-    assert.deepEqual(buildWorkflowRunStatisticsCatalog(editorRows, surface).targets, []);
+  for (const view of ['endpoint', 'project', 'web_app'] as const) {
+    assert.deepEqual(buildWorkflowRunStatisticsCatalog(editorRows, view).targets, []);
   }
   for (const target of [
+    { surface: 'endpoint' as const, endpointName: 'project-a' },
     { surface: 'endpoint' as const, workflowId: 'workflow-a' },
     { surface: 'web_app' as const, workflowId: 'workflow-a', uiGraphId: 'ui-a', componentId: 'send' },
     { surface: 'web_app' as const, workflowId: 'workflow-a', legacyEndpointName: '/apps/legacy' },
@@ -579,5 +665,20 @@ test('editor runs never become production statistics, even with missing or confl
     );
     assert.equal(statistics.current.runCount, 0);
     assert.equal(statistics.cost?.runCount, 0);
+  }
+});
+
+test('statistics reject missing or invalid durations', () => {
+  for (const duration_ms of [undefined, null, -1, NaN, Infinity]) {
+    assert.throws(() => statisticsSqlRow({ duration_ms } as RecordingStatisticsSqlRow), /metadata is inconsistent/);
+  }
+});
+
+test('statistics reject invalid aggregate counts', () => {
+  for (const total_runs of ['0', '-1', '1.5', '9007199254740992', 'bad']) {
+    assert.throws(
+      () => statisticsSqlRow({ duration_ms: 1, total_runs } as RecordingStatisticsSqlRow),
+      /count is invalid/,
+    );
   }
 });

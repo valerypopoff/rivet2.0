@@ -38,6 +38,17 @@ export async function verifyRecordingRecompression(
 ) {
   const { pool, blobStore } = context;
   await withDeploymentMigration(getManagedDbPoolConfig(config), 'fixture/rivet', async () => {});
+  // Maintenance must reject an unfinished import even on an already bound installation.
+  await pool.query('CREATE TABLE public.rivet_vm_migration_gate (singleton boolean PRIMARY KEY, phase text)');
+  try {
+    await pool.query("INSERT INTO public.rivet_vm_migration_gate VALUES (true, 'copying')");
+    await assert.rejects(
+      withRecordingOperatorLease(config, 'converter', async () => assert.fail('An incomplete import admitted conversion')),
+      /incomplete legacy import/,
+    );
+  } finally {
+    await pool.query('DROP TABLE public.rivet_vm_migration_gate');
+  }
   const workflowId = 'brotli-recompression-fixture';
   const service = createManagedWorkflowRecordingService({ context });
   const project = { metadata: { id: workflowId, title: 'Brotli fixture', description: '' }, graphs: {} } as Project;
@@ -385,7 +396,7 @@ async function verifyRecompressionCli(
     const output = async (extra: string[] = []) => {
       const result = await invoke(extra);
       assert.equal(result.code, 0, result.stderr);
-      return JSON.parse(result.stdout.trim().split('\n').at(-1)!);
+      return JSON.parse(result.stdout);
     };
     const inventory = await output();
     assert.equal(inventory.mode, 'inventory');

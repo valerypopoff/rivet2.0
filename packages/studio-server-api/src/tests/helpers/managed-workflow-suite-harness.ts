@@ -13,6 +13,7 @@ import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/sch
 import { seedDeploymentStorageSettings } from './seed-deployment-storage.js';
 import { createWorkflowTestRoots } from './workflow-fixtures.js';
 import { runtimeTestRepo } from './runtime-test-entry.js';
+import { managedHistorySettings, startManagedHistoryStorage } from './managed-history-storage.js';
 import { waitForManagedStorage } from './managed-storage-readiness.js';
 
 async function loadManagedSuiteRuntime() {
@@ -37,7 +38,7 @@ export type ManagedFixtureRuntime = {
 };
 export type ManagedSuiteOptions<Runtime extends ManagedFixtureRuntime = ApplicationRuntime> = {
   signal?: AbortSignal;
-  startStorage?: typeof import('./managed-history-storage.js').startManagedHistoryStorage;
+  startStorage?: typeof startManagedHistoryStorage;
   loadRuntime?: () => Promise<Runtime>;
   onRoots?: (roots: Awaited<ReturnType<typeof createWorkflowTestRoots>>) => void;
 };
@@ -92,7 +93,7 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
   let roots: Awaited<ReturnType<typeof createWorkflowTestRoots>> | undefined;
   let previous: Record<string, string | undefined> | undefined;
   let runtime: Runtime | undefined;
-  let owned: Awaited<ReturnType<typeof import('./managed-history-storage.js').startManagedHistoryStorage>> | undefined;
+  let owned: Awaited<ReturnType<typeof startManagedHistoryStorage>> | undefined;
   let setupWork: Promise<void> | undefined;
   let work: Promise<void> | undefined;
   let initialization: Promise<void> | undefined;
@@ -115,37 +116,18 @@ async function createOwnedManagedSuite<Runtime extends ManagedFixtureRuntime>(
     if (initialization) return initialization;
     const started = performance.now();
     work = Promise.resolve().then(async () => {
-      if (!external) {
-        const start = hooks.startStorage ?? (await import('./managed-history-storage.js')).startManagedHistoryStorage;
-        assertOpen();
-        owned = await start({ signal: cancellation.signal });
+      if (external) {
+        await waitForManagedStorage({
+          databaseUrl: external.databaseConnectionString,
+          objectStorageUrl: external.objectStorageEndpoint,
+          timeoutMs: 30000,
+          signal: cancellation.signal,
+        });
+      } else {
+        // The launcher waits for both services before handing off ownership.
+        owned = await (hooks.startStorage ?? startManagedHistoryStorage)({ signal: cancellation.signal });
       }
-      assertOpen();
-      const settings =
-        external ??
-        ({
-          storageMode: 'managed',
-          databaseMode: 'managed',
-          databaseSslMode: 'disable',
-          databaseConnectionString: owned!.databaseUrl,
-          storageUrl: owned!.objectStorageUrl + '/rivet-fixture',
-          objectStorageBucket: 'rivet-fixture',
-          objectStorageEndpoint: owned!.objectStorageUrl,
-          objectStorageRegion: 'us-east-1',
-          objectStoragePrefix: 'workflows/',
-          objectStorageForcePathStyle: true,
-          storageAccessKeyId: 'rivet-history',
-          storageAccessKey: 'local-verification-only',
-          artifactsHostPath: '',
-          updatedAt: null,
-          source: 'app-settings',
-        } satisfies DeploymentStorageRuntimeSettings);
-      await waitForManagedStorage({
-        databaseUrl: settings.databaseConnectionString,
-        objectStorageUrl: settings.objectStorageEndpoint,
-        timeoutMs: 30000,
-        signal: cancellation.signal,
-      });
+      const settings = external ?? managedHistorySettings(owned!, 'rivet-fixture');
       assertOpen();
       const pool = new Pool({ connectionString: settings.databaseConnectionString, connectionTimeoutMillis: 1000 });
       let migrationFailure: unknown;

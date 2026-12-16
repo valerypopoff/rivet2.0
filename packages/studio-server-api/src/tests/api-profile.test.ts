@@ -16,7 +16,6 @@ import {
 } from '../deployment-storage-settings.js';
 import { HostedExecutionCapacityError } from '../hosted-execution/capacity-error.js';
 import { HostedExecutionRuntime, type HostedExecutionScope } from '../hosted-execution/runtime.js';
-import { LocalMetadataTransitionJournal } from '../local-metadata/transition-journal.js';
 import { getStudioMetrics } from '../metrics.js';
 import { createProxySettingsSnapshot } from '../proxy-settings-snapshot.js';
 import { publicRouteSettingsRepository } from '../public-route-settings.js';
@@ -30,7 +29,6 @@ import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-even
 import { disposeRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
 import { writeRuntimeLimitSettings } from '../runtime-limit-settings.js';
 import { createHttpError } from '../utils/httpError.js';
-import { enterVmMigrationMaintenance, leaveVmMigrationMaintenance } from '../vm-migration-maintenance.js';
 import { isWebAppSocketRouteEnabled } from '../web-app-action-websocket.js';
 import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import { writeWorkflowEndpointAuthSettings } from '../workflow-endpoint-auth-settings.js';
@@ -56,7 +54,7 @@ import {
   WEB_APP_TEST_UI_GRAPH_ID,
 } from './helpers/workflow-web-app-fixtures.js';
 
-// test-style: fixture-read: Only the test-owned temporary SQLite journal is read to verify recovery requests leave its bytes unchanged.
+// test-style: fixture-read: Compare the test-owned app-data directory listing before and after a paused startup.
 
 const managedFixture = await createManagedWorkflowSuiteHarness();
 let fixtureStorage: DeploymentStorageRuntimeSettings;
@@ -1007,68 +1005,52 @@ test('proxy startup configuration remains authenticated and readable while stora
   for (const profile of ['combined', 'control'] as const) {
     await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
       const initialSettings = createProxySettingsSnapshot();
-      const control = path.join(process.env.RIVET_APP_DATA_ROOT!, 'local-control');
-      fs.mkdirSync(control, { recursive: true });
-      const journalPath = path.join(control, 'transition.sqlite');
-      const journal = new LocalMetadataTransitionJournal(journalPath);
+      fs.mkdirSync(process.env.RIVET_APP_DATA_ROOT!, { recursive: true });
+      fs.writeFileSync(path.join(process.env.RIVET_APP_DATA_ROOT!, 'vm-migration-maintenance.json'), '{}');
+      const code = 'vm_migration_maintenance';
+      const server = await startServer(profile);
+      const configurationUrl = `${server.baseUrl}/internal/app-settings/proxy-config`;
+      const existingFiles = fs.readdirSync(process.env.RIVET_APP_DATA_ROOT!, { recursive: true }).sort();
       try {
-        await journal.initialize({ create: true });
-      } finally {
-        journal.close();
-      }
-      process.env.RIVET_LOCAL_METADATA_CONTROL_ROOT = control;
-      // A stale process boot revision fences writes independently of maintenance.
-      process.env.RIVET_LOCAL_METADATA_BOOT_REVISION = '0';
-      const journalBytes = fs.readFileSync(journalPath);
-      await enterVmMigrationMaintenance();
-      for (const code of ['vm_migration_maintenance', 'local_metadata_paused']) {
-        // Recreate the API app after the durable fence, as on a paused VM deploy.
-        const server = await startServer(profile);
-        const configurationUrl = `${server.baseUrl}/internal/app-settings/proxy-config`;
-        const existingFiles = fs.readdirSync(process.env.RIVET_APP_DATA_ROOT!, { recursive: true }).sort();
-        try {
-          const configuration = await fetch(configurationUrl, { headers: trustedProxyHeaders() });
-          assert.equal(configuration.status, 200, `${profile}: ${code}`);
-          assert.equal(configuration.headers.get('cache-control'), 'no-store');
-          assert.deepEqual(await configuration.json(), initialSettings);
-          for (const token of ['', 'invalid-token']) {
-            const unauthorized = await fetch(configurationUrl, {
-              headers: { 'x-rivet-proxy-auth': token },
-            });
-            assert.equal(unauthorized.status, 403);
-          }
-          for (const [pathname, method] of [
-            ['/internal/app-settings/proxy-config', 'POST'],
-            ['/internal/app-settings/proxy-config', 'HEAD'],
-            ['/internal/app-settings/proxy-config', 'PUT'],
-            ['/internal/app-settings/proxy-config', 'DELETE'],
-            ['/internal/app-settings/proxy-config/anything', 'GET'],
-            ['/internal/app-settings/proxy-config-extra', 'GET'],
-            ['/internal/executor-runtime-config', 'POST'],
-            ['/internal/executor-runtime-config', 'HEAD'],
-            ['/internal/executor-runtime-config', 'PUT'],
-            ['/internal/executor-runtime-config', 'DELETE'],
-            ['/internal/executor-runtime-config/anything', 'GET'],
-            ['/internal/executor-runtime-config-extra', 'GET'],
-            ['/api/workflows/save', 'POST'],
-            ['/workflows/missing', 'GET'],
-            ['/internal/workflows-latest/missing', 'POST'],
-          ]) {
-            const blocked = await fetch(`${server.baseUrl}${pathname}`, {
-              method,
-              headers: trustedProxyHeaders(),
-            });
-            assert.equal(blocked.status, 503, `${profile}: ${method} ${pathname}`);
-            assert.equal(blocked.headers.get('retry-after'), '60');
-            if (method === 'HEAD') assert.equal(await blocked.text(), '');
-            else assert.equal((await blocked.json()).code, code);
-          }
-          assert.deepEqual(fs.readFileSync(journalPath), journalBytes, 'Recovery reads do not alter the journal.');
-          assert.deepEqual(fs.readdirSync(process.env.RIVET_APP_DATA_ROOT!, { recursive: true }).sort(), existingFiles);
-        } finally {
-          await server.close();
+        const configuration = await fetch(configurationUrl, { headers: trustedProxyHeaders() });
+        assert.equal(configuration.status, 200, `${profile}: ${code}`);
+        assert.equal(configuration.headers.get('cache-control'), 'no-store');
+        assert.deepEqual(await configuration.json(), initialSettings);
+        for (const token of ['', 'invalid-token']) {
+          const unauthorized = await fetch(configurationUrl, {
+            headers: { 'x-rivet-proxy-auth': token },
+          });
+          assert.equal(unauthorized.status, 403);
         }
-        if (code === 'vm_migration_maintenance') await leaveVmMigrationMaintenance();
+        for (const [pathname, method] of [
+          ['/internal/app-settings/proxy-config', 'POST'],
+          ['/internal/app-settings/proxy-config', 'HEAD'],
+          ['/internal/app-settings/proxy-config', 'PUT'],
+          ['/internal/app-settings/proxy-config', 'DELETE'],
+          ['/internal/app-settings/proxy-config/anything', 'GET'],
+          ['/internal/app-settings/proxy-config-extra', 'GET'],
+          ['/internal/executor-runtime-config', 'POST'],
+          ['/internal/executor-runtime-config', 'HEAD'],
+          ['/internal/executor-runtime-config', 'PUT'],
+          ['/internal/executor-runtime-config', 'DELETE'],
+          ['/internal/executor-runtime-config/anything', 'GET'],
+          ['/internal/executor-runtime-config-extra', 'GET'],
+          ['/api/workflows/save', 'POST'],
+          ['/workflows/missing', 'GET'],
+          ['/internal/workflows-latest/missing', 'POST'],
+        ]) {
+          const blocked = await fetch(`${server.baseUrl}${pathname}`, {
+            method,
+            headers: trustedProxyHeaders(),
+          });
+          assert.equal(blocked.status, 503, `${profile}: ${method} ${pathname}`);
+          assert.equal(blocked.headers.get('retry-after'), '60');
+          if (method === 'HEAD') assert.equal(await blocked.text(), '');
+          else assert.equal((await blocked.json()).code, code);
+        }
+        assert.deepEqual(fs.readdirSync(process.env.RIVET_APP_DATA_ROOT!, { recursive: true }).sort(), existingFiles);
+      } finally {
+        await server.close();
       }
     });
   }

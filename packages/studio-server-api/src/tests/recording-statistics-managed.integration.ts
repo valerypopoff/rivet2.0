@@ -1,17 +1,15 @@
-import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import test from 'node:test';
-import { Pool } from 'pg';
-import { familyRows, verifyFamilyQueries } from './helpers/recording-family-fixture.js';
-import { checkStatisticsQueries, statisticsFixture } from './recording-statistics-sql.test.js';
+import { after, before, beforeEach, test } from 'node:test';
+import type { Pool } from 'pg';
+import { startManagedTestDatabase } from './helpers/managed-test-database.js';
+import { verifyFamilyQueries } from './helpers/recording-family-fixture.js';
+import { verifyStatisticsQueries } from './helpers/recording-statistics-fixture.js';
 import {
   recordingStatisticsRowsSql,
   type RecordingStatisticsSqlRow,
 } from '../routes/workflows/recording-statistics-sql.js';
 import { createManagedWorkflowRecordingService } from '../routes/workflows/managed/recordings.js';
-import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
+import { ManagedRecordingEvidence } from '../routes/workflows/managed/recording-evidence.js';
 import type { ManagedWorkflowContext } from '../routes/workflows/managed/context.js';
 import { queryOne, queryRows } from '../routes/workflows/managed/db.js';
 import * as mappers from '../routes/workflows/managed/mappers.js';
@@ -27,9 +25,53 @@ type ExplainPlan = {
   Plans?: ExplainPlan[];
 };
 
+async function verifyEndpointEvidence(context: ManagedWorkflowContext): Promise<void> {
+  const evidence = new ManagedRecordingEvidence(context);
+  const service = createManagedWorkflowRecordingService({ context, evidence });
+  const input = {
+    projectId: 'retired',
+    sourceProjectName: 'Retired',
+    sourceProjectRelativePath: 'Retired.rivet-project',
+    endpointName: 'Handoff',
+    runKind: 'published' as const,
+    executionIdentity: { surface: 'workflow_endpoint' as const, graphId: 'main' },
+  };
+  const replacement = {
+    ...input,
+    projectId: 'replacement',
+    sourceProjectName: 'Replacement',
+    sourceProjectRelativePath: 'Replacement.rivet-project',
+    endpointName: 'handoff',
+  };
+  for (const project of [input, replacement]) {
+    const completed = await evidence.begin(project);
+    await evidence.outcome(completed, { state: 'succeeded', durationMs: 123 });
+    await evidence.unavailable(completed, 'serialization_failed');
+    await evidence.begin(project);
+  }
+  await evidence.begin({ ...replacement, endpointName: 'another' });
+  await evidence.begin({ ...replacement, runKind: 'latest' });
+  const query = {
+    target: { surface: 'endpoint', endpointName: 'handoff' },
+    period: { from: new Date(Date.now() - 60_000).toISOString(), to: new Date(Date.now() + 60_000).toISOString() },
+    runKind: 'published',
+    includeFailed: false,
+    includeWarnings: false,
+  } as const;
+  const catalog = await service.listWorkflowRunStatisticsCatalog('endpoint');
+  const entry = catalog.targets.find(
+    ({ target }) => target.surface === 'endpoint' && target.endpointName === 'handoff',
+  );
+  assert.equal(entry?.totalRuns, 2);
+  const combined = await service.getWorkflowRunStatistics(query);
+  assert.equal(combined.current.runCount, 2);
+  assert.equal(combined.incompleteRuns, 2);
+  const latest = await service.getWorkflowRunStatistics({ ...query, runKind: 'latest' });
+  assert.equal(latest.current.runCount, 0);
+  assert.equal(latest.incompleteRuns, 1);
+}
+
 async function verifySubRunPresence(database: Pool): Promise<void> {
-  await database.query('DROP TABLE workflow_recordings');
-  await migrateManagedWorkflowSchema(database, { logger: { log() {}, warn() {} } });
   const recordingText = JSON.stringify({
     strings: {},
     recording: { events: [{ type: 'start', data: { inputs: { input: { value: { matched: true } } } } }] },
@@ -182,6 +224,7 @@ async function verifySubRunPresence(database: Pool): Promise<void> {
   assert.equal((await browse()).runs.find((run) => run.id === 'root')?.hasSubRuns, true);
   await database.query("DELETE FROM workflow_recordings WHERE recording_id IN ('child', 'nested-child')");
   assert.equal((await browse()).runs.find((run) => run.id === 'root')?.hasSubRuns, false);
+  await verifyEndpointEvidence(context);
   // Exercise the actual service window against a retained history much larger
   // than the page. Existing production indexes/schema only, no test-only index.
   await database.query(`INSERT INTO workflow_recordings (
@@ -273,7 +316,7 @@ async function verifySubRunPresence(database: Pool): Promise<void> {
   await database.query(`UPDATE workflow_recordings SET cost_json = CASE recording_id
     WHEN 'cursor-new' THEN '{"status":"partial","knownCostUsd":0.125}'
     ELSE '{"status":"unknown","knownCostUsd":null}' END WHERE workflow_id = 'cursor'`);
-  const statisticsQuery = recordingStatisticsRowsSql('postgres', {
+  const statisticsQuery = recordingStatisticsRowsSql({
     target: { surface: 'endpoint', workflowId: 'cursor' },
     period: { from: '2026-10-19T00:00:00Z', to: '2026-10-20T00:00:00Z' },
     runKind: 'both',
@@ -306,105 +349,19 @@ async function verifySubRunPresence(database: Pool): Promise<void> {
   );
 }
 
-const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60_000 }).trim();
-let container: string | undefined;
-let pool: Pool | undefined;
-try {
-  container = docker(
-    'run',
-    '--rm',
-    '-d',
-    '--name',
-    `rivet-statistics-${randomUUID()}`,
-    '-p',
-    '127.0.0.1::5432',
-    '-e',
-    'POSTGRES_HOST_AUTH_METHOD=trust',
-    'postgres:16.8-alpine',
-  );
-  const port = docker(
-    'inspect',
-    '--format',
-    '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}',
-    container,
-  );
-  pool = new Pool({
-    connectionString: `postgres://postgres@127.0.0.1:${port}/postgres`,
-    connectionTimeoutMillis: 1_000,
-    max: 1,
-  });
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      await pool.query('SELECT 1');
-      break;
-    } catch (error) {
-      if (Date.now() > deadline) throw error;
-      await delay(100);
-    }
-  }
-  await pool.query(`CREATE TABLE workflow_recordings (
-    recording_id text PRIMARY KEY, workflow_id text NOT NULL, source_project_name text NOT NULL,
-    source_project_relative_path text,
-    created_at timestamptz NOT NULL, run_kind text NOT NULL, status text NOT NULL,
-    duration_ms double precision NOT NULL, endpoint_name_at_execution text NOT NULL,
-    execution_surface text, ui_graph_id_at_execution text, component_id_at_execution text,
-    ui_graph_name_at_execution text, component_type_at_execution text, component_label_at_execution text, cost_json text
-  )`);
-  for (const row of statisticsFixture) {
-    const identity = row.executionIdentity;
-    await pool.query(
-      'INSERT INTO workflow_recordings VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',
-      [
-        row.recordingId,
-        row.workflowId,
-        row.sourceProjectName,
-        row.sourceProjectRelativePath,
-        row.createdAt,
-        row.runKind,
-        row.status,
-        row.durationMs,
-        row.endpointNameAtExecution,
-        identity?.surface ?? null,
-        identity?.uiGraphId ?? null,
-        identity?.componentId ?? null,
-        identity?.uiGraphName ?? null,
-        identity?.componentType ?? null,
-        identity?.componentLabel ?? null,
-        row.cost ? JSON.stringify(row.cost) : null,
-      ],
-    );
-  }
-  const database = pool;
-  await checkStatisticsQueries(
-    'postgres',
-    async ({ sql, values }) => (await database.query<RecordingStatisticsSqlRow>(sql, values)).rows,
-  );
-  console.log('PostgreSQL and SQLite statistics parity passed on real database engines.');
-  await pool.query('DROP TABLE workflow_recordings');
-  await pool.query(`CREATE TABLE workflow_recordings (id text, recording_id text PRIMARY KEY, workflow_id text,
-    execution_surface text, correlation_id text, status text, created_at timestamptz, metadata_json text)`);
-  for (const row of familyRows)
-    await pool.query('INSERT INTO workflow_recordings VALUES ($1,$1,$2,$3,$4,$5,$6,$7)', [
-      row.id,
-      row.workflow,
-      row.surface,
-      row.correlation,
-      row.status,
-      row.created,
-      JSON.stringify({
-        status: row.status,
-        createdAt: row.created,
-        executionIdentity: { surface: row.surface, correlationId: row.correlation },
-      }),
-    ]);
-  await verifyFamilyQueries('managed', async (sql, values) => (await database.query<{ id: string }>(sql, values)).rows);
-  console.log('PostgreSQL family pagination and complete child browsing passed.');
-  await test('PostgreSQL sub-run presence, retention and indexed cost statistics over retained history', () =>
-    verifySubRunPresence(database));
-  await test('PostgreSQL retention policy, protected evidence, bounded batches and atomic rollback', () =>
-    verifyManagedRecordingRetentionContract(database));
-} finally {
-  await pool?.end();
-  if (container) docker('stop', container);
-}
+let database: Awaited<ReturnType<typeof startManagedTestDatabase>>;
+before(async () => {
+  database = await startManagedTestDatabase();
+});
+after(() => database?.close());
+beforeEach(async () => {
+  await database.pool.query('RESET work_mem');
+  await database.pool.query('TRUNCATE workflow_recordings, workflow_run_evidence');
+});
+
+test('PostgreSQL statistics match the in-memory reference', () => verifyStatisticsQueries(database.pool));
+test('PostgreSQL family pagination and complete child browsing', () => verifyFamilyQueries(database.pool));
+test('PostgreSQL endpoint evidence, sub-run presence and indexed cost statistics', () =>
+  verifySubRunPresence(database.pool));
+test('PostgreSQL retention policy, protected evidence, bounded batches and atomic rollback', () =>
+  verifyManagedRecordingRetentionContract(database.pool));

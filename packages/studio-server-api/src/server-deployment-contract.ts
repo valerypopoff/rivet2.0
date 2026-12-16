@@ -1,7 +1,7 @@
 import { isInstallationIdentity } from './installation-identity.js';
 
 /** Validate the supported serving boundary before importing the server or opening stores.
- * Migration tools and compatibility fixtures deliberately do not use this entry point.
+ * Schema tasks have a separate entry point.
  */
 export function assertServerDeploymentContract(env: NodeJS.ProcessEnv = process.env): void {
   const read = (name: string) => env[name]?.trim();
@@ -36,7 +36,7 @@ export function assertServerDeploymentContract(env: NodeJS.ProcessEnv = process.
     env.RIVET_LOCAL_METADATA_UPGRADE_ENABLED === '1'
   ) {
     throw new Error(
-      'Local SQLite serving generations are retired. Export from the previous server and import into a fresh PostgreSQL/S3 installation.',
+      'The configured local storage generation is unsupported. Use the previous release to migrate it before starting this server.',
     );
   }
 }

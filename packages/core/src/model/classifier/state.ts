@@ -221,6 +221,25 @@ export function inspectStateMessages(messages: unknown, check: ClassifierPrepara
   return images;
 }
 
+/** Keep captions and separators in order. OpenRouter and Perplexity use strings and image_url parts. */
+export function inlineDecisionMessages(
+  state: Extract<PreparedClassifierState, { kind: 'messages' }>,
+  encode: (part: string | PreparedClassifierImage) => unknown = (part) =>
+    typeof part === 'string' ? part : { type: 'image_url', image_url: { url: part.dataUrl } },
+): unknown {
+  if (!state.images.length) return systemOneState({ state: '', stateMessages: state.messages }).state;
+  const blocks: unknown[] = [];
+  let imageIndex = 0;
+  for (const [messageIndex, message] of state.messages.entries()) {
+    if (messageIndex) blocks.push(encode('\n\n'));
+    for (const [partIndex, part] of message.parts.entries()) {
+      if (partIndex) blocks.push(encode('\n'));
+      blocks.push(encode(part.type === 'text' ? part.text : state.images[imageIndex++]!));
+    }
+  }
+  return blocks;
+}
+
 /** System One separates images; numbered placeholders retain caption/image associations. */
 export function systemOneState(input: ClassifierState): { state: ClassifierState['state']; images?: string[] } {
   if (!input.stateMessages) return { state: input.state };

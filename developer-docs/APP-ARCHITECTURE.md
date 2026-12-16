@@ -1133,9 +1133,9 @@ Important nuance:
 
 ### App-owned local databases
 
-The browser app uses the app-local `idb` dependency for its IndexedDB owners.
-The desktop app additionally owns a native SQLite database for Evaluations.
-Their persisted identities are compatibility contracts:
+Desktop and standalone browser installations use the app-local `idb` dependency
+for IndexedDB. Each profile owns its data. Keep these database and store names
+stable across upgrades.
 
 - [`state/storage/indexedDB.ts`](../packages/app/src/state/storage/indexedDB.ts)
   owns `jotai-store` version 1 and its `state` object store. Missing values
@@ -1164,24 +1164,28 @@ Their persisted identities are compatibility contracts:
   provider caches one internal connection, resets it after blocking or
   termination, and continues returning a fresh native `IDBDatabase` from the
   public `getDatasetDatabase()` compatibility method.
-- [`providers/EvaluationRunStore.ts`](../packages/app/src/providers/EvaluationRunStore.ts)
-  owns browser database `rivet_evaluation_history` version 1 and its `values`
-  object store. Despite the historical class name, `LocalEvaluationRunStore`
-  implements the complete `EvaluationStore`: reusable library data and
-  project-scoped runs, snapshots, recording manifests, and recording artifacts
-  are separate keyed values in the same backend. On upgrade it adopts the old
-  `evaluation-library` Jotai value and legacy local-storage run keys without
-  deleting the source until the destination write succeeds.
-- [`src-tauri/src/evaluation_store.rs`](../packages/app/src-tauri/src/evaluation_store.rs)
-  owns desktop `evaluations.sqlite3` in Tauri's application-local-data
-  directory. It uses WAL mode, a busy timeout, one key/value table for the same
-  serialized records as the browser store, and a migration-metadata table. On
-  first native use, `TauriEvaluationStore` exports the browser-era values and
-  asks one SQLite transaction to insert, verify, mark, and commit them. A
-  conflict, native failure, or temporarily inaccessible source IndexedDB leaves
-  the source intact and keeps the complete session on the browser backend; the
-  migration remains pending for a later launch. A session must never mix
-  library writes in one backend with run or recording writes in another.
+- [EvaluationRunStore.ts](../packages/app/src/providers/EvaluationRunStore.ts)
+  implements the complete local `EvaluationStore`. Desktop requires IndexedDB.
+  The standalone browser can fall back to local storage only before its first
+  successful IndexedDB access.
+- [EvaluationDatabase.ts](../packages/app/src/providers/EvaluationDatabase.ts)
+  owns `rivet_evaluation_history` version 1 and its `values` store. Keep a
+  connection and its key prefix together. The shared write helper explicitly
+  aborts on exceptions, including synchronous errors after earlier requests
+  succeeded. Await the transaction commit before reporting success.
+  Desktop selects the source on first access, including calls before workspace
+  initialization. The `desktop-evaluation-source:v1` marker lives in `values`.
+  With no previous desktop file or an empty, unfinished browser import,
+  `webview` retains the existing keys and legacy Jotai/local-storage migration.
+  For a completed native store, `imported` selects the `desktop-v1:` key prefix
+  even when the snapshot is empty. The previous WebView copy may contain
+  deleted runs or obsolete definitions. Preserve it and never fall through to
+  its keys when an imported value is absent.
+- [evaluation_import.rs](../packages/app/src-tauri/src/evaluation_import.rs)
+  provides the single upgrade command `read_legacy_evaluations`. It uses the
+  system reader on demand for the fixed app-local file. No caller can pass a
+  path or SQL. See [Evaluations storage and recovery](EVALUATIONS.md#desktop-upgrades)
+  for import checks and retry behavior.
 
 Do not rename these databases/stores, change their versions or key shapes, make
 `deleteDataset` atomic across its currently separate transactions, or split

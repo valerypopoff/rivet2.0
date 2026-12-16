@@ -105,7 +105,7 @@ namespaced separately from `yarn dev`, which starts the desktop app:
 For self-hosting, follow the [server installation guide](deploy/studio-server/README.md).
 Compose staging and production need an installation identity and an immutable
 manifest. For an existing file or SQLite installation, read the
-[migration guide](developer-docs/studio-server/vm-to-managed-migration.md) before upgrading.
+[upgrade instructions](developer-docs/studio-server/server-stack.md#upgrading-older-installations) before upgrading.
 Maintainers deploy the hosted service through [GitHub Actions](developer-docs/studio-server/release.md).
 
 For code ownership and local verification, start with

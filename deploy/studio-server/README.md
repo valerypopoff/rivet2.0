@@ -136,7 +136,7 @@ as the applications. Staging/production ownership is still fail-closed.
 Existing file/SQLite installations are not upgraded in place or automatically
 adopted. Export/transfer with their previous working release first and retain
 their data and keys until the replacement is verified. Follow the
-[offline migration guide](../../developer-docs/studio-server/vm-to-managed-migration.md)
+[upgrade instructions](../../developer-docs/studio-server/server-stack.md#upgrading-older-installations)
 for a complete source copy and an empty managed destination.
 
 ## Kubernetes shape
@@ -176,7 +176,7 @@ Start with [Supported Server Stack](../../developer-docs/studio-server/server-st
 [Architecture](../../developer-docs/studio-server/architecture.md),
 [Development](../../developer-docs/studio-server/development.md),
 [Repository Structure](../../developer-docs/studio-server/repo-structure.md),
-[Migration](../../developer-docs/studio-server/vm-to-managed-migration.md),
+[Older installations](../../developer-docs/studio-server/server-stack.md#upgrading-older-installations),
 [Publication](../../developer-docs/studio-server/workflow-publication.md),
 [Runtime Libraries](../../developer-docs/studio-server/runtime-libraries.md), and
 [Deployment Status](../../developer-docs/studio-server/deployment-status.md).

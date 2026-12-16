@@ -3,18 +3,11 @@
 ## Storage supported by every installation
 
 Rivet Server serves from PostgreSQL and S3-compatible object storage only.
-`studio-server:dev:local-storage` starts private PostgreSQL and MinIO; it does
-not select SQLite or project files. See [offline migration](vm-to-managed-migration.md)
-for the removal boundary and verification status.
+`studio-server:dev:local-storage` starts private PostgreSQL and MinIO.
+Missing managed settings fail startup. See [upgrading older installations](server-stack.md#upgrading-older-installations)
+for recovery with the last revision that included the offline importer.
 
-The old upgrade prompt, SQLite activation/restart routes, local metadata
-provisioner and filesystem runtime-library backend are retired. Missing managed
-settings fail startup instead of importing local settings files or creating a
-local database. Existing files/volumes are never deleted by this change.
-
-Offline legacy-backup readers still understand old files and SQLite input.
-They are import/recovery compatibility code, not a storage mode. Runtime-library
-package caches, temporary downloads and the guarded predecessor-image rollback
+Runtime-library package caches, temporary downloads and the guarded predecessor-image rollback
 projection remain local because they are not the authoritative server database.
 
 ## Workflow events verification
@@ -434,6 +427,15 @@ model ID appears once in the display label (`pplx-decider-v1.1 (27b)`). Unknown
 sizes stay unlabeled; saved IDs and executor requests do not contain display suffixes.
 There is no hosted override or network catalog fetch. Keep saved custom names and
 Model-input connections intact; see the [model-selection contract](../CLASSIFIER-NODES.md#model-selection-ui).
+Gemini Decision 2 is available through Google and OpenRouter in Decision AI run
+and Decision AI Profile. Configure the corresponding execution-host key
+(`GOOGLE_GENERATIVE_AI_API_KEY` or `OPENROUTER_API_KEY`) or save it in Decision AI
+settings. Both routes require nonempty State. Google defaults to
+`gemini-decision-2`. OpenRouter requires selecting `google/gemini-decision-2`
+explicitly. When switching providers, check for an existing pinned model or
+a connected Model input, since either takes precedence over the default. See the
+[Gemini Decision 2 contract](../CLASSIFIER-NODES.md#gemini-decision-2).
+
 Microsoft Decision-1 uses the `openrouter` provider and the native OpenRouter
 Decisions API, default model `microsoft/microsoft-decision-1`. Follow the
 [OpenRouter classifier contract](../CLASSIFIER-NODES.md#microsoft-decision-1-through-openrouter)
@@ -520,8 +522,7 @@ provider cases with `yarn studio-server:ui:observe jev-nodes.spec.ts --grep
   cancellation signal when copying recording and reference queries.
   Keep web-app executable projects paired with their selected datasets and
   resolve the source path and app binding against the saved project.
-- PostgreSQL and object storage own the serving workflow data. Keep file and
-  SQLite readers on the offline import and recovery paths.
+- PostgreSQL and object storage own the serving workflow data.
 - Extend `hosted-runtime-policy.ts` when adding execution dependencies. Supply
   explicit loaders for hosted Evaluation execution as well as serving runs.
   Keep transport credentials and request-context filtering in their owning
@@ -549,7 +550,23 @@ disposable services and require Docker.
 | Hosted execution and Evaluations | `hosted-runtime-policy.test.ts`, `hosted-evaluation-execution.test.ts` | `test:async-managed` |
 | Scheduled execution | `scheduled-run-execution.test.ts`, `scheduled-runs.test.ts` | `test:scheduled-managed` |
 | Recording persistence and retention | `recordings-store.test.ts`, `managed-recordings.test.ts`, `recording-durability.test.ts` | `test:recording-durability-managed` |
-| Offline migration | `migrate-workflow-storage.test.ts`, `local-workflow-catalog.test.ts`, `filesystem-recordings-root.test.ts` | `test:migration-managed` |
+| Endpoint and project statistics, recording families | `recording-statistics.test.ts`, `recording-workflow-scope.test.ts` | `test:statistics-managed` |
+| Settings and runtime-library storage | `settings-repository.test.ts`, `workflow-storage-config.test.ts`, `runtime-library-cleanup.test.ts` | `test:storage-managed` |
+
+Use `withMemoryAppSettings` for unit cases that need the settings contract.
+Supply a saved row through `withDeploymentStorageSettings` when testing URL
+inference or explicit object locations. Configure the backend before calling
+`seedDeploymentStorageSettings` so a missing database cannot silently select a
+unit fixture. Keep file fixtures only where file access itself is being checked. For cleanup tests, include enough inactive releases
+to exceed the retention floor and assert the original deletion plan before
+changing which release is active.
+
+Use `helpers/managed-test-database.ts` for SQL suites. It runs the production
+migrations on a disposable PostgreSQL instance. Each suite resets the tables
+and session settings it changes between tests. Use `helpers/managed-api-storage.ts`
+when multiple API processes need a common database and a pre-created MinIO
+bucket. Keep reusable data builders under `helpers/` so importing a fixture
+cannot register an entire second test suite.
 
 Exercise shutdown both before construction and during initialization. Close
 producer admission before waiting for initialization. All startup callers must
@@ -559,12 +576,11 @@ drain before releasing the managed context.
 
 For reference lookups, check the deadline during initialization, pool handoff
 and active SQL. A lost write or commit acknowledgement must discard the
-connection without replaying the write. For migration tests, create temporary
-roots with the historical settings and snapshot sidecars the reader needs.
+connection without replaying the write.
 
 Use `createWorkflowRecordingQueue` directly for admission, backpressure and
-policy tests. Reserve `createWorkflowRecordingStore` for offline index,
-retention and cleanup behavior. In `recordings-store.test.ts`, hold the first
+policy tests. Use `managed-recordings.test.ts` for storage and retention.
+In `recordings-store.test.ts`, hold the first
 write to distinguish queued work from an active writer and await the drain
 before checking the final write order.
 
@@ -584,8 +600,8 @@ unpublished access rejection, retained history and compact-tree status agreement
 Extend the shared contract for policy changes. Test race conditions and
 integrity checks specific to an adapter in that adapter's suite.
 
-Run `test:async-managed` and `test:scheduled-managed` against their disposable
-PostgreSQL/MinIO fixtures when changing managed lifecycle or shared execution.
+Run `test:async-managed` and `test:scheduled-managed` when changing shared execution
+or lifecycle behavior. Both use isolated PostgreSQL. The async suite also uses MinIO.
 For browser-visible execution/recording changes, use the required headless observe
 runner with `workflow-async-recording.spec.ts`. The disposable API serves real
 recordings and the hosted UI can run from a local preview.
@@ -692,8 +708,8 @@ observer before the Stop action so the test cannot miss the event.
 Real PostgreSQL/MinIO crash, uncertain-write, deletion and blocked-storage checks
 remain in the normal managed lane. Extra repeated latency samples use
 `recording-durability:measure` explicitly; correctness CI does not depend on noisy
-stopwatch comparisons. Legacy replay and offline backup import remain supported;
-their format and recovery checks must stay even when the managed path passes.
+stopwatch comparisons. Preserve compatibility checks for previously saved
+recording objects when changing readers or compression.
 
 ## Serving-path regression checks
 
@@ -727,12 +743,6 @@ an absent leader never replaces the guardian's process-group settlement check.
 See [isolation qualification](hosted-execution-isolation-candidate.md) for current
 evidence and open release gates.
 
-Catalog serving uses `worker: true`; direct adapters remain useful for stopped
-migrations and verification. Await initialization and disposal. Only serializable
-storage options enter the worker; host leases/callbacks stay in the parent.
-Publication preparation and commit are separate commands with a compare-and-swap
-guard, not an unlocked read followed by an unconditional update. Never retry an
-unknown worker commit automatically.
 Managed execution concurrency tests cover published/latest endpoint and web-app
 loads. Concurrent callers still share one route/object load but must not share
 mutable project, attached-data, dataset-provider, access-list or diagnostic state.
@@ -740,35 +750,10 @@ All four paths reject artifacts whose project identity differs from the route's
 selected workflow, before returning executable state.
 Publication regressions mutate a caller-owned precondition object during artifact
 preparation and require a stale-draft conflict with no route/history writes.
-Worker-close and worker-loss regressions delay termination acknowledgement to
-verify that disposal and maintenance leases cannot finish early; queued writes
-are never replayed after worker loss.
-Termination-request failure tests cover both worker loss and normal close: a
-rejected request must not settle jobs, close or drain until a separate `exit`
-event confirms the owner is gone. Repeated shutdown errors remain contained, and
-canceling a drain wait must leave operation counts intact.
-Queue cancellation tests distinguish pre-dispatch cancellation from a dispatched
-write, verify pending-read drain and canceled readiness, and prove generation
-paths cannot be retargeted before lazy startup. A canceled idle wait leaves the
-actual operation running. Close remains usable on a canceled signal view.
-Normal and failed close replies retain drain accounting until worker termination;
-an unused close must not start a worker. Mode-change tests exercise both direct
-and worker adapters: failed initialization leaves the old write policy intact,
-startup does not enter write leases before initialization, and late initialization
-cannot revive a shutting-down owner. Recreate a serving worker backend after
-shutdown; offline direct adapters still support an explicit completed-close reopen.
 
-For a fixed, disposable component comparison, build the API and run
-`yarn workspace @valerypopoff/rivet-studio-server-api serving-refactors:benchmark 40`.
-It checks identical results before timing fresh parse versus detached cached
-materialization, and direct versus worker compact catalog reads. It reports
-p50/p95/max durations, CPU, sampled RSS, event-loop delay and separate worker
-startup. It accepts only a bounded iteration count, never a deployment URL,
-credentials or a storage path.
-
-Focused API tests: `parsed-execution-cache.test.ts`, `catalog-worker.test.ts`,
+Focused API tests include `parsed-execution-cache.test.ts`,
 `managed-schema-cutover.test.ts`, `release-maintenance.test.ts`, `metrics.test.ts`,
-`local-workflow-catalog.test.ts`, `managed-execution-service.test.ts`,
+`managed-execution-service.test.ts`,
 `managed-execution-cache.test.ts`, `managed-execution-invalidation.test.ts`,
 `managed-publication-history.test.ts`, `managed-workflow-schema-migrations.test.ts`,
 `hosted-evaluation-coordinator.test.ts` and `evaluation-runs.test.ts`. The real
@@ -1030,21 +1015,15 @@ controlled animation-frame clock to cover focus changes before deferred autofocu
 
 ## Scheduled runs regression checks
 
-See [Scheduled runs](./scheduled-runs.md) for ownership, storage schema 14 and
-restore safety. After changes, run `yarn build:runtime`, API `test:files` for
-`scheduled-runs.test.ts`, `scheduled-run-execution.test.ts` and
-`managed-workflow-schema-migrations.test.ts`, plus the affected operational
-copy/first-start/recording suites. Run headless
-`yarn studio-server:ui:observe scheduled-runs.spec.ts`; it drives the modal against
+See [Scheduled runs](./scheduled-runs.md#verification) for the test commands,
+including the schema and restore checks. The headless browser test
+`yarn studio-server:ui:observe scheduled-runs.spec.ts` drives the modal against
 a disposable authenticated API process, PostgreSQL scheduler and cross-project
 recording execution, including lost Create/Run/Retry responses, real server
 restart persistence, stale edits, temporary list outages and cancelling a waiting
-HTTP node. Unit checks also cover acknowledgement budgets/rollback and an outcome
-write failure after successful execution. Use `PLAYWRIGHT_BASE_URL` for a frontend served
-directly when the ambient authenticated proxy is unavailable. No Kubernetes
-rehearsal is required for modal changes. Concurrency/clock correctness on managed
-storage also needs the real PostgreSQL integration check described in the feature
-document, rather than relying only on SQL mocks.
+HTTP node. Use `PLAYWRIGHT_BASE_URL` for a directly served frontend when the
+authenticated proxy is unavailable. No Kubernetes rehearsal is required for
+modal changes.
 The real-API browser fixture navigates to `about:blank` to stop dashboard polling
 and drains route handlers with `unrouteAll({ behavior: 'wait' })` before restarting
 or disposing its API. Restart reinstalls the isolated routes and bootstrap mocks
@@ -1054,10 +1033,12 @@ errors. Cleanup still closes both owned servers if browser-route draining fails.
 The standard web suite also includes `scheduled-run-api.test.ts` for malformed
 acknowledgements and overlapping retired-response races; the browser check verifies
 that accepted-action reconnection warnings disappear when the list recovers.
-`scheduled-runs.test.ts` retains fixtures for importing original SQLite schedule
-history and request receipts. These are offline input formats, not live scheduler
-options. Unknown versions and damaged source schemas must fail without DDL.
-Do not delete a source database or weaken schema checks to make an import pass.
+`scheduled-runs.test.ts` exercises calendar, cancellation, rollback and polling
+without Docker. `scheduled-run-execution.test.ts` exercises HTTP and recording
+behavior with PostgreSQL and MinIO. Run `test:scheduled-managed` for the
+database clock, replica claims, acknowledgement limits, atomic rollback and
+outcome write failures. It resets the scheduler tables between cases and uses
+a controlled clock for deterministic lease and retry scenarios.
 
 See [GitHub Actions performance](ci-performance.md) for measured branch-workflow
 bottlenecks, bounded API/browser concurrency, shared desktop artifacts, and the
@@ -1073,8 +1054,7 @@ the public Node loader and the browser download flow, not source-text assertions
 
 Use `yarn studio-server:dev` (the `local-storage` launcher mode). It starts
 private PostgreSQL and MinIO services and provisions the same managed schema
-and object-storage contracts used by external deployments. It does not create
-SQLite metadata or import legacy files implicitly.
+and object-storage contracts used by external deployments.
 
 The server verifies configuration and schema before becoming ready. Missing
 credentials, retired backend selections and unfinished storage operations
@@ -1088,8 +1068,7 @@ without sending a restore request. The layout suite owns tab and spacing checks.
 
 Use the API workspace's `test:files src/tests/api-profile.test.ts` to check
 that retired routes return 404 for authenticated callers before body parsing.
-Run `test:storage-managed` for normal operation and `test:migration-managed`
-for database ownership, concurrent migration exclusion and interrupted upgrades.
+Run `test:storage-managed` for ordinary project, execution and recording operations.
 
 For an HA handover check, set `RIVET_HOUSEKEEPING_TEST_IMAGE` to a locally built
 API image from the checkout and run
@@ -1190,9 +1169,8 @@ families also lose the button. Unknown presence from older API replicas retains
 lazy discovery for compatibility. Already loaded children remain accessible even
 if a stale presence snapshot says false. The flag is not persisted, requires no
 schema migration, and does not fetch replay artifacts or issue per-root HTTP calls.
-The retired SQLite recording indexes remain only for offline legacy-format
-compatibility. Live recording pages use PostgreSQL; internal point lookups,
-migration and retention must not add full-history child-presence aggregation.
+Live recording pages use PostgreSQL. Keep full-history child-presence aggregation
+out of point lookups and retention.
 PostgreSQL materializes the bounded metadata page before projecting presence.
 Its aggregation includes only keys from that page, but counts all retained
 primaries/children for those keys across projects and statuses. This preserves
@@ -1216,20 +1194,19 @@ primary. Counts and page bounds come from the family query, not catalog row tota
 Catalog/status summary counters continue to describe retained recordings, including
 children; deleting a child must not optimistically subtract a family page slot.
 
-`recording-workflow-scope.ts` owns the common metadata-only SQL selection for all
-three backends. Window ranking uses global primary-key cardinality before scope
+`recording-workflow-scope.ts` owns the metadata-only PostgreSQL selection for
+recording families. Window ranking uses global primary-key cardinality before scope
 and status eligibility, preserving ambiguity across pages/projects. This scans
 metadata to compute exact family anchors; it does not read replay artifacts, add
 a materialized index, or change recording compression/retention. Existing API
 clients without `groupByRoot` retain individual-recording pagination. No schema
 migration is needed. Input search remains root-only with its existing cursor contract.
 Regression coverage includes 25 roots/151 descendants, 20/10-page limits, context
-scope, ambiguity, blank keys, deletion and stale replies in the existing SQL,
-SQLite backend, hierarchy and Run recordings browser suites. The existing
-`test:statistics-managed` command also executes family queries on disposable PostgreSQL.
-The managed deployment-contract CI lane runs this command, including actual
-recording-service presence queries on the production migration schema. It checks
-cross-project/failed children, legacy and ambiguous roots, deletion, input-search
+scope, ambiguity, blank keys, deletion and stale replies in the SQL, hierarchy
+and Run recordings browser suites. The managed deployment-contract CI lane runs
+`test:statistics-managed` on the migrated PostgreSQL schema. It checks family
+queries, recording-service presence, failed and cross-project children,
+legacy and ambiguous roots, deletion, input-search
 continuations and a 50,000-row history with low `work_mem`. `EXPLAIN ANALYZE`
 asserts that presence aggregation is bounded by visible-page keys, rather than
 setting an arbitrary wall-clock performance threshold. Timings are diagnostic;
@@ -1460,7 +1437,7 @@ Any or their own project, but are no longer discoverable through that root's
 project scope. Listing never infers relationships from names, timestamps or paths.
 
 Regression coverage: `recording-workflow-scope.test.ts`,
-`workflow-storage-routing.test.ts`, `local-workflow-catalog.test.ts`, and
+`workflow-storage-routing.test.ts` and
 `managed-recordings.test.ts`. Run the complete headless modal observer with
 `yarn studio-server:ui:observe run-recordings-modal.spec.ts` for durations,
 expanded scopes, bad/input filtering, source labels, parent/child deletion,
@@ -1540,14 +1517,6 @@ and caches. Corepack remains available for the separately configured pnpm tool.
 When forwarding a development port, expose only the proxy. Keep internal service
 ports private. Verify dashboard and editor authentication, WebSocket reconnection
 and unsaved edits after a refresh. See [the editor bridge](editor-bridge.md).
-
-## Offline migration verification
-
-SQLite and legacy-file formats are accepted only as offline migration sources.
-Use `sqlite-migration-source.test.ts`, `local-source-budget.test.ts`,
-`local-browser-backup.test.ts` and `test:migration-managed` for source integrity,
-bounded copying, ownership checks and target fencing. See the
-[offline procedure](vm-to-managed-migration.md).
 
 ## Model-node failure controls
 
@@ -1839,19 +1808,20 @@ affinity: `ReadWriteOnce` alone cannot preserve hostPath bytes across nodes.
 
 Proxy startup fetches the authenticated, read-only
 `GET /internal/app-settings/proxy-config` snapshot before starting Nginx. The
-migration request barrier must permit this exact method/path during migration
-maintenance and local-selection restart/validation fences; otherwise recreating
-the proxy while storage is paused locks operators out of the recovery UI. The
-route still requires proxy authentication and returns `Cache-Control: no-store`.
+request barrier must permit this exact method and path while storage admission
+is paused, so the proxy can restart. The route still requires proxy
+authentication and returns `Cache-Control: no-store`.
 Do not broaden this exception to other internal routes, writes, or public GET
 execution routes. `api-profile.test.ts` recreates combined/control API apps after
-persisting each fence and checks unchanged settings/journal bytes, rejected
-credentials, method/path lookalikes, and continued execution/write fencing.
-`vm-migration-maintenance.test.ts` checks exact-route drain accounting and permits
-the recovery read without clearing or rewriting a damaged maintenance marker.
-These tests read only test-owned temporary journal/marker artifacts, not
-implementation source, and carry the required `test-style: fixture-read`
-annotations; see [repository test guardrails](../BUILD-AND-CI.md#yarn-teststyle).
+persisting a maintenance marker and checks rejected credentials, method/path
+lookalikes and continued execution/write fencing.
+`vm-migration-maintenance.test.ts` checks the exact recovery routes and verifies
+that reading them preserves a damaged maintenance marker. The executor also
+honors an existing pause in `RIVET_VM_MIGRATION_CONTROL_ROOT` when configured.
+Run `yarn studio-server:verify:executor-retirement` to verify that removing a
+test pause restores admission and that normal retirement tracks accepted editor
+work without writing lease files into the old control directory.
+See [repository test guardrails](../BUILD-AND-CI.md#yarn-teststyle) for fixture reads.
 The companion executor startup configuration exception is also exact `GET` only;
 its loopback, proxy-token and executor-token requirements remain unchanged.
 
@@ -1983,12 +1953,9 @@ installation. Both use the same managed repositories and split runtime roles.
 | Local development    | Private PostgreSQL and MinIO                         | Control and execution services; editor executor with control               |
 | External development | Explicit PostgreSQL and S3-compatible bucket         | The same managed services                                                  |
 | Staging/production   | Verified PostgreSQL and S3-compatible storage        | Immutable releases with admission and rollout guards                       |
-| Offline migration   | Existing filesystem or SQLite source copy            | Verified import into an empty managed target                               |
 
-`filesystem`, SQLite settings, combined/single-host serving and automatic local
-upgrade are retired. The `local-docker` database label means PostgreSQL, not
-SQLite. A missing managed configuration fails startup rather than choosing a
-local store. Container checks do not replace Kubernetes routing, replacement or
+The `local-docker` database label means PostgreSQL. A missing managed
+configuration fails startup. Container checks do not replace Kubernetes routing, replacement or
 scaling qualification.
 
 ## Local Kubernetes launcher
@@ -2148,7 +2115,7 @@ Managed-state safety:
 - hosted-editor shortcut/focus coverage should also prefer mocked workflow/project routes when the behavior only needs an open project shape, not durable workflow storage
 - browser-only fixture assets must resolve from direct `studio-server-web` dependencies; observable specs must not use another workspace's `package.json` as a module-resolution anchor
 - mutating workflow specs are blocked against Storage-tab `Object storage` mode unless `PLAYWRIGHT_ALLOW_MANAGED_MUTATIONS=1` is set explicitly
-- specs that assert managed virtual workflow paths should call the managed-mode guard and skip under filesystem stacks; filesystem runs should not be expected to produce `/managed/workflows/...` save paths
+- `managed-workflow-tree.spec.ts` verifies the dashboard tree and pagination over 10,000 recordings using a disposable PostgreSQL and MinIO fixture.
 - shared Playwright workflow helpers use Playwright's request context for setup and cleanup, not `page.evaluate(fetch(...))`, so they go through the same proxy-auth path as the real browser shell
 - if a mutating spec creates real workflow state in managed mode, it is responsible for explicit cleanup before the run finishes
 
@@ -2301,8 +2268,7 @@ The supported local stack is `yarn studio-server:dev`, using PostgreSQL and
 MinIO.
 Use the managed container stack for normal development and full hosted browser
 checks. Component-level Vite/API/executor commands are debugging tools; they
-still require the managed deployment configuration and do not initialize local
-file or SQLite stores.
+still require the managed deployment configuration.
 
 The executor receives runtime settings through the authenticated loopback
 endpoint. Keep the existing trusted-proxy and UI authentication boundaries;
@@ -2318,7 +2284,7 @@ for the relevant performance checks.
 
 The `Run recordings` modal can also filter a workflow's runs by recorded request input. It includes both workflow endpoint runs and Rivet web-app button action graph runs. The workflow dropdown shows each workflow's saved recording count as a neutral badge so developers can pick busy histories quickly without implying publish status. Use the `Input JSON path` control with a path such as `$.foo`, an operator such as `==`, and a value such as `bar`. The API evaluates `$` against the root graph input value stored in the recording's `inputs.input.value` event. For workflow endpoint runs, that value is the HTTP request body. For web-app action runs with an `input` graph port, that value is the UI state mapped to that port; if the action target graph uses other input port names instead, `$` falls back to an object of all captured graph input values keyed by port name. Each run row shows the stored `endpointNameAtExecution` value, which is historical metadata from the time the route ran rather than the workflow's current endpoint name. Workflow endpoint runs store the endpoint slug; web-app action runs store the app route path, such as `/apps/my-tool` or `/apps-latest/my-tool`. For `contains`, when the filter value parses as a string, the resolved left operand is treated as full text too; strings are searched as-is, and objects/arrays are searched recursively across object keys and primitive values without JSON escaping, so `$ contains 'request_id'` searches the whole recorded input object and `$.foo contains 'foobar'` can match text nested inside an object at `foo`. Missing paths match `not_exists`, do not match `exists`, and resolve to actual `undefined` for the other operators; the filter value literal `undefined` also parses as `undefined`. Ordering comparisons with `undefined` do not match.
 
-Input filtering never changes recording storage or creates a durable second index. Both backends use `filterRecordingInputWindows`: a response can consume several newest-first keyset windows under one 150 ms budget, including metadata I/O. Windows grow from at least 24 to at most 256 candidates, with a roughly 4,096-candidate response safety cap and an event-loop yield between windows. Only the first request probes the newest artifact by itself; a nearby match returns promptly with already-ready ordered results. Continuations fill their page instead of returning one matching recording or one sparse metadata window per HTTP request. After the budget expires, no additional speculative reads start, but already-ready ordered decisions can be consumed. If metadata I/O or scheduling exhausts the budget before any admission, one candidate must still finish to advance the cursor. A slow candidate is never skipped.
+Input filtering never changes recording storage or creates a durable second index. The PostgreSQL reader uses `filterRecordingInputWindows`. A response can consume several newest-first keyset windows under one 150 ms budget, including metadata I/O. Windows grow from at least 24 to at most 256 candidates, with a roughly 4,096-candidate response safety cap and an event-loop yield between windows. Only the first request probes the newest artifact by itself; a nearby match returns promptly with already-ready ordered results. Continuations fill their page instead of returning one matching recording or one sparse metadata window per HTTP request. After the budget expires, no additional speculative reads start, but already-ready ordered decisions can be consumed. If metadata I/O or scheduling exhausts the budget before any admission, one candidate must still finish to advance the cursor. A slow candidate is never skipped.
 
 Normal page completion carries an internal cancellation reason distinct from errors/client cancellation. The extracted-input cache cancels queued work immediately, but already-admitted work gets at most 250 ms to finish or acquire a consumer from the next request. These abandoned loads still occupy the original cold-load slots; the grace period cannot increase concurrency. Explicit cancellation/error paths receive no grace. New consumers cancel the expiration timer, shared loads retain independent interests, and every consumer receives its own extracted-input object. Invalidation/reset detaches the current load identity: existing consumers may finish their captured read, but later consumers start a fresh read and old completion cannot repopulate or overwrite the cache. Detached reads still cancel when their last consumer leaves; no per-key generation registry is needed.
 
@@ -2332,9 +2298,10 @@ Input-filtered pagination uses an opaque `nextInputAfter` continuation bound to 
 
 The opaque continuation also carries the already-consumed numeric cursor solely for an older client that loses its opaque token mid-search; the opaque composite boundary remains authoritative whenever both are present. Do not derive a numeric cursor from the count of matching rows or from reads merely started: it must advance only through candidates consumed in newest-first order.
 
-To evaluate a recording-input performance change, build the API and run `recording-input:benchmark` with `recent`, `dense`, `sparse`, and `absent` scenarios. It uses a retained offline SQLite fixture schema/query, loopback HTTP pagination, real gzip files with alternating compressibility, production deadlines, and compiled workers. Reports compare single-window and multi-window pagination, async parent-decode and worker-decode paths, cold/warm caches, and two simultaneous cold searches. `--read-latency-ms` delays storage, while `--http-latency-ms` models per-request client latency; neither changes production configuration. First-full-page timing counts accumulated visible results, not the size of one response. Worker queue timing includes waiting before dispatch. Search RSS is sampled, not an exact allocation bound. Independently spawned extraction trials compare full parsing with a benchmark-only tokenizing candidate and report OS peak RSS. The measured tokenizer saves some large-artifact memory but is substantially slower, so production retains native full parsing. Late string tables require reading the whole document, not necessarily retaining it all; they are not by themselves a reason to reject tokenization. See [recording search performance](recording-search-performance.md) for measurements and remaining limitations. PostgreSQL execution plans still require `EXPLAIN (ANALYZE, BUFFERS)` on a representative managed instance; the retained SQLite regression only characterizes legacy-format queries, including failed-only filtering; it is not live-backend qualification.
+To evaluate recording-input performance, build the API and run
+`recording-input:benchmark:managed` as described in [recording search performance](recording-search-performance.md).
 
-The separate `Run statistics` modal uses the PostgreSQL metadata index only, so large replay bundles do not delay timing analysis. It defaults to successful published runs for the preceding seven days and can switch endpoint/web-app action targets with the left-aligned header control, set a 24-hour/7-day/30-day/90-day/custom period, and choose Published, Latest, or Both. A full-width target dropdown sits before the period and version filters and becomes searchable for longer endpoint or web-app action lists; there is no separate target sidebar. It shows the all-run `Run outcomes` counts and percentages first; those outcome rates are independent of duration analysis. A full-width divider and dedicated top spacing separate the following `Statistics` section, which defaults to successful runs and offers explicit include-failed/include-warning controls for median, P95, average, fastest, slowest, and the duration chart. `Chart grouping` keeps the compatible adaptive behavior in `Auto`, or groups non-empty chart buckets by UTC calendar day or Monday-starting ISO week. Metric cards are compact two-line value summaries for the selected period; the query and response intentionally contain no previous-period comparison payload, because period-wide change is inspected through the duration chart and a wider selected period. This avoids reading an unused second time window from the recording index. Chart series deliberately use blue for Median and violet for P95, reserving green/yellow/red for run outcomes. The modal uses the same dark overlay, surface, margins, header spacing, and body spacing contract as `Run recordings`. Duration means processor execution time, not HTTP transport, queueing, or background recording persistence. New rows retain the executed endpoint graph or web-app UI graph/component identity so renames do not merge action histories. Older path-only web-app rows, and malformed historical web-app rows without both stable UI graph and component IDs, are listed under `Legacy action`; historical rows without a leading-slash route remain endpoint runs. Target keys are opaque shared values, never delimiter-joined IDs. The API routes are `GET /api/workflows/run-statistics/targets` and `POST /api/workflows/run-statistics/query`; both are metadata-only reads.
+The **Run statistics** footer action opens **Endpoints**. Search for a name to see the retained runs across all projects that have served it. The **Projects** view follows one project across all of its endpoint names. The project context menu opens that view with the project selected. **Web apps** keeps separate action histories based on UI graph and component IDs. Each view uses recorded metadata, so calculating processor duration and estimated cost does not load replay bundles. See [Run statistics by endpoint and project](./recording-search-performance.md#run-statistics-by-endpoint-and-project) for the API contract, filters and verification steps.
 
 The statistics UI keys the retained-target catalog only to the active surface, and keys timing responses to the active target, period, version, outcome, and chart-grouping controls. A slower or aborted earlier request must never render stale metrics, outcomes, or an old error under newer filters.
 
@@ -2369,17 +2336,11 @@ When adding new code, keep the post-refactor ownership seams explicit instead of
   - DB retry/query helpers stay in `db.ts`
   - transaction sequencing stays in `transactions.ts`
   - row mapping stays in `mappers.ts`
-- offline recording compatibility code stays under `packages/studio-server-api/src/routes/workflows/`
-  - keep `recordings.ts` for explicit legacy-format operations
-  - keep artifact IO in `recordings-artifacts.ts`
-  - keep metadata normalization in `recordings-metadata.ts`
-  - keep index/cleanup/delete maintenance in `recordings-maintenance.ts`
-  - live queue/readiness state belongs in `recording-persistence.ts` and `recording-persistence-queue.ts`; do not import the offline file index into serving
+- Live recording queue and readiness state belong in `recording-persistence.ts` and `recording-persistence-queue.ts`.
 - managed runtime-library orchestration goes under `packages/studio-server-api/src/runtime-libraries/managed/`
   - keep `backend.ts` as the facade
   - keep job persistence, SSE streaming, worker flow, process tracking, and replica cleanup in their focused modules
 - `packages/studio-server-api/src/routes/workflows/storage-composition.ts` creates one owner for the managed workflow repositories
-  - legacy file/SQLite readers belong in explicit offline import/recovery paths, never a serving fallback
 - wrapper-owned app settings use `packages/studio-server-api/src/app-settings/settings-repository.ts`
   - add a domain descriptor for defaults, parsing, schema version/migrations, serialization, and any deliberate fail-closed recovery; do not add another request-path `readFileSync` cache
   - keep reusable primitive validation in `packages/studio-server-api/src/app-settings/schema.ts`; it is a Zod-backed helper layer, not a replacement for domain policy. Domain modules still own their exact fallback, partial-update, stored-value, secret-retention, and fail-closed behavior. Numeric helpers intentionally accept only numbers and numeric strings, never JavaScript-coercible booleans or objects.
@@ -2402,7 +2363,7 @@ When adding new code, keep the post-refactor ownership seams explicit instead of
   - Project summary menus use a 274px width, capped by the viewport, with wrapping names/routes and vertical scrolling. The status strip uses the approved summary palette (#6ad775 / #fad478 with #2d3631 / #39352d bodies), independently of tree-marker colors. Its solid cog inherits black on filled strips and the matching green/yellow on contribution-only strips. Keep "in N referenced projects" together when it fits so the combined status wraps after "here and". `workflow-library-layout.spec.ts` checks width, palette, icon fill, wrapping and click behavior.
   - keep project-settings validation and labels in `projectSettingsForm.ts`
   - keep run-recordings modal shell logic in `RunRecordingsModal.tsx` and its focused UI slices in `RecordingWorkflowSelect.tsx` and `RecordingRunsTable.tsx`
-  - Run statistics targets are a catalog of every retained endpoint or web-app action for the selected surface. Period, published/latest version, and outcome checkboxes apply only to the selected target's query; when they match no runs, preserve the target selection and state that result directly below the filters.
+  - Run statistics lists every retained target in the selected view. Keep the selection when period, version or outcome filters match no runs. Endpoint results combine projects with the same recorded name, so only the Projects view shows a selected project path.
   - portal run-recordings dropdown menus that can open inside the scrollable modal body, such as the input-filter operator select, so option lists are not clipped by modal overflow
   - keep `RuntimeLibrariesSettingsTab.tsx` as the Settings composition surface, `useRuntimeLibrariesState.ts` as the public controller, and `runtimeLibrariesJobStream.ts` as the SSE/log-state helper layer
   - page/components should stay mostly render wiring
@@ -2596,9 +2557,8 @@ when changing packaging, images or installation policy.
 - If the full API suite fails with `ERR_MODULE_NOT_FOUND`, distinguish missing dependencies from missing compiled workspace exports. For missing packages, run `yarn install --immutable` and confirm the importing workspace declares the package directly. For missing `packages/{core,node,evaluations}/dist` exports or the executor bundle, run `yarn studio-server:build:dependencies`, then `yarn check:compiled-workspace-exports` before rerunning. Source-level tests can pass without these artifacts, while API subprocess tests require them. Do not run local API suites concurrently with workspace builds (including the Core rebuild inside `yarn test:style`): cleaning `dist` during a test can produce false module-load failures. CI uses isolated jobs and restores/verifies the artifacts before each consumer starts; do not rebuild silently or weaken checks to hide a broken artifact handoff.
 - Core and Node share `packages/core/bundle.esbuild.cjs`, executed from each workspace's directory. Optional Core-only entrypoints (including `serialization`) must be included only when their source exists in that workspace. `packages/core/test/build/cjs.test.ts` runs the real builder against isolated workspaces with and without serialization and loads the generated CJS exports. Verify changes with both `yarn studio-server:build:dependencies` and `yarn check:compiled-workspace-exports`; a Core-only build does not exercise Node's invocation.
 - Use `packages/studio-server-api/src/tests/helpers/managed-workflow-suite-harness.ts` for disposable PostgreSQL and MinIO. The harness owns the temporary roots, sets and restores the corresponding environment variables, and removes its roots on cleanup. Register cleanup before seeding projects. Its `suite.storage` and the async server share `helpers/workflow-storage.ts`. Pass recording filters in one query object. Publication setup reads a fresh project, draft and publication version for each write. Tests of stale reviews supply their own preconditions to the production command.
-- Reserve local file roots for offline formats. Reset those roots before initializing in-memory settings, since resetting roots invalidates the settings cache. In `filesystem-recordings-root.test.ts`, await `flushWorkflowRecordingMaintenanceForTests()` before inspecting background repair or retention. Serving tests drain `recording-persistence.ts` separately.
 - Multi-process fixtures use `allocateDistinctTestPorts` from `http-server-harness.ts` to reserve their complete loopback port set before releasing any socket. Independently binding and closing three ephemeral listeners can return the same port more than once; the supervisor correctly rejects such configurations. Bind failures reject promptly and release earlier reservations. This prevents reuse within one set, not an atomic socket handoff to child processes; an unrelated process can still claim a released port. Keep the supervisor's distinct-port and startup checks intact rather than hiding collisions with unbounded retries. Keep direct allocator coverage for reuse, real bindings and partial-allocation cleanup; do not recreate the retired local-upgrade runtime suite.
-- Offline legacy-file transaction changes retain `filesystem-project-transactions.test.ts` recovery coverage. Live saves use the managed transaction/catalog tests and must preserve atomic project/dataset updates and cache invalidation.
+- Use the managed transaction and catalog tests to verify atomic project/dataset updates and cache invalidation.
 - The canonical default API file list lives in `deploy/studio-server/scripts/api-test-files.mjs`. `yarn workspace @valerypopoff/rivet-studio-server-api run test` executes that complete manifest serially. CI uses `run-api-tests.mjs --shard-index N --shard-count 4` to divide the same sorted list across isolated runners while preserving `--test-concurrency=1` inside each shard. To run only specific files, use `yarn workspace @valerypopoff/rivet-studio-server-api run test:files -- src/tests/example.test.ts`.
 - The API runner invokes the checked-in Yarn release through the current Node executable, without a shell or global/Corepack shim. App and API CLIs share the strict parser/selection in `scripts/ci/test-shard-options.mjs`; both reject unknown/repeated options, missing or non-integer values, invalid shard coordinates and empty selections, including in `--check` mode. Discovery covers nested `.test`/`.spec` files with `.ts`, `.mts`, `.cts` and `.tsx` suffixes: newly added tests must enter the manifest rather than silently escaping CI. `node --test scripts/ci/api-test-shards.test.mjs scripts/ci/app-test-shards.test.mjs` verifies exact-once coverage, discovery, both real Yarn CLI entrypoints, and a behavioral API shard invocation with a deliberately broken global Yarn on PATH.
 - Use root `yarn test:app` for the complete local App suite: the runner explicitly discovers every supported test suffix and executes batches of at most 32 files, just like CI shards. `scripts/ci/app-test-shards.test.mjs` checks exact-once selection and bounded invocation for both modes. Calling the App workspace's bare `test` script relies on Node/tsx implicit discovery instead and does not guarantee the complete React hook/component and spec coverage.
@@ -2625,7 +2585,6 @@ when changing packaging, images or installation policy.
 - App test shards use the same-commit compiled artifact via `RIVET_APP_TEST_DEPENDENCIES=prebuilt` in CI, with export validation before any test starts. Local `yarn test:app` still builds Core by default; invalid dependency modes fail rather than silently skipping prerequisites. Do not enable prebuilt mode merely to reuse unchecked local output.
   - Full local runs and CI shards execute explicitly discovered files in batches of at most 32, covering every supported TS/TSX/spec suffix exactly once. Do not mix implicit Node discovery with an additional React-only pass: the implicit suffix policy varies by runtime, and both full runs and growing shards need bounded Windows-safe invocations.
 - Use the [chart and migration checks](#main-commands) for Helm and ownership changes.
-- Exercise [offline transfer](vm-to-managed-migration.md) against disposable PostgreSQL and MinIO.
 
 For hosted editor shell changes, keep `packages/studio-server-web/index.html` loading the same font families that Rivet styles reference. Rivet uses both `Roboto` and `Roboto Mono`; loading only the monospace family leaves several upstream panels on browser fallbacks.
 
@@ -2819,9 +2778,8 @@ For published-project save status behavior:
 For workflow-tree stats performance:
 
 1. `GET /api/workflows/tree` should not parse every managed project blob just to show graph/node counts; managed stats come from `workflow_revisions.stats_*`, with a one-time lazy blob read only for legacy revisions that have null stats
-2. managed project metadata comes from PostgreSQL; old `*.wrapper-stats.json` files are legacy inputs, not live authority
-3. project rename, move, and delete flows must move/remove the stats sidecar with the project, but generated stats sidecars should not block user operations the way publication settings or dataset sidecars do
-4. after save, keep status validation separate from stats caching: a no-op save on a published project must stay `Published`, while a real saved change must become `Unpublished changes`
+2. confirm that moving or renaming a project preserves the current revision and its counts
+3. a no-op save keeps a published project `Published`. A real saved change must become `Unpublished changes`.
 
 For routing, authentication and chart changes, follow the [Kubernetes guide](kubernetes.md) and
 [release preflight](release.md#read-only-preflight).
@@ -2857,7 +2815,7 @@ Use the four validation layers intentionally:
   - this is where `yarn studio-server:verify:kubernetes` and Helm lint/template checks belong
 - managed Docker rehearsal:
   - proves managed-state behavior against disposable Postgres plus object storage
-  - use this for workflow-storage migration rehearsal, `workflow-storage:verify`, managed endpoint and published web-app measurement, hosted browser flows, and runtime-library install/remove/readiness checks
+  - use this for managed endpoint and published web-app measurement, hosted browser flows, and runtime-library install/remove/readiness checks
 - live Kubernetes validation:
   - proves the real split topology, ingress/proxy behavior, control-plane versus execution-plane routing, restart boundaries, and execution scaling
   - do not treat chart render success or Docker rehearsal as a substitute for this layer when the question is about real in-cluster behavior
@@ -2872,11 +2830,10 @@ filesystem and Compose-profile scenarios.
 - `yarn workspace @valerypopoff/rivet-studio-server-api run test:storage-managed`
   creates disposable PostgreSQL/MinIO services and checks project save,
   publication, endpoint execution, recording readback and deletion, without
-  creating local project, recording, settings or SQLite files.
+  creating local project, recording or settings files.
 - `yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/workflow-storage-config.test.ts src/tests/docker-launcher-env.test.ts`
   checks storage selection and launcher environment contracts, including
   rejection of retired storage selections.
-- `yarn workspace @valerypopoff/rivet-studio-server-api run test:migration-managed` checks offline imports and deployment ownership in disposable PostgreSQL and MinIO.
 
 These commands do not replace browser acceptance or live-cluster validation.
 Use the managed image/HA rehearsal for the affected deployment lifecycle and

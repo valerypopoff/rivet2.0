@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { Pool, PoolConfig } from 'pg';
 import pg from 'pg';
+import { operatorConnectionConfig } from '../operator-storage.js';
 import { queryRows, withManagedDbRetry } from '../routes/workflows/managed/db.js';
 
 test('canceled recording queries cannot retry and keep active reads owned until settlement', async (t) => {
@@ -112,6 +113,21 @@ test('PostgreSQL TLS policy survives final driver URL parsing', () => {
         }),
       /TLS overrides/,
     );
+  }
+});
+
+test('operator reads preserve the installed search path and apply their own limits last', () => {
+  for (const urlOptions of [true, false]) {
+    const url = new URL('postgresql://rivet@example.test/catalog');
+    const options = '-c search_path=tenant -c default_transaction_read_only=off -c statement_timeout=0';
+    if (urlOptions) url.searchParams.set('options', options);
+    const config = operatorConnectionConfig({ connectionString: url.href }, true, {
+      PGOPTIONS: urlOptions ? '-c search_path=other' : options,
+    });
+    const client = new pg.Client(config);
+    const parameters = (client as unknown as { connectionParameters: PoolConfig }).connectionParameters;
+    assert.equal(parameters.options, options + ' -c statement_timeout=15000 -c default_transaction_read_only=on');
+    assert.equal(parameters.statement_timeout, 15000);
   }
 });
 

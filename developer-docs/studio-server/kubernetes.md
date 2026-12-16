@@ -73,7 +73,7 @@ continues to find existing PostgreSQL and MinIO volumes.
 
 Keep the same environment file for `yarn studio-server:dev:kubernetes-test:ps`,
 `:logs` and `:down`. Check the namespace and persistent volumes before
-recreating a local installation. Use only disposable data for [migration tests](vm-to-managed-migration.md).
+recreating a local installation.
 
 ## Hosted Evaluations
 

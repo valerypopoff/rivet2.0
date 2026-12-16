@@ -28,7 +28,13 @@ import {
   resultFields,
   type CombineDraft,
 } from './workflowEventsCombineDraft';
-import { eventTimeMinute, periodIdentity, resolveEventPeriod, sampledEventType } from './workflowEventsQuery';
+import {
+  eventTimeMinute,
+  periodIdentity,
+  resolveEventPeriod,
+  sampledEventType,
+  withEventRunRange,
+} from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { CombineChart } from './WorkflowEventCharts';
 import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
@@ -61,7 +67,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(''),
     [page, setPage] = useState(0);
-  const [shown, show] = useState<{ q: CombineQuery; result: CombineResult; last: CombineDraft['last'] } | null>(null);
+  const [shown, show] = useState<{ q: CombineQuery; result: CombineResult } | null>(null);
   type Action = { kind: string; controller: AbortController; done: Promise<void> };
   const owner = useRef<Action | null>(null);
   const cancel = useCallback(() => {
@@ -131,10 +137,18 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
     })();
     await action.done;
   };
-  const run = (csv: boolean) =>
+  const run = (csv: boolean) => {
+    // Capture the selection before waiting for a pending field suggestion.
+    let q: CombineQuery;
+    try {
+      q = captureCombine(d);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Invalid Combine query.');
+      return;
+    }
+    const { last } = d;
+    if (!csv && last) set((current) => withEventRunRange(current, last, q));
     void job(csv ? 'csv' : 'query', async (signal) => {
-      const q = captureCombine(d);
-
       if (csv) {
         const blob = await prepareCombinedEventsCsv(q, signal);
         signal.throwIfAborted();
@@ -143,9 +157,10 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
       }
       const result = await requestCombinedEvents(q, signal);
       signal.throwIfAborted();
-      show({ q, result, last: d.last });
+      show({ q, result });
       setPage(0);
     });
+  };
   const suggest = (s: Source) =>
     void job('suggest', async (signal) => {
       const selector = s.selector;
@@ -188,9 +203,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
     modify({ sources: d.sources.map((s) => ({ ...s, keys: [...s.keys, ...Array<string>(n).fill('')].slice(0, n) })) });
   let stale = false;
   try {
-    stale =
-      !!shown &&
-      JSON.stringify(periodIdentity(captureCombine(d), d.last)) !== JSON.stringify(periodIdentity(shown.q, shown.last));
+    stale = !!shown && JSON.stringify(periodIdentity(captureCombine(d), d)) !== JSON.stringify(shown.q);
   } catch {
     stale = !!shown;
   }

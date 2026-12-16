@@ -205,5 +205,5 @@ export async function seedRunCostFixture(manualPricing = false) {
       { uiGraphId: 'cost-ui', slug: 'cost-app', allowedEmails: [] },
     ]);
   }
-  return { workflowId: projects[0]!.metadata.id, endpointName };
+  return { workflowId: projects[0]!.metadata.id, endpointName, relativePath: item.relativePath };
 }

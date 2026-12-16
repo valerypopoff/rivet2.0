@@ -27,7 +27,6 @@ export function selectRuntimeLibrarySource<M extends RuntimeCacheManifest>(
   directory: string | null;
   snapshot: RuntimeLibrarySnapshot | null | undefined;
 };
-export function readRuntimeSnapshotLink(root: string, manifest?: RuntimeCacheManifest): RuntimeLibrarySnapshot;
 export function inspectRuntimeLibraryDirectory(directory: string): Promise<{ integrity: string; bytes: bigint }>;
 export function writeRuntimeCacheManifest(root: string, manifest: RuntimeCacheManifest): Promise<void>;
 export function publishRuntimeLibraryCandidate(

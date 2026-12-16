@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { ClassifierEvaluateNodeImpl, type InternalProcessContext } from '../../../src/index.js';
 import { resolveClassifierApiKey } from '../../../src/model/classifier/credentials.js';
-import { calculateClassifierUsageCost, getClassifierProvider } from '../../../src/model/classifier/providers.js';
+import {
+  calculateClassifierUsageCost,
+  classifierProviders,
+  getClassifierProvider,
+} from '../../../src/model/classifier/providers.js';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -10,8 +14,8 @@ afterEach(() => {
 });
 
 void test('Classifier settings is strict and provider-scoped while Automatic preserves credential precedence', () => {
-  for (const providerId of ['jev', 'liquid', 'openai', 'openrouter', 'perplexity', 'subq', 'baseten']) {
-    const provider = getClassifierProvider(providerId);
+  for (const provider of classifierProviders) {
+    const providerId = provider.id;
     const context = {
       settings: {
         [provider.credentialNames.programmaticName]: 'general',

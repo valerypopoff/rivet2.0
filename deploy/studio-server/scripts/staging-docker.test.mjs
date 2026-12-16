@@ -274,7 +274,6 @@ test('staging refuses changed artifact or named-volume mounts before recreation'
         source: 'rivet_data',
         target: '/home/rivet/.local/share/com.valerypopoff.rivet2',
       },
-      { type: 'volume', source: 'rivet_local_metadata', target: '/data/local-metadata' },
       { type: 'volume', source: 'rivet_project_bundles', target: '/data/project-bundles' },
     ];
     const volumes = [...artifactVolumes, ...namedVolumes];
@@ -378,10 +377,10 @@ test('staging refuses changed artifact or named-volume mounts before recreation'
       () =>
         assertStagingDataMounts(config, expected, {
           Mounts: previous.Mounts.map((mount) =>
-            mount.Destination === '/data/local-metadata' ? { ...mount, Name: 'other_rivet_local_metadata' } : mount,
+            mount.Destination === '/data/rivet-app' ? { ...mount, Name: 'other_rivet_app' } : mount,
           ),
         }),
-      /would change the existing \/data\/local-metadata data volume/,
+      /would change the existing \/data\/rivet-app data volume/,
     );
     assert.throws(
       () =>

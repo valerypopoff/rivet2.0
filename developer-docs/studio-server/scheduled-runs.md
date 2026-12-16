@@ -269,18 +269,19 @@ PostgreSQL/MinIO. Managed schema migration 14 introduced the scheduling tables;
 the current deployment schema contract remains authoritative. Serving verifies
 the tables and never performs DDL.
 
-SQLite schedule files remain an offline legacy import format. Import preserves
-history and request receipts, disables schedules and retires queued/running work.
-Read-only verification must not modify a frozen source. Unsupported schemas fail
-closed; do not delete source files to repair an import. Review and enable restored
-schedules manually. See [migration](vm-to-managed-migration.md).
+When [upgrading an older installation](server-stack.md#upgrading-older-installations), review transferred
+schedules and enable them manually before relying on scheduled execution.
 
 ## Verification
 
+For a fast check without Docker, run
+`yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/scheduled-runs.test.ts`.
+This covers calendar boundaries, preparation cancellation, polling and rollback.
+Use Docker for the HTTP execution and PostgreSQL suites below.
+
 ```powershell
 yarn build:runtime
-yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/scheduled-runs.test.ts src/tests/scheduled-run-execution.test.ts src/tests/managed-workflow-schema-migrations.test.ts
-# Owns an isolated loopback-only PostgreSQL Docker container; no deployment credentials:
+yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/scheduled-run-execution.test.ts src/tests/managed-workflow-schema-migrations.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api test:scheduled-managed
 $env:PLAYWRIGHT_HEADLESS='1'
 $env:PLAYWRIGHT_SLOW_MO='0'
@@ -300,26 +301,19 @@ paused startup with automatic initialization after resume.
 The HTTP fixture also holds a schedule commit across client disconnect and
 maintenance entry, verifying that the drain remains blocked until commit and
 that new mutations are rejected without losing the admitted action.
-The Docker gate verifies real PostgreSQL migration, replica claims, lost-worker fencing and the
-SQLite import's disabled/interrupted safety transform. The existing managed
-deployment-contract CI lane runs this gate; local invocation is opt-in.
-It also verifies that an expired queue entry is retired and fresh work claimed
-in the same transaction, without real-time sleeps.
-The managed gate also checks active-first history and terminal retention against
-an owned overflow fixture using the real PostgreSQL queries.
-Deterministic tests cover calendar boundaries, competing claims, corruption, stale
-leases, CAS, overlap, maintenance, catch-up, acknowledgement restart/deletion,
-cancelled/late preparation, bounded shutdown (including late recording cleanup)
-and restored installation binding. Receipt expiry retains active work; count and
-byte budget rejection is tested for atomic rollback and successful recovery.
-An injected outcome-commit failure verifies that graph success is not rewritten
-as failure and that only one execution occurs.
-An owned overflow fixture covers active-first history discovery and the exact
-terminal retention cap after retiring queued work in the same transaction.
-Admission/deadline tests cover old due instants, restart, unaccepted worker
-reclaim, catch-up expiry and multiple expired entries ahead of fresh work.
-A busy-worker test verifies continued reconciliation with no extra invocation;
-the real execution fixture injects recorder setup failure before acceptance.
+The managed deployment-contract CI lane runs `test:scheduled-managed`. It
+applies the production migrations once in a disposable loopback PostgreSQL
+container, then resets the scheduler tables between cases. Independent pools
+exercise competing claims and a real database-clock restart. Controlled clocks
+cover missed occurrences, stale leases, overlap, retries, maintenance and
+restored installation binding. Queue tests check active-first ordering, the
+terminal history cap and reclaiming fresh work after expired entries.
+
+Receipt tests protect active work, verify acknowledgement replay across restarts
+and check atomic rollback at the count and byte limits. An outcome write failure
+must preserve graph success and prevent automatic replay. Retirement cases cover
+late recording cleanup, outstanding heartbeats and bounded shutdown.
+The real execution fixture injects recorder setup failure before acceptance.
 It also injects acceptance errors before and after commit and verifies that no
 uninvoked root/child recording is published.
 `scheduled-run-api.test.ts` has five focused cases in the regular web suite:

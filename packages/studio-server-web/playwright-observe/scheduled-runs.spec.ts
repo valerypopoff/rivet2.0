@@ -294,10 +294,6 @@ test('scheduled UI uses authenticated real API, survives lost acknowledgements a
                 sync: { epoch: 'scheduled-fixture', revision: 0 },
               },
             });
-          if (url.pathname === '/api/app-settings/local-upgrade/status')
-            return route.fulfill({ json: { available: false } });
-          if (url.pathname === '/api/app-settings/local-upgrade/setup')
-            return route.fulfill({ json: { eligible: false } });
           return route.fulfill({ status: 503, json: { error: 'No ambient fixture API allowed' } });
         },
       );

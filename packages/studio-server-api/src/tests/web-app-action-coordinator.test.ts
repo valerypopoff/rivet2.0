@@ -1,10 +1,41 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import type { Pool } from 'pg';
 
 import { PostgresRivetWebAppRunCoordinator } from '../web-app-action-coordinator.js';
 import { awaitWebAppActionPreflight } from '../routes/workflows/web-app-execution.js';
+import { getManagedPostgresPoolMetrics } from '../managed-postgres-pool.js';
+import { getWebAppActionWebSocketRuntime, initializeWebAppActionWebSockets } from '../web-app-action-websocket.js';
+import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+
+test('web app startup releases the coordinator and pool before reporting a failed initialization', async (t) => {
+  await withMemoryAppSettings(async () => {
+    const server = createServer();
+    const before = getManagedPostgresPoolMetrics();
+    const failure = new Error('Coordinator startup failed');
+    const disposed = t.mock.method(PostgresRivetWebAppRunCoordinator.prototype, 'dispose');
+    t.mock.method(PostgresRivetWebAppRunCoordinator.prototype, 'initialize', async () => {
+      throw failure;
+    });
+    await assert.rejects(initializeWebAppActionWebSockets(server), failure);
+    assert.equal(getWebAppActionWebSocketRuntime(), null);
+    assert.equal(server.listenerCount('upgrade'), 0);
+    assert.deepEqual(getManagedPostgresPoolMetrics(), before);
+    assert.equal(disposed.mock.callCount(), 1);
+
+    const cleanupFailure = new Error('Coordinator cleanup failed');
+    disposed.mock.mockImplementationOnce(async () => { throw cleanupFailure; });
+    await assert.rejects(initializeWebAppActionWebSockets(server), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [failure, cleanupFailure]);
+      return true;
+    });
+    assert.deepEqual(getManagedPostgresPoolMetrics(), before);
+    assert.equal(server.listenerCount('upgrade'), 0);
+  });
+});
 
 for (const kind of ['request', 'acknowledgement'] as const) {
   test(

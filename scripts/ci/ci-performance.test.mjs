@@ -487,7 +487,11 @@ test('balanced editor shards cover every selected spec exactly once and reject i
   assert.deepEqual(selected.sort(), [...editorCiSpecs].sort());
   const shared = editorCiShards.slice(0, -1);
   assert.ok(shared.every((shard) => shard.workers === 2));
-  assert.deepEqual(selectEditorCiShard('7/7').specs, ['backend-restart.spec.ts', 'hosted-subgraph-auth.spec.ts']);
+  assert.deepEqual(selectEditorCiShard('7/7').specs, [
+    'backend-restart.spec.ts',
+    'hosted-subgraph-auth.spec.ts',
+    'managed-workflow-tree.spec.ts',
+  ]);
   assert.equal(selectEditorCiShard('7/7').workers, 1);
   const weights = shared.map((shard) => shard.seconds);
   assert.ok(Math.max(...weights) <= Math.min(...weights) * 1.05);

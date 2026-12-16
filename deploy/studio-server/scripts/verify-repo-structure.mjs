@@ -74,7 +74,6 @@ const requiredPaths = [
   'developer-docs/studio-server/kubernetes.md',
   'developer-docs/studio-server/release.md',
   'developer-docs/studio-server/runtime-libraries.md',
-  'developer-docs/studio-server/vm-to-managed-migration.md',
   'packages/studio-server-api/package.json',
   'packages/studio-server-web/package.json',
   'packages/studio-server-executor/package.json',

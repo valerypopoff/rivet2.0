@@ -30,6 +30,7 @@ import {
   eventFieldSource,
   eventFilterListText,
   eventFilterValues,
+  exactEventPeriod,
   initialWorkflowEventRange,
   parseWorkflowEventRange,
   resolveEventPeriod,
@@ -38,6 +39,7 @@ import {
   rawEventColumnLabel,
   removeWorkflowEventField,
   toEventFilter,
+  withEventRunRange,
   workflowEventQueryIdentity,
   workflowEventFields,
   type WorkflowEventQueryDraft,
@@ -218,6 +220,44 @@ test('Last month clamps to the final local calendar day and preserves wall time'
       to: end.toISOString(),
     });
   }
+});
+
+test('switching an edited Last period to exact dates uses the switch time and ignores an older replay', () => {
+  const last = { amount: 1, unit: 'days' } as const;
+  const ran = withEventRunRange({ ...eventDraft, last }, last, csvQuery);
+  const edited = { ...ran, last: { amount: 2, unit: 'weeks' } as const };
+  const now = Date.parse('2026-12-16T18:27:43.987Z');
+  const replay = withEventRunRange(edited, last, resolveEventPeriod(ran, now));
+  assert.deepEqual(replay, edited);
+  const exact = { ...replay, ...exactEventPeriod(replay, now) };
+  assert.deepEqual(resolveEventPeriod(exact), {
+    from: '2026-12-02T18:27:43.987Z',
+    to: '2026-12-16T18:27:43.987Z',
+  });
+  assert.deepEqual(exact.previousLast, edited.last);
+  const incomplete = { ...edited, last: { ...edited.last, amount: NaN } };
+  assert.deepEqual(resolveEventPeriod({ ...incomplete, ...exactEventPeriod(incomplete, now) }), {
+    from: csvQuery.from,
+    to: csvQuery.to,
+  });
+});
+
+test('loading a saved rolling report discards the previous run even for the same lookback', () => {
+  const last = { amount: 1, unit: 'days' } as const;
+  const draft = newAnalysisDraft({ ...eventDraft, last }, [], []);
+  const ran = withEventRunRange(draft, last, csvQuery);
+  const saved = restoreAnalysis({
+    id: 'saved',
+    name: 'Daily',
+    fields: [],
+    last,
+    query: { mode: 'analytics', source: csvQuery, property: 'events', statistic: 'count' },
+  });
+  // The report picker patches an existing draft.
+  const loaded = { ...ran, ...saved };
+  const now = Date.parse('2026-12-16T18:27:43.987Z');
+  assert.equal(exactEventPeriod(ran, now).to, csvQuery.to);
+  assert.equal(exactEventPeriod(loaded, now).to, new Date(now).toISOString());
 });
 
 test('analytics displays UTC minutes while exporting the original timestamp', () => {

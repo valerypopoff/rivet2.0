@@ -1,7 +1,6 @@
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
-import { MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS } from '../../managed-health.js';
-import { withManagedPostgresPoolMax } from '../../managed-postgres-pool.js';
+import { getManagedDbPoolConfig } from '../../routes/workflows/managed/db.js';
 
 import type {
   JobStatus,
@@ -298,24 +297,7 @@ export function mapJobRow(row: RuntimeLibraryJobRow, logEntries: RuntimeLibraryJ
 }
 
 export function getPoolConfig(config: ManagedRuntimeLibrariesConfig) {
-  const sharedConfig = {
-    connectionString: config.databaseUrl,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS,
-  };
-
-  if (config.databaseSslMode === 'disable') {
-    return withManagedPostgresPoolMax(sharedConfig);
-  }
-
-  return withManagedPostgresPoolMax({
-    ...sharedConfig,
-    ssl: {
-      rejectUnauthorized: config.databaseSslMode === 'verify-full',
-    },
-  });
+  return getManagedDbPoolConfig(config);
 }
 
 export async function queryRows<T extends QueryResultRow>(

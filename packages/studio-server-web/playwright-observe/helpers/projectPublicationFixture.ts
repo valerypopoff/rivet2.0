@@ -14,8 +14,6 @@ export const test = base.extend<{ publicationDashboard: void }>({
           if (request.method() === 'GET') {
             if (pathname === '/api/app-settings/server-ui-session')
               return route.fulfill({ json: { mode: 'none', email: null } });
-            if (pathname === '/api/app-settings/local-upgrade/setup')
-              return route.fulfill({ json: { eligible: false } });
             if (pathname === '/api/workflows/scheduled-runs/summary')
               return route.fulfill({ json: { enabledCount: 0 } });
           }

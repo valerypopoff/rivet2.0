@@ -22,6 +22,7 @@ import {
   encodeEventField,
   initialWorkflowEventRange,
   resolveEventPeriod,
+  withEventRunRange,
   removeWorkflowEventField,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
@@ -108,8 +109,7 @@ export function useWorkflowEventsController({
   const matchesApplied =
     snapshot &&
     desired.query &&
-    workflowEventQueryIdentity(desired.query, draft.last) ===
-      workflowEventQueryIdentity(snapshot.applied, snapshot.last);
+    workflowEventQueryIdentity(desired.query, draft) === workflowEventQueryIdentity(snapshot.applied);
 
   const cancelReads = useCallback(() => {
     metadataRequested.current = false;
@@ -187,6 +187,7 @@ export function useWorkflowEventsController({
     request.current = owner;
     setBusy(true);
     setError('');
+    if (last && !applied) replaceDraft((current) => withEventRunRange(current, last, query));
     try {
       const next = await workflowEventsRequest('query', query, owner.signal);
       if (owner.signal.aborted) return;
@@ -230,7 +231,8 @@ export function useWorkflowEventsController({
       setExportError('');
       return;
     }
-    const last = snapshot ? snapshot.last : draft.last;
+    // Honor mode switches on the same result, but never apply a different unsubmitted lookback.
+    const last = draft.last && snapshot && !matchesApplied ? snapshot.last : draft.last;
     if (query) {
       const restart = last || query.outcomeView;
       const current = restart ? { ...freshQuery(query, last), cursor: undefined, outcomeView: undefined } : query;

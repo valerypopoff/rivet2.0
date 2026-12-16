@@ -28,9 +28,8 @@ export class ScheduledRunStore {
   constructor(
     private readonly transaction: Tx,
     readonly close: () => Promise<void>,
-    private readonly dialect: 'sqlite' | 'postgres' = 'postgres',
   ) {}
-  static postgres(pool: Pool): ScheduledRunStore {
+  static postgres(pool: Pool, clock?: () => number): ScheduledRunStore {
     return new ScheduledRunStore(
       async (operation) => {
         const client = await pool.connect();
@@ -38,9 +37,11 @@ export class ScheduledRunStore {
         try {
           await client.query('BEGIN');
           await client.query('SELECT pg_advisory_xact_lock(8071, 24019)');
-          const now = Number(
-            (await client.query('SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint AS now')).rows[0].now,
-          );
+          const now =
+            clock?.() ??
+            Number(
+              (await client.query('SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint AS now')).rows[0].now,
+            );
           const result = await operation(async (sql, args = []) => (await client.query(sql, args)).rows, now);
           await client.query('COMMIT');
           return result;
@@ -56,7 +57,6 @@ export class ScheduledRunStore {
         }
       },
       () => pool.end(),
-      'postgres',
     );
   }
   list(): Promise<ScheduledRunList> {
@@ -275,10 +275,7 @@ export class ScheduledRunStore {
   }
   tick(owner: string, maxActive = 2, scope: ScheduledRunScope = 'all'): Promise<ClaimedRun | undefined> {
     if (!['all', 'latest', 'published'].includes(scope)) throw new Error('Invalid scheduler scope.');
-    const predicate = (column: string) =>
-      scope === 'all'
-        ? '1=1'
-        : `${this.dialect === 'postgres' ? `(${column}::json->>'version')` : `json_extract(${column}, '$.version')`}='${scope}'`;
+    const predicate = (column: string) => (scope === 'all' ? '1=1' : `(${column}::json->>'version')='${scope}'`);
     return this.transaction(async (q, now) => {
       for (const row of await q(
         "SELECT * FROM rivet_schedule_runs WHERE status IN ('claimed','running') AND lease_until < $1",

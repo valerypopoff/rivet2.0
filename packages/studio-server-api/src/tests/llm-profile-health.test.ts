@@ -16,7 +16,6 @@ import {
 } from '../../../studio-server-shared/llmProfileHealthHttpStore.js';
 import { createApiApp } from '../app.js';
 import { getExpectedProxyAuthToken } from '../auth.js';
-import { FilesystemRivetLLMProfileHealthStore } from '../llm-profile-health/filesystem-store.js';
 import { PostgresRivetLLMProfileHealthStore } from '../llm-profile-health/managed-store.js';
 import {
   flushLLMProfileHealthRecordingOutcomes,
@@ -35,7 +34,6 @@ import {
   renewLLMProfileHealthPermit,
 } from '../llm-profile-health/state.js';
 import { getLLMProfileHealthStore } from '../routes/workflows/storage-backend.js';
-import { verifyClassifierHealthContract } from './helpers/classifier-health-contract.js';
 
 const policy: RivetLLMProfileCircuitBreakerPolicy = {
   failureThreshold: 2,
@@ -504,19 +502,10 @@ test('recording notifications bound active and queued work and drain across fail
   await next;
 });
 
-test('durable health stores reject unscoped runtime identities', async () => {
+test('managed health stores reject unscoped runtime identities', async () => {
   const unscopedIdentity = { ...identity('unscoped-key'), projectId: undefined };
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-llm-health-scope-'));
-  const filesystem = new FilesystemRivetLLMProfileHealthStore(path.join(tempRoot, 'health.sqlite'));
   const managed = new PostgresRivetLLMProfileHealthStore(new FakeManagedHealthPool() as unknown as Pool);
-
-  try {
-    await assert.rejects(async () => filesystem.begin({ identity: unscopedIdentity, policy }), /require a projectId/);
-    await assert.rejects(async () => managed.begin({ identity: unscopedIdentity, policy }), /require a projectId/);
-  } finally {
-    await filesystem.dispose();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
+  await assert.rejects(async () => managed.begin({ identity: unscopedIdentity, policy }), /require a projectId/);
 });
 
 test('a late closed failure cannot extend an already-open circuit', () => {
@@ -581,119 +570,6 @@ test('abandoned closed permits expire without letting a stale finish mutate heal
   );
   assert.equal(staleFinish.snapshot.failureCount, 0);
   assert.equal(staleFinish.snapshot.state, 'closed');
-});
-
-test('filesystem health store serializes half-open probes and resets exact projects without resurrection', async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-llm-health-'));
-  const store = new FilesystemRivetLLMProfileHealthStore(path.join(tempRoot, 'health.sqlite'));
-  const healthIdentity = identity('profile-key');
-  const neighboringIdentity = identity('profile-key-neighbor', 'project-aa');
-  // This is a real persistence concurrency test, so its lease must remain
-  // active while a busy runner schedules both atomic SQLite transactions.
-  // Deliberately tiny lease-expiry behavior belongs in the clock-controlled
-  // state-transition tests above.
-  const filesystemStorePolicy: RivetLLMProfileCircuitBreakerPolicy = {
-    ...policy,
-    halfOpenLeaseMs: 60_000,
-  };
-
-  try {
-    for (let index = 0; index < filesystemStorePolicy.failureThreshold; index += 1) {
-      const attempt = await store.begin({ identity: healthIdentity, policy: filesystemStorePolicy });
-      await store.finish({
-        identity: healthIdentity,
-        policy: filesystemStorePolicy,
-        permitId: attempt.permitId!,
-        outcome: 'unhealthy',
-      });
-    }
-    const neighboringAttempt = await store.begin({ identity: neighboringIdentity, policy: filesystemStorePolicy });
-    await store.finish({
-      identity: neighboringIdentity,
-      policy: filesystemStorePolicy,
-      permitId: neighboringAttempt.permitId!,
-      outcome: 'healthy',
-    });
-
-    await delay(filesystemStorePolicy.openDurationMs + 5);
-    const probes = await Promise.all([
-      store.begin({ identity: healthIdentity, policy: filesystemStorePolicy }),
-      store.begin({ identity: healthIdentity, policy: filesystemStorePolicy }),
-    ]);
-    assert.equal(probes.filter((probe) => probe.disposition === 'allow').length, 1);
-    assert.equal(probes.filter((probe) => probe.disposition === 'deny').length, 1);
-
-    await assert.rejects(
-      store.begin({ identity: identity(healthIdentity.key, 'project-b'), policy: filesystemStorePolicy }),
-      /belongs to a different project scope/,
-    );
-
-    const allowedProbe = probes.find((probe) => probe.disposition === 'allow')!;
-    const renewed = await store.renew({
-      identity: healthIdentity,
-      permitId: allowedProbe.permitId!,
-      leaseDurationMs: 5_000,
-    });
-    assert.ok(renewed.halfOpenLeaseUntil! > Date.now());
-
-    assert.equal((await store.list({ projectId: 'project-a' as never })).length, 1);
-    assert.equal((await store.list({ projectId: 'project-aa' as never })).length, 1);
-    assert.equal(await store.resetProjectKey('project-aa' as never, healthIdentity.key), false);
-    assert.equal((await store.list({ projectId: 'project-a' as never })).length, 1);
-    await store.reset({ projectId: 'project-a' as never });
-    assert.equal((await store.list({ projectId: 'project-a' as never })).length, 0);
-    assert.equal((await store.list({ projectId: 'project-aa' as never })).length, 1);
-
-    await store.finish({
-      identity: healthIdentity,
-      policy: filesystemStorePolicy,
-      permitId: allowedProbe.permitId!,
-      outcome: 'unhealthy',
-    });
-    assert.equal((await store.list({ projectId: 'project-a' as never })).length, 0);
-  } finally {
-    await store.dispose();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test('filesystem profile families isolate administration, resets, and stale permits', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-profile-families-'));
-  const store = new FilesystemRivetLLMProfileHealthStore(path.join(root, 'health.sqlite'));
-  const llm = identity('llm-family');
-  const classifier = {
-    ...identity('classifier-family'),
-    family: 'classifier' as const,
-    provider: 'liquid',
-    model: 'd1',
-  };
-  try {
-    const llmPermit = await store.begin({ identity: llm, policy });
-    const classifierPermit = await store.begin({ identity: classifier, policy });
-    assert.equal((await store.listAdmin({ projectId: llm.projectId!, family: 'llm' })).length, 1);
-    assert.equal((await store.listAdmin({ projectId: llm.projectId!, family: 'classifier' })).length, 1);
-    assert.equal(await store.resetProjectKey(llm.projectId!, llm.key, 'classifier'), false);
-    await assert.rejects(store.begin({ identity: { ...llm, family: 'classifier' }, policy }), /scope/);
-    await store.reset({ projectId: llm.projectId!, family: 'classifier' });
-    await store.finish({ identity: classifier, policy, permitId: classifierPermit.permitId!, outcome: 'unhealthy' });
-    assert.equal((await store.list({ family: 'classifier' })).length, 0);
-    assert.equal((await store.list({ family: 'llm' })).length, 1);
-    await store.finish({ identity: llm, policy, permitId: llmPermit.permitId!, outcome: 'healthy' });
-  } finally {
-    await store.dispose();
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
-
-test('classifier suspension coordinates two SQLite connections, recording evidence and recovery/reset fencing', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-classifier-health-'));
-  const stores = [0, 1].map(() => new FilesystemRivetLLMProfileHealthStore(path.join(root, 'health.sqlite')));
-  try {
-    await verifyClassifierHealthContract(stores);
-  } finally {
-    await Promise.all(stores.map((store) => store.dispose()));
-    await fs.rm(root, { recursive: true, force: true });
-  }
 });
 
 test('managed profile families isolate reset operations and preserve legacy LLM entries', async () => {
@@ -792,60 +668,48 @@ test('a recording with no matching profile failure takes one read and no transac
   assert.match(pool.queries[0]!, /^select 1 from llm_profile_health /);
 });
 
-test('filesystem and managed health stores persist recording evidence for active suspensions', async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-llm-health-evidence-'));
-  const filesystem = new FilesystemRivetLLMProfileHealthStore(path.join(tempRoot, 'health.sqlite'));
-  const managed = new PostgresRivetLLMProfileHealthStore(new FakeManagedHealthPool() as unknown as Pool);
+test('managed health stores persist recording evidence for active suspensions', async () => {
+  const store = new PostgresRivetLLMProfileHealthStore(new FakeManagedHealthPool() as unknown as Pool);
+  const label = 'managed';
+  const healthIdentity = identity(`evidence-${label}`);
+  const first = await store.begin({ identity: healthIdentity, policy });
+  await store.finish({
+    identity: healthIdentity,
+    policy,
+    permitId: first.permitId!,
+    outcome: 'unhealthy',
+    executionCorrelationId: `${label}-first`,
+  });
+  const second = await store.begin({ identity: healthIdentity, policy });
+  await store.finish({
+    identity: healthIdentity,
+    policy,
+    permitId: second.permitId!,
+    outcome: 'unhealthy',
+    executionCorrelationId: `${label}-second`,
+  });
+  await store.recordRecordingOutcome({
+    correlationId: `${label}-first`,
+    availability: 'disabled',
+  });
+  await store.recordRecordingOutcome({
+    correlationId: `${label}-second`,
+    availability: 'available',
+    recordingId: `${label}-recording`,
+  });
 
-  try {
-    for (const [label, store] of [
-      ['filesystem', filesystem],
-      ['managed', managed],
-    ] as const) {
-      const healthIdentity = identity(`evidence-${label}`);
-      const first = await store.begin({ identity: healthIdentity, policy });
-      await store.finish({
-        identity: healthIdentity,
-        policy,
-        permitId: first.permitId!,
-        outcome: 'unhealthy',
-        executionCorrelationId: `${label}-first`,
-      });
-      const second = await store.begin({ identity: healthIdentity, policy });
-      await store.finish({
-        identity: healthIdentity,
-        policy,
-        permitId: second.permitId!,
-        outcome: 'unhealthy',
-        executionCorrelationId: `${label}-second`,
-      });
-      await store.recordRecordingOutcome({
-        correlationId: `${label}-first`,
-        availability: 'disabled',
-      });
-      await store.recordRecordingOutcome({
-        correlationId: `${label}-second`,
-        availability: 'available',
-        recordingId: `${label}-recording`,
-      });
+  const [entry] = await store.listAdmin({ projectId: healthIdentity.projectId! });
+  assert.ok(entry);
+  assert.deepEqual(
+    entry.contributingRuns.map((run) => run.availability),
+    ['disabled', 'available'],
+  );
+  assert.equal(entry.contributingRuns[1]?.recordingId, `${label}-recording`);
+  assert.equal(entry.contributingRuns[1]?.triggeredSuspension, true);
 
-      const [entry] = await store.listAdmin({ projectId: healthIdentity.projectId! });
-      assert.ok(entry);
-      assert.deepEqual(
-        entry.contributingRuns.map((run) => run.availability),
-        ['disabled', 'available'],
-      );
-      assert.equal(entry.contributingRuns[1]?.recordingId, `${label}-recording`);
-      assert.equal(entry.contributingRuns[1]?.triggeredSuspension, true);
-
-      await store.markRecordingDeleted(`${label}-recording`);
-      const [afterDelete] = await store.listAdmin({ projectId: healthIdentity.projectId! });
-      assert.equal(afterDelete?.contributingRuns[1]?.availability, 'deleted');
-    }
-  } finally {
-    await filesystem.dispose();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
+  await store.markRecordingDeleted(`${label}-recording`);
+  const [afterDelete] = await store.listAdmin({ projectId: healthIdentity.projectId! });
+  assert.equal(afterDelete?.contributingRuns[1]?.availability, 'deleted');
 });
 test('HTTP health clients preserve runtime requests and scope administration by project', async () => {
   const requests: Array<{ url: string; init: RequestInit }> = [];

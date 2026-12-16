@@ -16,8 +16,6 @@ import { ManagedWorkflowExecutionService } from './execution-service.js';
 import { createManagedWorkflowPublicationService } from './publication.js';
 import { createManagedRecordingRepository } from './recordings.js';
 import { flushEvidenceWork } from '../recording-evidence-work.js';
-import { readManagedWorkflowMigrationSnapshot } from './migration-snapshot.js';
-import type { ManagedWorkflowMigrationSnapshot } from './types.js';
 
 export class ManagedWorkflowBackend implements ManagedWorkflowResources {
   readonly bundles;
@@ -135,10 +133,6 @@ export class ManagedWorkflowBackend implements ManagedWorkflowResources {
 
   async checkHealth(context?: RuntimeHealthCheckContext): Promise<void> {
     await this.#context.checkHealth(context);
-  }
-
-  async readWorkflowMigrationSnapshot(relativePath: string): Promise<ManagedWorkflowMigrationSnapshot | null> {
-    return readManagedWorkflowMigrationSnapshot(this.#context, relativePath);
   }
 
   async getLLMProfileHealthStore() {

@@ -85,16 +85,12 @@ const relevantEnvKeys = [
   'RIVET_RECORDINGS_MAX_RUNS_PER_ENDPOINT',
   'RIVET_RECORDINGS_RETENTION_DAYS',
   'RIVET_STORAGE_MODE',
-  'RIVET_ARTIFACTS_HOST_PATH',
-  'RIVET_DATABASE_MODE',
-  'RIVET_DATABASE_CONNECTION_STRING',
-  'RIVET_DATABASE_SSL_MODE',
-  'RIVET_STORAGE_URL',
-  'RIVET_STORAGE_ACCESS_KEY_ID',
-  'RIVET_STORAGE_ACCESS_KEY',
   'RIVET_STORAGE_BACKEND',
-  'RIVET_WORKFLOWS_STORAGE_BACKEND',
   'RIVET_DATABASE_URL',
+  'RIVET_WORKFLOWS_STORAGE_BACKEND',
+  'RIVET_WORKFLOWS_DATABASE_CONNECTION_STRING',
+  'RIVET_WORKFLOWS_STORAGE_URL',
+  'RIVET_WORKFLOWS_STORAGE_ACCESS_KEY_ID',
   ...apiRoutingEnvKeys,
   'RIVET_WEB_APPS_AUTH_MODE',
   'OAUTH_AUTHORIZE_URL',
@@ -821,6 +817,10 @@ test('Deployment storage settings ignore retired storage aliases after they are 
       storageAccessKey: 'saved-secret',
     });
 
+    process.env.RIVET_STORAGE_MODE = 'filesystem';
+    process.env.RIVET_WORKFLOWS_DATABASE_CONNECTION_STRING = 'postgresql://ignored@legacy.example.test/rivet';
+    process.env.RIVET_WORKFLOWS_STORAGE_URL = 'https://legacy-bucket.lon1.digitaloceanspaces.com';
+    process.env.RIVET_WORKFLOWS_STORAGE_ACCESS_KEY_ID = 'legacy-key';
     process.env.RIVET_STORAGE_BACKEND = 'filesystem';
     process.env.RIVET_DATABASE_URL = 'postgresql://legacy-user:legacy-pass@example-db:5432/legacy';
     process.env.RIVET_WORKFLOWS_STORAGE_BACKEND = 'filesystem';

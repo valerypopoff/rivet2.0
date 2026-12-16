@@ -1,15 +1,11 @@
 import { parseArgs } from 'node:util';
-import { Pool } from 'pg';
-import { readDeploymentStorageBootstrapSettings } from '../deployment-storage-settings.js';
-import {
-  getManagedWorkflowStorageConfig,
-  getManagedWorkflowStorageConfigFromSettings,
-} from '../routes/workflows/storage-config.js';
+import { createPostgresPool } from '../managed-postgres-pool.js';
+import { readInstalledWorkflowStorageConfig } from '../operator-storage.js';
 import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
 import { verifyManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
 import { S3ManagedWorkflowBlobStore } from '../routes/workflows/managed/blob-store.js';
 import { backfillProjectReferences } from '../routes/workflows/managed/reference-backfill.js';
-import { assertVmMigrationTargetMayServe } from '../vm-migration-target-gate.js';
+import { checkDeploymentIdentity } from '../deployment-identity.js';
 
 async function main() {
   const { values } = parseArgs({
@@ -29,11 +25,8 @@ async function main() {
     maxSeconds > 3600
   )
     throw new Error('Use --max-revisions 1..10000 and --max-seconds 1..3600');
-  const config =
-    process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated'
-      ? getManagedWorkflowStorageConfigFromSettings(readDeploymentStorageBootstrapSettings())
-      : getManagedWorkflowStorageConfig();
-  const pool = new Pool(getManagedDbPoolConfig(config));
+  const config = await readInstalledWorkflowStorageConfig();
+  const pool = createPostgresPool(getManagedDbPoolConfig(config));
   const blobs = new S3ManagedWorkflowBlobStore(config);
   const stop = new AbortController();
   const interrupt = () => stop.abort(new Error('Backfill interrupted'));
@@ -41,8 +34,9 @@ async function main() {
   process.once('SIGTERM', interrupt);
   try {
     // This command never migrates the database or joins serving background tasks.
-    await assertVmMigrationTargetMayServe(pool);
-    await verifyManagedWorkflowSchema(pool);
+    await checkDeploymentIdentity(pool, process.env.RIVET_INSTALLATION_ID);
+    // Keep stdout available for the machine-readable coverage report.
+    await verifyManagedWorkflowSchema(pool, { logger: { log: console.error, warn: console.warn } });
     const result = await backfillProjectReferences({
       pool,
       blobStore: blobs,

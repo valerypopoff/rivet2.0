@@ -13,7 +13,6 @@ const stateVolumeTargets = [
   '/workspace',
   '/data/rivet-app',
   '/home/rivet/.local/share/com.valerypopoff.rivet2',
-  '/data/local-metadata',
 ];
 
 export function assertStagingCheckout({ branch, revision, status }) {
@@ -139,7 +138,7 @@ export function assertStagingDataMounts(config, environment, previousApiInspecti
     assert.equal(previous.length, 1, `Existing backend has no unambiguous ${target} volume.`);
     assert.equal(previous[0].Type, 'volume', `Existing backend must use a named volume at ${target}.`);
     assert.equal(previous[0].Name, expected, `Staging would change the existing ${target} data volume.`);
-    if (target === '/data/rivet-app' || target === '/data/local-metadata') {
+    if (target === '/data/rivet-app') {
       assert.equal(
         namedVolume(config, 'filesystem-artifacts-init', target),
         expected,

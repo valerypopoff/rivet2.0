@@ -27,6 +27,7 @@ import {
   encodeEventField,
   eventFieldSource,
   periodIdentity,
+  withEventRunRange,
   newWorkflowEventQueryId,
   clearEventConditions,
   type EventFieldSource,
@@ -37,9 +38,6 @@ function reportSource(report: AnalysisDraft['original']) {
   return report ? { ...report.query.source, last: report.last } : undefined;
 }
 
-function reportIdentity(query: AnalysisQuery, last: AnalysisDraft['last']) {
-  return JSON.stringify({ ...query, source: periodIdentity(query.source, last) });
-}
 export type AnalyticsProps = {
   draft: AnalysisDraft;
   discovery: WorkflowEventDiscovery;
@@ -51,11 +49,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   const { clearDeniedResults } = access;
   const [error, setError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
-  const [report, setReport] = useState<{
-    query: AnalysisQuery;
-    result: AnalysisResult;
-    last: AnalysisDraft['last'];
-  } | null>(null);
+  const [report, setReport] = useState<{ query: AnalysisQuery; result: AnalysisResult } | null>(null);
   const [busy, setBusy] = useState<'fields' | 'report' | 'export' | null>(null);
   const [opening, setOpening] = useState(() => reportSource(draft.original) ?? openingSource);
   const request = useRef<AbortController | null>(null);
@@ -259,9 +253,11 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
     return perform(action, async (signal) => {
       if (action === 'fields') return refresh(draft, signal);
       const query = currentQuery();
+      const { last } = draft;
+      if (action === 'report' && last) setDraft((current) => withEventRunRange(current, last, query.source));
       const result = await requestAnalysis(query, signal);
       if (signal.aborted) return;
-      if (action === 'report') setReport({ query, result, last: draft.last });
+      if (action === 'report') setReport({ query, result });
       else {
         const { headers, cells } = analysisTable(query, result, { columns: visibleAnalysisColumns(draft) });
         const file = csvWriter();
@@ -273,7 +269,9 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   let stale = false;
   if (report) {
     try {
-      stale = reportIdentity(report.query, report.last) !== reportIdentity(currentQuery(), draft.last);
+      const query = currentQuery();
+      stale =
+        JSON.stringify({ ...query, source: periodIdentity(query.source, draft) }) !== JSON.stringify(report.query);
     } catch {
       stale = true;
     }

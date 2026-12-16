@@ -291,7 +291,7 @@ The wrapper API currently exposes these groups behind `/api`:
 - `/api/app-settings/web-app-auth`
   - guarded app-settings helper behind `Settings` -> `Web apps` auth mode, `Settings` -> `OAuth` provider/session settings, and `Settings` -> `Rivet Server UI access` admin settings
 
-Use the [offline importer](vm-to-managed-migration.md) to migrate a legacy installation.
+For older installations, follow the [upgrade instructions](server-stack.md#upgrading-older-installations).
 
 Current tree-response note:
 
@@ -304,7 +304,7 @@ Current tree-response note:
   checks the existing lost-acknowledgement recovery against PostgreSQL/MinIO.
 - each `WorkflowProjectItem` in that response carries the API-derived publication status used by the sidebar and Project Settings flows
 - that same project item also carries per-project `stats` (`graphCount`, `totalNodeCount`), which remain available as catalog metadata but are not rendered in the project context-menu header
-- stats are cached as wrapper-owned metadata (`*.wrapper-stats.json` in filesystem mode, revision columns in managed mode), but publication status stays API-derived from settings/hash/revision state so save refreshes still show the correct `Published` or `Unpublished changes` state
+- stats are cached as revision columns in PostgreSQL, but publication status stays API-derived from settings/hash/revision state so save refreshes still show the correct `Published` or `Unpublished changes` state
 
 API health routes live on the API service itself. `GET /livez` is shallow liveness, `GET /readyz` is cached required-dependency readiness, and `GET /healthz` remains a legacy liveness alias. The API starts listening only after App Settings, runtime libraries, workflow storage, web-app action coordination, and the first health refresh initialize. Docker healthchecks use `/readyz` with a long cold-start grace period and a stop grace longer than the default application drain window.
 

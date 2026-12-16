@@ -206,9 +206,6 @@ test('download dependencies survives closing the dialog and runs the real downlo
           return route.fulfill({ status: 404, json: { error: 'Not accepted yet' } });
         }
       }
-      if (url.pathname === '/api/app-settings/local-upgrade/status')
-        return route.fulfill({ json: { available: false } });
-      if (url.pathname === '/api/app-settings/local-upgrade/setup') return route.fulfill({ json: { eligible: false } });
       return route.fulfill({ status: 503, json: { error: 'Unknown fixture API route' } });
     },
   );
@@ -498,7 +495,6 @@ test('reopened failed export retries the durable version choice rather than the 
           },
         });
       }
-      if (url.pathname === '/api/app-settings/local-upgrade/setup') return route.fulfill({ json: { eligible: false } });
       return route.fulfill({ status: 503, json: { error: 'Unknown fixture API route' } });
     },
   );

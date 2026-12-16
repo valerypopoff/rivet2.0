@@ -4,12 +4,12 @@ import type {
   ClassifierEvaluationResponse,
 } from './types.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Inherited values are not fields of the provider's JSON response. */
-function responseField(record: Record<string, unknown>, key: string): unknown {
+export function responseField(record: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
 }
 

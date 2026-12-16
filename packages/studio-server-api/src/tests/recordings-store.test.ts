@@ -9,17 +9,9 @@ import {
   createWorkflowRecordingQueue,
   MAX_PENDING_RECORDING_HANDOFFS,
 } from '../routes/workflows/recording-persistence-queue.js';
-import { createWorkflowRecordingStore } from '../routes/workflows/recordings-store.js';
 import { createDeferred } from './helpers/managed-backend-harness.js';
 import { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
 import { setImmediate as waitForImmediate } from 'node:timers/promises';
-
-const storageCallbacks = {
-  async rebuildIndex() {},
-  async cleanupStorage() {},
-  async setSchemaVersion() {},
-  async resetDatabaseForTests() {},
-};
 
 const durableRoot = { deferredCapture: 'root', acceptedEvidence: true } as const;
 
@@ -281,76 +273,6 @@ for (const active of [0, 2])
     assert.deepEqual(finalized.sort(), [1, 2, 3, 4]);
   });
 
-test('recordings store reuses storage initialization for the same root and resets on root changes', async () => {
-  const initializedRoots: string[] = [];
-  const store = createWorkflowRecordingStore({
-    async rebuildIndex(root) {
-      initializedRoots.push(`rebuild:${root}`);
-    },
-    async cleanupStorage() {
-      initializedRoots.push('cleanup');
-    },
-    async setSchemaVersion(version) {
-      initializedRoots.push(`schema:${version}`);
-    },
-    async resetDatabaseForTests() {},
-  });
-
-  await store.ensureStorage('/tmp/workflows-a');
-  await store.ensureStorage('/tmp/workflows-a');
-  await store.ensureStorage('/tmp/workflows-b');
-
-  assert.deepEqual(initializedRoots, [
-    'rebuild:/tmp/workflows-a',
-    'schema:2',
-    'cleanup',
-    'rebuild:/tmp/workflows-b',
-    'schema:2',
-    'cleanup',
-  ]);
-});
-
-test('offline migration can rebuild a recording index without applying retention cleanup', async () => {
-  const calls: string[] = [];
-  const store = createWorkflowRecordingStore({
-    async rebuildIndex() {
-      calls.push('rebuild');
-    },
-    async cleanupStorage() {
-      calls.push('cleanup');
-    },
-    async setSchemaVersion() {
-      calls.push('schema');
-    },
-    async resetDatabaseForTests() {},
-  });
-  await store.ensureStorage('/frozen-recordings', { skipCleanup: true });
-  assert.deepEqual(calls, ['rebuild', 'schema']);
-});
-
-test('recordings store reruns cleanup when a second cleanup request arrives mid-flight', async () => {
-  let cleanupCount = 0;
-  const firstCleanup = createDeferred<void>();
-  const store = createWorkflowRecordingStore({
-    async rebuildIndex() {},
-    async cleanupStorage() {
-      cleanupCount += 1;
-      if (cleanupCount === 1) {
-        await firstCleanup.promise;
-      }
-    },
-    async setSchemaVersion() {},
-    async resetDatabaseForTests() {},
-  });
-
-  store.scheduleCleanup();
-  store.scheduleCleanup();
-  firstCleanup.resolve();
-  await store.flush();
-
-  assert.equal(cleanupCount, 2);
-});
-
 test('recording queue starts asynchronously and drains in FIFO order without a flush', { timeout: 5_000 }, async () => {
   const queue = createWorkflowRecordingQueue({ maxPendingWrites: 0 });
   const persisted: string[] = [];
@@ -371,45 +293,6 @@ test('recording queue starts asynchronously and drains in FIFO order without a f
   assert.deepEqual(persisted, []);
   await finished.promise;
   assert.deepEqual(persisted, ['first', 'second']);
-});
-
-test('recordings store flush starts scheduled work and waits for persistence and cleanup', async () => {
-  const persistence = createDeferred<void>();
-  const cleanup = createDeferred<void>();
-  const events: string[] = [];
-  const store = createWorkflowRecordingStore({
-    ...storageCallbacks,
-    maxPendingWrites: 0,
-    async cleanupStorage() {
-      events.push('cleanup-started');
-      await cleanup.promise;
-      events.push('cleanup-finished');
-    },
-  });
-  assert.equal(
-    store.enqueuePersistence(async () => {
-      events.push('persistence-started');
-      await persistence.promise;
-      events.push('persistence-finished');
-      store.scheduleCleanup();
-    }),
-    true,
-  );
-  let flushed = false;
-  const flushPromise = store.flush().then(() => {
-    flushed = true;
-  });
-  await Promise.resolve();
-  assert.deepEqual(events, ['persistence-started']);
-  assert.equal(flushed, false);
-  persistence.resolve();
-  await waitForImmediate();
-  assert.deepEqual(events, ['persistence-started', 'persistence-finished', 'cleanup-started']);
-  assert.equal(flushed, false);
-  cleanup.resolve();
-  await flushPromise;
-  assert.deepEqual(events, ['persistence-started', 'persistence-finished', 'cleanup-started', 'cleanup-finished']);
-  assert.equal(flushed, true);
 });
 
 for (const phase of ['scheduled', 'active']) {
@@ -447,28 +330,6 @@ for (const phase of ['scheduled', 'active']) {
     assert.deepEqual(persisted, ['first', 'second']);
   });
 }
-
-test('recordings store reset cancels a pending persistence worker start', async () => {
-  let taskRan = false;
-  let resetCount = 0;
-  const store = createWorkflowRecordingStore({
-    ...storageCallbacks,
-    maxPendingWrites: 0,
-    async resetDatabaseForTests() {
-      resetCount++;
-    },
-  });
-  assert.equal(
-    store.enqueuePersistence(async () => {
-      taskRan = true;
-    }),
-    true,
-  );
-  await store.resetForTests();
-  await waitForImmediate();
-  assert.equal(taskRan, false);
-  assert.equal(resetCount, 1);
-});
 
 test('queue observations remain readable without a serving policy while admission stays closed', async () => {
   const store = createWorkflowRecordingQueue();
@@ -588,76 +449,6 @@ test('failed or disposed policy initialization cannot reopen admission or replac
   await assert.rejects(pending, /disposed/);
   assert.equal(store.getPersistenceMetrics().maxPendingWrites, 4);
   store.disposeQueuePolicy();
-});
-
-test('a temporary retention failure cannot discard the first recording or invalidate its index', async (t) => {
-  const startup: string[] = [];
-  let fail = true;
-  let saved = 0;
-  const reports: unknown[] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => {
-    reports.push(args);
-    throw new Error('logging failed');
-  });
-  const store = createWorkflowRecordingStore({
-    ...storageCallbacks,
-    maxPendingWrites: 2,
-    async rebuildIndex(root) {
-      startup.push(`rebuild:${root}`);
-    },
-    async setSchemaVersion(version) {
-      startup.push(`schema:${version}`);
-    },
-    async cleanupStorage() {
-      startup.push('cleanup');
-      if (fail) throw new Error('cleanup policy unavailable');
-    },
-  });
-  await store.ensureStorage('/recordings');
-  await store.ensureStorage('/recordings');
-  assert.deepEqual(startup, ['rebuild:/recordings', 'schema:2', 'cleanup']);
-  assert.equal(
-    store.enqueuePersistence(async () => {
-      saved++;
-    }),
-    true,
-  );
-  await store.flush();
-  assert.equal(saved, 1);
-  assert.equal(reports.length, 1);
-  store.scheduleCleanup();
-  await store.flush();
-  assert.equal(reports.length, 2);
-  fail = false;
-  await store.ensureStorage('/recordings');
-  store.scheduleCleanup();
-  await store.flush();
-  assert.deepEqual(startup, ['rebuild:/recordings', 'schema:2', 'cleanup', 'cleanup', 'cleanup']);
-  assert.equal(reports.length, 2);
-});
-
-test('concurrent first writers wait for initial cleanup before publishing retention holds', async () => {
-  let finish!: () => void;
-  const cleanup = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const store = createWorkflowRecordingStore({
-    ...storageCallbacks,
-    maxPendingWrites: 1,
-    cleanupStorage: () => cleanup,
-  });
-  let ready = 0;
-  const first = store.ensureStorage('/ordered-recordings').then(() => {
-    ready++;
-  });
-  const second = store.ensureStorage('/ordered-recordings').then(() => {
-    ready++;
-  });
-  await waitForImmediate();
-  assert.equal(ready, 0);
-  finish();
-  await Promise.all([first, second]);
-  assert.equal(ready, 2);
 });
 
 test('recording diagnostics retain bounded identifiers without arbitrary error or context contents', (t) => {

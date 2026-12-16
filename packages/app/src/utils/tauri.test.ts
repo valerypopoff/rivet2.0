@@ -52,19 +52,16 @@ test('fillMissingSettingsFromEnvironmentVariables resolves independent env looku
   );
 
   const classifierEnvironmentValues = Object.fromEntries(
-    getClassifierProviderEnvironmentVariableNames().map((envVarName) => [
-      envVarName,
-      envVarName === 'OPENAI_API_KEY' ? 'openai-key' : `classifier-${envVarName}`,
-    ]),
+    getClassifierProviderEnvironmentVariableNames().map((envVarName) => [envVarName, `classifier-${envVarName}`]),
   );
   const environmentValues = new Map([
+    ...Object.entries(classifierEnvironmentValues),
     ['OPENAI_API_KEY', 'openai-key'],
     ['ANTHROPIC_API_KEY', 'anthropic-key'],
     ['GOOGLE_GENERATIVE_AI_API_KEY', 'google-key'],
     ['CUSTOM_PROVIDER_API_KEY', 'custom-provider-key'],
     ['CUSTOM_ENV', 'custom-value'],
     ['EXTRA_ENV', 'extra-value'],
-    ...Object.entries(classifierEnvironmentValues),
   ]);
 
   for (const envVarName of requestedEnvVars) {
@@ -85,6 +82,8 @@ test('fillMissingSettingsFromEnvironmentVariables resolves independent env looku
     CUSTOM_ENV: 'custom-value',
     EXTRA_ENV: 'extra-value',
     ...classifierEnvironmentValues,
+    OPENAI_API_KEY: 'openai-key',
+    GOOGLE_GENERATIVE_AI_API_KEY: 'google-key',
   });
 });
 

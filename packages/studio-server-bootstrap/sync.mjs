@@ -8,6 +8,7 @@ import { Agent as HttpsAgent } from 'node:https';
 import pg from 'pg';
 
 import { getManagedRuntimeLibrariesConfig, getManagedRuntimeLibrariesPoolConfig } from './config.mjs';
+import { reportIdlePostgresError } from './postgres.mjs';
 import { ensureDirectories, jobsRoot, readManifest } from './state.mjs';
 import {
   createRuntimeLibrarySync,
@@ -272,9 +273,10 @@ export function createManagedRuntimeLibrariesSyncController(runtimeSettings) {
 
   ensureDirectories();
   const pool = new pg.Pool(getManagedRuntimeLibrariesPoolConfig(config));
+  pool.on('error', reportIdlePostgresError);
   const s3 = createS3Client(config);
   const reporter = createReplicaStatusReporter(pool, config);
-  let stopped = false;
+  let disposal;
   let schemaMissingLogged = false;
 
   const queryActiveReleaseOrSkip = async () => {
@@ -375,7 +377,7 @@ export function createManagedRuntimeLibrariesSyncController(runtimeSettings) {
     }
   }, config.syncPollIntervalMs);
   const syncCurrentRelease = (force = false) => {
-    if (stopped) return Promise.reject(new Error('Runtime-library synchronization is closed.'));
+    if (disposal) return Promise.reject(new Error('Runtime-library synchronization is closed.'));
     return synchronizer.sync(force);
   };
   return {
@@ -386,15 +388,26 @@ export function createManagedRuntimeLibrariesSyncController(runtimeSettings) {
       await reporter.reportStarting();
       await syncCurrentRelease(true);
     },
-    async dispose() {
-      stopped = true;
-      try {
-        await synchronizer.drain();
-      } finally {
-        await reporter.dispose();
-        await pool.end().catch(() => {});
-        s3.destroy();
-      }
+    dispose() {
+      // All callers must observe the same close, including a failed pool.end().
+      disposal ??= (async () => {
+        const failures = [];
+        for (const release of [
+          () => synchronizer.drain(),
+          () => reporter.dispose(),
+          () => pool.end(),
+          () => s3.destroy(),
+        ]) {
+          try {
+            await release();
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length) throw new AggregateError(failures, 'Runtime-library shutdown failed.');
+      })();
+      return disposal;
     },
   };
 }

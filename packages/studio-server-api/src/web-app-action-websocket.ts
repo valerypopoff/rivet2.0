@@ -4,11 +4,8 @@ import { watchAuthorization } from './watch-authorization.js';
 import { runOutsideAppSettingsSnapshot } from './app-settings/settings-repository.js';
 import type { IncomingMessage, Server } from 'node:http';
 import { performance } from 'node:perf_hooks';
-import type { Pool } from 'pg';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  createInMemoryRivetWebAppRunCoordinator,
-  createInMemoryRivetWebAppRunStore,
   createRivetWebAppWebSocketGateway,
   ExecutionRecorder,
   RIVET_WEB_APP_BROWSER_STORAGE_BINARY_FRAME_HEADER_BYTES,
@@ -28,11 +25,11 @@ import type { HostedExecutionRuntime } from './hosted-execution/runtime.js';
 import type { ExecutionReservation } from './hosted-execution/supervisor.js';
 import { prepareIsolatedWebAppAction, type PreparedIsolatedWebAppAction } from './hosted-execution/web-app.js';
 import { HostedExecutionCapacityError } from './hosted-execution/capacity-error.js';
-import { acquireManagedPostgresPool, type ManagedPostgresPoolLease } from './managed-postgres-pool.js';
+import { acquireManagedPostgresPool } from './managed-postgres-pool.js';
 import type { RuntimeHealthCheckContext } from './runtime-health.js';
 import { createRivetCorrelationId } from './request-correlation.js';
 import { getManagedDbConnectionConfig, getManagedDbPoolConfig } from './routes/workflows/managed/db.js';
-import { getManagedWorkflowStorageConfig, isManagedWorkflowStorageEnabled } from './routes/workflows/storage-config.js';
+import { getManagedWorkflowStorageConfig } from './routes/workflows/storage-config.js';
 import {
   createWebAppProcessorOptions,
   createWebAppActionRecordingIdentity,
@@ -537,30 +534,17 @@ export async function initializeWebAppActionWebSockets(
   });
   const recorders = new Map<string, RecorderEntry>();
   const executionReservations = new Map<string, ExecutionReservation>();
-  let pool: Pool | null = null;
-  let poolLease: ManagedPostgresPoolLease | null = null;
-  let coordinator: PostgresRivetWebAppRunCoordinator | null = null;
   let accepting = true;
-
-  const gateway: RivetWebAppWebSocketGateway = (() => {
-    if (!isManagedWorkflowStorageEnabled()) {
-      return createRivetWebAppWebSocketGateway({
-        ...browserStorageRpcOptions,
-        hostId: getHostId(),
-        maxMessageBytes: configuredMaxMessageBytes,
-        runCoordinator: createInMemoryRivetWebAppRunCoordinator(),
-        runStore: createInMemoryRivetWebAppRunStore(),
-        onError: (error) => console.error('[web-app-actions] WebSocket action error:', error),
-      });
-    }
-
-    const config = getManagedWorkflowStorageConfig();
-    poolLease = acquireManagedPostgresPool(getManagedDbPoolConfig(config));
-    pool = poolLease.pool;
-    coordinator = new PostgresRivetWebAppRunCoordinator(pool, getManagedDbConnectionConfig(config), (error) =>
-      console.error('[web-app-actions] PostgreSQL coordinator error:', error),
-    );
-    return createRivetWebAppWebSocketGateway({
+  const config = getManagedWorkflowStorageConfig();
+  const poolLease = acquireManagedPostgresPool(getManagedDbPoolConfig(config));
+  const { pool } = poolLease;
+  const coordinator = new PostgresRivetWebAppRunCoordinator(pool, getManagedDbConnectionConfig(config), (error) =>
+    console.error('[web-app-actions] PostgreSQL coordinator error:', error),
+  );
+  let gateway: RivetWebAppWebSocketGateway | undefined;
+  try {
+    await coordinator.initialize();
+    gateway = createRivetWebAppWebSocketGateway({
       ...browserStorageRpcOptions,
       hostId: getHostId(),
       maxMessageBytes: configuredMaxMessageBytes,
@@ -568,10 +552,27 @@ export async function initializeWebAppActionWebSockets(
       runStore: createPostgresRivetWebAppRunStore(pool),
       onError: (error) => console.error('[web-app-actions] WebSocket action error:', error),
     });
-  })();
-
-  await coordinator?.initialize();
-  await gateway.recoverInterruptedRuns();
+    await gateway.recoverInterruptedRuns();
+  } catch (error) {
+    // The server lifecycle cannot dispose a runtime that has not been returned.
+    // No sockets have been admitted, so cleanup must not interrupt stored runs.
+    const failures = [error];
+    for (const release of [
+      () => gateway?.dispose({ interrupt: false }),
+      () => coordinator.dispose(),
+      () => poolLease.release(),
+      () => closeWebSocketServer(webSocketServer),
+      () => policyLookups.dispose(),
+    ]) {
+      try {
+        await release();
+      } catch (cleanupError) {
+        failures.push(cleanupError);
+      }
+    }
+    if (failures.length > 1) throw new AggregateError(failures, 'Web app action startup and cleanup failed.');
+    throw error;
+  }
 
   const handleUpgrade = (req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void => {
     const route = matchWebAppSocketRoute(req);
@@ -829,7 +830,7 @@ export async function initializeWebAppActionWebSockets(
     isAccepting: () => accepting,
     async checkHealth(context) {
       if (!accepting) throw new Error('Web-app action gateway is draining.');
-      if (pool) await checkPostgresPoolHealth(pool, context);
+      await checkPostgresPoolHealth(pool, context);
     },
     drain() {
       accepting = false;
@@ -839,7 +840,7 @@ export async function initializeWebAppActionWebSockets(
       gateway.drain({ closeConnections: true });
     },
     async drainAcceptedWork() {
-      await coordinator?.drainAcceptedWork();
+      await coordinator.drainAcceptedWork();
     },
     async dispose(options = {}) {
       accepting = false;
@@ -848,8 +849,8 @@ export async function initializeWebAppActionWebSockets(
       for (const entry of recorders.values()) entry.flush?.();
       recorders.clear();
       await closeWebSocketServer(webSocketServer);
-      await coordinator?.dispose();
-      await poolLease?.release();
+      await coordinator.dispose();
+      await poolLease.release();
       policyLookups.dispose();
       if (activeRuntime === runtime) activeRuntime = null;
     },

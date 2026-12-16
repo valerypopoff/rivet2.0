@@ -1,3 +1,4 @@
+import { normalizePostgresConnectionString } from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
 import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
 import { readDeploymentStorageRuntimeSettingsSync } from '../../deployment-storage-settings.js';
 import { badRequest } from '../../utils/httpError.js';
@@ -19,23 +20,11 @@ export type ManagedWorkflowStorageConfig = {
   objectStorageForcePathStyle: boolean;
 };
 
-function stripDatabaseSslQueryOptions(rawConnectionString: string): string {
-  try {
-    const url = new URL(rawConnectionString);
-    url.searchParams.delete('sslmode');
-    return url.toString();
-  } catch {
-    return rawConnectionString;
-  }
-}
+const retiredStorageMessage =
+  'Local file and SQLite storage are retired. Configure PostgreSQL and S3-compatible object storage before starting Rivet Server. Existing data has not been changed.';
 
 export function getWorkflowStorageBackendMode(): WorkflowStorageBackendMode {
-  const deploymentSettings = readDeploymentStorageRuntimeSettingsSync();
-  if (deploymentSettings.storageMode !== 'managed') {
-    throw new Error(
-      'Local file and SQLite storage are retired. Configure PostgreSQL and S3-compatible object storage before starting Rivet Server. Existing data has not been changed.',
-    );
-  }
+  if (readDeploymentStorageRuntimeSettingsSync().storageMode !== 'managed') throw new Error(retiredStorageMessage);
   return 'managed';
 }
 
@@ -51,9 +40,7 @@ export function getManagedWorkflowStorageConfigFromSettings(
   deploymentSettings: DeploymentStorageRuntimeSettings,
 ): ManagedWorkflowStorageConfig {
   if (deploymentSettings.storageMode !== 'managed') {
-    throw badRequest(
-      'Managed workflow storage is not enabled. Configure Object storage in Settings -> Storage and restart the API/executor processes.',
-    );
+    throw badRequest(retiredStorageMessage);
   }
 
   if (
@@ -68,7 +55,7 @@ export function getManagedWorkflowStorageConfigFromSettings(
 
   return {
     databaseMode: deploymentSettings.databaseMode,
-    databaseUrl: stripDatabaseSslQueryOptions(deploymentSettings.databaseConnectionString),
+    databaseUrl: normalizePostgresConnectionString(deploymentSettings.databaseConnectionString),
     databaseSslMode: deploymentSettings.databaseSslMode,
     objectStorageBucket: deploymentSettings.objectStorageBucket,
     objectStorageRegion: deploymentSettings.objectStorageRegion,

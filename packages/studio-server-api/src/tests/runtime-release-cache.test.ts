@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { spawn, execFile } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import test from 'node:test';
 import * as tar from 'tar';
 import {
@@ -17,11 +17,15 @@ import {
   selectRuntimeLibrarySource,
   type RuntimeLibrarySnapshot,
 } from '@valerypopoff/rivet-studio-server-bootstrap/runtime-release-cache';
-import {
-  createRuntimeLibraryDirectoryArchive,
-  readSourceRuntimeSelection,
-} from '../scripts/migrate-runtime-libraries.js';
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
+
+async function createRuntimeLibraryDirectoryArchive(directory: string): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of tar.c({ cwd: directory, portable: true, noMtime: true, strict: true }, ['.'])) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 import { ManagedRuntimeLibrariesLocalCache } from '../runtime-libraries/managed/local-cache.js';
 
 // test-style: fixture-read: only generated release archives and package metadata are read.
@@ -66,7 +70,7 @@ async function withBootstrap(
     originalSend = s3.S3Client.prototype.send;
   const hooks = globalThis as typeof globalThis & { __RIVET_PREPARE_RUNTIME_LIBRARIES__?: unknown };
   const originalHook = hooks.__RIVET_PREPARE_RUNTIME_LIBRARIES__;
-  pg.Pool = class {
+  pg.Pool = class extends EventEmitter {
     query = io.query;
     end = io.end ?? (async () => {});
   };
@@ -229,20 +233,19 @@ test('legacy adoption retains its source and source exports select the physical 
     assert.ok(first);
     assert.equal(load(first).version, 'A');
     await fs.access(path.join(root, 'current', 'node_modules', 'fixture', 'index.js'));
-    const source = await readSourceRuntimeSelection(root);
+    const source = selectRuntimeLibrarySource(root);
     await publishRuntimeLibraryCandidate(root, await candidate(root, 'B'), manifest('B'));
     assert.equal(source.manifest.activeReleaseId, 'A');
-    assert.equal(source.manifest.runtimeCache, undefined, 'Portable metadata excludes a local cache location.');
-    const archive = await createRuntimeLibraryDirectoryArchive(source.directory!);
+    const archive = await createRuntimeLibraryDirectoryArchive(source.snapshot!.directory);
     const extracted = await extractRuntimeLibraryArchive(root, archive);
     try {
       assert.equal(createRequire(path.join(extracted.candidate, 'node_modules', '__read.cjs'))('fixture').version, 'A');
     } finally {
       await extracted.dispose();
     }
-    assert.equal((await readSourceRuntimeSelection(root)).manifest.activeReleaseId, 'B');
+    assert.equal(selectRuntimeLibrarySource(root).manifest.activeReleaseId, 'B');
     await publishEmptyRuntimeRelease(root, { packages: {}, updatedAt: '' });
-    assert.deepEqual((await readSourceRuntimeSelection(root)).manifest.packages, {});
+    assert.deepEqual(selectRuntimeLibrarySource(root).manifest.packages, {});
   });
 });
 
@@ -303,7 +306,7 @@ test('a missing manifest cannot erase the declaration of retained releases', asy
     const active = await publishRuntimeLibraryCandidate(root, await candidate(root, 'A'), manifest('A'));
     await fs.unlink(path.join(root, 'manifest.json'));
     await assert.rejects(prepareFilesystemRuntimeSnapshot(root), /manifest/);
-    await assert.rejects(readSourceRuntimeSelection(root), /manifest/);
+    assert.throws(() => selectRuntimeLibrarySource(root), /manifest/);
     assert.equal(load(active.snapshot).version, 'A');
     await assert.rejects(fs.access(path.join(root, 'manifest.json')), { code: 'ENOENT' });
   });
@@ -652,3 +655,50 @@ for (const immediate of [false, true])
       });
     },
   );
+
+test('a failed bootstrap cannot retry during pool cleanup or replace an unconfirmed pool', { timeout: 5000 }, async () => {
+  await withRoot(async (root) => {
+    const closing = gate();
+    const release = gate();
+    const failed = new Error('startup failed');
+    const unconfirmed = new Error('pool close failed');
+    let attempts = 0;
+    let closes = 0;
+    await withBootstrap(
+      root,
+      {
+        query: async () => ({ rows: [] }),
+        send: async () => {
+          attempts++;
+          throw failed;
+        },
+        end: async () => {
+          closes++;
+          closing.resolve();
+          await release.promise;
+          throw unconfirmed;
+        },
+      },
+      async () => {
+        const owner = await import(new URL('./runtime-libraries-sync.mjs?failed-close', bootstrapManifest).href);
+        const start = () => owner.startManagedRuntimeLibrariesFromSettings(managedSettings);
+        const first = start();
+        await closing.promise;
+        const second = start();
+        release.resolve();
+        const results = await Promise.allSettled([first, second]);
+        assert.equal(attempts, 1);
+        for (const result of results) {
+          assert.equal(result.status, 'rejected');
+          assert.ok(result.reason instanceof AggregateError);
+          assert.deepEqual(result.reason.errors, [failed, unconfirmed]);
+        }
+        await assert.rejects(owner.disposeManagedRuntimeLibrariesSync(), unconfirmed);
+        await assert.rejects(owner.disposeManagedRuntimeLibrariesSync(), unconfirmed);
+        await assert.rejects(start(), unconfirmed);
+        assert.equal(attempts, 1);
+        assert.equal(closes, 1);
+      },
+    );
+  });
+});

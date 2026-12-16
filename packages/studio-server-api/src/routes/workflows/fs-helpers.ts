@@ -1,39 +1,8 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import {
-  getWorkflowRecordingsRoot as getConfiguredWorkflowRecordingsRoot,
-  getWorkflowsRoot,
-  validatePath,
-} from '../../security.js';
 import { badRequest } from '../../utils/httpError.js';
 
 export const PROJECT_EXTENSION = '.rivet-project';
-export const PROJECT_SETTINGS_SUFFIX = '.wrapper-settings.json';
-export const PROJECT_STATS_SUFFIX = '.wrapper-stats.json';
-export const PUBLISHED_SNAPSHOTS_DIR = '.published';
-const PUBLISHED_SNAPSHOT_ID = /^[a-z0-9_-]{1,128}$/i;
-export const WORKFLOW_RECORDINGS_DIR = '.recordings';
-export const WORKFLOW_DATASET_SUFFIX = '.rivet-data';
-export const WORKFLOW_RECORDING_FILE_NAME = 'recording.rivet-recording.gz';
-export const LEGACY_WORKFLOW_RECORDING_FILE_NAME = 'recording.rivet-recording';
-export const WORKFLOW_RECORDING_METADATA_FILE_NAME = 'metadata.json';
-export const WORKFLOW_RECORDING_PROJECT_FILE_NAME = `replay${PROJECT_EXTENSION}.gz`;
-export const LEGACY_WORKFLOW_RECORDING_PROJECT_FILE_NAME = `replay${PROJECT_EXTENSION}`;
-
-export async function ensureWorkflowsRoot(): Promise<string> {
-  const root = getWorkflowsRoot();
-  await fs.mkdir(root, { recursive: true });
-  await fs.mkdir(getPublishedSnapshotsRoot(root), { recursive: true });
-  return root;
-}
-
-export async function ensureWorkflowRecordingsRoot(root?: string): Promise<string> {
-  const recordingsRoot = getWorkflowRecordingsRoot(root);
-  await fs.mkdir(recordingsRoot, { recursive: true });
-  return recordingsRoot;
-}
 
 export function sanitizeWorkflowName(value: unknown, label: string): string {
   if (typeof value !== 'string') {
@@ -62,119 +31,6 @@ export function sanitizeWorkflowName(value: unknown, label: string): string {
   }
 
   return trimmed;
-}
-
-export async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function getWorkflowProjectSettingsPath(projectPath: string): string {
-  return `${projectPath}${PROJECT_SETTINGS_SUFFIX}`;
-}
-
-export function getWorkflowProjectStatsPath(projectPath: string): string {
-  return `${projectPath}${PROJECT_STATS_SUFFIX}`;
-}
-
-export function getPublishedSnapshotsRoot(root: string): string {
-  return validatePath(path.join(root, PUBLISHED_SNAPSHOTS_DIR));
-}
-
-export function getWorkflowRecordingsRoot(root?: string): string {
-  if (process.env.RIVET_WORKFLOW_RECORDINGS_ROOT?.trim()) {
-    return getConfiguredWorkflowRecordingsRoot();
-  }
-
-  const workflowsRoot = root ? validatePath(root) : getWorkflowsRoot();
-  return validatePath(path.join(workflowsRoot, WORKFLOW_RECORDINGS_DIR));
-}
-
-export function getWorkflowProjectRecordingsRoot(root: string, projectMetadataId: string): string {
-  return validatePath(path.join(getWorkflowRecordingsRoot(root), projectMetadataId));
-}
-
-export function getWorkflowRecordingBundlePath(root: string, projectMetadataId: string, recordingId: string): string {
-  return validatePath(path.join(getWorkflowProjectRecordingsRoot(root, projectMetadataId), recordingId));
-}
-
-export function getWorkflowRecordingPath(bundlePath: string, encoding: 'gzip' | 'identity' = 'gzip'): string {
-  return validatePath(
-    path.join(bundlePath, encoding === 'gzip' ? WORKFLOW_RECORDING_FILE_NAME : LEGACY_WORKFLOW_RECORDING_FILE_NAME),
-  );
-}
-
-export function getWorkflowRecordingMetadataPath(bundlePath: string): string {
-  return validatePath(path.join(bundlePath, WORKFLOW_RECORDING_METADATA_FILE_NAME));
-}
-
-export function getWorkflowRecordingReplayProjectPath(
-  bundlePath: string,
-  encoding: 'gzip' | 'identity' = 'gzip',
-): string {
-  return validatePath(
-    path.join(
-      bundlePath,
-      encoding === 'gzip' ? WORKFLOW_RECORDING_PROJECT_FILE_NAME : LEGACY_WORKFLOW_RECORDING_PROJECT_FILE_NAME,
-    ),
-  );
-}
-
-export function getWorkflowRecordingReplayDatasetPath(
-  bundlePath: string,
-  encoding: 'gzip' | 'identity' = 'gzip',
-): string {
-  return getWorkflowDatasetPath(getWorkflowRecordingReplayProjectPath(bundlePath, encoding));
-}
-
-export function getPublishedWorkflowSnapshotPath(root: string, snapshotId: string): string {
-  if (!isSafePublishedSnapshotId(snapshotId)) throw badRequest('Invalid published snapshot ID');
-  return validatePath(path.join(getPublishedSnapshotsRoot(root), `${snapshotId}${PROJECT_EXTENSION}`));
-}
-
-export function isSafePublishedSnapshotId(snapshotId: unknown): snapshotId is string {
-  return typeof snapshotId === 'string' && PUBLISHED_SNAPSHOT_ID.test(snapshotId);
-}
-
-export function getPublishedWorkflowSnapshotDatasetPath(root: string, snapshotId: string): string {
-  return getWorkflowDatasetPath(getPublishedWorkflowSnapshotPath(root, snapshotId));
-}
-
-export function getPublishedWorkflowSnapshotMetadataPath(root: string, snapshotId: string): string {
-  if (!isSafePublishedSnapshotId(snapshotId)) throw badRequest('Invalid published snapshot ID');
-  return validatePath(path.join(getPublishedSnapshotsRoot(root), `${snapshotId}.json`));
-}
-
-export function getWorkflowDatasetPath(projectPath: string): string {
-  return projectPath.replace(PROJECT_EXTENSION, WORKFLOW_DATASET_SUFFIX);
-}
-
-export function getProjectSidecarPaths(projectPath: string): { dataset: string; settings: string; stats: string } {
-  return {
-    dataset: getWorkflowDatasetPath(projectPath),
-    settings: getWorkflowProjectSettingsPath(projectPath),
-    stats: getWorkflowProjectStatsPath(projectPath),
-  };
-}
-
-export async function listProjectPathsRecursive(folderPath: string): Promise<string[]> {
-  const entries = await fs.readdir(folderPath, { withFileTypes: true });
-  const nestedProjectPaths = await Promise.all(
-    entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-      .map((entry) => listProjectPathsRecursive(path.join(folderPath, entry.name))),
-  );
-
-  return [
-    ...entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith(PROJECT_EXTENSION))
-      .map((entry) => path.join(folderPath, entry.name)),
-    ...nestedProjectPaths.flat(),
-  ];
 }
 
 function quoteForYaml(value: string): string {

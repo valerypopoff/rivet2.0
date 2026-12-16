@@ -170,7 +170,7 @@ test('failed settings startup and cleanup retain a failed initialization until e
   const cleanup = new Error('fixture cleanup remains unconfirmed');
   const dispose = PostgresAppSettingsBackend.prototype.dispose;
   let allowCleanup = false;
-  t.mock.method(PostgresAppSettingsBackend.prototype, 'initialize', async () => {
+  t.mock.method(PostgresAppSettingsBackend.prototype, 'initializeForDeployment', async () => {
     throw startup;
   });
   t.mock.method(PostgresAppSettingsBackend.prototype, 'dispose', function (this: PostgresAppSettingsBackend) {

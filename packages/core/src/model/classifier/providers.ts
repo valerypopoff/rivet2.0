@@ -13,11 +13,13 @@ import {
   PERPLEXITY_DEFAULT_CREDENTIAL_NAMES,
   SUBQ_DEFAULT_CREDENTIAL_NAMES,
   BASETEN_DEFAULT_CREDENTIAL_NAMES,
+  GOOGLE_DEFAULT_CREDENTIAL_NAMES,
 } from './credentials.js';
 import type { DataValue } from '../DataValue.js';
 import { assertLiquidImageLimits } from './images.js';
 import {
   prepareClassifierState,
+  inlineDecisionMessages,
   inspectStateMessages,
   systemOneState,
   type ClassifierStateMessage,
@@ -25,7 +27,8 @@ import {
 } from './state.js';
 import { validateClassifierEvaluationResponse } from './response.js';
 import { createOpenAIDecisionRequest, validateOpenAIDecisionResponse } from './openai.js';
-import { assertPerplexityDecisionLimits, perplexityDecisionState, PERPLEXITY_DECISION_MODELS } from './perplexity.js';
+import { assertGeminiDecisionLimits, createGeminiDecisionRequest, normalizeGeminiDecisionResponse } from './gemini.js';
+import { assertPerplexityDecisionLimits, PERPLEXITY_DECISION_MODELS } from './perplexity.js';
 import { prepareClassifierQuestion, createQuestionMap } from './questions.js';
 import { assertJevImageLimits, JEV_IMAGE_MODELS, JEV_BOX_MODELS, createJevDecisionRequest } from './jev.js';
 import { assertSubQDecisionLimits, SUBQ_DECISION_MODELS, subqDecisionState, subqDecisionLimits } from './subq.js';
@@ -52,7 +55,8 @@ export { validateApiCompatibleClassifierResponse } from './response.js';
 export const JEV_SYSTEM_ONE_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 export const LIQUID_SYSTEM_ONE_ENDPOINT = 'https://api.liquid.ai/decisions/v1/systemone';
 export const OPENAI_DECISIONS_ENDPOINT = 'https://api.openai.com/v1/decisions';
-export const OPENROUTER_DECISIONS_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions';
+export const OPENROUTER_DECISIONS_ENDPOINT = 'https://openrouter.ai/api/v1/decisions';
+export const GOOGLE_DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions';
 export const PERPLEXITY_DECISIONS_ENDPOINT = 'https://api.perplexity.ai/v1/decisions';
 export const SUBQ_DECISIONS_ENDPOINT = 'https://api.subq.ai/v1/systemone';
 export const BASETEN_DECISIONS_ENDPOINT = 'https://inference.baseten.co/v1/systemone';
@@ -84,7 +88,7 @@ export type ClassifierProvider = {
   modelOptions?: readonly {
     value: string;
     label: string;
-    /** UI notice for this verified model's upstream usage contract; absent means no claim. */
+    /** Pricing uses totals without cache-specific rates, even when raw usage includes modality details. */
     aggregateTokenUsageOnly?: boolean;
   }[];
   /** Provider-owned model guidance shared by inline and Profile editors. */
@@ -182,6 +186,9 @@ type ClassifierProviderSpec = Omit<ClassifierProvider, 'evaluate' | 'evaluateInp
   endpoint: string;
   buildRequest(args: PreparedClassifierEvaluation): Record<string, unknown>;
   requestHeaders?(args: PreparedClassifierEvaluation): Record<string, string>;
+  authHeaders?(apiKey: string): Record<string, string>;
+  /** Project native JSON for both answer validation and per-attempt accounting. */
+  normalizeResponse?(body: unknown, requestedModel: string): unknown;
   validateResponse: typeof validateClassifierEvaluationResponse;
   checkState?(state: PreparedClassifierState, check: () => void): void;
   checkRequest?(request: PreparedClassifierEvaluation, check: () => void): void;
@@ -301,23 +308,58 @@ export const liquidClassifierProvider = createClassifierProvider({
   validateResponse: (body, questions, label) => validateClassifierEvaluationResponse(body, questions, label, 'liquid'),
 });
 
-/** Native Decisions API, not chat completions. Microsoft Decision-1 is text-only.
- * https://openrouter.ai/microsoft/microsoft-decision-1
- */
-export const openrouterClassifierProvider = createApiCompatibleClassifierProvider({
+const GEMINI_DECISION_MODEL = 'gemini-decision-2';
+// OpenRouter can report the canonical slug in a response to the short model ID.
+// https://openrouter.ai/api/v1/models?endpoints=/api/v1/decisions
+const ROUTED_GEMINI_MODELS = [`google/${GEMINI_DECISION_MODEL}`, 'google/gemini-decision-2-20261215'] as const;
+const isRoutedGemini = (model: string) => ROUTED_GEMINI_MODELS.some((id) => id === model);
+const GEMINI_DECISION_PRICING = { inputPerMillionTokens: 0.1, outputPerMillionTokens: 0 };
+
+/** https://ai.google.dev/gemini-api/docs/decisions */
+export const googleClassifierProvider = createClassifierProvider({
+  id: 'google',
+  label: 'Google',
+  defaultModel: GEMINI_DECISION_MODEL,
+  modelOptions: [{ value: GEMINI_DECISION_MODEL, label: 'Gemini Decision 2', aggregateTokenUsageOnly: true }],
+  modelHelp: 'Gemini Decision 2 requires nonempty State. Put images in State and use text for question instructions.',
+  credentialNames: GOOGLE_DEFAULT_CREDENTIAL_NAMES,
+  endpoint: GOOGLE_DECISIONS_ENDPOINT,
+  browserExecutionSupported: false,
+  pricing: GEMINI_DECISION_PRICING,
+  supportsImages: (model) => model === GEMINI_DECISION_MODEL,
+  checkRequest: assertGeminiDecisionLimits,
+  authHeaders: (apiKey) => ({ 'x-goog-api-key': apiKey }),
+  buildRequest: (args) => createGeminiDecisionRequest(args, 'google'),
+  normalizeResponse: normalizeGeminiDecisionResponse,
+  validateResponse: validateClassifierEvaluationResponse,
+});
+
+/** https://openrouter.ai/docs/guides/features/decisions */
+export const openrouterClassifierProvider = createClassifierProvider({
   id: 'openrouter',
   label: 'OpenRouter',
   defaultModel: 'microsoft/microsoft-decision-1',
   modelOptions: [
     { value: 'microsoft/microsoft-decision-1', label: 'Microsoft Decision-1 (9b)', aggregateTokenUsageOnly: true },
+    { value: ROUTED_GEMINI_MODELS[0], label: 'Gemini Decision 2', aggregateTokenUsageOnly: true },
   ],
   credentialNames: OPENROUTER_DEFAULT_CREDENTIAL_NAMES,
+  modelHelp: 'Gemini Decision 2 requires nonempty State and accepts images there. Microsoft Decision-1 is text-only.',
   endpoint: OPENROUTER_DECISIONS_ENDPOINT,
+  browserExecutionSupported: false,
+  supportsImages: isRoutedGemini,
+  checkRequest: (args, check) => {
+    if (isRoutedGemini(args.model)) assertGeminiDecisionLimits(args, check);
+  },
+  buildRequest: (args) =>
+    isRoutedGemini(args.model) ? createGeminiDecisionRequest(args, 'openrouter') : buildSystemOneRequest(args),
+  validateResponse: validateClassifierEvaluationResponse,
   modelPricing: [
     {
-      models: ['microsoft/microsoft-decision-1'],
+      models: ['microsoft/microsoft-decision-1', 'microsoft/microsoft-decision-1-20261009'],
       pricing: { inputPerMillionTokens: 0.042, outputPerMillionTokens: 0 },
     },
+    { models: ROUTED_GEMINI_MODELS, pricing: GEMINI_DECISION_PRICING },
   ],
 });
 
@@ -380,7 +422,7 @@ export const perplexityClassifierProvider: ClassifierProvider = createClassifier
   checkRequest: assertPerplexityDecisionLimits,
   buildRequest: ({ model, state, questions }) => ({
     model,
-    state: perplexityDecisionState(state),
+    state: state.kind === 'json' ? state.value : inlineDecisionMessages(state),
     questions: createQuestionMap(questions),
   }),
   validateResponse: validateClassifierEvaluationResponse,
@@ -457,6 +499,7 @@ export const classifierProviders: readonly ClassifierProvider[] = [
   perplexityClassifierProvider,
   subqClassifierProvider,
   basetenClassifierProvider,
+  googleClassifierProvider,
 ];
 
 type ClassifierOperation = {
@@ -530,6 +573,8 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     endpoint,
     buildRequest,
     requestHeaders,
+    authHeaders,
+    normalizeResponse,
     validateResponse,
     checkState,
     checkRequest,
@@ -621,9 +666,8 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     operation.check();
     const result = await callClassifierHttp(
       args,
-      { ...provider, maxRequestBytes, maxRequestBytesInclusive, endpoint, requestHeaders, validateResponse },
+      { ...spec, maxRequestBytes },
       { model: args.model, state, questions },
-      buildRequest,
       operation,
       imageCount > 0,
     );
@@ -721,28 +765,16 @@ export function calculateClassifierUsageCost(
 
 async function callClassifierHttp(
   args: ClassifierProviderEvaluateArgs & { fetchImplementation: typeof fetch },
-  spec: Pick<
-    ClassifierProviderSpec,
-    | 'endpoint'
-    | 'label'
-    | 'maxRequestBytes'
-    | 'maxRequestBytesInclusive'
-    | 'validateResponse'
-    | 'defaultModel'
-    | 'pricing'
-    | 'modelPricing'
-    | 'cacheTokenUsageSupported'
-    | 'requestHeaders'
-  >,
+  spec: ClassifierProviderSpec,
   prepared: PreparedClassifierEvaluation,
-  buildRequest: ClassifierProviderSpec['buildRequest'],
   operation: ClassifierOperation,
   hasImageInput: boolean,
 ): Promise<ClassifierProviderEvaluationResult> {
   const { apiKey, fetchImplementation, retryOnNon200, retryOnNon200CooldownMs, retryOnNon200RepeatTimes } = args;
   const { endpoint, label: providerLabel, validateResponse, maxRequestBytes, maxRequestBytesInclusive } = spec;
   const { signal, deadline, timeoutMessage } = operation;
-  const request = buildRequest(prepared);
+  const request = spec.buildRequest(prepared);
+  const authHeaders = spec.authHeaders?.(apiKey) ?? { Authorization: `Bearer ${apiKey}` };
   const requestHeaders = spec.requestHeaders?.(prepared);
   const configuredRetryCount = retryOnNon200 ? normalizeClassifierNon200RetryCount(retryOnNon200RepeatTimes) : 0;
   const configuredCooldownMs = normalizeClassifierNon200RetryCooldownMs(retryOnNon200CooldownMs);
@@ -818,7 +850,7 @@ async function callClassifierHttp(
         fetchImplementation(endpoint, {
           method: 'POST',
           redirect: 'error',
-          headers: { ...requestHeaders, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+          headers: { ...requestHeaders, ...authHeaders, 'Content-Type': 'application/json' },
           body: requestJson,
           signal: controller.signal,
         }),
@@ -995,14 +1027,16 @@ async function callClassifierHttp(
       cleanupAttempt();
     }
     let validatedResponse: ClassifierEvaluationResponse;
+    let normalized = body;
     try {
-      validatedResponse = validateResponse(body, prepared.questions, providerLabel);
+      if (spec.normalizeResponse) normalized = spec.normalizeResponse(body, prepared.model);
+      validatedResponse = validateResponse(normalized, prepared.questions, providerLabel);
     } catch (error) {
       report(
         'failure',
         response.status,
         'response-validation',
-        classifierAttemptUsage(body, spec, args.model, args.tokenPricing, hasImageInput),
+        classifierAttemptUsage(normalized, spec, args.model, args.tokenPricing, hasImageInput),
         error instanceof Error ? error.message : `${providerLabel} returned an invalid Decision AI response.`,
       );
       throw new ClassifierProviderError(
@@ -1016,7 +1050,7 @@ async function callClassifierHttp(
       'success',
       response.status,
       undefined,
-      classifierAttemptUsage(body, spec, args.model, args.tokenPricing, hasImageInput),
+      classifierAttemptUsage(normalized, spec, args.model, args.tokenPricing, hasImageInput),
     );
     return {
       // Preserve the direct-provider result contract, but graph runs with the

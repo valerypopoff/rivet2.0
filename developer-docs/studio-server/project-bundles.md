@@ -395,8 +395,7 @@ Incoming checks cover current saved drafts and active endpoint/web-app snapshots
 within the destination, with bounded SQL-selected edges rather than a project-blob
 or historical-revision scan. New revision reference summaries are inserted with
 the merged revisions; no backfill, schema migration, new worker or Kubernetes
-change is required. Filesystem/SQLite and extracted Desktop bundles retain their
-existing capability boundary and do not expose this action.
+change is required. Extracted Desktop bundles do not expose this action.
 
 Regression owners are
 bundle-merge-plan.test.ts, bundle-merge-suggestions.test.ts, managed-bundle-merge.test.ts, the real local
@@ -694,8 +693,7 @@ folder and verifies that rejected imports do not change the catalog.
 
 Migration 16 adds nullable, unique `workflow_folders.bundle_id`. Membership is
 derived from the hierarchy into tree/editor bindings, not stored in project files.
-The tree advertises `capabilities.explicitBundles`; filesystem/SQLite compatibility
-backends reject new container operations. Folder moves retain the UUID. PostgreSQL
+The tree advertises `capabilities.explicitBundles`. Folder moves retain the UUID. PostgreSQL
 topology locks and deferred constraints reject nesting through predecessor folder
 operations too, checking final paths rather than temporary move prefixes. Startup
 verification checks the column, uniqueness and enabled trigger/function bodies.
@@ -1122,8 +1120,6 @@ Structural HTTP requests carry `mutation` (UUID, admission deadline and selected
 source/destination preconditions) and explicit namespace/bundle intent. Updated
 tree responses advertise `capabilities.namespaceMutations`; old unguarded managed
 writes are rejected with refresh guidance, never treated as an implicit opt-out.
-Legacy filesystem/SQLite adapters and offline migration callers retain their
-existing compatibility APIs; these are not a bypass for managed HTTP requests.
 Trusted internal calls still use the same preparation/commit implementation and
 lock order, but do not need an HTTP acknowledgement receipt for each new call.
 
@@ -1402,8 +1398,9 @@ design debt.
 Fixing future copies does not silently rewrite historical artifacts. The bounded
 read-only audit pages over current drafts and currently served snapshots. It
 returns project/revision IDs, artifact keys/hashes and mismatch counts, never
-dataset rows, project text or credentials. Run it only against an explicitly
-approved installation (production inspection requires separate authorization):
+dataset rows, project text or credentials. Supply the [installed settings
+connection and key](server-stack.md#standalone-storage-commands) for the approved
+installation. Production inspection requires separate authorization.
 
 ```sh
 yarn node packages/studio-server-api/dist/studio-server-api/src/scripts/audit-dataset-ownership.js --read-only
@@ -1608,9 +1605,8 @@ retain the existing PostgreSQL function's lock-before-traversal contract.
 Failures roll back all metadata; unused artifacts go through the existing
 reference-aware deletion outbox, including uncertain commit outcomes. No automatic
 write retry occurs. A lost response can mean a committed import: refresh the tree
-before manually retrying, since another upload creates a separate group. Historical
-filesystem/SQLite compatibility backends return 409 rather than attempting a
-non-atomic multi-project import. Upload does not execute nodes, install plugins,
+before manually retrying, since another upload creates a separate group.
+Upload does not execute nodes, install plugins,
 transfer credentials, or import server settings/publication history.
 
 Verification owners: `project-bundle-import.test.ts` covers preparation/remapping
@@ -2298,8 +2294,7 @@ reference. Root/child/version datasets share an ID
 but contain distinct rows, proving isolation rather than merely checking metadata.
 Every fixture HTTP request, including download bodies and disposal, has a deadline
 so an unresponsive endpoint cannot strand the test runner.
-Filesystem and selected native-SQLite variants run in the normal API test list.
-The shard-manifest check ensures these files remain assigned to CI. Deployment
+The shard-manifest check verifies assignment of the API tests to CI. Deployment
 contracts render Helm and inspect Compose mounts, ownership, environment settings
 and capacity validation; they do not launch a Kubernetes cluster.
 `proxy-image-contract.test.ts` also checks that the Compose initializer mounts
@@ -2319,10 +2314,8 @@ This command creates and deletes isolated PostgreSQL and S3-compatible container
 it accepts no deployment URL and never touches production data. The shared bundle
 contract runs through the real managed API, PostgreSQL revision catalog and S3 SDK,
 with a non-empty bucket prefix and no local project files. It also checks disposed
-export cleanup. On 2026-10-06 this passed with PostgreSQL 16.8 and a local MinIO
-fixture, in addition to the normal filesystem/SQLite checks. This is protocol and
-backend evidence, not a claim that every operator's live cloud credentials, SSL
-certificates, quotas or disk mounts have been verified.
+export cleanup. Verify credentials, TLS certificates, quotas and disk mounts
+separately on the target installation.
 
 For an opt-in capacity measurement, not a slow CI regression:
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import { migrateManagedWorkflowSchema } from '../../routes/workflows/managed/schema-migrations.js';
-import { startManagedHistoryStorage } from './managed-history-storage.js';
+import { managedHistorySettings, startManagedHistoryStorage } from './managed-history-storage.js';
 import { runtimeTestEntry, runtimeTestRepo } from './runtime-test-entry.js';
 
 const { throwFixtureErrors, onceFixtureCleanup } = await import(
@@ -51,6 +51,7 @@ type AsyncWorkflowProcess = {
   exited: Promise<number | null>;
   logs: string;
   restart(): Promise<AsyncWorkflowProcess>;
+  seedRecordingHistory(): Promise<void>;
   persistedMetadata(): Promise<Record<string, any>[]>;
   close(): Promise<void>;
 };
@@ -105,21 +106,7 @@ export async function startAsyncWorkflowProcess(
       : await (hooks.startStorage ?? startManagedHistoryStorage)({ signal: options.signal });
     options.signal?.throwIfAborted();
     // A file can reuse its disposable MinIO process across isolated API instances.
-    const bucket = `async-fixture-${crypto.randomUUID()}`;
-    const storage = options.storage ?? {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseSslMode: 'disable',
-      databaseConnectionString: owned!.databaseUrl,
-      storageUrl: `${owned!.objectStorageUrl}/${bucket}`,
-      objectStorageBucket: bucket,
-      objectStorageEndpoint: owned!.objectStorageUrl,
-      objectStorageRegion: 'us-east-1',
-      objectStoragePrefix: 'workflows/',
-      objectStorageForcePathStyle: true,
-      storageAccessKeyId: 'rivet-history',
-      storageAccessKey: 'local-verification-only',
-    };
+    const storage = options.storage ?? managedHistorySettings(owned!, `async-fixture-${crypto.randomUUID()}`);
     if (owned) {
       const pool = new Pool({ connectionString: owned.databaseUrl, connectionTimeoutMillis: 1000 });
       let migrationFailure: unknown;
@@ -140,7 +127,14 @@ export async function startAsyncWorkflowProcess(
       }
     }
     options.signal?.throwIfAborted();
-    return await startOwnedProcess(root, { ...options, storage }, false, processState, releaseResources, hooks.spawn);
+    return await startOwnedProcess(
+      root,
+      { ...options, storage, ownsStorage: Boolean(owned) },
+      false,
+      processState,
+      releaseResources,
+      hooks.spawn,
+    );
   } catch (error) {
     const secondary: unknown[] = [];
     if (processState.settled) {
@@ -158,7 +152,7 @@ export async function startAsyncWorkflowProcess(
 /** Restart only a root created by this harness; never accept arbitrary host paths. */
 async function startOwnedProcess(
   root: string,
-  options: AsyncWorkflowOptions,
+  options: AsyncWorkflowOptions & { ownsStorage: boolean },
   resume: boolean,
   processState: { settled: boolean; released: boolean },
   releaseResources: () => Promise<void>,
@@ -449,6 +443,32 @@ async function startOwnedProcess(
       },
       get logs() {
         return logs;
+      },
+      /** Metadata only. A listing that tries to read the nonexistent artifacts must fail. */
+      async seedRecordingHistory() {
+        options.signal?.throwIfAborted();
+        if (!options.ownsStorage || !options.projectName) {
+          throw Error('Recording history requires a named project in a fixture-owned database');
+        }
+        if (retiring) throw Error('Async workflow fixture is closing');
+        const pool = new Pool({
+          connectionString: String(options.storage!.databaseConnectionString),
+          connectionTimeoutMillis: 1000,
+        });
+        try {
+          await pool.query(
+            `INSERT INTO workflow_recordings(
+               recording_id, workflow_id, source_project_name, source_project_relative_path,
+               created_at, run_kind, status, duration_ms, endpoint_name_at_execution,
+               execution_surface, recording_blob_key, replay_project_blob_key)
+             SELECT 'history-' || i, $1, $2, $3, NOW() - i * INTERVAL '1 second',
+               'published', 'succeeded', 1, 'history', 'workflow_endpoint', 'unused', 'unused'
+             FROM generate_series(1, 10000) AS i`,
+            [info.projectId, options.projectName, `${options.projectName}.rivet-project`],
+          );
+        } finally {
+          await pool.end();
+        }
       },
       async persistedMetadata() {
         options.signal?.throwIfAborted();

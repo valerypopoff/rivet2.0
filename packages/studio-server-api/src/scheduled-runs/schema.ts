@@ -1,4 +1,4 @@
-// Shared SQL deliberately uses portable scalar columns, not a settings blob.
+// Keep the indexed scheduling fields separate from the serialized run.
 export const SCHEDULE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS rivet_schedules (
   id TEXT PRIMARY KEY, revision BIGINT NOT NULL, enabled INTEGER NOT NULL,

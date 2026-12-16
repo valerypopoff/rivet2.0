@@ -321,17 +321,36 @@ precision in untouched query bounds, calculations and CSV exports.
 **Last** starts at 24 hours and accepts a positive whole number of hours, days,
 weeks or months. Days span 24 elapsed hours and weeks span 168, including across
 daylight-saving transitions. Months go back to the same local time and day of
-the month, clamped to the last day of a shorter month. Switching to **Exact dates** keeps the last amount
-and unit in the draft so switching back restores them. Only the active period
-is saved. Loading a saved definition clears the previous draft's inactive choice.
+the month, clamped to the last day of a shorter month.
 
-Resolve **Last** against the browser clock at each new run, field lookup or
-export. Send only absolute `from` and `to` bounds to the read API. The Events
+Each **Run query** or **Run report** click sets a new exclusive end at the
+browser's current time. Capture both bounds before waiting for an outstanding
+field lookup. Keep the submitted bounds and the corresponding amount and unit
+on the draft. Paging, field discovery and CSV exports leave them unchanged.
+
+**Exact dates** shows those bounds in local time. Repeated switches between
+the two modes preserve the instants, including seconds and the UTC offset
+during a repeated hour. Reuse matching field suggestions and keep results
+current when the submitted bounds and filters still match. Reopening in
+**Exact dates** keeps the range fixed. Switching back to **Last** restores
+the amount and unit.
+
+If the selection has no matching run, switching to **Exact dates** uses the
+current time as the end. An invalid amount leaves the previous date inputs
+available for editing. Save only the active period. Loading a saved definition
+clears the previous draft's submitted range and inactive choice.
+
+Field lookups and exports also resolve **Last** against the browser clock.
+Send only absolute `from` and `to` bounds to the read API. The Events
 sample taken after a query shares its bounds. Keep the same bounds through
 pagination, loading run metadata and every page of an export. Reopening a
-rolling Events query starts at the first page with a new end time. Compare
-the selected amount and unit when checking for edits so elapsed time alone
-never marks a result stale.
+rolling Events query starts at the first page with a new end time.
+
+Use the amount and unit to match rolling field samples. An exact range can
+reuse a rolling sample if both bounds match. Keep the two cache entries
+separate so a subsequent exact search cannot replace rolling suggestions.
+When checking for edits, compare the result with the submitted range for
+the selected amount and unit. Elapsed time alone leaves the result current.
 
 Each saved query, combination or report can carry `last`, for example
 `{"amount": 2, "unit": "weeks"}`, alongside its name and ID. The query itself
@@ -902,6 +921,7 @@ applies to event counts. A distinct user can appear on multiple dates.
 | Exercise | Expected behavior |
 | --- | --- |
 | Run **Last 24 days** at noon in Tbilisi with **By day**. | The 25 dates include two partial days. Events exactly at the end are excluded. |
+| Run at 12:23, switch to **Exact dates** at 13:00 and reopen the modal. | The end stays at 12:23. Switching back to **Last** and running again uses the new click time. |
 | Reopen a daily Summary on a server with and without split support. | A compatible API receives one refresh. An older API receives no split request. Choosing **No split** enables a whole-period query. |
 | Cross a repeated midnight, a short hour or a skipped date in PostgreSQL. | Empty and populated buckets use the same boundaries. A skipped date cannot hide an overflow beyond 500 rows. |
 | Split a rolling month by week, then export the report. | Summary, Entity analytics and CSV agree on Monday starts and counts. |
@@ -938,8 +958,10 @@ API calls return 503 locally. In this spec `open(page)` navigates to the
 dashboard afresh. Use the modal buttons to test an in-memory draft across a
 close and reopen. In Events, `reopenEventsAndWaitForQuery` waits for the
 automatic refresh before installing a one-shot response for the next action.
-For cancellation checks, `expectCancelledRead` holds the response until the
-cancel action and verifies that the browser received no response.
+Use `whileReadPending` to hold field discovery open while running a query or
+switching modes. Advance the browser clock after clicking Run and compare
+the request bounds with the local date inputs. For cancellation checks,
+`expectCancelledRead` also verifies that the browser received no response.
 The `@managed-workflow-events` cases forward
 selected routes to the disposable API for recording settings, saved queries,
 entity reports and the business-key join against PostgreSQL. Browser-only

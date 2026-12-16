@@ -193,7 +193,7 @@ function composeServiceNames(compose: string): string[] {
   return names;
 }
 
-void test('supported Compose proxies consume authenticated settings projections for SQLite and legacy installations', () => {
+void test('supported Compose proxies consume authenticated PostgreSQL settings projections', () => {
   for (const file of [
     'deploy/studio-server/compose/docker-compose.yml',
     'deploy/studio-server/compose/docker-compose.dev.yml',
@@ -814,7 +814,6 @@ void test('images and local launchers build directly from the monorepo workspace
 
 void test('CI and production launchers publish and run the Studio Server image set from one commit', () => {
   const imageBuildWorkflow = readRepoFile('.github/workflows/studio-server-images.yml').replace(/\r\n/g, '\n');
-  const prodCompose = readRepoFile('deploy/studio-server/compose/docker-compose.yml');
   const prodDockerLauncher = readRepoFile('deploy/studio-server/scripts/prod-docker.mjs');
   const packageJson = readRepoJson<{
     packageManager: string;
@@ -905,7 +904,7 @@ void test('Compose explicitly initializes every writable storage mount before ru
     assert.match(initializer, /RIVET_WORKFLOWS_HOST_PATH.*:\/workflows/);
     assert.match(initializer, /RIVET_WORKFLOW_RECORDINGS_HOST_PATH.*:\/workflow-recordings/);
     assert.match(initializer, /RIVET_RUNTIME_LIBS_HOST_PATH.*:\/data\/runtime-libraries/);
-    assert.match(initializer, /- rivet_local_metadata:\/data\/local-metadata/);
+
     assert.match(initializer, /- rivet_project_bundles:\/data\/project-bundles/);
     assert.match(initializer, /chmod 700 \/data\/project-bundles/);
     assert.match(
