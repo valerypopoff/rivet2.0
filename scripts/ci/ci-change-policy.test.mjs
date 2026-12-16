@@ -120,6 +120,7 @@ test('release smoke runs in the API suite or falls back to deploy tooling on dep
   for (const [files, studio, tooling] of [
     [[client], false, true],
     [['deploy/studio-server/deploy.mjs'], false, true],
+    [['deploy/studio-server/editor-handoff.mjs'], false, true],
     [[`${api}/release-echo.ts`], true, false],
     [[`${api}/execution.ts`, client], true, true],
     [[`${api}/release-echo.json`], true, true],

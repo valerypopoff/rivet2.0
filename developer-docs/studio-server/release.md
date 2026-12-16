@@ -10,12 +10,12 @@
    storage or deployment policy. In **Actions → Deploy Studio Server → Run workflow**,
    select `main` and paste the full lowercase SHA. The jobs use separate
    [deployment identities](kubernetes.md#hosted-release-access).
-3. Check the candidate's staging smoke results for both `ci-smoke` and
-   `rivet-release-echo-v1`. Each should log a successful recording.
+3. Check that staging passed the editor availability check and recorded
+   successful runs of both `ci-smoke` and `rivet-release-echo-v1`.
    Pick a low-traffic window and check `kubectl -n rivet get statefulsets` in
    production. Prefer four or fewer execution workers.
    If all seven are running, wait for demand to fall and the HPA to scale down.
-   Announce a short control API and editor interruption. In **Review deployments**,
+   Allow room for one temporary backend during replacement. In **Review deployments**,
    `valerypopoff` approves `rivet-production` in the same run. A second dispatch
    starts staging over.
 4. Confirm that production logged a successful `rivet-release-echo-v1` execution
@@ -38,6 +38,8 @@ To reproduce it locally with Docker running and the workspace installed, run
 The test simulates gateway routing and uses the checkout for all requests.
 The release still has to upgrade the installed version on staging, pass both
 probes through the public Gateway and obtain approval before production.
+Run `yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs`
+with Helm 3 available to check the handoff and the failure cases locally.
 
 ## Read-only preflight
 
@@ -81,6 +83,13 @@ that publication, execute it and return a valid recording. A missing or
 changed publication fails staging without repair. The candidate also runs
 the production check below before approval.
 
+During each staging upgrade the runner signs in and reads `/api/config`
+through the public Gateway once a second, with one request in flight and a
+five-second timeout. It checks before and after the change too. A failed read
+blocks promotion even if the subsequent smoke passes. The staging Gateway
+checks `/__rivet_auth/prompt` so replacement of its single execution worker
+does not take the editor route offline. Production keeps its worker health check.
+
 After each install or upgrade in either environment, the smoke test allows
 five minutes for the public Gateway to serve the worker's `GET /readyz` and
 the backend's read-only `GET /__rivet_auth/prompt` in the same pass. Route
@@ -97,6 +106,28 @@ Kubernetes secrets. The chart's migration hook stays enabled. Same-schema
 releases need one upgrade. Compatible schema expansions first prepare a
 rollback revision using the installed images. Changes outside
 the rollback window require a maintenance release.
+
+### Editor availability
+
+Before replacing the singleton, [the deploy command](../../deploy/studio-server/editor-handoff.mjs)
+starts a temporary Kubernetes Job from the installed backend template. This
+keeps the current image and schema compatibility window, including on a
+schema expansion. The temporary pod joins the existing API and executor
+Services as HA ordinal 1. It uses disposable scratch storage with managed
+maintenance, reference recovery and the runtime library job worker disabled.
+Only ordinal 0 mounts the maintenance volume.
+
+The upgrade waits up to five minutes for the temporary backend to become
+Ready. It stays available through Helm's atomic rollback if the upgrade fails.
+The runner checks that ordinal 0 is Ready and has no deletion timestamp.
+A terminating pod can still report Ready after it stops receiving Service
+traffic. Once that check passes, the runner drains and removes the Job
+before testing the replacement.
+
+Each backend can use its full 150-second termination grace period.
+WebSocket sessions can reconnect and in-process editor runs
+can still end when their original pod exits. The staging check samples
+authenticated HTTP availability and cannot guarantee session continuity.
 
 ### Production execution smoke
 
@@ -136,12 +167,24 @@ is restricted to disposable staging and loopback.
 ## Failure and recovery
 
 Helm rolls back upgrade failures. A failed post-upgrade smoke rolls back to
-the preceding revision. After interruption or a lost Actions result, check
+the preceding revision directly so recovery never depends on starting another
+copy of a failed candidate. This emergency rollback and manual Helm operations
+can interrupt the editor. After interruption or a lost Actions result, check
 `helm history rivet -n rivet` and `helm status rivet -n rivet` on the intended
 production context before retrying. For a known native revision use
 `helm rollback rivet REVISION -n rivet --wait --timeout 40m`. Supply
 `RIVET_SMOKE_KEY` privately and verify with
 `yarn node deploy/studio-server/smoke.mjs --base-url https://storyteller-rivet.litnet.com`.
+
+If a run stopped during the handoff, inspect `kubectl -n rivet get job rivet-rivet-ha-backend-editor`
+and `kubectl -n rivet get pod rivet-rivet-ha-backend-0`. A new run cannot take
+over an existing Job. If both the upgrade and cleanup failed, the run reports
+both errors. Restore the primary first if needed. Once the original deploy
+has stopped and the primary is Ready with no `Terminating` status, remove
+a leftover Job with
+`kubectl -n rivet delete job rivet-rivet-ha-backend-editor --cascade=foreground`.
+The Job also expires automatically after 95 minutes in production and 45
+minutes in staging, with five minutes for inspection after it finishes.
 
 **Helm cannot undo a database migration.** If recovery requires a restore,
 stop writers and agree on the outage with the owners of every database on

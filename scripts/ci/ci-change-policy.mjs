@@ -8,7 +8,7 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 const isDeveloperDoc = (file) => /^(?:developer-docs\/.+|AGENTS|README)\.md$/.test(file);
 
 const isDeployOnly = (file) =>
-  /^deploy\/studio-server\/(?:deploy|smoke|images)(?:\.test)?\.mjs$/.test(file) ||
+  /^deploy\/studio-server\/(?:deploy|editor-handoff|smoke|images)(?:\.test)?\.mjs$/.test(file) ||
   file.startsWith('deploy/studio-server/installations/') ||
   file === '.github/workflows/deploy-studio-server.yml' ||
   file === '.github/workflows/studio-server-images.yml';

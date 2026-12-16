@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import echo from '../../packages/studio-server-api/src/routes/workflows/release-echo.json' with { type: 'json' };
-import { authenticatedClient, fixtureName, seedFixture, smoke, waitForReady } from './smoke.mjs';
+import { authenticatedClient, checkEditorDuring, fixtureName, seedFixture, smoke, waitForReady } from './smoke.mjs';
 
 const { id: echoId, mainGraphId: graphId } = echo.data.metadata;
 const completedTrace = (value) => ({
@@ -32,6 +32,46 @@ async function server(t, handler) {
   });
   return `http://127.0.0.1:${listener.address().port}`;
 }
+
+test(
+  'one interrupted authenticated editor read fails qualification even when Helm finishes successfully',
+  { timeout: 5000 },
+  async (t) => {
+    const interrupted = Promise.withResolvers();
+    let reads = 0;
+    let finished = false;
+    const origin = await server(t, (req, res) => {
+      if (req.url === '/__rivet_auth') {
+        res.writeHead(204, { 'set-cookie': 'rivet_ui_token=editor' }).end();
+        return;
+      }
+      assert.equal(req.url, '/api/config');
+      assert.equal(req.headers.cookie, 'rivet_ui_token=editor');
+      if (++reads === 2) {
+        res.writeHead(503).end();
+        interrupted.resolve();
+        return;
+      }
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ publishedWorkflowsBasePath: '/workflows' }));
+    });
+    await assert.rejects(
+      checkEditorDuring(
+        origin,
+        'test-key',
+        async () => {
+          await interrupted.promise;
+          finished = true;
+        },
+        fetch,
+        10,
+      ),
+      /Editor availability.*GET \/api\/config: HTTP 503/,
+    );
+    assert.ok(finished);
+  },
+);
 
 test('one authenticated client checks the actual execution recording without replaying it', async (t) => {
   let executions = 0,

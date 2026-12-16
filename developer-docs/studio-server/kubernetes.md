@@ -15,10 +15,11 @@ from the requested commit and pin all four images by digest. Disposable staging
 first installs the actual production predecessor, then upgrades with the same
 candidate and its own isolation and sizing overrides.
 
-HA uses rolling StatefulSets for control and execution. One control backend
-means editor and dashboard requests may pause during replacement. Published
-workflows use separate execution workers. Each replacement waits for readiness,
-with no surge. Budget for one fewer serving worker and the schema migration Job.
+HA uses rolling StatefulSets for control and execution. Hosted releases
+[start a temporary editor backend](release.md#editor-availability) before
+replacing the single control pod. A direct Helm upgrade skips that handoff.
+Published workflows use separate execution workers. Budget for one fewer
+serving worker, one temporary backend and the schema migration Job.
 Proxy and web Deployments keep old pods ready during the rollout. See
 [scaling and drains](runtime-autoscaling.md) and [capacity](resource-sizing.md).
 

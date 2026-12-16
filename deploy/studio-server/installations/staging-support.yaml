@@ -131,4 +131,6 @@ spec:
   default:
     config:
       type: HTTP
-      httpHealthCheck: { portSpecification: USE_SERVING_PORT, requestPath: /readyz }
+      # The sole staging worker restarts during upgrades. Its /readyz must
+      # not withdraw the editor from the Gateway. Smoke checks both routes.
+      httpHealthCheck: { portSpecification: USE_SERVING_PORT, requestPath: /__rivet_auth/prompt }

@@ -16,6 +16,7 @@ import {
   upgradeAndSmoke,
 } from './deploy.mjs';
 import { resolveImages, services, validateImages } from './images.mjs';
+import { withEditor } from './editor-handoff.mjs';
 
 const sha = 'a'.repeat(40);
 const predecessor = 'b'.repeat(40);
@@ -107,7 +108,7 @@ test('fresh staging initializes the predecessor schema even when its production 
   const policy = resources.find((r) => r.kind === 'HealthCheckPolicy');
   const route = resources.find((r) => r.kind === 'HTTPRoute');
   assert.equal(policy.spec.targetRef.name, route.spec.rules[0].backendRefs[0].name);
-  assert.equal(policy.spec.default.config.httpHealthCheck.requestPath, '/readyz');
+  assert.equal(policy.spec.default.config.httpHealthCheck.requestPath, '/__rivet_auth/prompt');
   const minio = pod('staging-minio');
   assert.equal(minio.securityContext.fsGroup, 101);
   assert.equal(minio.initContainers[0].image, minio.containers[0].image);
@@ -156,6 +157,61 @@ function buildRuns(workflow) {
   ];
 }
 
+function installedBackend(images) {
+  return parse(
+    execFileSync(
+      helm,
+      [
+        'template',
+        'rivet',
+        'deploy/studio-server/helm',
+        '-f',
+        'deploy/studio-server/installations/production.values.yaml',
+        '-f',
+        '-',
+        '--show-only',
+        'templates/backend-statefulset.yaml',
+      ],
+      { input: stringify({ images }), encoding: 'utf8' },
+    ),
+  );
+}
+
+test('an editor handoff fails closed and only cleans up a Job created by this run', async () => {
+  const backend = installedBackend(images);
+  for (const [failure, expected, message = failure] of [
+    ['create', ['get', 'create']],
+    ['wait', ['get', 'create', 'wait', 'wait', 'delete']],
+    ['helm', ['get', 'create', 'wait', 'helm', 'wait', 'delete']],
+    ['primary', ['get', 'create', 'wait', 'helm', 'wait']],
+    ['terminating', ['get', 'create', 'wait', 'helm', 'wait'], /primary.*terminating/i],
+    ['both', ['get', 'create', 'wait', 'helm', 'wait'], /helm.*primary/i],
+  ]) {
+    const calls = [];
+    const command = async (_, args) => {
+      const verb = args[4];
+      calls.push(verb);
+      if (verb === 'get') return JSON.stringify({ items: [backend] });
+      if (args[5].startsWith('pod/')) {
+        assert.ok(args.includes('--for=condition=Ready'));
+        assert.equal(args[args.indexOf('-o') + 1], 'jsonpath={.metadata.deletionTimestamp}');
+        if (failure === 'primary' || failure === 'both') throw Error('primary');
+        return failure === 'terminating' ? '2026-12-16T01:02:03Z' : '';
+      }
+      if (verb === failure) throw Error(verb);
+      return '';
+    };
+    await assert.rejects(
+      withEditor({ command, release: 'rivet', namespace: 'rivet', context: 'test', minutes: 15 }, async () => {
+        calls.push('helm');
+        if (failure === 'helm' || failure === 'both') throw Error('helm');
+      }),
+      { message },
+    );
+    assert.deepEqual(calls, expected);
+  }
+});
+
 test('one run stages the real predecessor, then backs up and deploys the same images after approval', async () => {
   // test-style: fixture-read: synthesize the Helm get values --all response from chart defaults.
   const defaults = parse(fs.readFileSync('deploy/studio-server/helm/values.yaml', 'utf8'));
@@ -181,6 +237,7 @@ test('one run stages the real predecessor, then backs up and deploys the same im
   let backupAllowed = false;
   let cluster;
   let stagingInstall;
+  const backend = installedBackend(previousImages);
   const command = (binary, args, options) => {
     if (binary === 'gh') {
       if (args[0] === 'run') {
@@ -274,6 +331,38 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     }
     if (binary === 'kubectl') {
       if (args[0] === 'config') return cluster;
+      if (options?.background) {
+        const namespace = cluster === 'rivet-staging' ? 'rivet-staging-app' : 'rivet';
+        assert.deepEqual(args.slice(0, 4), ['--context', cluster, '-n', namespace]);
+        if (args[4] === 'get') {
+          backend.metadata.namespace = namespace;
+          return JSON.stringify({ items: [backend] });
+        }
+        if (args[4] === 'create') {
+          const job = JSON.parse(options.input);
+          assert.equal(job.kind, 'Job');
+          assert.equal(job.metadata.namespace, namespace);
+          assert.ok(job.spec.activeDeadlineSeconds > (cluster === 'rivet-staging' ? 30 : 80) * 60);
+          const { metadata, spec } = job.spec.template;
+          assert.deepEqual(metadata, backend.spec.template.metadata);
+          assert.equal(spec.hostname, backend.metadata.name + '-1');
+          assert.equal(spec.subdomain, backend.spec.serviceName);
+          assert.ok(!spec.volumes.some((volume) => volume.persistentVolumeClaim));
+          const [container] = spec.containers;
+          assert.ok(container.image.endsWith(previousImages.api.digest));
+          assert.deepEqual(container.readinessProbe, backend.spec.template.spec.containers[0].readinessProbe);
+          const env = Object.fromEntries(container.env.map(({ name, value }) => [name, value]));
+          assert.equal(env.RIVET_POD_NAME, spec.hostname);
+          assert.equal(env.RIVET_RUNNER_SLOT_ID, spec.hostname);
+          assert.equal(env.RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED, 'false');
+          assert.equal(env.RIVET_MANAGED_MAINTENANCE_ENABLED, 'false');
+          assert.equal(env.RIVET_REFERENCE_RECOVERY_ENABLED, '0');
+          events.push('start editor');
+        } else {
+          events.push(args.slice(4, 6).join(' '));
+        }
+        return '';
+      }
       if (args.includes('delete')) {
         assert.equal(cluster, 'rivet-staging');
         assert.ok(args.includes('rivet-staging-app'));
@@ -307,7 +396,14 @@ test('one run stages the real predecessor, then backs up and deploys the same im
     events.push(cluster + (verifyEcho ? ' smoke with echo' : ' smoke'));
     if (seed) return { publication: original };
   };
-  const options = { sha, command, test: smokeTest };
+  const fetcher = async (url) => {
+    assert.equal(url.origin, installation('staging').url);
+    if (url.pathname === '/__rivet_auth')
+      return new Response(null, { status: 204, headers: { 'set-cookie': 'rivet_ui_token=session' } });
+    assert.equal(url.pathname, '/api/config');
+    return Response.json({ publishedWorkflowsBasePath: '/workflows' });
+  };
+  const options = { sha, command, test: smokeTest, fetcher };
   const staged = await deploy({ ...options, environment: 'staging', env: workflowEnv });
   const promote = () =>
     deploy({ ...options, environment: 'production', env: { ...workflowEnv, RIVET_STAGED: JSON.stringify(staged) } });
@@ -319,15 +415,22 @@ test('one run stages the real predecessor, then backs up and deploys the same im
   await assert.rejects(promote(), /Backup failed/);
   backupAllowed = true;
   await promote();
+  const handoff = (cluster) => [
+    'start editor',
+    'wait job/rivet-rivet-ha-backend-editor',
+    cluster + ' upgrade',
+    'wait pod/rivet-rivet-ha-backend-0',
+    'delete job/rivet-rivet-ha-backend-editor',
+  ];
   assert.deepEqual(events, [
     'download',
     'rivet-staging reset',
     'predecessor',
     'rivet-staging smoke',
-    'rivet-staging upgrade',
+    ...handoff('rivet-staging'),
     'rivet-staging smoke with echo',
     'backup',
-    'rivet-cluster upgrade',
+    ...handoff('rivet-cluster'),
     'rivet-cluster smoke with echo',
   ]);
 });
@@ -425,6 +528,7 @@ test('fresh staging after 25 to 26 rollback initializes version 25, then widens 
 test('upgrade failure belongs to Helm atomic rollback; smoke failure rolls back the captured revision', async () => {
   const calls = [];
   const options = {
+    handoff: (_, replace) => replace(),
     release: 'rivet',
     namespace: 'rivet',
     chart: 'chart',
@@ -470,6 +574,7 @@ test('rollback failure is reported and does not produce a successful deployment'
   await assert.rejects(
     () =>
       upgradeAndSmoke({
+        handoff: (_, replace) => replace(),
         release: 'rivet',
         namespace: 'rivet',
         chart: 'chart',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,8 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parse, stringify } from 'yaml';
+import { withEditor } from './editor-handoff.mjs';
 import { resolveImages, shaPattern, validateImages } from './images.mjs';
-import { smoke } from './smoke.mjs';
+import { checkEditorDuring, smoke } from './smoke.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // Seven serial worker replacements can each consume 270s of grace before
@@ -19,20 +20,27 @@ const helmDeadline = (minutes, windows) => (windows * minutes + 5) * 60_000;
 const cleanupTimeout = '5m';
 const cleanupDeadline = 6 * 60_000;
 
-export function run(binary, args, { input, quiet = false, timeout = 120_000 } = {}) {
-  try {
-    return execFileSync(binary, args, {
-      cwd: root,
-      encoding: 'utf8',
-      input,
-      timeout,
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ['pipe', 'pipe', 'pipe'],
+export function run(binary, args, { input, quiet = false, timeout = 120_000, background = false } = {}) {
+  const options = { cwd: root, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 };
+  // Never include secret-bearing arguments, input or output in exceptions.
+  const failure = (status, stderr) => {
+    if (!quiet) process.stderr.write(stderr ?? '');
+    return Error(`${binary} ${args[0]} failed (exit ${status ?? 'unknown'})`);
+  };
+  // Let the staging editor probe run while Helm and kubectl are waiting.
+  if (background) {
+    return new Promise((resolve, reject) => {
+      const child = execFile(binary, args, options, (error, stdout, stderr) =>
+        error ? reject(failure(error.code, stderr)) : resolve(stdout),
+      );
+      child.stdin.on('error', (error) => reject(failure(error.code)));
+      child.stdin.end(input);
     });
+  }
+  try {
+    return execFileSync(binary, args, { ...options, input, stdio: 'pipe' });
   } catch (error) {
-    // Secret reads and applies must never expose input, output or command arguments.
-    if (!quiet) process.stderr.write(error.stderr ?? '');
-    throw Error(`${binary} ${args[0]} failed (exit ${error.status ?? 'unknown'})`);
+    throw failure(error.status, error.stderr);
   }
 }
 const json = (command, binary, args, options) => JSON.parse(command(binary, args, options));
@@ -137,35 +145,40 @@ export async function upgradeAndSmoke({
   values,
   previousRevision,
   minutes = productionMinutes,
+  handoff = withEditor,
   test,
 }) {
   assert.ok(Number.isSafeInteger(previousRevision) && previousRevision > 0, 'A deployed Helm revision is required');
   const target = context ? ['--kube-context', context] : [];
-  command(
-    'helm',
-    [
-      'upgrade',
-      release,
-      chart,
-      '--namespace',
-      namespace,
-      '--values',
-      values,
-      '--atomic',
-      '--wait',
-      '--timeout',
-      `${minutes}m`,
-      '--history-max',
-      '10',
-      ...target,
-    ],
-    { timeout: helmDeadline(minutes, 2) },
+  await handoff({ command, context, namespace, release, minutes }, () =>
+    command(
+      'helm',
+      [
+        'upgrade',
+        release,
+        chart,
+        '--namespace',
+        namespace,
+        '--values',
+        values,
+        '--atomic',
+        '--wait',
+        '--timeout',
+        `${minutes}m`,
+        '--history-max',
+        '10',
+        ...target,
+      ],
+      { background: true, timeout: helmDeadline(minutes, 2) },
+    ),
   );
   try {
     await test();
   } catch (error) {
     try {
-      command(
+      // A failed candidate must never be required to boot a second time
+      // before we can restore the known revision.
+      await command(
         'helm',
         [
           'rollback',
@@ -178,7 +191,7 @@ export async function upgradeAndSmoke({
           `${minutes}m`,
           ...target,
         ],
-        { timeout: helmDeadline(minutes, 1) },
+        { background: true, timeout: helmDeadline(minutes, 1) },
       );
     } catch (rollbackError) {
       throw new AggregateError(
@@ -335,7 +348,15 @@ export function stagingValues(production, config = installation('staging')) {
   return values;
 }
 
-export async function deploy({ sha, environment, preflight = false, command = run, test = smoke, env = process.env }) {
+export async function deploy({
+  sha,
+  environment,
+  preflight = false,
+  command = run,
+  test = smoke,
+  fetcher,
+  env = process.env,
+}) {
   assert.match(sha ?? '', shaPattern, 'Use a full lowercase commit SHA');
   const config = installation(environment);
   const production = installation('production');
@@ -520,18 +541,21 @@ export async function deploy({ sha, environment, preflight = false, command = ru
       assert.ok(publication?.id && publication.version, 'Missing staging publication identity');
       previousRevision = 1;
     }
-    const upgrade = (values, { verifyEcho }) =>
-      upgradeAndSmoke({
-        command,
-        release: config.release,
-        namespace: config.namespace,
-        context,
-        chart,
-        values,
-        previousRevision,
-        minutes,
-        test: () => check({ publication, verifyEcho }),
-      });
+    const upgrade = (values, { verifyEcho }) => {
+      const apply = () =>
+        upgradeAndSmoke({
+          command,
+          release: config.release,
+          namespace: config.namespace,
+          context,
+          chart,
+          values,
+          previousRevision,
+          minutes,
+          test: () => check({ publication, verifyEcho }),
+        });
+      return staging ? checkEditorDuring(config.url, key, apply, fetcher) : apply();
+    };
     if (baseline) {
       console.log('Preparing a rollback revision for the schema expansion.');
       await upgrade(baselineFile, { verifyEcho: false });
