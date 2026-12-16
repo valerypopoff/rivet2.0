@@ -38,6 +38,9 @@ To reproduce it locally with Docker running and the workspace installed, run
 The test simulates gateway routing and uses the checkout for all requests.
 The release still has to upgrade the installed version on staging, pass both
 probes through the public Gateway and obtain approval before production.
+
+After editing release scripts, run `yarn node scripts/ci/verify-repository-policy.mjs`
+to catch undeclared names that Node may provide as globals during tests.
 Run `yarn node --test deploy/studio-server/deploy.test.mjs deploy/studio-server/smoke.test.mjs`
 with Helm 3 available to check the handoff and the failure cases locally.
 
