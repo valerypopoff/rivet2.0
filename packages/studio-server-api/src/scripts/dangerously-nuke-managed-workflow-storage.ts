@@ -1,10 +1,14 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { config as loadDotEnv } from 'dotenv';
-import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
-import { Pool } from 'pg';
+import { S3Client } from '@aws-sdk/client-s3';
+import { deleteManagedObjectBatch, listManagedObjectPages } from '../managed-object-cleanup.js';
+import type { Pool } from 'pg';
+import { createPostgresPool } from '../managed-postgres-pool.js';
 
-import { getManagedWorkflowStorageConfig, getWorkflowStorageBackendMode } from '../routes/workflows/storage-config.js';
+import { readInstalledWorkflowStorageConfig } from '../operator-storage.js';
+import { initializeDeploymentIdentity } from '../deployment-identity.js';
+import type { ManagedWorkflowStorageConfig } from '../routes/workflows/storage-config.js';
 import { createManagedWorkflowS3ClientConfig } from '../routes/workflows/managed/blob-store.js';
 import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
 
@@ -51,60 +55,23 @@ function normalizePrefix(prefix: string): string {
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
 }
 
-function createS3Client() {
-  const config = getManagedWorkflowStorageConfig();
-  return {
-    config,
-    client: new S3Client(createManagedWorkflowS3ClientConfig(config)),
-    prefix: normalizePrefix(config.objectStoragePrefix),
-  };
-}
-
-function createPool() {
-  const config = getManagedWorkflowStorageConfig();
-  return new Pool(getManagedDbPoolConfig(config));
-}
-
-async function deleteManagedObjects(): Promise<number> {
-  const { config, client, prefix } = createS3Client();
+async function deleteManagedObjects(config: ManagedWorkflowStorageConfig): Promise<number> {
+  const prefix = normalizePrefix(config.objectStoragePrefix);
 
   if (!prefix) {
     throw new Error('Refusing to wipe object storage because the managed storage prefix is empty.');
   }
 
+  const client = new S3Client(createManagedWorkflowS3ClientConfig(config));
   let deletedCount = 0;
-  let continuationToken: string | undefined;
-
   try {
-    while (true) {
-      const listed = await client.send(
-        new ListObjectsV2Command({
-          Bucket: config.objectStorageBucket,
-          Prefix: prefix,
-          ContinuationToken: continuationToken,
-        }),
+    for await (const page of listManagedObjectPages(client, config.objectStorageBucket, prefix)) {
+      deletedCount += await deleteManagedObjectBatch(
+        client,
+        config.objectStorageBucket,
+        prefix,
+        page.map((object) => object.key),
       );
-
-      const keys = (listed.Contents ?? []).map((entry) => entry.Key).filter((key): key is string => Boolean(key));
-
-      if (keys.length > 0) {
-        await client.send(
-          new DeleteObjectsCommand({
-            Bucket: config.objectStorageBucket,
-            Delete: {
-              Objects: keys.map((key) => ({ Key: key })),
-              Quiet: true,
-            },
-          }),
-        );
-        deletedCount += keys.length;
-      }
-
-      if (!listed.IsTruncated || !listed.NextContinuationToken) {
-        break;
-      }
-
-      continuationToken = listed.NextContinuationToken;
     }
   } finally {
     client.destroy();
@@ -113,33 +80,27 @@ async function deleteManagedObjects(): Promise<number> {
   return deletedCount;
 }
 
-async function truncateManagedTables(): Promise<number> {
-  const pool = createPool();
+async function truncateManagedTables(pool: Pool): Promise<number> {
+  const result = await pool.query<{ tablename: string }>(
+    `
+      SELECT tablename
+      FROM pg_tables
+      WHERE schemaname = 'public'
+        AND tablename = ANY($1::text[])
+    `,
+    [WORKFLOW_TABLES],
+  );
 
-  try {
-    const result = await pool.query<{ tablename: string }>(
-      `
-        SELECT tablename
-        FROM pg_tables
-        WHERE schemaname = 'public'
-          AND tablename = ANY($1::text[])
-      `,
-      [WORKFLOW_TABLES],
-    );
+  const existingTables = WORKFLOW_TABLES.filter((tableName) =>
+    result.rows.some((row) => row.tablename === tableName),
+  );
 
-    const existingTables = WORKFLOW_TABLES.filter((tableName) =>
-      result.rows.some((row) => row.tablename === tableName),
-    );
-
-    if (existingTables.length === 0) {
-      return 0;
-    }
-
-    await pool.query(`TRUNCATE TABLE ${existingTables.map((tableName) => `"${tableName}"`).join(', ')} CASCADE`);
-    return existingTables.length;
-  } finally {
-    await pool.end();
+  if (existingTables.length === 0) {
+    return 0;
   }
+
+  await pool.query(`TRUNCATE TABLE ${existingTables.map((tableName) => `"${tableName}"`).join(', ')} CASCADE`);
+  return existingTables.length;
 }
 
 async function main() {
@@ -151,16 +112,20 @@ async function main() {
     process.exit(1);
   }
 
-  if (getWorkflowStorageBackendMode() !== 'managed') {
-    throw new Error('This command only works when Settings -> Storage uses Object storage.');
+  const config = await readInstalledWorkflowStorageConfig();
+  const pool = createPostgresPool(getManagedDbPoolConfig(config));
+  try {
+    // Confirm the actual workflow catalog before deleting any objects.
+    await initializeDeploymentIdentity(pool);
+    const deletedObjects = await deleteManagedObjects(config);
+    const truncatedTables = await truncateManagedTables(pool);
+
+    console.log(`[workflow-storage:nuke] Deleted ${deletedObjects} object(s) from managed storage.`);
+    console.log(`[workflow-storage:nuke] Truncated ${truncatedTables} workflow table(s).`);
+    console.log('[workflow-storage:nuke] Managed workflow storage is now empty.');
+  } finally {
+    await pool.end();
   }
-
-  const deletedObjects = await deleteManagedObjects();
-  const truncatedTables = await truncateManagedTables();
-
-  console.log(`[workflow-storage:nuke] Deleted ${deletedObjects} object(s) from managed storage.`);
-  console.log(`[workflow-storage:nuke] Truncated ${truncatedTables} workflow table(s).`);
-  console.log('[workflow-storage:nuke] Managed workflow storage is now empty.');
 }
 
 main().catch((error) => {

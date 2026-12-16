@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Pool } from 'pg';
+import { startManagedApiStorage } from './helpers/managed-api-storage.js';
 import { expectWebSocketConnectionFailure } from './helpers/websocket-harness.js';
-import { S3Client, CreateBucketCommand, DeleteBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
-import { migrateManagedWorkflowSchema } from '../routes/workflows/managed/schema-migrations.js';
+import { DeleteBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { ensureManagedRuntimeLibrariesSchema } from '../runtime-libraries/managed/schema.js';
 import { parseManagedArtifactDescriptor } from '../routes/workflows/managed/artifact-descriptor.js';
 import { isManagedWorkflowArtifactObjectKey } from '../routes/workflows/managed/blob-store.js';
 import { startAsyncWorkflowProcess } from './helpers/workflow-async-process.js';
@@ -31,11 +31,7 @@ import { verifyExplicitBundleContract } from './helpers/explicit-bundle-contract
 import { verifyBundleMergeContract } from './helpers/bundle-merge-contract.js';
 import { lockBundleTopology } from '../routes/workflows/managed/topology-lock.js';
 
-// This command creates its own services. It never accepts a deployment URL.
-const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 120_000 }).trim();
-const owned: string[] = [];
-let pool: Pool | undefined;
-let s3: S3Client | undefined;
+let storage: Awaited<ReturnType<typeof startManagedApiStorage>> | undefined;
 let api: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
 let secondApi: Awaited<ReturnType<typeof startAsyncWorkflowProcess>> | undefined;
 const pending = new Map<string, http.ServerResponse>();
@@ -45,49 +41,13 @@ const tail = await listenTestServer(
   }),
 );
 try {
-  const launch = (port: number, ...args: string[]) => {
-    const id = docker('run', '-d', '--name', `rivet-async-${randomUUID()}`, '-p', `127.0.0.1::${port}`, ...args);
-    owned.push(id);
-    return Number(
-      docker('inspect', '--format', `{{(index (index .NetworkSettings.Ports "${port}/tcp") 0).HostPort}}`, id),
-    );
-  };
-  const dbPort = launch(
-    5432,
-    '-e',
-    'POSTGRES_HOST_AUTH_METHOD=trust',
-    '-e',
-    'POSTGRES_DB=rivet_async',
-    'postgres:16.8-alpine',
+  storage = await startManagedApiStorage(
+    'async-recordings',
+    'tenant/async-workflows/',
+    process.env.RIVET_ASYNC_TEST_MINIO_IMAGE,
   );
-  const s3Port = launch(
-    9000,
-    '-e',
-    'MINIO_ROOT_USER=asyncfixture',
-    '-e',
-    'MINIO_ROOT_PASSWORD=asyncfixturesecret',
-    '-e',
-    'MINIO_REGION_NAME=eu-west-7',
-    process.env.RIVET_ASYNC_TEST_MINIO_IMAGE ||
-      'alpine/minio:RELEASE.2025-10-15T17-29-55Z@sha256:cf23643a6cf9ce159c57643ceb88279e431262282428c9e0bf3a7ef1a97e84b4',
-    'server',
-    '/tmp/minio',
-  );
-  const databaseConnectionString = `postgres://postgres@127.0.0.1:${dbPort}/rivet_async`;
-  pool = new Pool({ connectionString: databaseConnectionString, connectionTimeoutMillis: 1_000 });
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    try {
-      await pool.query('SELECT 1');
-      if (!(await fetch(`http://127.0.0.1:${s3Port}/minio/health/ready`, { signal: AbortSignal.timeout(1_000) })).ok)
-        throw new Error('MinIO is not ready');
-      break;
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
-      await delay(100);
-    }
-  }
-  await migrateManagedWorkflowSchema(pool);
+  const { pool, s3, settings: storageSettings } = storage;
+  const { databaseConnectionString } = storageSettings;
   await verifyWebAppPhysicalOwnershipContract(pool);
   await verifyManagedEvaluationHistoryCursorContract(pool);
   await verifyHostedEvaluationProjectionContract(pool);
@@ -102,30 +62,6 @@ try {
     new PostgresRivetLLMProfileHealthStore(pool),
     new PostgresRivetLLMProfileHealthStore(pool),
   ]);
-  s3 = new S3Client({
-    endpoint: `http://127.0.0.1:${s3Port}`,
-    region: 'eu-west-7',
-    forcePathStyle: true,
-    credentials: { accessKeyId: 'asyncfixture', secretAccessKey: 'asyncfixturesecret' },
-  });
-  // The mock runtime-config server below precedes the real API; provision its
-  // bucket explicitly because it does not enforce the real API's readiness.
-  await s3.send(new CreateBucketCommand({ Bucket: 'async-recordings' }));
-  const storageSettings = {
-    version: 1,
-    storageMode: 'managed',
-    databaseMode: 'managed',
-    databaseSslMode: 'disable',
-    databaseConnectionString,
-    storageUrl: `http://127.0.0.1:${s3Port}/async-recordings`,
-    objectStorageBucket: 'async-recordings',
-    objectStorageEndpoint: `http://127.0.0.1:${s3Port}`,
-    objectStorageRegion: 'eu-west-7',
-    objectStoragePrefix: 'tenant/async-workflows/',
-    objectStorageForcePathStyle: true,
-    storageAccessKeyId: 'asyncfixture',
-    storageAccessKey: 'asyncfixturesecret',
-  };
   const settingsRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-managed-settings-'));
   const settingEnv = {
     RIVET_APP_SETTINGS_BACKEND: 'postgres',
@@ -157,7 +93,7 @@ try {
     );
     const seeded = await deploymentSettings.deploymentStorageSettingsRepository.initialize();
     assert.equal(seeded.value.objectStoragePrefix, 'tenant/async-workflows/');
-    assert.equal(seeded.value.storageAccessKey, 'asyncfixturesecret');
+    assert.equal(seeded.value.storageAccessKey, storageSettings.storageAccessKey);
     assert.equal(
       (await pool.query("SELECT count(*)::int AS count FROM app_settings WHERE setting_key = 'deployment storage'"))
         .rows[0].count,
@@ -169,7 +105,7 @@ try {
       managedSettings.createPostgresAppSettingsBackendFromEnv(),
     );
     const existing = await deploymentSettings.deploymentStorageSettingsRepository.initialize();
-    assert.equal(existing.value.storageAccessKey, 'asyncfixturesecret');
+    assert.equal(existing.value.storageAccessKey, storageSettings.storageAccessKey);
     assert.equal(await fs.readdir(settingsRoot).then((files) => files.length), 0);
   } finally {
     await settingsRepository.disposeAppSettingsRepositories();
@@ -179,6 +115,10 @@ try {
     }
     await fs.rm(settingsRoot, { recursive: true, force: true });
   }
+  await ensureManagedRuntimeLibrariesSchema(pool);
+  const executorDb = new URL(databaseConnectionString);
+  const executorTag = `rivet-executor-${randomUUID()}`;
+  executorDb.searchParams.set('application_name', executorTag);
   let runtimeConfigAvailable = false;
   let unavailableRuntimeConfigRequests = 0;
   let runtimeProxy = '';
@@ -202,7 +142,7 @@ try {
       res.end(
         JSON.stringify({
           protocolVersion: 1,
-          storage: storageSettings,
+          storage: { ...storageSettings, databaseConnectionString: executorDb.href },
           proxy: { httpProxy: '', httpsProxy: runtimeProxy, noProxy: '127.0.0.1' },
         }),
       );
@@ -258,11 +198,36 @@ try {
       const readyDeadline = Date.now() + 15_000;
       while (!output.includes('EXECUTOR_READY') && Date.now() < readyDeadline) await delay(50);
       assert.match(output, /EXECUTOR_READY none/);
+      // Drop only this executor's idle connection in the disposable test database.
+      const lost = await pool.query(
+        `SELECT pid, pg_terminate_backend(pid) AS terminated FROM pg_stat_activity
+         WHERE datname = current_database() AND application_name = $1 AND state = 'idle'`,
+        [executorTag],
+      );
+      assert.ok(lost.rows.length && lost.rows.every((row) => row.terminated), output);
+      const reconnectDeadline = Date.now() + 15_000;
+      while (
+        !output.includes('[managed-postgres] Idle connection lost') &&
+        child.exitCode === null &&
+        Date.now() < reconnectDeadline
+      ) await delay(50);
+      assert.match(output, /\[managed-postgres\] Idle connection lost/);
       runtimeProxy = 'http://proxy-updated.invalid:3128';
       const refreshDeadline = Date.now() + 15_000;
       while (!output.includes('EXECUTOR_REFRESHED http://proxy-updated.invalid:3128') && Date.now() < refreshDeadline)
         await delay(50);
       assert.match(output, /EXECUTOR_REFRESHED http:\/\/proxy-updated\.invalid:3128/);
+      let reconnected = false;
+      while (!reconnected && Date.now() < reconnectDeadline) {
+        const result = await pool.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1
+           AND pid <> ALL($2::int[])`,
+          [executorTag, lost.rows.map((row) => row.pid)],
+        );
+        reconnected = result.rows.length > 0;
+        if (!reconnected) await delay(100);
+      }
+      assert.ok(reconnected, 'the next sync must reconnect to PostgreSQL');
       const requestsBeforeInterruption = unavailableRuntimeConfigRequests;
       runtimeConfigAvailable = false;
       const interruptionDeadline = Date.now() + 15_000;
@@ -296,15 +261,7 @@ try {
   // Run after the empty-bucket/first-install check. Publication writes immutable
   // objects whose deletion is intentionally deferred, even after project deletion.
   const publicationBackend = new ManagedWorkflowBackend(
-    getManagedWorkflowStorageConfigFromSettings({
-      ...storageSettings,
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseSslMode: 'disable',
-      source: 'default',
-      updatedAt: null,
-      artifactsHostPath: '',
-    }),
+    getManagedWorkflowStorageConfigFromSettings(storageSettings),
     undefined,
     { migrationMode: 'copy' },
   );
@@ -581,10 +538,12 @@ try {
   await verifyHostedEvaluationHttpContract(pool, storageSettings);
 } finally {
   for (const response of pending.values()) response.end();
-  await tail.close();
-  await api?.close();
-  await secondApi?.close();
-  await pool?.end();
-  s3?.destroy();
-  for (const id of owned.reverse()) docker('rm', '-f', '-v', id);
+  const results = await Promise.allSettled([tail.close(), api?.close(), secondApi?.close()]);
+  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+  try {
+    await storage?.close();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length) throw new AggregateError(failures, 'Managed async fixture cleanup failed');
 }

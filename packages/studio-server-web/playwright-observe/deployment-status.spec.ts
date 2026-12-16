@@ -12,8 +12,6 @@ test.beforeEach(async ({ page }) => {
           json: { root: '/workflows', folders: [], projects: [], sync: { epoch: 'deployment-fixture', revision: 0 } },
         });
       if (name === '/api/app-settings/server-ui-session') return route.fulfill({ json: { mode: 'none', email: null } });
-      if (name === '/api/app-settings/local-upgrade/status') return route.fulfill({ json: { available: false } });
-      if (name === '/api/app-settings/local-upgrade/setup') return route.fulfill({ json: { eligible: false } });
       if (name === '/api/deployment-status/resources')
         return route.fulfill({
           json: {

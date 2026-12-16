@@ -1,9 +1,8 @@
 # Supported Server Stack
 
-Rivet Server requires PostgreSQL and S3-compatible storage, not Kubernetes.
+Rivet Server stores metadata in PostgreSQL and artifacts in S3-compatible storage.
 Docker Compose and Kubernetes run the same images and managed API roles.
-Desktop, Node and CLI graph execution are unchanged. File/SQLite implementations
-remain migration/compatibility internals; existing data is never adopted automatically.
+Desktop, Node and CLI graph execution are unchanged.
 
 All six supported commands automatically enable [CPU/RAM monitoring](resource-monitoring.md)
 for the API-owned execution and control containers. Collection reads the
@@ -342,8 +341,8 @@ The fingerprint includes the primary settings key; adding a previous decryption
 key does not change it. Changing primary keys or connection credentials requires
 explicit installation reconciliation, not a reset or silent adoption.
 
-Local installs use offline migration only after owned application containers have
-stopped; their database is private to this installation. External incompatible
+Local installs run PostgreSQL schema migrations only after owned application containers
+have stopped. Their database is private to this installation. External incompatible
 migrations retain the SQL guard and require `--offline --confirm <project>` only
 after the operator has stopped **all** consumers of that database, including
 other hosts/orchestrators. Stopping this Compose project cannot prove that.
@@ -411,6 +410,31 @@ It covers competing real Node processes, dead and legacy lock recovery, the
 actual config-only CLI, restart/drain ordering, and unchanged staging/production
 ownership. The existing full Docker lifecycle check remains separately opt-in.
 
+## Upgrading older installations
+
+Existing PostgreSQL and S3 installations use the regular schema migration job.
+There is no data transfer step for these installations.
+
+For an older filesystem or SQLite server, keep the original installation offline
+and retain a complete backup, including encryption keys. Current images cannot
+read those stores or import them. Use an isolated checkout of revision
+`a52a6e6036fae1fb31144b08de61927b35c04844` with its matching dependencies and
+the `developer-docs/studio-server/vm-to-managed-migration.md` guide **from that
+revision**. Run its offline transfer and verification against a frozen copy
+and an empty PostgreSQL and S3 destination. Verify the result with that version
+before upgrading. If interrupted, recover using the same revision and retain
+the original backup.
+
+A database with a legacy import marker must have a verified import. An empty
+marker table or an unfinished phase blocks startup, settings initialization,
+schema migration, reference backfill and recording maintenance. This also
+applies before the first installation binding. Finish verification with the
+original importer. Do not delete the marker or edit its phase to bypass the check.
+
+Remove obsolete local metadata credentials from deployment secrets. The backend
+supervisor and container launch scripts discard the old supervisor token and
+encryption key, including values loaded from a mounted dotenv file.
+
 ## Storage settings and deployment changes
 
 Settings → Storage is a read-only PostgreSQL/S3 connection summary in both local
@@ -418,11 +442,7 @@ and external modes. It has no filesystem selector, database-provider selector,
 editable credentials or Save/Revert actions. The browser receives only secret
 configured flags, not the database URL or S3 secret. The read-only hook does not
 expose write actions, and the API rejects writes for the managed serving contract.
-Legacy fixtures can report their previous configuration but cannot activate a
-different backend through this panel. The old Migration tab is shown only when
-the existing authenticated legacy-source eligibility check permits it; supported
-managed Docker/Kubernetes deployments have neither Migration nor Local storage
-upgrade tabs. Transient eligibility failures preserve already-admitted legacy UI.
+The dashboard has no Migration or Local storage upgrade tabs.
 
 The panel explains how to provision external services, set the selected tier's
 connections in the same `.env`, stop the local installation and start the matching
@@ -442,6 +462,36 @@ The chart's single-machine profile can co-locate role containers in one applicat
 pod; Docker has no pods. The external cluster may scale execution separately.
 See [Kubernetes](./kubernetes.md) for placement, gateway and capacity.
 
+## Standalone storage commands
+
+Run status and audit commands with the intended installation's settings
+connection and key. Set `RIVET_APP_SETTINGS_BACKEND=postgres`, the PostgreSQL
+connection (`RIVET_APP_SETTINGS_DATABASE_URL` or the deployment database
+variables), the matching TLS mode and `RIVET_APP_SETTINGS_ENCRYPTION_KEY`.
+Use the installation's `RIVET_INSTALLATION_ID` for a bound deployment.
+Supply the previous encryption key during key rotation when needed.
+
+`yarn studio-server:managed-reconciliation:status`, the dataset ownership
+audit, runtime-library cleanup, reference backfill and recording tools read
+the encrypted deployment-storage row directly in both deployment topologies.
+This lookup uses a read-only connection and leaves keys and revisions unchanged.
+A missing or unreadable row stops the command. If the row points to a separate
+workflow database, commands check that database for an installation mismatch
+or unfinished import as well. Settings lookup, reconciliation status, recording
+inventory and both audits preserve the configured search path and enforce
+read-only transactions with a 15-second statement timeout.
+
+Schema migration and verification use the deployment database and object
+storage variables so a new installation can run before the settings row exists.
+After installation, supply current settings credentials even when the original
+deployment variables are still available.
+
+The destructive workflow reset requires explicit confirmation. It checks
+the installation before object deletion and stops before truncating tables
+if storage returns an incomplete listing, an out-of-prefix key or a partial
+delete. Previously deleted objects cannot be rolled back. Inspect the storage
+error and the remaining objects before deciding whether to resume.
+
 ## Verification
 
 `container-server.test.mjs` covers all six configurations, private endpoints,
@@ -451,8 +501,15 @@ It also checks the published dotenv declaration contract and exercises all six
 documented configurations using private temporary files, including local automatic
 credential initialization and external TLS/addressing choices, without Docker or
 reading the operator's root `.env`.
-Managed serving-contract tests admit the same roles with/without Kubernetes while
-rejecting filesystem/SQLite or serving migrations.
+Managed serving-contract tests cover both Kubernetes and standalone launches.
+Run the API workspace's `test:storage-managed` with Docker to exercise publishing,
+recording, project deletion, reconciliation status, the dataset audit, replicated
+reference backfill and both modes of runtime-library pruning against disposable
+PostgreSQL and MinIO. The schema verifier checks that an unfinished
+import blocks settings projection and that status checks the workflow database
+even when settings live elsewhere. It also verifies the schema before settings
+exist and runs the compiled migration, settings initialization and validation
+commands as separate processes on a bound installation.
 The repository-structure verifier guards the shipping managed entry point;
 the legacy fixture transformer has an exact-output behavioral test. Launcher
 tests read only their temporary dotenv/receipt artifacts, not implementation text.

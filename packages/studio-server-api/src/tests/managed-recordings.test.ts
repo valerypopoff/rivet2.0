@@ -281,7 +281,7 @@ test('managed recording statistics preserve web-app action identity and run-kind
     db: {
       queryOne: async () => null,
       queryRows: async (_client, sql) =>
-        sql.includes('WITH source AS') ? [{ ...webAppRow, metadata_valid: 1, total_runs: '1' }] : [webAppRow, childRow],
+        sql.includes('WITH source AS') ? [{ ...webAppRow, total_runs: '1' }] : [webAppRow, childRow],
     },
   });
 

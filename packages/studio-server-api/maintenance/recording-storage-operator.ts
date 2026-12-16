@@ -1,41 +1,13 @@
 import { createHash } from 'node:crypto';
-import { Client, Pool, type PoolClient, type PoolConfig } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { acquireRecordingStorageLock } from '@valerypopoff/rivet-studio-server-bootstrap/recording-storage.mjs';
-import {
-  getPostgresAppSettingsPoolConfigFromEnv,
-  isPostgresAppSettingsBackendEnabled,
-} from '../src/app-settings/managed-settings-store.js';
-import {
-  decryptManagedSettingsValue,
-  deriveManagedSettingsEncryptionKey,
-} from '../src/app-settings/managed-settings-crypto.js';
-import { deploymentStorageSettingsRepository } from '../src/deployment-storage-settings.js';
+import { operatorConnectionConfig } from '../src/operator-storage.js';
 import { checkDeploymentIdentity, type InstallationBinding } from '../src/deployment-identity.js';
 import { getManagedDbPoolConfig } from '../src/routes/workflows/managed/db.js';
-import {
-  getManagedWorkflowStorageConfig,
-  getManagedWorkflowStorageConfigFromSettings,
-  type ManagedWorkflowStorageConfig,
-} from '../src/routes/workflows/storage-config.js';
+import type { ManagedWorkflowStorageConfig } from '../src/routes/workflows/storage-config.js';
 import { isReleaseMaintenanceActive } from '../src/release-maintenance.js';
 import { isVmMigrationMaintenanceActive } from '../src/vm-migration-maintenance.js';
 import type { TransactionHooks } from '../src/routes/workflows/managed/types.js';
-
-/** pg URL options override explicit configuration. Keep operator bounds last,
- * preserving other startup options such as an installation's search path. */
-function operatorConnectionConfig(config: PoolConfig, readOnly = false): PoolConfig {
-  const url = new URL(config.connectionString!);
-  const options =
-    url.searchParams.getAll('options').at(-1) || config.options || (!readOnly && process.env.PGOPTIONS) || '';
-  url.searchParams.delete('options');
-  url.searchParams.delete('statement_timeout');
-  return {
-    ...config,
-    connectionString: url.toString(),
-    options: `${options} -c statement_timeout=15000${readOnly ? ' -c default_transaction_read_only=on' : ''}`,
-    statement_timeout: 15000,
-  };
-}
 
 /** Publication uses the lease's own session: losing it cannot leave a second
  * connection free to commit after a transition acquires the coordination lock. */
@@ -78,44 +50,6 @@ export function recordingOperatorTransaction(client: PoolClient) {
         await task();
     }
   };
-}
-
-/** Read without encryption rotation, timestamps, initialization or other writes. */
-export async function readRecordingStorageConfig(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<ManagedWorkflowStorageConfig> {
-  if (!isPostgresAppSettingsBackendEnabled(env)) return getManagedWorkflowStorageConfig();
-  const client = new Client(operatorConnectionConfig(getPostgresAppSettingsPoolConfigFromEnv(env), true));
-  try {
-    await client.connect();
-    const { descriptor } = deploymentStorageSettingsRepository;
-    const {
-      rows: [row],
-    } = await client.query(
-      'SELECT setting_key,schema_version,ciphertext,iv,auth_tag,key_id FROM app_settings WHERE setting_key=$1',
-      [descriptor.key],
-    );
-    if (!row || row.schema_version !== descriptor.currentVersion)
-      throw new Error('Installed storage settings unavailable.');
-    const secrets = [
-      env.RIVET_APP_SETTINGS_ENCRYPTION_KEY?.trim() || env.RIVET_KEY?.trim(),
-      env.RIVET_APP_SETTINGS_ENCRYPTION_KEY_PREVIOUS?.trim(),
-    ].filter((v): v is string => Boolean(v));
-    const keys = new Map(
-      secrets.map((secret) => {
-        const key = deriveManagedSettingsEncryptionKey(secret);
-        return [key.id, key];
-      }),
-    );
-    const stored = decryptManagedSettingsValue(
-      { key: row.setting_key, schemaVersion: row.schema_version },
-      { ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag, keyId: row.key_id },
-      keys,
-    );
-    return getManagedWorkflowStorageConfigFromSettings(descriptor.parseStored(stored));
-  } finally {
-    await client.end();
-  }
 }
 
 export function recordingStorageIdentity(config: ManagedWorkflowStorageConfig): string {

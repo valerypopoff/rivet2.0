@@ -13,133 +13,95 @@ export type RecordingRunScope =
   | 'project-family-children';
 
 /** Mirrors primary-owned child discovery, independently of page/status/input filters. */
-export function recordingHasSubRunsSql(
-  storage: 'filesystem' | 'sqlite' | 'managed',
-  pageTable?: 'recording_page' | 'recording_matches',
-): string {
-  const table =
-    storage === 'filesystem' ? 'recording_runs' : storage === 'sqlite' ? 'recordings' : 'workflow_recordings';
-  const field = (alias: string, name: 'surface' | 'correlationId') =>
-    storage === 'sqlite'
-      ? `json_extract(${alias}.metadata_json, '$.executionIdentity.${name}')`
-      : `${alias}.${name === 'surface' ? 'execution_surface' : 'correlation_id'}`;
-  const source = pageTable ?? table;
-  const key = field(source, 'correlationId');
-  // This derived SQLite index has real correlation columns. Indexed probes
-  // avoid scanning/grouping every run merely to decorate one bounded page.
-  if (storage === 'filesystem')
-    return `(CASE WHEN COALESCE(${field(source, 'surface')}, '') <> 'subgraph_project'
-      AND TRIM(COALESCE(${key}, '')) <> ''
-      THEN EXISTS (SELECT 1 FROM ${table} AS child
-        WHERE ${field('child', 'correlationId')} = ${key} AND ${field('child', 'surface')} = 'subgraph_project')
-        AND (SELECT COUNT(*) FROM ${table} AS primary_run
-          WHERE ${field('primary_run', 'correlationId')} = ${key}
-            AND COALESCE(${field('primary_run', 'surface')}, '') <> 'subgraph_project') = 1
-      ELSE FALSE END)`;
-  const candidateKeys = pageTable
-    ? `WHERE ${field('member', 'correlationId')} IN (
-        SELECT ${field(pageTable, 'correlationId')} FROM ${pageTable}
-        WHERE COALESCE(${field(pageTable, 'surface')}, '') <> 'subgraph_project'
-          AND TRIM(COALESCE(${field(pageTable, 'correlationId')}, '')) <> '')`
-    : '';
-  // One metadata aggregation per window, not a correlated full-history scan
-  // for each visible row (the legacy SQLite catalog has no correlation index).
-  return `(CASE WHEN COALESCE(${field(source, 'surface')}, '') <> 'subgraph_project'
+export function recordingHasSubRunsSql(pageTable: 'recording_page' | 'recording_matches'): string {
+  const key = `${pageTable}.correlation_id`;
+  // Aggregate only keys for the current page, independently of status and input filters.
+  const candidateKeys = `WHERE member.correlation_id IN (
+    SELECT ${key} FROM ${pageTable}
+    WHERE COALESCE(${pageTable}.execution_surface, '') <> 'subgraph_project'
+      AND TRIM(COALESCE(${key}, '')) <> '')`;
+  return `(CASE WHEN COALESCE(${pageTable}.execution_surface, '') <> 'subgraph_project'
     AND TRIM(COALESCE(${key}, '')) <> ''
-    THEN ${key} IN (SELECT ${field('member', 'correlationId')} FROM ${table} AS member
+    THEN ${key} IN (SELECT member.correlation_id FROM workflow_recordings AS member
       ${candidateKeys}
-      GROUP BY ${field('member', 'correlationId')}
-      HAVING SUM(CASE WHEN COALESCE(${field('member', 'surface')}, '') <> 'subgraph_project' THEN 1 ELSE 0 END) = 1
-        AND SUM(CASE WHEN ${field('member', 'surface')} = 'subgraph_project' THEN 1 ELSE 0 END) > 0)
+      GROUP BY member.correlation_id
+      HAVING SUM(CASE WHEN COALESCE(member.execution_surface, '') <> 'subgraph_project' THEN 1 ELSE 0 END) = 1
+        AND SUM(CASE WHEN member.execution_surface = 'subgraph_project' THEN 1 ELSE 0 END) > 0)
     ELSE FALSE END)`;
 }
 
 export function recordingWorkflowScopeClause(
   workflowId: string,
   includeSubgraphRuns: boolean,
-  storage: 'filesystem' | 'sqlite' | 'managed',
   parameterIndex = 1,
   runScope: RecordingRunScope = 'all',
   statusFilter: 'all' | 'failed' = 'all',
 ): string {
-  const parameter = storage === 'managed' ? `$${parameterIndex}` : `?${parameterIndex}`;
-  const table =
-    storage === 'filesystem' ? 'recording_runs' : storage === 'sqlite' ? 'recordings' : 'workflow_recordings';
-  const field = (name: 'surface' | 'correlationId', prefix = '') =>
-    storage === 'sqlite'
-      ? `json_extract(${prefix}metadata_json, '$.executionIdentity.${name}')`
-      : `${prefix}${name === 'surface' ? 'execution_surface' : 'correlation_id'}`;
-  const id = storage === 'filesystem' ? 'id' : 'recording_id';
+  const parameter = `$${parameterIndex}`;
   if (runScope === 'family-children' || runScope === 'project-family-children') {
     // A context group has no unambiguous primary in the current results. Its
     // representative is a real child, never a fabricated root. Project-scoped
     // context includes sibling calls only if that project also owns a caller
     // under this key, matching the ordinary project browse scope below.
-    return `(${field('surface')} = 'subgraph_project' AND TRIM(COALESCE(${field('correlationId')}, '')) <> ''
-      AND ${field('correlationId')} IN (SELECT ${field('correlationId', 'anchor.')} FROM ${table} AS anchor
-        WHERE anchor.${id} = ${parameter} AND ${field('surface', 'anchor.')} = 'subgraph_project')
+    return `(execution_surface = 'subgraph_project' AND TRIM(COALESCE(correlation_id, '')) <> ''
+      AND correlation_id IN (SELECT anchor.correlation_id FROM workflow_recordings AS anchor
+        WHERE anchor.recording_id = ${parameter} AND anchor.execution_surface = 'subgraph_project')
       ${
         runScope === 'project-family-children'
-          ? `AND (workflow_id IN (SELECT anchor.workflow_id FROM ${table} AS anchor WHERE anchor.${id} = ${parameter})
-        OR EXISTS (SELECT 1 FROM ${table} AS anchor JOIN ${table} AS caller
+          ? `AND (workflow_id IN (SELECT anchor.workflow_id FROM workflow_recordings AS anchor WHERE anchor.recording_id = ${parameter})
+        OR EXISTS (SELECT 1 FROM workflow_recordings AS anchor JOIN workflow_recordings AS caller
           ON caller.workflow_id = anchor.workflow_id
-          AND COALESCE(${field('surface', 'caller.')}, '') <> 'subgraph_project'
-          AND ${field('correlationId', 'caller.')} = ${field('correlationId', 'anchor.')}
-          WHERE anchor.${id} = ${parameter}))`
+          AND COALESCE(caller.execution_surface, '') <> 'subgraph_project'
+          AND caller.correlation_id = anchor.correlation_id
+          WHERE anchor.recording_id = ${parameter}))`
           : ''
       })`;
   }
   if (runScope === 'children') {
     // In this scope the bound ID identifies a retained primary recording,
     // not a workflow. No payload reads or input/status filters are involved.
-    return `(${field('surface')} = 'subgraph_project' AND ${field('correlationId')} <> ''
-      AND ${field('correlationId')} IN (
-        SELECT ${field('correlationId', 'root.')} FROM ${table} AS root
-        WHERE root.${id} = ${parameter}
-          AND COALESCE(${field('surface', 'root.')}, '') <> 'subgraph_project'
-          AND (SELECT COUNT(*) FROM ${table} AS primary_run
-            WHERE COALESCE(${field('surface', 'primary_run.')}, '') <> 'subgraph_project'
-              AND ${field('correlationId', 'primary_run.')} = ${field('correlationId', 'root.')}) = 1
+    return `(execution_surface = 'subgraph_project' AND correlation_id <> ''
+      AND correlation_id IN (
+        SELECT root.correlation_id FROM workflow_recordings AS root
+        WHERE root.recording_id = ${parameter}
+          AND COALESCE(root.execution_surface, '') <> 'subgraph_project'
+          AND (SELECT COUNT(*) FROM workflow_recordings AS primary_run
+            WHERE COALESCE(primary_run.execution_surface, '') <> 'subgraph_project'
+              AND primary_run.correlation_id = root.correlation_id) = 1
       ))`;
   }
   if (runScope === 'families') {
-    const scope = recordingWorkflowScopeClause(workflowId, includeSubgraphRuns, storage, parameterIndex);
-    const status = storage === 'sqlite' ? "json_extract(metadata_json, '$.status')" : 'status';
-    const created = storage === 'sqlite' ? "json_extract(metadata_json, '$.createdAt')" : 'created_at';
-    const primary = `CASE WHEN COALESCE(${field('surface')}, '') <> 'subgraph_project' THEN 1 ELSE 0 END`;
+    const scope = recordingWorkflowScopeClause(workflowId, includeSubgraphRuns, parameterIndex);
+    const primary = `CASE WHEN COALESCE(execution_surface, '') <> 'subgraph_project' THEN 1 ELSE 0 END`;
     // Paginate one anchor per visible family. Unique primaries own their group;
     // ambiguous primaries stay independent and their children get a context
     // group. Legacy/unlinked rows remain independent. Only metadata is queried.
-    return `${id} IN (SELECT family_id FROM (
+    return `recording_id IN (SELECT family_id FROM (
       SELECT family_id, ROW_NUMBER() OVER (
         PARTITION BY CASE WHEN TRIM(COALESCE(family_key, '')) = '' OR (is_primary = 1 AND primary_count <> 1)
           THEN 'run:' || family_id ELSE 'correlation:' || family_key END
         ORDER BY is_primary DESC, family_created DESC, family_id DESC
       ) AS family_position FROM (
-        SELECT ${id} AS family_id, ${created} AS family_created, ${field('correlationId')} AS family_key,
+        SELECT recording_id AS family_id, created_at AS family_created, correlation_id AS family_key,
           ${primary} AS is_primary,
-          SUM(${primary}) OVER (PARTITION BY ${field('correlationId')}) AS primary_count,
-          CASE WHEN ${scope}${statusFilter === 'failed' ? ` AND ${status} IN ('failed', 'suspicious')` : ''}
+          SUM(${primary}) OVER (PARTITION BY correlation_id) AS primary_count,
+          CASE WHEN ${scope}${statusFilter === 'failed' ? ` AND status IN ('failed', 'suspicious')` : ''}
             THEN 1 ELSE 0 END AS family_eligible
-        FROM ${table}
+        FROM workflow_recordings
       ) AS family_candidates WHERE family_eligible = 1
     ) AS family_anchors WHERE family_position = 1)`;
   }
-  const scope = !workflowId
-    ? storage === 'managed'
-      ? `${parameter}::text IS NOT NULL`
-      : '1 = 1'
-    : `workflow_id = ${parameter}`;
-  if (runScope === 'roots') return `(${scope} AND COALESCE(${field('surface')}, '') <> 'subgraph_project')`;
+  const scope = workflowId ? `workflow_id = ${parameter}` : `${parameter}::text IS NOT NULL`;
+  if (runScope === 'roots') return `(${scope} AND COALESCE(execution_surface, '') <> 'subgraph_project')`;
   if (!workflowId || !includeSubgraphRuns) return scope;
   return `(workflow_id = ${parameter} OR (
-    ${field('surface')} = 'subgraph_project'
-    AND ${field('correlationId')} <> ''
-    AND ${field('correlationId')} IN (
-      SELECT ${field('correlationId', 'root.')} FROM ${table} AS root
+    execution_surface = 'subgraph_project'
+    AND correlation_id <> ''
+    AND correlation_id IN (
+      SELECT root.correlation_id FROM workflow_recordings AS root
       WHERE root.workflow_id = ${parameter}
-        AND COALESCE(${field('surface', 'root.')}, '') <> 'subgraph_project'
-        AND ${field('correlationId', 'root.')} <> ''
+        AND COALESCE(root.execution_surface, '') <> 'subgraph_project'
+        AND root.correlation_id <> ''
     )
   ))`;
 }

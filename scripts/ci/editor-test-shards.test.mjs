@@ -9,9 +9,12 @@ const timing = JSON.parse(
 );
 
 test('measured editor work retains headroom on every hosted shard', () => {
-  // New regression has an explicit estimate until its first hosted measurement;
+  // New regressions use estimates until their first hosted measurements.
   // never rewrite historical timing evidence to claim an unobserved duration.
-  const estimated = new Map([['backend-restart.spec.ts', 120]]);
+  const estimated = new Map([
+    ['backend-restart.spec.ts', 120],
+    ['managed-workflow-tree.spec.ts', 60],
+  ]);
   assert.deepEqual([...timing.specs.map(({ file }) => file), ...estimated.keys()].sort(), [...editorCiSpecs].sort());
   const measured = new Map(
     timing.specs.map(({ file, caseCount, caseWorkSeconds }) => {

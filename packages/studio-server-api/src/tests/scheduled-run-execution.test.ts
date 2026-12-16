@@ -25,12 +25,7 @@ import { projectBundleFixture } from './helpers/project-bundle-fixture.js';
 import { withAsyncDeadline } from './helpers/workflow-async-process.js';
 
 test('scheduled root uses real cross-project execution and root/child recording wiring', async (t) => {
-  const keys = [
-    'RIVET_RECORDINGS_ENABLED',
-    'RIVET_RECORDINGS_DATASET_MODE',
-    'RIVET_LOCAL_METADATA_CONTROL_ROOT',
-    'RIVET_KEY',
-  ];
+  const keys = ['RIVET_RECORDINGS_ENABLED', 'RIVET_RECORDINGS_DATASET_MODE', 'RIVET_KEY'];
   const previous = keys.map((k) => process.env[k]);
   const suite = await createManagedWorkflowSuiteHarness();
   const { appDataRoot, storage } = suite;
@@ -44,7 +39,6 @@ test('scheduled root uses real cross-project execution and root/child recording 
       }
     }
   });
-  delete process.env.RIVET_LOCAL_METADATA_CONTROL_ROOT;
   process.env.RIVET_KEY = 'scheduled-http-fixture-only';
   process.env.RIVET_RECORDINGS_ENABLED = 'true';
   process.env.RIVET_RECORDINGS_DATASET_MODE = 'none';
@@ -247,7 +241,6 @@ test('scheduled root uses real cross-project execution and root/child recording 
     await fs.writeFile(marker, JSON.stringify({ version: 1, enteredAt: new Date().toISOString() }));
     await runtime.initializeScheduledRuns();
     assert.throws(() => runtime.getScheduledRunService(), /unavailable/);
-    await assert.rejects(() => fs.stat(path.join(appDataRoot, 'scheduled-runs.sqlite')), { code: 'ENOENT' });
     await fs.unlink(marker);
     const deadline = Date.now() + 5000;
     for (;;) {
@@ -281,6 +274,8 @@ test('scheduled root uses real cross-project execution and root/child recording 
       });
       assert.equal(response.status, 201);
       const saved = await response.json();
+      const persisted = (await store.list()).schedules.find((entry) => entry.id === saved.id);
+      assert.equal(persisted?.name, createBody.draft.name, 'an independent PostgreSQL connection sees the HTTP write');
       const summary = await fetch(base + '/summary', { headers });
       assert.equal(summary.headers.get('cache-control'), 'no-store');
       assert.deepEqual(await summary.json(), { enabledCount: 1 });

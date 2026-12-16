@@ -28,7 +28,8 @@ import {
   type PortableJson,
 } from '@valerypopoff/rivet2-evaluations';
 import { LocalEvaluationRunStore } from './EvaluationRunStore.js';
-import { TauriEvaluationStore } from './TauriEvaluationStore.js';
+import { invokeNative, isInTauri } from '../utils/platform/core.js';
+import type { LegacyEvaluationPage } from './EvaluationDatabase.js';
 import { BrowserIOProvider } from '../io/BrowserIOProvider.js';
 import { LegacyBrowserIOProvider } from '../io/LegacyBrowserIOProvider.js';
 import { TauriIOProvider } from '../io/TauriIOProvider.js';
@@ -412,7 +413,11 @@ export function resolveEvaluationStoreProvider(
 ): EvaluationStore {
   if (overrides.evaluationStore) return overrides.evaluationStore;
 
-  const localStore = TauriEvaluationStore.isSupported() ? new TauriEvaluationStore() : new LocalEvaluationRunStore();
+  const localStore = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: isInTauri()
+      ? (after) => invokeNative<LegacyEvaluationPage | null>('read_legacy_evaluations', { after })
+      : undefined,
+  });
   return overrides.evaluationRunStore
     ? combineLegacyEvaluationRunStore(overrides.evaluationRunStore, localStore)
     : localStore;

@@ -578,7 +578,6 @@ async function installRunRecordingRoutes(
   await mockHostedEditorBootstrap(page);
   // Model choices are optional editor bootstrap data, not a live provider call.
   await page.route('**/api/v1/models', (route) => route.fulfill({ json: { data: [] } }));
-  await page.route('**/api/app-settings/local-upgrade/setup', (route) => route.fulfill({ json: { eligible: false } }));
   await page.route('**/api/workflows/scheduled-runs/summary', (route) => route.fulfill({ json: { enabledCount: 0 } }));
   await page.route('**/api/workflows/projects/reference-overview', (route) =>
     route.fulfill({ json: { complete: true, bundles: [], endpoints: [] } }),

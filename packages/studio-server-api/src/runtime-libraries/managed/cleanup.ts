@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
+import { checkDeploymentIdentity } from '../../deployment-identity.js';
 import { createPostgresPool } from '../../managed-postgres-pool.js';
+import { withReadOnlyWorkflowCatalog } from '../../operator-storage.js';
 
 import type { JobStatus } from '../../../../studio-server-shared/runtime-library-types.js';
 import { getManagedRuntimeLibrariesConfig, type ManagedRuntimeLibrariesConfig } from '../config.js';
@@ -12,12 +14,10 @@ import {
   acquireManagedRuntimeLibrariesReleaseMutationLock,
   configureManagedRuntimeLibrariesTransactionTimeout,
   ACTIVE_JOB_STATUS_CLAUSE,
-  ensureManagedRuntimeLibrariesSchema,
   getPoolConfig,
   queryOne,
   queryRows,
   toIsoString,
-  type RuntimeLibraryActivationRow,
   type RuntimeLibraryJobRow,
   type RuntimeLibraryReleaseRow,
 } from './schema.js';
@@ -263,13 +263,13 @@ function buildManagedRuntimeLibrariesAuditSnapshotFromState(
     })
     .map<ManagedRuntimeLibrariesAuditObjectEntry>((entry) => {
       const orphaned = !releaseArtifactKeys.has(entry.key);
-      const lastModifiedMs = toTimestampMs(entry.lastModified) ?? 0;
+      const lastModifiedMs = toTimestampMs(entry.lastModified);
       return {
         key: entry.key,
         size: entry.size,
         lastModified: entry.lastModified,
         orphaned,
-        pruneCandidate: orphaned && lastModifiedMs < nowMs - ORPHANED_ARTIFACT_MIN_RETENTION_MS,
+        pruneCandidate: orphaned && lastModifiedMs !== null && lastModifiedMs < nowMs - ORPHANED_ARTIFACT_MIN_RETENTION_MS,
       };
     });
 
@@ -307,61 +307,51 @@ function buildManagedRuntimeLibrariesAuditSnapshotFromState(
   };
 }
 
-async function queryCleanupState(pool: Pool | PoolClient): Promise<CleanupQueryState> {
-  const [activation, releases, jobs] = await Promise.all([
-    queryOne<RuntimeLibraryActivationRow>(
-      pool,
-      `
-        SELECT activation.active_release_id AS release_id,
-               release.packages_json,
-               release.artifact_blob_key,
-               release.artifact_sha256,
-               release.created_at,
-               activation.updated_at
-        FROM runtime_library_activation AS activation
-        LEFT JOIN runtime_library_releases AS release
-          ON release.release_id = activation.active_release_id
-        WHERE activation.slot = 'default'
-      `,
-    ),
-    queryRows<RuntimeLibraryReleaseRow>(
-      pool,
-      `
-        SELECT release_id, packages_json, artifact_blob_key, artifact_sha256, created_at
-        FROM runtime_library_releases
-      `,
-    ),
-    queryRows<RuntimeLibraryJobRow>(
-      pool,
-      `
-        SELECT job_id, type, status, packages_json, error, claimed_by, created_at, started_at, finished_at, progress_at, cancel_requested_at, release_id
-        FROM runtime_library_jobs
-      `,
-    ),
-  ]);
+const missingCatalog = 'Runtime-library catalog is not initialized. Start the runtime-library service first.';
 
-  return {
-    activeReleaseId: activation?.release_id ?? null,
-    releases,
-    jobs,
-    objects: [],
-  };
+async function queryCleanupState(client: PoolClient): Promise<CleanupQueryState> {
+  const activation = await queryOne<{ active_release_id: string | null }>(
+    client,
+    "SELECT active_release_id FROM runtime_library_activation WHERE slot = 'default'",
+  );
+  if (!activation) throw new Error(missingCatalog);
+  const releases = await queryRows<RuntimeLibraryReleaseRow>(
+    client,
+    'SELECT release_id, packages_json, artifact_blob_key, artifact_sha256, created_at FROM runtime_library_releases',
+  );
+  const jobs = await queryRows<RuntimeLibraryJobRow>(
+    client,
+    `SELECT job_id, type, status, packages_json, error, claimed_by, created_at, started_at, finished_at,
+            progress_at, cancel_requested_at, release_id FROM runtime_library_jobs`,
+  );
+  return { activeReleaseId: activation.active_release_id, releases, jobs, objects: [] };
+}
+
+async function readCleanupSnapshot(pool: Pool) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const state = await queryCleanupState(client);
+    await client.query('COMMIT');
+    return state;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === '42P01') {
+      throw new Error(missingCatalog, { cause: error });
+    }
+    throw error;
+  } finally {
+    // A one-shot audit never reuses the connection, including an aborted transaction.
+    client.release(true);
+  }
 }
 
 export async function auditManagedRuntimeLibrariesState(
   options: { now?: Date; config?: ManagedRuntimeLibrariesConfig } = {},
 ): Promise<ManagedRuntimeLibrariesAuditSnapshot> {
   const config = options.config ?? getManagedRuntimeLibrariesConfig();
-  const pool = createPostgresPool(getPoolConfig(config));
-
-  try {
-    await ensureManagedRuntimeLibrariesSchema(pool);
-    const state = await queryCleanupState(pool);
-    state.objects = await listRuntimeLibrariesBlobObjects(config);
-    return buildManagedRuntimeLibrariesAuditSnapshotFromState(state, options.now);
-  } finally {
-    await pool.end();
-  }
+  const state = await withReadOnlyWorkflowCatalog(config, readCleanupSnapshot);
+  state.objects = await listRuntimeLibrariesBlobObjects(config);
+  return buildManagedRuntimeLibrariesAuditSnapshotFromState(state, options.now);
 }
 
 type ManagedRuntimeLibraryPruneApplication = {
@@ -390,7 +380,6 @@ async function applyManagedRuntimeLibrariesPrune(
 
   try {
     try {
-      await ensureManagedRuntimeLibrariesSchema(pool);
       // Listing object storage can be slow. It is read-only and immutable
       // release keys are unique, so capture this part of the revalidation
       // before taking the PostgreSQL mutation lock.
@@ -399,6 +388,7 @@ async function applyManagedRuntimeLibrariesPrune(
       await client.query('BEGIN');
       await configureManagedRuntimeLibrariesTransactionTimeout(client);
       await acquireManagedRuntimeLibrariesReleaseMutationLock(client);
+      await checkDeploymentIdentity(client, process.env.RIVET_INSTALLATION_ID);
 
       // A prune plan is advisory. Re-read database state while activation is
       // excluded so a release or uploaded key that became referenced since the
@@ -507,6 +497,8 @@ export async function pruneManagedRuntimeLibrariesState(options: {
   now?: Date;
   config?: ManagedRuntimeLibrariesConfig;
   driver?: ManagedRuntimeLibrariesPruneDriver;
+  /** Persist exactly the candidate set that bounds deletion, before taking any mutation lock. */
+  onPlan?: (snapshot: ManagedRuntimeLibrariesAuditSnapshot) => Promise<void>;
 } = {}): Promise<{
   before: ManagedRuntimeLibrariesAuditSnapshot;
   deletedReleaseCount: number;
@@ -520,6 +512,7 @@ export async function pruneManagedRuntimeLibrariesState(options: {
     ? await driver.audit()
     : await auditManagedRuntimeLibrariesState({ now: options.now, config: config! });
 
+  await options.onPlan?.(before);
   if (!options.apply) {
     return {
       before,

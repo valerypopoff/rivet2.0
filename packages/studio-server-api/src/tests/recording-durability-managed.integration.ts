@@ -1213,9 +1213,9 @@ async function main() {
       includeWarnings: true,
     };
     for (const statement of [
-      recordingStatisticsRowsSql('postgres', statisticsQuery, true),
+      recordingStatisticsRowsSql(statisticsQuery, true),
       recordingStatisticsIncompleteSql(statisticsQuery),
-      recordingStatisticsCatalogSql('postgres', 'endpoint', true),
+      recordingStatisticsCatalogSql('endpoint', true),
     ])
       await pool.query(statement.sql, statement.values);
     await listRecordingHistory(

@@ -352,7 +352,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [managed, migration, gateway]
+        lane: [managed, gateway]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup-yarn
@@ -373,6 +373,19 @@ jobs:
         run: |
           node deploy/studio-server/scripts/build-execution-owner.mjs --restore
           yarn check:compiled-workspace-exports
+      - name: Verify compiled server entry points
+        if: matrix.lane == 'managed'
+        shell: bash
+        run: |
+          for file in \
+            packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js \
+            packages/studio-server-api/dist/studio-server-api/src/serve.js \
+            packages/studio-server-executor/dist/executor-bundle.cjs; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing compiled server entry point: $file"
+              exit 1
+            fi
+          done
       - name: Verify compiled migrations on PostgreSQL
         if: matrix.lane == 'managed'
         run: yarn node deploy/studio-server/scripts/verify-managed-workflow-schema.mjs
@@ -394,7 +407,7 @@ jobs:
         env:
           RIVET_API_TEST_RUNTIME: prebuilt
         run: yarn workspace @valerypopoff/rivet-studio-server-api run test:async-managed
-      - name: Verify managed scheduler claims and safe schedule import
+      - name: Verify PostgreSQL scheduler claims and recovery
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run
           test:scheduled-managed
@@ -418,26 +431,6 @@ jobs:
         if: matrix.lane == 'managed'
         run: yarn workspace @valerypopoff/rivet-studio-server-api run
           test:recording-durability-managed
-      - name: Verify compiled migration runtime
-        if: matrix.lane == 'migration'
-        shell: bash
-        run: |
-          for file in \
-            packages/studio-server-api/dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js \
-            packages/studio-server-api/dist/studio-server-api/src/serve.js \
-            packages/studio-server-executor/dist/executor-bundle.cjs; do
-            if [[ ! -f "$file" || ! -s "$file" ]]; then
-              echo "::error::Missing compiled migration runtime: $file"
-              exit 1
-            fi
-          done
-      - name: Verify VM-to-managed copy, retry, and exact readback
-        if: matrix.lane == 'migration'
-        # The producer already built this exact commit. Keep the complete suite
-        # and its fresh child processes, without rebuilding the API in this lane.
-        run: node .yarn/releases/yarn-4.17.1.cjs workspace
-          @valerypopoff/rivet-studio-server-api exec tsx
-          src/tests/workflow-storage-migration-managed.integration.ts
       - name: Verify proxy DNS outages, browser continuity and address recovery
         if: matrix.lane == 'gateway'
         run: node deploy/studio-server/scripts/verify-proxy-dns.mjs

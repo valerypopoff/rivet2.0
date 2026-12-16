@@ -223,25 +223,27 @@ revision queries, failed recovery, unchanged-revision recovery, and stalled quer
 
 For browser verification with real authentication and persistence (no HTTP mocks):
 
-1. Build API/shared and web from this checkout.
+1. Build API/shared and web from this checkout. Start Docker on the host.
 2. Set `RIVET_TRUSTED_CLIENT_BROWSER_FIXTURE=1`, then run
    `yarn workspace @valerypopoff/rivet-studio-server-api exec tsx src/tests/helpers/trusted-client-browser-server.mts`.
-   This prints its ephemeral API port and owns temporary storage seeded with an
-   invalid trusted-client policy. Stop it with Ctrl+C to remove that storage.
+   The fixture runs the normal migrations in disposable PostgreSQL and starts
+   MinIO. It writes a malformed trusted-client row through the settings repository
+   and checks that the policy requires repair. The fixture starts the scheduler
+   before printing the API port so the dashboard can read its schedule summary.
+   Stop it with Ctrl+C to release the services and temporary directories.
 3. Serve the web build with `yarn workspace @valerypopoff/rivet-studio-server-web preview --host 0.0.0.0 --port 4187 --strictPort`.
 4. Start a disposable production-template Nginx proxy bound only to host loopback.
    Mount the production proxy script directory and template, run
    `/opt/rivet/proxy/normalize-workflow-paths.sh`, and set `RIVET_KEY=fixture-key`.
    Set API/execution upstream host/port to the fixture and web upstream to port 4187
-   (Docker Desktop uses `host.docker.internal`; Linux needs a host-gateway mapping).
+   (use `host.docker.internal` or the IP of Docker’s host gateway if the
+   container resolver cannot resolve the hostname).
    Set the usual executor upstream variables and `RIVET_PROXY_RESOLVER=127.0.0.11`.
    Use a **user-defined Docker network** for the embedded Docker resolver.
-   If the Docker engine cannot reach the host, run the fixture in `node:24-bookworm`
-   on that network with the checkout mounted read-only at `/repo`, working directory
-   `/repo`, `RIVET_TRUSTED_CLIENT_BROWSER_PORT=8080`, and the same Yarn/tsx command.
-   Give it the network alias `api`; serve the web `dist` directory using an isolated
-   Nginx container aliased `web`. Use API/execution port 8080 and web port 80.
-   No API port needs to be published. The fixture owns its temporary data.
+   Run the fixture on the Docker host so it can launch and retire its own
+   storage. The API binds to loopback by default. If the Docker bridge needs a
+   different address, set `RIVET_TRUSTED_CLIENT_BROWSER_HOST` to the private
+   host interface reachable by the proxy.
 5. With `PLAYWRIGHT_BASE_URL` pointing to that proxy,
    `RIVET_TRUSTED_CLIENT_BROWSER_FIXTURE=1`, `PLAYWRIGHT_HEADLESS=1`, and
    `PLAYWRIGHT_SLOW_MO=0`, run

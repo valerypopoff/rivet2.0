@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
+import { openDB } from 'idb';
 import type { ProjectId } from '@valerypopoff/rivet2-core';
 import {
+  createEmptyEvaluationLibrary,
   fingerprintEvaluationDataset,
   createEmptyEvaluationProjectData,
   type EvaluationDatasetSnapshot,
@@ -13,7 +15,7 @@ import {
 } from '@valerypopoff/rivet2-evaluations';
 
 import { LocalEvaluationRunStore } from './EvaluationRunStore.js';
-import type { EvaluationKeyValueBackend } from './EvaluationRunStore.js';
+import type { EvaluationRunDatabase, LegacyEvaluationPage, ReadLegacyEvaluations } from './EvaluationDatabase.js';
 import { IndexedDBStorage } from '../state/storage/indexedDB.js';
 
 beforeEach(() => {
@@ -38,23 +40,17 @@ function makeStorage(): Storage {
   };
 }
 
-function makeBackend(values = new Map<string, string>()): EvaluationKeyValueBackend & { values: Map<string, string> } {
-  return {
-    values,
-    get: async (key) => values.get(key) ?? null,
-    set: async (key, value) => {
-      values.set(key, value);
-    },
-    delete: async (key) => {
-      values.delete(key);
-    },
-    entries: async () => [...values].map(([key, value]) => ({ key, value })),
-  };
+async function seedHistory(entries: [string, string][]) {
+  await new LocalEvaluationRunStore().initialize();
+  const db = await openDB<EvaluationRunDatabase>('rivet_evaluation_history');
+  const tx = db.transaction('values', 'readwrite');
+  for (const [key, value] of entries) await tx.store.put(value, key);
+  await tx.done;
+  return db;
 }
 
-test('persists the evaluation library through the same injectable backend as run evidence', async () => {
-  const backend = makeBackend();
-  const first = new LocalEvaluationRunStore({ backend });
+test('persists the evaluation library and run evidence together in IndexedDB', async () => {
+  const first = new LocalEvaluationRunStore();
   await first.putLibrary({
     version: 1,
     data: createEmptyEvaluationProjectData(),
@@ -63,57 +59,43 @@ test('persists the evaluation library through the same injectable backend as run
   });
   await first.put(makeRun('run-library', 'project-library' as ProjectId));
 
-  const reopened = new LocalEvaluationRunStore({ backend });
+  const reopened = new LocalEvaluationRunStore();
   assert.deepEqual((await reopened.getLibrary()).migratedLegacyProjectIds, ['project-library']);
   assert.equal((await reopened.list({ projectId: 'project-library' as ProjectId })).length, 1);
 });
 
 test('preserves an unreadable library instead of silently replacing it with defaults', async () => {
-  const backend = makeBackend(new Map([['rivet-evaluation-library:v1', '{not-json']]));
-  const store = new LocalEvaluationRunStore({ backend });
+  const db = await seedHistory([['rivet-evaluation-library:v1', '{not-json']]);
+  const store = new LocalEvaluationRunStore();
 
   await assert.rejects(store.getLibrary(), /unreadable evaluation library/);
-  assert.equal(backend.values.get('rivet-evaluation-library:v1'), '{not-json');
-});
-
-test('exports only evaluation-owned keys for desktop migration', async () => {
-  const backend = makeBackend(
-    new Map([
-      ['rivet-evaluation-runs:project', '[]'],
-      ['unrelated-application-setting', 'keep-out'],
-    ]),
-  );
-
-  assert.deepEqual(await new LocalEvaluationRunStore({ backend }).exportEntries(), [
-    { key: 'rivet-evaluation-runs:project', value: '[]' },
-  ]);
+  await assert.rejects(store.putLibrary(createEmptyEvaluationLibrary()), /unreadable evaluation library/);
+  assert.equal(await db.get('values', 'rivet-evaluation-library:v1'), '{not-json');
 });
 
 test('preserves corrupt run, recording, and snapshot evidence instead of overwriting it', async () => {
   const projectId = 'corrupt-project' as ProjectId;
   const corrupt = '{not-json';
   const runKey = `rivet-evaluation-runs:${projectId}`;
-  const recordingKey = `rivet-evaluation-recordings:${projectId}`;
+  const recordingProject = 'corrupt-recordings' as ProjectId;
+  const recordingKey = `rivet-evaluation-recordings:${recordingProject}`;
   const snapshotKey = `rivet-evaluation-dataset-snapshots:${projectId}`;
-  const runBackend = makeBackend(new Map([[runKey, corrupt]]));
-  const recordingBackend = makeBackend(new Map([[recordingKey, corrupt]]));
-  const snapshotBackend = makeBackend(new Map([[snapshotKey, corrupt]]));
+  const db = await seedHistory([
+    [runKey, corrupt],
+    [recordingKey, corrupt],
+    [snapshotKey, corrupt],
+  ]);
+  const store = new LocalEvaluationRunStore();
 
+  await assert.rejects(store.list({ projectId }), /unreadable evaluation run history/);
+  await assert.rejects(store.putRecording(makeRecording(recordingProject)), /unreadable evaluation recordings/);
   await assert.rejects(
-    new LocalEvaluationRunStore({ backend: runBackend }).list({ projectId }),
-    /unreadable evaluation run history/,
-  );
-  await assert.rejects(
-    new LocalEvaluationRunStore({ backend: recordingBackend }).putRecording(makeRecording(projectId)),
-    /unreadable evaluation recordings/,
-  );
-  await assert.rejects(
-    new LocalEvaluationRunStore({ backend: snapshotBackend }).getDatasetSnapshot({ projectId, fingerprint: 'x' }),
+    store.getDatasetSnapshot({ projectId, fingerprint: 'x' }),
     /unreadable evaluation dataset snapshots/,
   );
-  assert.equal(runBackend.values.get(runKey), corrupt);
-  assert.equal(recordingBackend.values.get(recordingKey), corrupt);
-  assert.equal(snapshotBackend.values.get(snapshotKey), corrupt);
+  assert.equal(await db.get('values', runKey), corrupt);
+  assert.equal(await db.get('values', recordingKey), corrupt);
+  assert.equal(await db.get('values', snapshotKey), corrupt);
 });
 
 test('preserves a corrupt individually stored recording artifact', async () => {
@@ -121,17 +103,15 @@ test('preserves a corrupt individually stored recording artifact', async () => {
   const recordingId = 'recording-1';
   const manifestKey = `rivet-evaluation-recordings:${projectId}`;
   const artifactKey = `rivet-evaluation-recording:${encodeURIComponent(projectId)}:${encodeURIComponent(recordingId)}`;
-  const backend = makeBackend(
-    new Map([
-      [manifestKey, JSON.stringify({ version: 1, recordingIds: [recordingId] })],
-      [artifactKey, '{not-json'],
-    ]),
-  );
-  const store = new LocalEvaluationRunStore({ backend });
+  const db = await seedHistory([
+    [manifestKey, JSON.stringify({ version: 1, recordingIds: [recordingId] })],
+    [artifactKey, '{not-json'],
+  ]);
+  const store = new LocalEvaluationRunStore();
 
   await assert.rejects(store.getRecording({ projectId, recordingId }), /unreadable evaluation recording/);
-  assert.equal(backend.values.get(manifestKey), JSON.stringify({ version: 1, recordingIds: [recordingId] }));
-  assert.equal(backend.values.get(artifactKey), '{not-json');
+  assert.equal(await db.get('values', manifestKey), JSON.stringify({ version: 1, recordingIds: [recordingId] }));
+  assert.equal(await db.get('values', artifactKey), '{not-json');
 });
 
 test('adopts the legacy Jotai evaluation library without deleting the source copy', async () => {
@@ -152,20 +132,290 @@ test('adopts the legacy Jotai evaluation library without deleting the source cop
   assert.deepEqual(await reopened.getLibrary(), legacyLibrary);
 });
 
-test('desktop migration fails closed when the legacy Jotai library cannot be verified', async () => {
-  const store = new LocalEvaluationRunStore({
-    legacyLibraryStorage: {
-      getItem: async () => {
-        throw new Error('Jotai IndexedDB is temporarily blocked');
+test('a blocked desktop library cannot be superseded by a stale localStorage fallback', async () => {
+  const original = globalThis.localStorage;
+  const stale = makeStorage();
+  stale.setItem('evaluation-library', JSON.stringify(createEmptyEvaluationLibrary()));
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: stale });
+  try {
+    const current = { ...createEmptyEvaluationLibrary(), migratedLegacyProjectIds: ['current' as ProjectId] };
+    let blocked = true;
+    const store = new LocalEvaluationRunStore({
+      readLegacyDesktopPage: async () => null,
+      legacyLibraryStorage: {
+        getItem: async () => {
+          if (blocked) throw new Error('Jotai IndexedDB is temporarily blocked');
+          return JSON.stringify(current);
+        },
       },
+    });
+    await assert.rejects(store.initialize(), /could not verify the legacy evaluation library.*temporarily blocked/i);
+    blocked = false;
+    assert.deepEqual(await store.getLibrary(), current);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original });
+  }
+});
+
+test('desktop upgrades keep an existing IndexedDB profile when the native store was never adopted', async () => {
+  const browser = new LocalEvaluationRunStore();
+  const library = { ...createEmptyEvaluationLibrary(), migratedLegacyProjectIds: ['web' as ProjectId] };
+  await browser.putLibrary(library);
+  const desktop = new LocalEvaluationRunStore({ readLegacyDesktopPage: async () => null });
+  assert.deepEqual(await desktop.getLibrary(), library);
+  const reopened = new LocalEvaluationRunStore({ readLegacyDesktopPage: noNativeRead });
+  assert.deepEqual(await reopened.getLibrary(), library);
+});
+
+const noNativeRead = async (): Promise<never> => assert.fail('A completed migration must not reopen the old file');
+
+test('desktop imports all evidence before the first run query and preserves newer IndexedDB edits on reopen', async () => {
+  const projectId = 'project-Δ' as ProjectId;
+  const source = new LocalEvaluationRunStore();
+  const library = { ...(await source.getLibrary()), migratedLegacyProjectIds: [projectId] };
+  const recording = { ...makeRecording(projectId), serialized: '{"result":"✅"}' };
+  const dataset = { id: 'dataset', name: 'D', projectId, fields: [], cases: [] };
+  const snapshot = {
+    dataset,
+    projectId,
+    fingerprint: fingerprintEvaluationDataset(dataset),
+    createdAt: recording.createdAt,
+  };
+  await source.putLibrary(library);
+  await source.put(makeRun('run-1', projectId));
+  await source.putRecording(recording);
+  await source.putDatasetSnapshot(snapshot);
+  const db = await seedHistory([]);
+  const keys = await db.getAllKeys('values');
+  const values = await db.getAll('values');
+  const entries: LegacyEvaluationPage['entries'] = keys.map((key, i) => [key, values[i]!]);
+
+  // The actual webview still has a different library and a run deleted in the desktop app.
+  await db.clear('values');
+  const webview = new LocalEvaluationRunStore();
+  await webview.putLibrary({ ...library, migratedLegacyProjectIds: ['stale' as ProjectId] });
+  await webview.put(makeRun('old', projectId));
+  const cursors: (number | null)[] = [];
+  const store = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: async (after) => {
+      cursors.push(after);
+      const start = (cursors.length - 1) * 2;
+      return {
+        version: 'file',
+        total: entries.length,
+        entries: entries.slice(start, start + 2),
+        next: start + 2 < entries.length ? 7 : null,
+      };
     },
   });
-
-  await store.initialize();
-  await assert.rejects(
-    store.exportEntries({ requireIndexedDb: true }),
-    /could not verify the legacy evaluation library.*temporarily blocked/,
+  assert.deepEqual(
+    (await store.list({ projectId })).map((run) => run.id),
+    ['run-1'],
   );
+  assert.deepEqual(await store.getLibrary(), library);
+  assert.deepEqual(await store.getDatasetSnapshot({ projectId, fingerprint: snapshot.fingerprint }), snapshot);
+  assert.deepEqual(await store.getRecording({ projectId, recordingId: recording.reference.id }), recording);
+  assert.deepEqual(cursors, [null, 7, 7]);
+  await store.delete({ projectId, runId: 'run-1' });
+  await store.putLibrary({ ...library, migratedLegacyProjectIds: [] });
+  await store.put(makeRun('run-2', projectId));
+
+  const reopened = new LocalEvaluationRunStore({ readLegacyDesktopPage: noNativeRead });
+  assert.deepEqual(
+    (await reopened.list({ projectId })).map((run) => run.id),
+    ['run-2'],
+  );
+  assert.equal(await reopened.getRecording({ projectId, recordingId: recording.reference.id }), undefined);
+  assert.deepEqual((await reopened.getLibrary()).migratedLegacyProjectIds, []);
+  assert.deepEqual((await webview.getLibrary()).migratedLegacyProjectIds, ['stale']);
+  assert.deepEqual(
+    (await webview.list({ projectId })).map((run) => run.id),
+    ['old'],
+  );
+});
+
+test('an authoritative empty desktop history cannot resurrect stale browser, Jotai or localStorage keys', async () => {
+  const projectId = 'deleted' as ProjectId;
+  const browser = new LocalEvaluationRunStore();
+  const stale = { ...(await browser.getLibrary()), migratedLegacyProjectIds: [projectId] };
+  await browser.putLibrary(stale);
+  await new IndexedDBStorage().setItem('evaluation-library', JSON.stringify(stale));
+  const original = globalThis.localStorage;
+  const legacy = makeStorage();
+  legacy.setItem(`rivet-evaluation-runs:${projectId}`, JSON.stringify([makeRun('old', projectId)]));
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: legacy });
+  try {
+    const store = new LocalEvaluationRunStore({
+      readLegacyDesktopPage: async () => ({ version: 'empty', total: 0, entries: [], next: null }),
+    });
+    assert.deepEqual((await store.getLibrary()).migratedLegacyProjectIds, []);
+    assert.deepEqual(await store.list({ projectId }), []);
+    assert.equal(legacy.length, 1);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: original });
+  }
+});
+
+test('a failed desktop import stays hidden, blocks writes and safely replays on retry', async () => {
+  const id = 'import' as ProjectId;
+  const library = { ...createEmptyEvaluationLibrary(), migratedLegacyProjectIds: [id] };
+  let fail = true;
+  const readLegacyDesktopPage: ReadLegacyEvaluations = async (after) => {
+    if (after === null) {
+      return {
+        version: 'v1',
+        total: 2,
+        entries: [['rivet-evaluation-library:v1', JSON.stringify(library)]],
+        next: 1,
+      };
+    }
+    if (fail) throw new Error('interrupted');
+    return { version: 'v1', total: 2, entries: [[`rivet-evaluation-runs:${id}`, '[]']], next: null };
+  };
+  const store = new LocalEvaluationRunStore({ readLegacyDesktopPage });
+  await assert.rejects(store.initialize(), /interrupted/);
+  await assert.rejects(store.put(makeRun('blocked', id)), /interrupted/);
+  const missing = new LocalEvaluationRunStore({ readLegacyDesktopPage: async () => null });
+  await assert.rejects(missing.initialize(), /database is missing/);
+  fail = false;
+  await store.initialize();
+  assert.deepEqual(await store.getLibrary(), library);
+  assert.deepEqual(await store.list({ projectId: id }), []);
+});
+
+test('incomplete, conflicting or changing pages cannot publish a desktop snapshot', async () => {
+  const first: LegacyEvaluationPage = { version: 'a', total: 2, entries: [['key', 'value']], next: 1 };
+  for (const [version, entries, expected] of [
+    ['b', [['another', 'value']], /changed during import/],
+    ['a', [['key', 'different']], /verify/],
+    ['a', [], /incomplete/],
+  ] as const) {
+    const store = new LocalEvaluationRunStore({
+      readLegacyDesktopPage: async (after) =>
+        after === null ? first : { version, total: 2, entries: entries.map(([k, v]) => [k, v]), next: null },
+    });
+    await assert.rejects(store.initialize(), expected);
+  }
+});
+
+test('repairing an unreadable desktop library allows the same instance to retry the import', async () => {
+  const library = { ...createEmptyEvaluationLibrary(), migratedLegacyProjectIds: ['restored' as ProjectId] };
+  let damaged = true;
+  const store = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: async () => ({
+      version: damaged ? 'damaged' : 'repaired',
+      total: 1,
+      entries: [['rivet-evaluation-library:v1', damaged ? '{' : JSON.stringify(library)]],
+      next: null,
+    }),
+  });
+
+  await assert.rejects(store.getLibrary(), /unreadable evaluation library/);
+  damaged = false;
+  assert.deepEqual(await store.getLibrary(), library);
+});
+
+test('a synchronous error writing the index rolls back the entire IndexedDB batch', async (t) => {
+  const projectId = 'atomic' as ProjectId;
+  const db = await seedHistory([]);
+  const store = new LocalEvaluationRunStore();
+  const put = IDBObjectStore.prototype.put;
+  const fail = t.mock.method(
+    IDBObjectStore.prototype,
+    'put',
+    function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (key === 'rivet-evaluation-run-index:v2:atomic')
+        throw new DOMException('Index write failed', 'DataCloneError');
+      return put.call(this, value, key);
+    },
+  );
+  const run = makeRun('atomic', projectId);
+  await assert.rejects(store.put(run), /Index write failed/);
+  fail.mock.restore();
+  assert.equal(await db.count('values'), 0);
+  await store.put(run);
+  assert.equal((await store.get({ projectId, runId: run.id }))?.id, run.id);
+});
+
+test('retention can be updated before any other read of an imported aggregate recording', async () => {
+  const projectId = 'aggregate' as ProjectId;
+  const artifact = makeRecording(projectId);
+  const recordingId = artifact.reference.id;
+  const store = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: async () => ({
+      version: 'file',
+      total: 2,
+      entries: [
+        [`rivet-evaluation-recordings:${projectId}`, JSON.stringify([makeRecording(projectId, 'copied'), artifact])],
+        [`rivet-evaluation-recording:${projectId}:copied`, JSON.stringify(makeRecording(projectId, 'copied'))],
+      ],
+      next: null,
+    }),
+  });
+  assert.equal(await store.updateRecordingRetention({ projectId, recordingId, retention: 'baseline' }), true);
+  assert.equal((await store.getRecording({ projectId, recordingId }))?.reference.retention, 'baseline');
+  assert.deepEqual(await store.getRecording({ projectId, recordingId: 'copied' }), makeRecording(projectId, 'copied'));
+});
+
+test('promoting a baseline preserves a recording inserted while reading the previous manifest', async (t) => {
+  const projectId = 'recording-race' as ProjectId;
+  const db = await seedHistory([]);
+  const store = new LocalEvaluationRunStore();
+  await store.putRecording(makeRecording(projectId));
+  const get = IDBObjectStore.prototype.get;
+  let added: Promise<void> | undefined;
+  t.mock.method(IDBObjectStore.prototype, 'get', function (this: IDBObjectStore, key: IDBValidKey) {
+    if (!added && key === `rivet-evaluation-recording:${projectId}:recording-1`) {
+      // Queue the other window's commit immediately after this read.
+      const tx = db.transaction('values', 'readwrite');
+      const other = { ...makeRecording(projectId, 'new'), runId: 'another-run' };
+      void tx.store.put(JSON.stringify(other), `rivet-evaluation-recording:${projectId}:new`);
+      void tx.store.put(
+        JSON.stringify({ version: 1, recordingIds: ['recording-1', 'new'] }),
+        `rivet-evaluation-recordings:${projectId}`,
+      );
+      added = tx.done;
+    }
+    return get.call(this, key);
+  });
+  await store.promoteBaseline({ projectId, runId: 'run-1' });
+  assert.ok(added);
+  await added;
+  assert.equal((await store.getRecording({ projectId, recordingId: 'new' }))?.runId, 'another-run');
+  assert.equal((await store.getRecording({ projectId, recordingId: 'recording-1' }))?.reference.retention, 'baseline');
+});
+
+test('a quota error aborts the import and leaves the original data available for retry', async (t) => {
+  const db = await seedHistory([]);
+  const store = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: async () => ({
+      version: 'a',
+      total: 1,
+      entries: [['rivet-evaluation-runs:retry', '[]']],
+      next: null,
+    }),
+  });
+  const quota = t.mock.method(IDBObjectStore.prototype, 'add', () => {
+    throw new DOMException('Not enough space', 'QuotaExceededError');
+  });
+  await assert.rejects(store.initialize(), /Not enough space/);
+  assert.equal(await db.count('values'), 0);
+  quota.mock.restore();
+  await store.initialize();
+  await new LocalEvaluationRunStore({ readLegacyDesktopPage: noNativeRead }).initialize();
+});
+
+test('a second desktop window finishing late cannot replace new evaluation writes', async () => {
+  const read: ReadLegacyEvaluations = async () => ({ version: 'a', total: 0, entries: [], next: null });
+  const winner = new LocalEvaluationRunStore({ readLegacyDesktopPage: read });
+  const slow = new LocalEvaluationRunStore({
+    readLegacyDesktopPage: async () => {
+      const page = await read(null);
+      await winner.putLibrary({ ...(await winner.getLibrary()), migratedLegacyProjectIds: ['new' as ProjectId] });
+      return page;
+    },
+  });
+  assert.deepEqual((await slow.getLibrary()).migratedLegacyProjectIds, ['new']);
 });
 
 function makeRun(id: string, projectId: ProjectId, revision = 1): EvaluationRun {
@@ -370,6 +620,42 @@ test('normalizes legacy local evaluation runs when reading persisted history', a
   }
 });
 
+test('legacy run conversion preserves a newer individual run left by an interrupted write', async () => {
+  const projectId = 'interrupted' as ProjectId;
+  const run = makeRun('run', projectId);
+  const updated = { ...run, revision: 7, name: 'Saved after the original run' };
+  await seedHistory([
+    [`rivet-evaluation-runs:${projectId}`, JSON.stringify([run])],
+    [`rivet-evaluation-run:v2:${projectId}:run`, JSON.stringify(updated)],
+  ]);
+  const store = new LocalEvaluationRunStore();
+  assert.equal((await store.get({ projectId, runId: run.id }))?.name, updated.name);
+  assert.equal((await new LocalEvaluationRunStore().get({ projectId, runId: run.id }))?.revision, 7);
+});
+
+test('a failed recording deletion rolls back its run, index and manifest together', async (t) => {
+  const projectId = 'rollback' as ProjectId;
+  const store = new LocalEvaluationRunStore();
+  const artifact = makeRecording(projectId);
+  const runId = artifact.runId;
+  await store.put(makeRun(runId, projectId));
+  await store.putRecording(artifact);
+  const del = IDBObjectStore.prototype.delete;
+  const fail = t.mock.method(
+    IDBObjectStore.prototype,
+    'delete',
+    function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      if (key === `rivet-evaluation-recording:${projectId}:recording-1`) throw new Error('Write blocked');
+      return del.call(this, key);
+    },
+  );
+  await assert.rejects(store.delete({ projectId, runId }), /Write blocked/);
+  fail.mock.restore();
+  const reopened = new LocalEvaluationRunStore();
+  assert.equal((await reopened.get({ projectId, runId }))?.id, runId);
+  assert.deepEqual(await reopened.getRecording({ projectId, recordingId: artifact.reference.id }), artifact);
+});
+
 test('keeps pinned failed and baseline run history when compacting local evaluation history', async () => {
   const originalStorage = globalThis.localStorage;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: makeStorage() });
@@ -456,14 +742,14 @@ test('lazily imports a legacy aggregate dataset snapshot into its V2 artifact re
     dataset,
   };
   const legacyKey = `rivet-evaluation-dataset-snapshots:${projectId}`;
-  const backend = makeBackend(new Map([[legacyKey, JSON.stringify({ [fingerprint]: snapshot })]]));
+  const db = await seedHistory([[legacyKey, JSON.stringify({ [fingerprint]: snapshot })]]);
 
-  const restored = await new LocalEvaluationRunStore({ backend }).getDatasetSnapshot({ projectId, fingerprint });
+  const restored = await new LocalEvaluationRunStore().getDatasetSnapshot({ projectId, fingerprint });
 
   assert.equal(restored?.dataset.cases[0]?.values.input, 'legacy value');
   const artifactKey = `rivet-evaluation-dataset-snapshot:v2:${encodeURIComponent(projectId)}:${encodeURIComponent(fingerprint)}`;
-  assert.deepEqual(JSON.parse(backend.values.get(artifactKey) ?? 'null'), snapshot);
-  assert.ok(backend.values.has(legacyKey));
+  assert.deepEqual(JSON.parse((await db.get('values', artifactKey)) ?? 'null'), snapshot);
+  assert.ok(await db.get('values', legacyKey));
 });
 
 test('reports local-storage failures instead of claiming an evaluation run was saved', async () => {
@@ -535,12 +821,16 @@ test('desktop migration retries instead of treating a temporary IndexedDB outage
     writable: true,
   });
   try {
-    const store = new LocalEvaluationRunStore();
-    await assert.rejects(
-      store.exportEntries({ requireIndexedDb: true }),
-      /could not verify the legacy evaluation library/,
+    const store = new LocalEvaluationRunStore({ readLegacyDesktopPage: async () => null });
+    await assert.rejects(store.initialize(), /IndexedDB is temporarily blocked/);
+    await assert.rejects(store.put(makeRun('blocked', projectId)), /IndexedDB is temporarily blocked/);
+    assert.equal(storage.length, 1);
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: originalIndexedDb, writable: true });
+    await store.initialize();
+    assert.deepEqual(
+      (await store.list({ projectId })).map((run) => run.id),
+      ['run-1'],
     );
-    assert.ok(storage.getItem(key));
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: originalStorage });
     Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: originalIndexedDb, writable: true });
@@ -761,38 +1051,28 @@ test('does not fall back to stale legacy history when a committed V2 run index i
   const projectId = 'corrupt-v2-index-project' as ProjectId;
   const legacyKey = `rivet-evaluation-runs:${projectId}`;
   const indexKey = `rivet-evaluation-run-index:v2:${encodeURIComponent(projectId)}`;
-  const backend = makeBackend(
-    new Map([
-      [legacyKey, JSON.stringify([makeRun('legacy-run', projectId)])],
-      [indexKey, '{not-json'],
-    ]),
-  );
+  const db = await seedHistory([
+    [legacyKey, JSON.stringify([makeRun('legacy-run', projectId)])],
+    [indexKey, '{not-json'],
+  ]);
 
-  await assert.rejects(
-    new LocalEvaluationRunStore({ backend }).list({ projectId }),
-    /unreadable evaluation run index/u,
-  );
-  assert.equal(backend.values.get(indexKey), '{not-json');
-  assert.ok(backend.values.has(legacyKey));
+  await assert.rejects(new LocalEvaluationRunStore().list({ projectId }), /unreadable evaluation run index/u);
+  assert.equal(await db.get('values', indexKey), '{not-json');
+  assert.ok(await db.get('values', legacyKey));
 });
 
 test('does not silently omit a run when the committed V2 index references a missing record', async () => {
   const projectId = 'missing-v2-run-project' as ProjectId;
   const legacyKey = `rivet-evaluation-runs:${projectId}`;
   const indexKey = `rivet-evaluation-run-index:v2:${encodeURIComponent(projectId)}`;
-  const backend = makeBackend(
-    new Map([
-      [legacyKey, JSON.stringify([makeRun('legacy-run', projectId)])],
-      [indexKey, JSON.stringify({ version: 2, runIds: ['missing-run'] })],
-    ]),
-  );
+  const db = await seedHistory([
+    [legacyKey, JSON.stringify([makeRun('legacy-run', projectId)])],
+    [indexKey, JSON.stringify({ version: 2, runIds: ['missing-run'] })],
+  ]);
 
-  await assert.rejects(
-    new LocalEvaluationRunStore({ backend }).list({ projectId }),
-    /references missing run "missing-run"/u,
-  );
-  assert.ok(backend.values.has(legacyKey));
-  assert.ok(backend.values.has(indexKey));
+  await assert.rejects(new LocalEvaluationRunStore().list({ projectId }), /references missing run "missing-run"/u);
+  assert.ok(await db.get('values', legacyKey));
+  assert.ok(await db.get('values', indexKey));
 });
 
 test('revisioned evaluation libraries reject a stale cross-instance replacement', async () => {

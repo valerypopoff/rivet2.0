@@ -14,9 +14,15 @@ import {
   type EvaluationStore,
 } from '@valerypopoff/rivet2-evaluations';
 import type { ProjectId } from '@valerypopoff/rivet2-core';
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { IndexedDBStorage } from '../state/storage/indexedDB.js';
-import { createRecoverableIndexedDbConnection, preserveIndexedDbRequestTiming } from '../utils/indexedDb.js';
+import { createRecoverableIndexedDbConnection } from '../utils/indexedDb.js';
+import {
+  LIBRARY_KEY,
+  openEvaluationDatabase,
+  writeEvaluationValues,
+  type EvaluationDatabase,
+  type ReadLegacyEvaluations,
+} from './EvaluationDatabase.js';
 
 const PREFIX = 'rivet-evaluation-runs:';
 const RUN_INDEX_PREFIX = 'rivet-evaluation-run-index:v2:';
@@ -25,16 +31,16 @@ const RECORDING_PREFIX = 'rivet-evaluation-recordings:';
 const RECORDING_ARTIFACT_PREFIX = 'rivet-evaluation-recording:';
 const DATASET_SNAPSHOT_PREFIX = 'rivet-evaluation-dataset-snapshots:';
 const DATASET_SNAPSHOT_ARTIFACT_PREFIX = 'rivet-evaluation-dataset-snapshot:v2:';
-const LIBRARY_KEY = 'rivet-evaluation-library:v1';
 const LEGACY_LIBRARY_KEY = 'evaluation-library';
-const DATABASE_NAME = 'rivet_evaluation_history';
-const DATABASE_STORE = 'values';
 const MAX_RUNS_PER_PROJECT = 100;
 
 type EvaluationRecordingManifest = {
   version: 1;
   recordingIds: string[];
 };
+
+type RecordingUpdate = { type: 'expire' } | { type: 'promote'; runId: string };
+type RecordingAction = RecordingUpdate | { type: 'delete'; runId: string } | { type: 'prune'; runIds: string[] };
 
 type EvaluationRunIndex = {
   version: 2;
@@ -47,31 +53,8 @@ type RevisionedEvaluationLibrary = {
   library: EvaluationLibrary;
 };
 
-interface EvaluationRunDatabase extends DBSchema {
-  values: {
-    key: string;
-    value: string;
-  };
-}
-
-export type EvaluationStoreEntry = { key: string; value: string };
-
-export type EvaluationStoreBatchCheck = { key: string; expected: string | null };
-export type EvaluationStoreBatchMutation =
-  | { type: 'set'; key: string; value: string }
-  | { type: 'delete'; key: string };
-
-export type EvaluationKeyValueBackend = {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
-  delete(key: string): Promise<void>;
-  entries?(): Promise<readonly EvaluationStoreEntry[]>;
-  /** Applies all mutations only when every expected value still matches. */
-  applyBatch?(input: {
-    checks: readonly EvaluationStoreBatchCheck[];
-    mutations: readonly EvaluationStoreBatchMutation[];
-  }): Promise<boolean>;
-};
+type EvaluationStoreBatchCheck = { key: string; expected: string | null };
+type EvaluationStoreBatchMutation = { type: 'set'; key: string; value: string } | { type: 'delete'; key: string };
 
 type LegacyEvaluationLibraryStorage = Pick<IndexedDBStorage, 'getItem'>;
 
@@ -88,40 +71,18 @@ function isEvaluationLibraryEnvelope(value: unknown): value is EvaluationLibrary
   );
 }
 
-function openEvaluationRunDatabase(onUnavailable: () => void): Promise<IDBPDatabase<EvaluationRunDatabase>> {
-  let database: IDBPDatabase<EvaluationRunDatabase> | undefined;
-  return openDB<EvaluationRunDatabase>(DATABASE_NAME, 1, {
-    upgrade(upgradeDatabase) {
-      if (!upgradeDatabase.objectStoreNames.contains(DATABASE_STORE)) {
-        upgradeDatabase.createObjectStore(DATABASE_STORE);
-      }
-    },
-    blocking() {
-      database?.close();
-      onUnavailable();
-    },
-    terminated() {
-      onUnavailable();
-    },
-  }).then((openedDatabase) => {
-    database = openedDatabase;
-    return openedDatabase;
-  });
-}
-
-/**
- * Browser-backed complete evaluation store and reusable key/value-backed store
- * implementation for native adapters. It is intentionally outside project
- * files and is replaced wholesale when a hosted editor supplies its own store.
- */
+/** Desktop and standalone browser history. Hosted editors supply their own store. */
 export class LocalEvaluationRunStore implements EvaluationStore {
   readonly #pendingProjectOperations = new Map<ProjectId, Promise<void>>();
-  readonly #getDatabase = createRecoverableIndexedDbConnection(openEvaluationRunDatabase);
+  readonly #getDatabase = createRecoverableIndexedDbConnection((onUnavailable) =>
+    openEvaluationDatabase(onUnavailable, this.#readLegacyDesktopPage, (serialized) =>
+      this.parseStoredLibrary(serialized),
+    ),
+  );
   readonly #migratedLegacyKeys = new Set<string>();
-  readonly #backend?: EvaluationKeyValueBackend;
+  readonly #readLegacyDesktopPage?: ReadLegacyEvaluations;
   readonly #legacyLibraryStorage: LegacyEvaluationLibraryStorage;
-  readonly #storageLabel: string;
-  #legacyLibraryReadError?: unknown;
+  readonly #storageLabel = 'application storage';
   #storageBackend: 'unknown' | 'indexeddb' | 'legacy' = 'unknown';
   #initializePromise?: Promise<void>;
   #libraryWrite = Promise.resolve();
@@ -129,18 +90,19 @@ export class LocalEvaluationRunStore implements EvaluationStore {
 
   constructor(
     options: {
-      backend?: EvaluationKeyValueBackend;
+      readLegacyDesktopPage?: ReadLegacyEvaluations;
       legacyLibraryStorage?: LegacyEvaluationLibraryStorage;
-      storageLabel?: string;
     } = {},
   ) {
-    this.#backend = options.backend;
+    this.#readLegacyDesktopPage = options.readLegacyDesktopPage;
     this.#legacyLibraryStorage = options.legacyLibraryStorage ?? new IndexedDBStorage();
-    this.#storageLabel = options.storageLabel ?? 'application storage';
   }
 
   async initialize(): Promise<void> {
-    this.#initializePromise ??= this.migrateLegacyLibrary();
+    this.#initializePromise ??= this.migrateLegacyLibrary().catch((error: unknown) => {
+      this.#initializePromise = undefined;
+      throw error;
+    });
     await this.#initializePromise;
   }
 
@@ -156,15 +118,9 @@ export class LocalEvaluationRunStore implements EvaluationStore {
       this.#observedLibrarySerialized = null;
       return createEmptyEvaluationLibrary();
     }
-    try {
-      const parsed: unknown = JSON.parse(serialized);
-      const library = this.isRevisionedLibrary(parsed) ? parsed.library : parsed;
-      if (!isEvaluationLibraryEnvelope(library)) throw new Error('The stored library envelope is invalid.');
-      this.#observedLibrarySerialized = serialized;
-      return normalizeEvaluationLibrary(library);
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} contains an unreadable evaluation library`, error);
-    }
+    const { library } = this.parseStoredLibrary(serialized);
+    this.#observedLibrarySerialized = serialized;
+    return normalizeEvaluationLibrary(library);
   }
 
   async putLibrary(library: EvaluationLibrary): Promise<void> {
@@ -177,7 +133,7 @@ export class LocalEvaluationRunStore implements EvaluationStore {
           if (this.#observedLibrarySerialized !== undefined && currentSerialized !== this.#observedLibrarySerialized) {
             throw new Error('The evaluation library changed in another window. Reload before saving your changes.');
           }
-          const currentRevision = this.parseLibraryRevision(currentSerialized);
+          const currentRevision = currentSerialized === null ? 0 : this.parseStoredLibrary(currentSerialized).revision;
           const serialized = JSON.stringify({
             version: 2,
             revision: currentRevision + 1,
@@ -210,65 +166,22 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     );
   }
 
-  private parseLibraryRevision(serialized: string | null): number {
-    if (serialized === null) return 0;
+  private parseStoredLibrary(serialized: string): { library: EvaluationLibrary; revision: number } {
     try {
       const parsed: unknown = JSON.parse(serialized);
-      return this.isRevisionedLibrary(parsed) ? parsed.revision : 0;
-    } catch {
-      return 0;
+      const revisioned = this.isRevisionedLibrary(parsed);
+      const library = revisioned ? parsed.library : parsed;
+      if (!isEvaluationLibraryEnvelope(library)) throw new Error('The stored library envelope is invalid.');
+      return { library, revision: revisioned ? parsed.revision : 0 };
+    } catch (error) {
+      throw this.storageError(`The ${this.#storageLabel} contains an unreadable evaluation library`, error);
     }
-  }
-
-  /** Raw, lossless migration payload used only when the desktop store adopts browser-era data. */
-  async exportEntries(options: { requireIndexedDb?: boolean } = {}): Promise<readonly EvaluationStoreEntry[]> {
-    await this.initialize();
-    if (options.requireIndexedDb && this.#legacyLibraryReadError !== undefined) {
-      throw this.storageError(
-        'Desktop evaluation migration could not verify the legacy evaluation library',
-        this.#legacyLibraryReadError,
-      );
-    }
-    if (this.#backend?.entries) {
-      return (await this.#backend.entries()).filter((entry) => this.isEvaluationStorageKey(entry.key));
-    }
-
-    const entries = new Map<string, string>();
-    const database = await this.database();
-    if (options.requireIndexedDb && typeof indexedDB !== 'undefined' && !database) {
-      throw new Error('Desktop evaluation migration requires access to the existing IndexedDB database.');
-    }
-    if (database) {
-      const transaction = preserveIndexedDbRequestTiming(database.transaction(DATABASE_STORE, 'readonly'));
-      const [keys, values] = await Promise.all([transaction.store.getAllKeys(), transaction.store.getAll()]);
-      keys.forEach((key, index) => entries.set(String(key), values[index]!));
-    }
-    for (const entry of this.legacyStorageEntries()) {
-      if (!entries.has(entry.key)) entries.set(entry.key, entry.value);
-    }
-    return [...entries].map(([key, value]) => ({ key, value }));
   }
 
   async put(run: EvaluationRun): Promise<void> {
     const normalized = normalizeEvaluationRun(run);
     try {
-      await this.queueProjectOperation(normalized.projectId, async () => {
-        const storedRecordings = await this.readRecordings(normalized.projectId);
-        const recordings = storedRecordings.filter((artifact) => !this.isExpired(artifact, Date.now()));
-        const protectedRunIds = new Set(
-          recordings
-            .filter((artifact) => artifact.reference.retention !== 'temporary')
-            .map((artifact) => artifact.runId),
-        );
-        const prunedRunIds = await this.putRunRecord(normalized, protectedRunIds);
-        if (prunedRunIds.length > 0 || recordings.length !== storedRecordings.length) {
-          await this.writeRecordings(
-            normalized.projectId,
-            storedRecordings,
-            recordings.filter((artifact) => !prunedRunIds.includes(artifact.runId)),
-          );
-        }
-      });
+      await this.queueProjectOperation(normalized.projectId, () => this.putRunRecord(normalized));
     } catch (error) {
       throw this.storageError(`The ${this.#storageLabel} could not retain this evaluation run`, error);
     }
@@ -293,28 +206,14 @@ export class LocalEvaluationRunStore implements EvaluationStore {
   }
 
   async list(input: { projectId: ProjectId; suiteId?: string }): Promise<readonly EvaluationRun[]> {
-    await this.queueProjectOperation(input.projectId, async () => {
-      const storedRecordings = await this.readRecordings(input.projectId);
-      const activeRecordings = storedRecordings.filter((artifact) => !this.isExpired(artifact, Date.now()));
-      if (activeRecordings.length !== storedRecordings.length) {
-        await this.writeRecordings(input.projectId, storedRecordings, activeRecordings);
-      }
-    });
+    await this.queueProjectOperation(input.projectId, () => this.updateRecordings(input.projectId, { type: 'expire' }));
     return (await this.readRuns(input.projectId))
       .filter((candidate) => input.suiteId == null || candidate.suiteId === input.suiteId)
       .map((candidate) => structuredClone(candidate));
   }
 
   async delete(input: { projectId: ProjectId; runId: string }): Promise<void> {
-    await this.queueProjectOperation(input.projectId, async () => {
-      await this.deleteRunRecord(input.projectId, input.runId);
-      const recordings = await this.readRecordings(input.projectId);
-      await this.writeRecordings(
-        input.projectId,
-        recordings,
-        recordings.filter((artifact) => artifact.runId !== input.runId),
-      );
-    });
+    await this.queueProjectOperation(input.projectId, () => this.deleteRunRecord(input.projectId, input.runId));
   }
 
   async putDatasetSnapshot(snapshot: EvaluationDatasetSnapshot): Promise<void> {
@@ -456,6 +355,8 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     await this.queueProjectOperation(input.projectId, async () => {
       const key = this.recordingArtifactKey(input.projectId, input.recordingId);
       for (let attempt = 0; attempt < 5; attempt += 1) {
+        const { recordingIds } = await this.readRecordingManifestState(input.projectId);
+        if (!recordingIds.includes(input.recordingId)) return;
         const serialized = await this.readSerialized(key);
         if (serialized === null) return;
         const artifact = this.parseRecordingArtifact(serialized, input.projectId, input.recordingId);
@@ -480,21 +381,9 @@ export class LocalEvaluationRunStore implements EvaluationStore {
   }
 
   async promoteBaseline(input: { projectId: ProjectId; runId: string }): Promise<void> {
-    await this.queueProjectOperation(input.projectId, async () => {
-      const recordings = await this.readRecordings(input.projectId);
-      await this.writeRecordings(
-        input.projectId,
-        recordings,
-        recordings.map((artifact) =>
-          artifact.runId !== input.runId
-            ? artifact
-            : {
-                ...artifact,
-                reference: { id: artifact.reference.id, retention: 'baseline' },
-              },
-        ),
-      );
-    });
+    await this.queueProjectOperation(input.projectId, () =>
+      this.updateRecordings(input.projectId, { type: 'promote', runId: input.runId }),
+    );
   }
 
   async applyRunEvent(event: EvaluationRunEvent): Promise<void> {
@@ -545,7 +434,7 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     return `${DATASET_SNAPSHOT_ARTIFACT_PREFIX}${encodeURIComponent(projectId)}:${encodeURIComponent(fingerprint)}`;
   }
 
-  private async putRunRecord(run: EvaluationRun, protectedRunIds: ReadonlySet<string>): Promise<string[]> {
+  private async putRunRecord(run: EvaluationRun): Promise<void> {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const { serialized: indexSerialized, index } = await this.readRunIndex(run.projectId);
       const runKey = this.runArtifactKey(run.projectId, run.id);
@@ -553,35 +442,22 @@ export class LocalEvaluationRunStore implements EvaluationStore {
       const existing =
         existingSerialized === null ? undefined : this.parseRun(existingSerialized, run.projectId, run.id);
       const nextRun = reconcileEvaluationRunSnapshots(existing, run);
-      if (nextRun === existing) return [];
-
-      const orderedIds = [run.id, ...index.runIds.filter((runId) => runId !== run.id)];
-      let unprotectedCount = 0;
-      const nextRunIds = orderedIds.filter((runId) => {
-        if (protectedRunIds.has(runId)) return true;
-        unprotectedCount += 1;
-        return unprotectedCount <= MAX_RUNS_PER_PROJECT;
+      if (nextRun === existing && index.runIds.includes(run.id)) return;
+      const orderedIds = [run.id, ...index.runIds.filter((id) => id !== run.id)];
+      const { checks, mutations, pruned } = await this.recordingChanges(run.projectId, {
+        type: 'prune',
+        runIds: orderedIds,
       });
-      const kept = new Set(nextRunIds);
-      const prunedRunIds = index.runIds.filter((runId) => !kept.has(runId));
-      const nextIndex: EvaluationRunIndex = { version: 2, runIds: nextRunIds };
-      const committed = await this.applyBatch(
-        [
-          { key: this.runIndexKey(run.projectId), expected: indexSerialized },
-          { key: runKey, expected: existingSerialized },
-        ],
-        [
-          { type: 'set', key: runKey, value: JSON.stringify(nextRun) },
-          { type: 'set', key: this.runIndexKey(run.projectId), value: JSON.stringify(nextIndex) },
-          ...prunedRunIds.map(
-            (runId): EvaluationStoreBatchMutation => ({
-              type: 'delete',
-              key: this.runArtifactKey(run.projectId, runId),
-            }),
-          ),
-        ],
+      const indexKey = this.runIndexKey(run.projectId);
+      const nextIndex: EvaluationRunIndex = { version: 2, runIds: orderedIds.filter((id) => !pruned.has(id)) };
+      checks.push({ key: indexKey, expected: indexSerialized }, { key: runKey, expected: existingSerialized });
+      // Keep the artifact ahead of its index for the legacy browser fallback.
+      mutations.unshift(
+        { type: 'set', key: runKey, value: JSON.stringify(nextRun) },
+        { type: 'set', key: indexKey, value: JSON.stringify(nextIndex) },
       );
-      if (committed) return prunedRunIds;
+      for (const id of pruned) mutations.push({ type: 'delete', key: this.runArtifactKey(run.projectId, id) });
+      if (await this.applyBatch(checks, mutations)) return;
     }
     throw new Error('Evaluation run history changed concurrently; retry the operation.');
   }
@@ -612,19 +488,17 @@ export class LocalEvaluationRunStore implements EvaluationStore {
   private async deleteRunRecord(projectId: ProjectId, runId: string): Promise<void> {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const { serialized, index } = await this.readRunIndex(projectId);
-      if (!index.runIds.includes(runId)) return;
-      const nextIndex: EvaluationRunIndex = {
-        version: 2,
-        runIds: index.runIds.filter((candidate) => candidate !== runId),
-      };
-      const committed = await this.applyBatch(
-        [{ key: this.runIndexKey(projectId), expected: serialized }],
-        [
-          { type: 'set', key: this.runIndexKey(projectId), value: JSON.stringify(nextIndex) },
+      const { checks, mutations } = await this.recordingChanges(projectId, { type: 'delete', runId });
+      if (index.runIds.includes(runId)) {
+        const key = this.runIndexKey(projectId);
+        const nextIndex: EvaluationRunIndex = { version: 2, runIds: index.runIds.filter((id) => id !== runId) };
+        checks.push({ key, expected: serialized });
+        mutations.push(
+          { type: 'set', key, value: JSON.stringify(nextIndex) },
           { type: 'delete', key: this.runArtifactKey(projectId, runId) },
-        ],
-      );
-      if (committed) return;
+        );
+      }
+      if (!mutations.length || (await this.applyBatch(checks, mutations))) return;
     }
     throw new Error('Evaluation run history changed concurrently; retry the deletion.');
   }
@@ -649,25 +523,30 @@ export class LocalEvaluationRunStore implements EvaluationStore {
   }
 
   private async migrateLegacyRuns(projectId: ProjectId): Promise<string | null> {
-    const legacySerialized = await this.readSerialized(this.key(projectId));
-    if (legacySerialized === null) return null;
-    const runs = this.parseLegacyRuns(legacySerialized, projectId);
+    const legacyKey = this.key(projectId);
+    const legacy = await this.readSerialized(legacyKey);
+    if (legacy === null) return null;
+    const runs = this.parseLegacyRuns(legacy, projectId);
+    const indexKey = this.runIndexKey(projectId);
+    const checks: EvaluationStoreBatchCheck[] = [
+      { key: indexKey, expected: null },
+      { key: legacyKey, expected: legacy },
+    ];
+    const mutations: EvaluationStoreBatchMutation[] = [];
+    for (const run of runs) {
+      const key = this.runArtifactKey(projectId, run.id);
+      const previous = await this.readSerialized(key);
+      const existing = previous === null ? undefined : this.parseRun(previous, projectId, run.id);
+      checks.push({ key, expected: previous });
+      mutations.push({ type: 'set', key, value: JSON.stringify(reconcileEvaluationRunSnapshots(existing, run)) });
+    }
     const index: EvaluationRunIndex = { version: 2, runIds: runs.map((run) => run.id) };
-    const serializedIndex = JSON.stringify(index);
-    const committed = await this.applyBatch(
-      [{ key: this.runIndexKey(projectId), expected: null }],
-      [
-        ...runs.map(
-          (run): EvaluationStoreBatchMutation => ({
-            type: 'set',
-            key: this.runArtifactKey(projectId, run.id),
-            value: JSON.stringify(run),
-          }),
-        ),
-        { type: 'set', key: this.runIndexKey(projectId), value: serializedIndex },
-      ],
-    );
-    return committed ? serializedIndex : this.readSerialized(this.runIndexKey(projectId));
+    const serialized = JSON.stringify(index);
+    mutations.push({ type: 'set', key: indexKey, value: serialized });
+    if (await this.applyBatch(checks, mutations)) return serialized;
+    const winner = await this.readSerialized(indexKey);
+    if (winner === null) throw new Error('Evaluation history changed during migration. Retry the operation.');
+    return winner;
   }
 
   private isRunIndex(value: unknown): value is EvaluationRunIndex {
@@ -684,66 +563,33 @@ export class LocalEvaluationRunStore implements EvaluationStore {
   private legacyStorage(): Storage | undefined {
     try {
       return typeof localStorage === 'undefined' ? undefined : localStorage;
-    } catch {
+    } catch (error) {
+      if (this.#readLegacyDesktopPage) throw this.storageError('Could not access older evaluation storage', error);
       return undefined;
     }
   }
 
-  private legacyStorageEntries(): EvaluationStoreEntry[] {
-    const storage = this.legacyStorage();
-    if (!storage) return [];
-    const entries: EvaluationStoreEntry[] = [];
-    try {
-      for (let index = 0; index < storage.length; index += 1) {
-        const key = storage.key(index);
-        if (key === null || !this.isEvaluationStorageKey(key)) continue;
-        const value = storage.getItem(key);
-        if (value !== null) entries.push({ key, value });
-      }
-    } catch {
-      // A privacy-restricted shell may expose localStorage but reject iteration.
-    }
-    return entries;
-  }
-
-  private isEvaluationStorageKey(key: string): boolean {
-    return (
-      key === LIBRARY_KEY ||
-      key.startsWith(PREFIX) ||
-      key.startsWith(RUN_INDEX_PREFIX) ||
-      key.startsWith(RUN_ARTIFACT_PREFIX) ||
-      key.startsWith(RECORDING_PREFIX) ||
-      key.startsWith(RECORDING_ARTIFACT_PREFIX) ||
-      key.startsWith(DATASET_SNAPSHOT_PREFIX) ||
-      key.startsWith(DATASET_SNAPSHOT_ARTIFACT_PREFIX)
-    );
-  }
-
   private async migrateLegacyLibrary(): Promise<void> {
-    if ((await this.readSerialized(LIBRARY_KEY)) !== null) return;
+    if ((await this.database())?.prefix || (await this.readSerialized(LIBRARY_KEY)) !== null) return;
 
     let legacy: string | null = null;
-    if (this.#backend === undefined && typeof indexedDB !== 'undefined') {
+    if (typeof indexedDB !== 'undefined') {
       try {
         legacy = await this.#legacyLibraryStorage.getItem(LEGACY_LIBRARY_KEY);
       } catch (error) {
-        this.#legacyLibraryReadError = error;
-        // The old Jotai database may not exist or may be blocked. The fallback
-        // below still handles very old localStorage-only installations.
+        if (this.#readLegacyDesktopPage)
+          throw this.storageError('Could not verify the legacy evaluation library', error);
       }
     }
-    if (legacy === null && this.#backend === undefined) {
+    if (legacy === null) {
       try {
         legacy = this.legacyStorage()?.getItem(LEGACY_LIBRARY_KEY) ?? null;
-      } catch {
-        // Keep an empty library when browser storage is unavailable.
+      } catch (error) {
+        if (this.#readLegacyDesktopPage)
+          throw this.storageError('Could not verify the legacy evaluation library', error);
       }
     }
     if (legacy === null) return;
-
-    // A readable localStorage copy is sufficient evidence even when the old
-    // Jotai database is temporarily unavailable.
-    this.#legacyLibraryReadError = undefined;
 
     try {
       const parsed: unknown = JSON.parse(legacy);
@@ -751,11 +597,14 @@ export class LocalEvaluationRunStore implements EvaluationStore {
         typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && 'library' in parsed
           ? (parsed as { library?: unknown }).library
           : parsed;
-      if (!isEvaluationLibraryEnvelope(candidate)) return;
-      await this.writeSerialized(LIBRARY_KEY, JSON.stringify(normalizeEvaluationLibrary(candidate)));
-    } catch {
-      // Corrupt legacy data must not prevent Rivet from opening. The old copy
-      // is left untouched for diagnosis and the new store starts empty.
+      if (!isEvaluationLibraryEnvelope(candidate)) throw new Error('Invalid evaluation library.');
+      await this.applyBatch(
+        [{ key: LIBRARY_KEY, expected: null }],
+        [{ type: 'set', key: LIBRARY_KEY, value: JSON.stringify(normalizeEvaluationLibrary(candidate)) }],
+      );
+    } catch (error) {
+      if (this.#readLegacyDesktopPage) throw this.storageError('Could not import the legacy evaluation library', error);
+      // Preserve the browser's existing recovery behavior and leave the old copy untouched.
     }
   }
 
@@ -765,7 +614,9 @@ export class LocalEvaluationRunStore implements EvaluationStore {
    * used IndexedDB; switching backends after a successful write could make an
    * older IndexedDB record hide newer fallback data.
    */
-  private async database(): Promise<IDBPDatabase<EvaluationRunDatabase> | undefined> {
+  private async database(): Promise<EvaluationDatabase | undefined> {
+    // Desktop must never fall back to stale webview data after an import or open failure.
+    if (this.#readLegacyDesktopPage) return this.#getDatabase();
     if (this.#storageBackend === 'legacy') return undefined;
     if (typeof indexedDB === 'undefined') {
       if (this.#storageBackend === 'indexeddb') throw new Error('IndexedDB is no longer available.');
@@ -794,13 +645,12 @@ export class LocalEvaluationRunStore implements EvaluationStore {
    * that genuinely lack IndexedDB.
    */
   private async readSerialized(key: string): Promise<string | null> {
-    if (this.#backend) return this.#backend.get(key);
     const database = await this.database();
     if (!database) return this.legacyStorage()?.getItem(key) ?? null;
 
-    const transaction = preserveIndexedDbRequestTiming(database.transaction(DATABASE_STORE, 'readonly'));
-    const stored = (await transaction.store.get(key)) ?? null;
-    if (stored !== null || this.#migratedLegacyKeys.has(key)) return stored;
+    const { db, prefix } = database;
+    const stored = (await db.get('values', prefix + key)) ?? null;
+    if (prefix || stored !== null || this.#migratedLegacyKeys.has(key)) return stored;
 
     const legacy = this.legacyStorage()?.getItem(key) ?? null;
     if (legacy === null) {
@@ -809,9 +659,12 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     }
 
     try {
-      const migration = preserveIndexedDbRequestTiming(database.transaction(DATABASE_STORE, 'readwrite'));
-      await migration.store.put(legacy, key);
-      await migration.done;
+      const current = await writeEvaluationValues(db, async (store) => {
+        const existing = await store.get(key);
+        if (existing === undefined) await store.add(legacy, key);
+        return existing;
+      });
+      if (current !== undefined) return current;
     } catch {
       // Reading old history must not depend on having enough IndexedDB space to
       // copy it. Leave the source intact and retry migration later.
@@ -828,46 +681,10 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     return legacy;
   }
 
-  private async writeSerialized(key: string, value: string): Promise<void> {
-    if (this.#backend) {
-      await this.#backend.set(key, value);
-      return;
-    }
-    const database = await this.database();
-    if (!database) {
-      const storage = this.legacyStorage();
-      if (!storage) throw new Error(`${this.#storageLabel} is unavailable`);
-      storage.setItem(key, value);
-      return;
-    }
-
-    const transaction = preserveIndexedDbRequestTiming(database.transaction(DATABASE_STORE, 'readwrite'));
-    await transaction.store.put(value, key);
-    await transaction.done;
-    this.#migratedLegacyKeys.add(key);
-    try {
-      this.legacyStorage()?.removeItem(key);
-    } catch {
-      // IndexedDB is already durable. A stale legacy copy cannot override it.
-    }
-  }
-
   private async applyBatch(
     checks: readonly EvaluationStoreBatchCheck[],
     mutations: readonly EvaluationStoreBatchMutation[],
   ): Promise<boolean> {
-    if (this.#backend?.applyBatch) return this.#backend.applyBatch({ checks, mutations });
-    if (this.#backend) {
-      for (const check of checks) {
-        if ((await this.#backend.get(check.key)) !== check.expected) return false;
-      }
-      for (const mutation of mutations) {
-        if (mutation.type === 'set') await this.#backend.set(mutation.key, mutation.value);
-        else await this.#backend.delete(mutation.key);
-      }
-      return true;
-    }
-
     const database = await this.database();
     if (!database) {
       const storage = this.legacyStorage();
@@ -882,26 +699,23 @@ export class LocalEvaluationRunStore implements EvaluationStore {
       return true;
     }
 
-    const transaction = preserveIndexedDbRequestTiming(database.transaction(DATABASE_STORE, 'readwrite'));
-    for (const check of checks) {
-      const actual = (await transaction.store.get(check.key)) ?? null;
-      if (actual !== check.expected) {
-        transaction.abort();
-        try {
-          await transaction.done;
-        } catch {
-          // An aborted compare-and-swap is an ordinary conflict.
-        }
-        return false;
+    const { db, prefix } = database;
+    const committed = await writeEvaluationValues(db, async (store) => {
+      for (const check of checks) {
+        const actual = (await store.get(prefix + check.key)) ?? null;
+        if (actual !== check.expected) return false;
       }
+      for (const mutation of mutations) {
+        const key = prefix + mutation.key;
+        if (mutation.type === 'set') await store.put(mutation.value, key);
+        else await store.delete(key);
+      }
+      return true;
+    });
+    if (committed && !prefix) {
+      for (const mutation of mutations) this.#migratedLegacyKeys.add(mutation.key);
     }
-    for (const mutation of mutations) {
-      if (mutation.type === 'set') await transaction.store.put(mutation.value, mutation.key);
-      else await transaction.store.delete(mutation.key);
-    }
-    await transaction.done;
-    for (const mutation of mutations) this.#migratedLegacyKeys.add(mutation.key);
-    return true;
+    return committed;
   }
 
   private storageError(message: string, error: unknown): Error {
@@ -946,10 +760,12 @@ export class LocalEvaluationRunStore implements EvaluationStore {
       throw new Error(`The ${this.#storageLabel} contains an invalid evaluation run-history envelope.`);
     }
     try {
+      const seen = new Set<string>();
       return parsed.map((candidate: unknown) => {
-        if (!this.isRunForProject(candidate, projectId)) {
-          throw new Error('A stored run does not belong to its project-scoped history record.');
+        if (!this.isRunForProject(candidate, projectId) || seen.has(candidate.id)) {
+          throw new Error('Invalid or duplicate run in the project history.');
         }
+        seen.add(candidate.id);
         return normalizeEvaluationRun(candidate);
       });
     } catch (error) {
@@ -969,7 +785,7 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     }
     return normalizeEvaluationRun(parsed);
   }
-  private isRunForProject(value: unknown, projectId: ProjectId): value is Record<string, unknown> {
+  private isRunForProject(value: unknown, projectId: ProjectId): value is Record<string, unknown> & { id: string } {
     return (
       typeof value === 'object' &&
       value !== null &&
@@ -978,93 +794,53 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     );
   }
 
-  private async readRecordings(projectId: ProjectId): Promise<EvaluationRecordingArtifact[]> {
-    let serialized: string | null;
-    try {
-      serialized = await this.readSerialized(this.recordingKey(projectId));
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} could not read evaluation recordings`, error);
-    }
-    if (serialized === null) return [];
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(serialized);
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} contains unreadable evaluation recordings`, error);
-    }
-    if (Array.isArray(parsed)) {
-      const legacyRecordings = parsed.filter((value): value is EvaluationRecordingArtifact =>
-        this.isRecordingForProject(value, projectId),
-      );
-      if (legacyRecordings.length !== parsed.length) {
-        throw new Error(`The ${this.#storageLabel} contains invalid legacy evaluation recordings.`);
-      }
-      await this.writeRecordings(projectId, [], legacyRecordings);
-      return legacyRecordings;
-    }
-    if (!this.isRecordingManifest(parsed)) {
-      throw new Error(`The ${this.#storageLabel} contains an invalid evaluation recording manifest.`);
-    }
-
-    let recordings: EvaluationRecordingArtifact[];
-    try {
-      recordings = (
-        await Promise.all(parsed.recordingIds.map((recordingId) => this.readRecordingArtifact(projectId, recordingId)))
-      ).filter((artifact): artifact is EvaluationRecordingArtifact => artifact !== undefined);
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} could not read evaluation recordings`, error);
-    }
-    if (recordings.length !== parsed.recordingIds.length) {
-      const manifest: EvaluationRecordingManifest = {
-        version: 1,
-        recordingIds: recordings.map((artifact) => artifact.reference.id),
-      };
-      await this.applyBatch(
-        [{ key: this.recordingKey(projectId), expected: serialized }],
-        [{ type: 'set', key: this.recordingKey(projectId), value: JSON.stringify(manifest) }],
-      );
-    }
-    return recordings;
-  }
-
   private async readRecordingManifestState(
     projectId: ProjectId,
   ): Promise<{ serialized: string | null; recordingIds: string[] }> {
-    let serialized: string | null;
-    try {
-      serialized = await this.readSerialized(this.recordingKey(projectId));
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} could not read evaluation recordings`, error);
-    }
-    if (serialized === null) return { serialized, recordingIds: [] };
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(serialized);
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} contains unreadable evaluation recordings`, error);
-    }
-    if (this.isRecordingManifest(parsed)) {
-      return { serialized, recordingIds: [...new Set(parsed.recordingIds)] };
-    }
-    if (Array.isArray(parsed)) {
-      await this.readRecordings(projectId);
-      return this.readRecordingManifestState(projectId);
-    }
-    throw new Error(`The ${this.#storageLabel} contains an invalid evaluation recording manifest.`);
-  }
+    const key = this.recordingKey(projectId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const serialized = await this.readSerialized(key);
+      if (serialized === null) return { serialized, recordingIds: [] };
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(serialized);
+      } catch (error) {
+        throw this.storageError(`The ${this.#storageLabel} contains unreadable evaluation recordings`, error);
+      }
+      if (this.isRecordingManifest(parsed)) {
+        return { serialized, recordingIds: [...new Set(parsed.recordingIds)] };
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`The ${this.#storageLabel} contains an invalid evaluation recording manifest.`);
+      }
 
-  private async readRecordingArtifact(
-    projectId: ProjectId,
-    recordingId: string,
-  ): Promise<EvaluationRecordingArtifact | undefined> {
-    let serialized: string | null;
-    try {
-      serialized = await this.readSerialized(this.recordingArtifactKey(projectId, recordingId));
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} could not read evaluation recordings`, error);
+      // Older stores kept the full artifacts in the manifest. Convert the exact
+      // value we read, without overwriting newer artifacts or dropping duplicates.
+      const ids = new Set<string>();
+      const checks: EvaluationStoreBatchCheck[] = [{ key, expected: serialized }];
+      const mutations: EvaluationStoreBatchMutation[] = [];
+      for (const artifact of parsed) {
+        if (!this.isRecordingForProject(artifact, projectId) || ids.has(artifact.reference.id)) {
+          throw new Error(`The ${this.#storageLabel} contains invalid legacy evaluation recordings.`);
+        }
+        ids.add(artifact.reference.id);
+        const artifactKey = this.recordingArtifactKey(projectId, artifact.reference.id);
+        const previous = await this.readSerialized(artifactKey);
+        const value = JSON.stringify(artifact);
+        // An older localStorage writer could have stopped before saving its manifest.
+        if (previous === value) {
+          checks.push({ key: artifactKey, expected: previous });
+        } else {
+          checks.push({ key: artifactKey, expected: null });
+          mutations.push({ type: 'set', key: artifactKey, value });
+        }
+      }
+      const recordingIds = [...ids];
+      const manifest = JSON.stringify({ version: 1, recordingIds } satisfies EvaluationRecordingManifest);
+      mutations.push({ type: 'set', key, value: manifest });
+      if (await this.applyBatch(checks, mutations)) return { serialized: manifest, recordingIds };
     }
-    if (serialized === null) return undefined;
-    return this.parseRecordingArtifact(serialized, projectId, recordingId);
+    throw new Error('Could not migrate evaluation recordings because the stored values conflict.');
   }
 
   private parseRecordingArtifact(
@@ -1084,39 +860,70 @@ export class LocalEvaluationRunStore implements EvaluationStore {
     return parsed;
   }
 
-  private async writeRecordings(
-    projectId: ProjectId,
-    previous: readonly EvaluationRecordingArtifact[],
-    recordings: readonly EvaluationRecordingArtifact[],
-  ): Promise<void> {
-    try {
-      const previousById = new Map(previous.map((artifact) => [artifact.reference.id, artifact] as const));
-      const nextById = new Map(recordings.map((artifact) => [artifact.reference.id, artifact] as const));
-      const manifestKey = this.recordingKey(projectId);
-      const manifestSerialized = await this.readSerialized(manifestKey);
-      const checks: EvaluationStoreBatchCheck[] = [{ key: manifestKey, expected: manifestSerialized }];
-      const mutations: EvaluationStoreBatchMutation[] = [];
-      for (const artifact of recordings) {
-        const prior = previousById.get(artifact.reference.id);
-        if (prior === artifact) continue;
-        const key = this.recordingArtifactKey(projectId, artifact.reference.id);
-        checks.push({ key, expected: prior === undefined ? null : JSON.stringify(prior) });
-        mutations.push({ type: 'set', key, value: JSON.stringify(artifact) });
+  /** Build the recording part of a single compare-and-swap. Hold large bodies
+   * only for records that can change. */
+  private async recordingChanges(projectId: ProjectId, action: RecordingAction) {
+    const manifestKey = this.recordingKey(projectId);
+    const { serialized, recordingIds } = await this.readRecordingManifestState(projectId);
+    const checks: EvaluationStoreBatchCheck[] = [{ key: manifestKey, expected: serialized }];
+    const mutations: EvaluationStoreBatchMutation[] = [];
+    const retained = new Set(recordingIds);
+    const protectedRuns = new Set<string>();
+    const ordered = action.type === 'prune' ? action.runIds : [];
+    // Only runs beyond the cap can be pruned, even if none are protected.
+    const candidates = new Set(ordered.slice(MAX_RUNS_PER_PROJECT));
+    const pending: { id: string; runId: string; raw: string }[] = [];
+    const now = Date.now();
+
+    const remove = (id: string, raw: string | null) => {
+      const key = this.recordingArtifactKey(projectId, id);
+      retained.delete(id);
+      checks.push({ key, expected: raw });
+      if (raw !== null) mutations.push({ type: 'delete', key });
+    };
+
+    for (const id of recordingIds) {
+      const key = this.recordingArtifactKey(projectId, id);
+      const raw = await this.readSerialized(key);
+      if (raw === null) {
+        remove(id, null);
+        continue;
       }
-      for (const recordingId of previousById.keys()) {
-        if (nextById.has(recordingId)) continue;
-        const key = this.recordingArtifactKey(projectId, recordingId);
-        checks.push({ key, expected: JSON.stringify(previousById.get(recordingId)) });
-        mutations.push({ type: 'delete', key });
+      const artifact = this.parseRecordingArtifact(raw, projectId, id);
+      if (action.type === 'delete') {
+        if (artifact.runId === action.runId) remove(id, raw);
+      } else if (action.type === 'promote') {
+        if (artifact.runId === action.runId && artifact.reference.retention !== 'baseline') {
+          checks.push({ key, expected: raw });
+          artifact.reference = { id, retention: 'baseline' };
+          mutations.push({ type: 'set', key, value: JSON.stringify(artifact) });
+        }
+      } else if (this.isExpired(artifact, now)) {
+        remove(id, raw);
+      } else if (artifact.reference.retention !== 'temporary') {
+        protectedRuns.add(artifact.runId);
+      } else if (candidates.has(artifact.runId)) {
+        pending.push({ id, runId: artifact.runId, raw });
       }
-      const manifest: EvaluationRecordingManifest = { version: 1, recordingIds: [...nextById.keys()] };
-      mutations.push({ type: 'set', key: manifestKey, value: JSON.stringify(manifest) });
-      if (!(await this.applyBatch(checks, mutations))) {
-        throw new Error('Evaluation recordings changed concurrently; retry the operation.');
-      }
-    } catch (error) {
-      throw this.storageError(`The ${this.#storageLabel} could not retain evaluation recordings`, error);
     }
+
+    const pruned = new Set(ordered.filter((id) => !protectedRuns.has(id)).slice(MAX_RUNS_PER_PROJECT));
+    for (const { id, runId, raw } of pending) {
+      if (pruned.has(runId)) remove(id, raw);
+    }
+    if (retained.size !== recordingIds.length) {
+      const manifest: EvaluationRecordingManifest = { version: 1, recordingIds: [...retained] };
+      mutations.push({ type: 'set', key: manifestKey, value: JSON.stringify(manifest) });
+    }
+    return { checks, mutations, pruned };
+  }
+
+  private async updateRecordings(projectId: ProjectId, action: RecordingUpdate): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { checks, mutations } = await this.recordingChanges(projectId, action);
+      if (!mutations.length || (await this.applyBatch(checks, mutations))) return;
+    }
+    throw new Error('Evaluation recordings changed concurrently. Retry the operation.');
   }
 
   private isRecordingManifest(value: unknown): value is EvaluationRecordingManifest {

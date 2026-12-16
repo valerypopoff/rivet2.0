@@ -12,7 +12,7 @@ const { disposeAppSettingsRepositories, initializeAppSettingsRepositories } = aw
 try {
   if (process.env.RIVET_APP_SETTINGS_LEGACY_ROOT?.trim()) {
     console.warn(
-      '[app-settings] Initialization does not import RIVET_APP_SETTINGS_LEGACY_ROOT. Use the offline migration procedure to transfer legacy settings.',
+      '[app-settings] Initialization does not import RIVET_APP_SETTINGS_LEGACY_ROOT. Transfer legacy settings with the previous importer before upgrading.',
     );
   }
   await initializeAppSettingsRepositories();

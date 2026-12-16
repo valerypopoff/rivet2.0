@@ -165,6 +165,8 @@ export type WorkflowRecordingRunsPageResponse = {
 };
 
 export type WorkflowRunStatisticsSurface = 'endpoint' | 'web_app';
+/** The project view groups endpoint runs by workflow ID. */
+export type WorkflowRunStatisticsView = WorkflowRunStatisticsSurface | 'project';
 export type WorkflowRunStatisticsRunKind = Exclude<WorkflowRecordingRunKind, 'editor'> | 'both';
 export type WorkflowRunStatisticsAggregation = 'auto' | 'day' | 'week';
 
@@ -230,7 +232,15 @@ export type WorkflowRunCostBucket = WorkflowRunCostStatistics & { from: string; 
 export type WorkflowRunStatisticsTarget =
   | {
       surface: 'endpoint';
+      /** Historical route across all projects that served it. */
+      endpointName: string;
+      workflowId?: never;
+    }
+  | {
+      surface: 'endpoint';
+      /** One project's endpoint runs, including runs before an endpoint rename. */
       workflowId: string;
+      endpointName?: never;
     }
   | {
       surface: 'web_app';
@@ -244,12 +254,18 @@ export type WorkflowRunStatisticsTarget =
       legacyEndpointName: string;
     };
 
+/** Historical labels can predate slug validation. Preserve them and fold ASCII case as PostgreSQL does with the C collation. */
+export function getRecordedEndpointKey(name: string): string {
+  return name.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
 /**
  * Produces an opaque, collision-safe key for a statistics target. This key is
  * only used for in-memory catalog and UI selection, never as persistent data.
  */
 export function getWorkflowRunStatisticsTargetKey(target: WorkflowRunStatisticsTarget): string {
   if (target.surface === 'endpoint') {
+    if (target.endpointName !== undefined) return JSON.stringify([2, getRecordedEndpointKey(target.endpointName)]);
     return JSON.stringify([0, target.workflowId]);
   }
   if ('legacyEndpointName' in target) {
@@ -260,6 +276,7 @@ export function getWorkflowRunStatisticsTargetKey(target: WorkflowRunStatisticsT
 
 export type WorkflowRunStatisticsTargetSummary = {
   target: WorkflowRunStatisticsTarget;
+  /** For a shared endpoint this describes only the most recent retained run. */
   projectName: string;
   /** Project location from the most recent retained run; absent on older servers. */
   projectRelativePath?: string;

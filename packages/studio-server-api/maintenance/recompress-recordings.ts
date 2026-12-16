@@ -3,7 +3,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { Pool } from 'pg';
 import {
   assertRecordingReaderInventory,
   assertRecordingReleaseSettled,
@@ -12,7 +11,6 @@ import {
   assertStudioServerReleaseManifest,
   getStudioServerReleaseManifestDigest,
 } from '../../../deploy/studio-server/scripts/lib/studio-server-release-manifest.mjs';
-import { getManagedDbPoolConfig } from '../src/routes/workflows/managed/db.js';
 import { S3ManagedWorkflowBlobStore } from '../src/routes/workflows/managed/blob-store.js';
 import {
   createManagedWorkflowMaintenance,
@@ -27,8 +25,8 @@ import {
   recompressRecordingBatch,
   type RecordingRecompressionCursor,
 } from './recording-recompression.js';
+import { readInstalledWorkflowStorageConfig, withReadOnlyWorkflowCatalog } from '../src/operator-storage.js';
 import {
-  readRecordingStorageConfig,
   recordingOperatorTransaction,
   recordingStorageIdentity,
   withRecordingOperatorLease,
@@ -84,23 +82,12 @@ async function main() {
     throw new Error(
       'Apply requires a private resume receipt and an explicit installed-reader manifest/Kubernetes identity.',
     );
-  const config = await readRecordingStorageConfig();
+  const config = await readInstalledWorkflowStorageConfig();
   if (!values.apply) {
-    const pool = new Pool({
-      ...getManagedDbPoolConfig(config),
-      options: '-c default_transaction_read_only=on -c statement_timeout=15000',
-      max: 1,
-    });
-    try {
-      console.log(
-        JSON.stringify({
-          mode: 'inventory',
-          recordings: await inventoryRecordingEncodings({ pool }, values['workflow-id']),
-        }),
-      );
-    } finally {
-      await pool.end();
-    }
+    const recordings = await withReadOnlyWorkflowCatalog(config, (pool) =>
+      inventoryRecordingEncodings({ pool }, values['workflow-id']),
+    );
+    console.log(JSON.stringify({ mode: 'inventory', recordings }));
     return;
   }
   const manifest = assertStudioServerReleaseManifest(
@@ -171,6 +158,7 @@ async function main() {
           throw error;
         });
       await verifyManagedWorkflowSchema(pool, {
+        logger: { log: console.error, warn: console.warn },
         compatibilityWindow: {
           minimumVersion: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,
           maximumVersion: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,

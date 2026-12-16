@@ -22,10 +22,30 @@
    smoke Job passed. The Job verifies the `rivet-release-echo-v1` execution and
    recording. Check the deployment log for public access warnings.
 
+## Storage prerequisites
+
+Staging and production already use PostgreSQL and S3-compatible object storage.
+Keep the Helm schema migration hook enabled.
+[Endpoint statistics](recording-search-performance.md#run-statistics-by-endpoint-and-project)
+group retained runs by the endpoint name recorded at execution time. Moving
+the same name to another project requires no backfill.
+
+For a self-hosted server that still uses files or SQLite, complete the
+[offline transfer and verification](server-stack.md#upgrading-older-installations)
+with the documented older revision before installing current images.
+The [desktop Evaluations import](../EVALUATIONS.md#desktop-upgrades) runs in
+the desktop app and has no server deployment step.
+
 ## Pull request verification
 
+The managed integration job checks the compiled server entry points, runs
+the migration against PostgreSQL and exercises storage and recording
+statistics. The shared Build workflow also tests the app and audits its
+Rust dependencies when those files change. Ordinary `develop` pushes skip
+these checks and the release smoke.
+
 The Studio API suite runs the release smoke. Deployment-only PRs run it
-in `deploy-tooling` instead. Ordinary `develop` pushes skip it.
+in `deploy-tooling` instead.
 The test starts separate control and execution APIs with disposable
 PostgreSQL and MinIO. It isolates deployment settings and mounts published
 workflows at `/smoke-workflows` so the client must discover the path from

@@ -23,8 +23,7 @@ import {
 } from '@valerypopoff/rivet2-core';
 import { match } from 'ts-pattern';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
 import { platform, homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +34,6 @@ import {
 } from './codeRunnerWorkerPool.mjs';
 import { parseExecutorHostFromArgs, parseExecutorPortFromArgs } from './executorConfig.mjs';
 import { getAppExecutorHostOptions, markAppExecutorModuleLoaded } from './executorHostState.mjs';
-import { assertLocalMetadataExecutorAdmission } from './localMetadataAdmission.mjs';
 
 markAppExecutorModuleLoaded();
 
@@ -137,62 +135,18 @@ const executorReadyMessage = `Rivet app executor websocket listening on ${host}:
 let executorWebSocketReady = false;
 let exitingAfterStartupError = false;
 
-function acquireVmMigrationEditorLease(): (() => void) | null {
-  const releaseWork = editorAcceptedWork.acquire();
-  if (!releaseWork) return null;
-  try {
-    const releaseLease = acquireMigrationLease();
-    if (!releaseLease) {
-      releaseWork();
-      return null;
-    }
-    return () => {
-      try {
-        releaseLease();
-      } catch (error) {
-        if (retirement) editorAcceptedWork.fail(getError(error));
-        throw error;
-      } finally {
-        releaseWork();
-      }
-    };
-  } catch (error) {
-    releaseWork();
-    throw error;
-  }
-}
-function acquireMigrationLease(): (() => void) | null {
+function acquireEditorWork(): (() => void) | null {
   const controlRoot = process.env.RIVET_VM_MIGRATION_CONTROL_ROOT?.trim();
-  if (process.env.RIVET_RUNTIME_PROCESS_ROLE !== 'executor' || !controlRoot) return () => {};
-  const activeRoot = join(controlRoot, 'vm-migration-active-editor-runs');
-  mkdirSync(activeRoot, { recursive: true });
-  const leasePath = join(activeRoot, `${process.pid}-${randomUUID()}`);
-  writeFileSync(leasePath, '', { flag: 'wx', mode: 0o600 });
-  const release = () => rmSync(leasePath, { force: true });
-  // Creating the lease before checking the marker closes the race with the
-  // API's maintenance barrier: a run is either rejected or visible to drain.
-  let maintenance = false;
-  try {
-    maintenance = true;
-    lstatSync(join(controlRoot, 'vm-migration-maintenance.json'));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') maintenance = false;
-    else {
-      release();
-      throw error;
+  if (process.env.RIVET_RUNTIME_PROCESS_ROLE === 'executor' && controlRoot) {
+    // Older installations can still be paused. This executor never writes to their control directories.
+    try {
+      lstatSync(join(controlRoot, 'vm-migration-maintenance.json'));
+      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  if (maintenance) {
-    release();
-    return null;
-  }
-  try {
-    assertLocalMetadataExecutorAdmission();
-  } catch (error) {
-    release();
-    throw error;
-  }
-  return release;
+  return editorAcceptedWork.acquire();
 }
 
 process.on('unhandledRejection', (reason) => {
@@ -363,14 +317,14 @@ const rivetDebugger = startDebuggerServer({
       return;
     }
 
-    let releaseMigrationLease: (() => void) | null;
+    let releaseWork: (() => void) | null;
     try {
-      releaseMigrationLease = acquireVmMigrationEditorLease();
+      releaseWork = acquireEditorWork();
     } catch (error) {
       sendGraphRunError(client, requestId, error);
       return;
     }
-    if (!releaseMigrationLease) {
+    if (!releaseWork) {
       sendGraphRunError(
         client,
         requestId,
@@ -613,7 +567,7 @@ const rivetDebugger = startDebuggerServer({
         throw error;
       } finally {
         try {
-          releaseMigrationLease();
+          releaseWork();
         } finally {
           releaseSession?.();
         }

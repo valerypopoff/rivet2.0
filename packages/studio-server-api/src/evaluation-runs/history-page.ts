@@ -15,18 +15,17 @@ export type EvaluationHistoryRow = {
   summary_json: string | EvaluationRunSummary;
 };
 
-/** Shared SQLite/PostgreSQL ordering and cursor semantics. Scope is encoded in
- * the cursor so a page token cannot accidentally cross project/suite boundaries. */
-export function evaluationHistoryPageQuery(dialect: 'sqlite' | 'postgres', input: EvaluationRunHistoryQuery) {
+/** Scope in the cursor prevents reuse across project and suite boundaries. */
+export function evaluationHistoryPageQuery(input: EvaluationRunHistoryQuery) {
   const limit = input.limit ?? 25;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error('Invalid evaluation history page size.');
   const values: unknown[] = [String(input.projectId)];
   const bind = (value: unknown) => {
     values.push(value);
-    return dialect === 'sqlite' ? '?' : `$${values.length}`;
+    return `$${values.length}`;
   };
-  const clauses = [`project_id = ${dialect === 'sqlite' ? '?' : '$1'}`];
+  const clauses = ['project_id = $1'];
   if (input.suiteId !== undefined) clauses.push(`suite_id = ${bind(input.suiteId)}`);
   if (input.after !== undefined) {
     if (input.after.length > 2048) throw new Error('Invalid evaluation history cursor.');
@@ -50,13 +49,9 @@ export function evaluationHistoryPageQuery(dialect: 'sqlite' | 'postgres', input
     clauses.push(`(started_at, run_id) < (${bind(cursor[2])}, ${bind(cursor[3])})`);
   }
   const projection =
-    dialect === 'sqlite'
-      ? "CASE WHEN json_extract(run_json, '$.version') = 2 THEN json_remove(run_json, '$.trials', '$.thresholdResults', '$.warnings', '$.provenance') ELSE run_json END"
-      : "CASE WHEN run_json::jsonb ->> 'version' = '2' THEN run_json::jsonb - 'trials' - 'thresholdResults' - 'warnings' - 'provenance' ELSE run_json::jsonb END";
-  // pg's Date parser discards microseconds; SQLite compares timestamp strings
-  // verbatim. Carry the exact SQL value through the cursor for both backends.
-  const cursorTimestamp =
-    dialect === 'postgres' ? `TO_CHAR(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` : 'started_at';
+    "CASE WHEN run_json::jsonb ->> 'version' = '2' THEN run_json::jsonb - 'trials' - 'thresholdResults' - 'warnings' - 'provenance' ELSE run_json::jsonb END";
+  // Carry the exact SQL value because pg's Date parser discards microseconds.
+  const cursorTimestamp = `TO_CHAR(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
   const sql = `SELECT run_id, project_id, suite_id, started_at, ${cursorTimestamp} AS started_at_cursor, ${projection} AS summary_json FROM evaluation_runs WHERE ${clauses.join(' AND ')} ORDER BY started_at DESC, run_id DESC LIMIT ${bind(limit + 1)}`;
   return {
     sql,

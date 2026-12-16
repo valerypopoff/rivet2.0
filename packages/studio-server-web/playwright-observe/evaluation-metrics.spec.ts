@@ -105,8 +105,7 @@ async function runAndVerifyEvaluation(options: {
   providerBaseUrl: string;
   suiteName: string;
 }) {
-  // The managed evaluation store correctly requires a real saved project. A
-  // browser-only seed used to work with SQLite but violates PostgreSQL's FK.
+  // Save the project first so the evaluation's PostgreSQL foreign key resolves.
   await options.page.goto('/', { waitUntil: 'domcontentloaded' });
   expect(new URL(options.page.url()).hostname, 'These writable fixtures are local only').toMatch(
     /^(127\.0\.0\.1|localhost|\[::1\])$/,

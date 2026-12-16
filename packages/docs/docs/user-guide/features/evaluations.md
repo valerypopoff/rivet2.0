@@ -4,13 +4,17 @@ The **Evaluations** workspace brings reusable datasets, target-graph bindings, q
 
 ## Where Evaluations are stored
 
-Rivet saves evaluation suites, datasets, compact baselines, run history, historical dataset snapshots, and retained recordings in one application-local Evaluations database. They are not saved in `.rivet-project` or `.rivet-data` files, and they remain visible when projects close or change. Desktop Rivet stores this database in its native app-data directory. Browser Rivet stores it in that browser profile. These are separate Rivet instances, so opening the same project in desktop and browser does not synchronize their Evaluations data.
+Rivet saves suites, datasets, compact baselines, run history, historical dataset snapshots and retained recordings in IndexedDB. Desktop Rivet uses its embedded browser profile. Standalone browser Rivet uses that browser's profile. The two libraries stay separate, even if you open the same project in both. Closing or changing projects keeps the library available. Clearing the profile's site data can erase it.
 
 Copying or sharing a project file does not copy this local library. Use the resource export actions when you want a backup, source-controlled artifact, CLI input, or a suite that can be imported into another Rivet installation.
 
 An open project supplies the graphs and execution context for a suite. Without a project you can still inspect, edit, import, export, or delete local resources, but graph references are unresolved and running is disabled. Run history, historical dataset snapshots, and recordings remain scoped to the project that produced them inside that instance database.
 
-Older project-attached Evaluations data is imported into the local database once when that project opens. On the first upgraded desktop launch, Rivet also moves Evaluations data previously stored by its embedded browser into the native database; if that migration cannot be verified, Rivet keeps using the old browser store for the whole session instead of splitting data. Later project saves do not write migrated resources back into the project or sidecar file.
+On the first desktop launch after upgrading, Rivet automatically copies your previous Evaluations database into IndexedDB and verifies the copy before using it. This includes recordings and run history. The previous database stays on disk as a backup of the upgrade point. Later changes live only in IndexedDB.
+
+If the import fails, close other Rivet windows, check that you have free disk space and retry. Keep the app's profile and the original `evaluations.sqlite3` file together with any `-wal` and `-shm` files. Avoid clearing app data or running an older version while you recover the library.
+
+Rivet also imports older project-attached Evaluations data once when that project opens. Later saves leave those resources out of `.rivet-project` and `.rivet-data`.
 
 ### Working with a shared Rivet Server
 

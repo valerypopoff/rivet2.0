@@ -182,9 +182,6 @@ export const scheduledTest = base.extend<{ scheduledDashboard: ScheduledDashboar
             });
           if (pathname === '/api/app-settings/server-ui-session')
             return route.fulfill({ json: { mode: 'none', email: null } });
-          if (pathname === '/api/app-settings/local-upgrade/setup') return route.fulfill({ json: { eligible: false } });
-          if (pathname === '/api/app-settings/local-upgrade/status')
-            return route.fulfill({ json: { available: false } });
           if (pathname === scheduledPath + '/summary') return route.fulfill({ json: { enabledCount: 0 } });
         }
         if (pathname.startsWith(scheduledPath) || request.method() !== 'GET')

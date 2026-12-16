@@ -418,7 +418,7 @@ async function initializeSharedBackend(): Promise<void> {
   sharedBackendInitialization = (async () => {
     const backend = createPostgresAppSettingsBackendFromEnv();
     try {
-      await backend.initialize();
+      await backend.initializeForDeployment();
       sharedBackend = backend;
       subscribeToSharedBackend(backend);
     } catch (error) {
@@ -452,11 +452,6 @@ export function runWithAppSettingsSnapshot<T>(callback: () => T): T {
     snapshots.set(repository, repository.readSync());
   }
   return requestSettingsStorage.run(snapshots, callback);
-}
-
-/** Migration preflight must not apply a domain's fail-closed recovery default to a corrupt source file. */
-export function parseSettingsTextForMigration<T>(descriptor: SettingsRepositoryDescriptor<T>, text: string): T {
-  return descriptor.parseStored(parseStoredObject(text, descriptor as SettingsRepositoryDescriptor<unknown>));
 }
 
 /** Long-lived transports must not reauthorize against their opening request's snapshot. */

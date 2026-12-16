@@ -9,17 +9,9 @@ import { badRequest, createHttpError } from '../../utils/httpError.js';
 import { getWorkflowTree, getWorkflowProjects } from './project-storage.js';
 import { getManagedWorkflowVirtualRoot, isManagedWorkflowVirtualReference } from './virtual-paths.js';
 import { isManagedWorkflowStorageEnabled } from './storage-config.js';
-import { getLocalMetadataServingSelection } from '../../local-metadata/serving-selection.js';
-import path from 'node:path';
 
-function virtualRoot(): string {
-  return getLocalMetadataServingSelection()?.source.workflows.replaceAll('\\', '/') ?? getManagedWorkflowVirtualRoot();
-}
 function isCatalogReference(value: string): boolean {
-  const local = getLocalMetadataServingSelection();
-  if (!local) return isManagedWorkflowStorageEnabled() && isManagedWorkflowVirtualReference(value);
-  const relative = path.relative(local.source.workflows, path.resolve(value));
-  return !relative || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  return isManagedWorkflowStorageEnabled() && isManagedWorkflowVirtualReference(value);
 }
 
 export type ManagedVirtualReadDirOptions = {
@@ -54,7 +46,7 @@ function applyReadDirFilters(
 
 export function normalizeManagedVirtualPath(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
-  return normalized || virtualRoot();
+  return normalized || getManagedWorkflowVirtualRoot();
 }
 
 export function isManagedVirtualPath(filePath: string, baseDir?: string): boolean {
@@ -69,7 +61,7 @@ async function listManagedVirtualEntries(): Promise<ManagedVirtualEntry[]> {
   const tree = await getWorkflowTree();
   const entries: ManagedVirtualEntry[] = [
     {
-      path: virtualRoot(),
+      path: getManagedWorkflowVirtualRoot(),
       isDirectory: true,
     },
   ];
@@ -127,7 +119,7 @@ export async function listManagedVirtualDirectory(
   dirPath: string,
   options: ManagedVirtualReadDirOptions,
 ): Promise<string[]> {
-  const root = virtualRoot();
+  const root = getManagedWorkflowVirtualRoot();
   const normalizedDirPath = normalizeManagedVirtualPath(dirPath);
   const entries = await listManagedVirtualEntries();
 
@@ -163,7 +155,7 @@ export async function listManagedVirtualDirectory(
 
 export async function managedVirtualPathExists(filePath: string): Promise<boolean> {
   const normalizedPath = normalizeManagedVirtualPath(filePath);
-  if (normalizedPath === virtualRoot()) {
+  if (normalizedPath === getManagedWorkflowVirtualRoot()) {
     return true;
   }
 

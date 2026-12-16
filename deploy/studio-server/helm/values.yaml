@@ -385,7 +385,7 @@ appSettings:
   previousEncryptionKeySecretName: ''
   previousEncryptionKeySecretKey: encryptionKey
   legacyImport:
-    # Compatibility mount only. Transfer legacy settings with the offline importer.
+    # Compatibility mount only. Current images do not import legacy settings.
     existingClaimName: ''
 
 compatibility:

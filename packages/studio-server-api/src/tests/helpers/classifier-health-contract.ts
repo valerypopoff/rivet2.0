@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
 
-/** Run against actual SQLite connections and PostgreSQL pools, not SQL-string mocks. */
+/** Exercise independent PostgreSQL connections against the same health rows. */
 export async function verifyClassifierHealthContract(stores: readonly RivetStudioLLMProfileHealthStore[]) {
   const projectId = `health-contract-${randomUUID()}` as never;
   const identity = {

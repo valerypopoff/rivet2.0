@@ -43,23 +43,19 @@ async function prepareManagedRuntimeLibraries(force = true) {
     throw new Error('Runtime-library preparation requires initialized PostgreSQL/S3 settings.');
   }
 
-  try {
-    await setupManagedRuntimeLibrariesSync();
-  } catch (error) {
-    scheduleSetupRetry();
-    throw error;
-  }
+  await setupManagedRuntimeLibrariesSync();
 
-  if (!controller) {
+  const current = controller;
+  if (!current || disposed) {
     throw new Error('Runtime-library preparation is unavailable.');
   }
 
   try {
-    return await controller.syncCurrentRelease(force);
+    return await current.syncCurrentRelease(force);
   } catch (error) {
     const code = typeof error === 'object' && error != null && 'code' in error ? String(error.code ?? '') : '';
-    if (RETRYABLE_CODES.has(code)) {
-      return await controller.syncCurrentRelease(force);
+    if (!disposed && controller === current && RETRYABLE_CODES.has(code)) {
+      return await current.syncCurrentRelease(force);
     }
 
     throw error;
@@ -93,10 +89,15 @@ async function setupManagedRuntimeLibrariesSync() {
       pollerHandle.unref?.();
     }
   })().catch(async (error) => {
-    setupPromise = null;
-    const failed = controller;
+    // Keep setupPromise visible until cleanup finishes. If closing fails, the
+    // rejected startup and its controller stay in place until process recovery.
+    try {
+      await controller?.dispose();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Runtime-library startup and cleanup failed.');
+    }
     controller = null;
-    await failed?.dispose().catch(() => {});
+    setupPromise = null;
     scheduleSetupRetry();
     throw error;
   });
@@ -117,12 +118,11 @@ function disposeManagedRuntimeLibrariesSync() {
   }
   disposePromise = (async () => {
     await pending?.catch(() => {});
-    const currentController = controller;
+    await controller?.dispose();
     controller = null;
-    if (currentController) await currentController.dispose();
-  })().finally(() => {
+    managedRuntimeSettings = null;
     disposePromise = null;
-  });
+  })();
   return disposePromise;
 }
 

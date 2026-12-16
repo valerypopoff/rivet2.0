@@ -105,7 +105,7 @@ test('projection reuses full cache, respects legacy expiry, and survives full-vi
   now = 101;
   await cache.getOrLoad('legacy', load, undefined, 1, { requestIdOnly: true });
   assert.equal(reads, 12, 'deriving from a full-cache hit must not extend the legacy source expiry');
-  cache.invalidateByPrefix('legacy');
+  cache.invalidate('legacy');
   assert.equal(cache.diagnostics.requestIdEntries, 0);
 });
 
@@ -635,19 +635,19 @@ test('invalidating an in-flight recording prevents its stale input from being ca
     releaseLoad = resolve;
   });
   let loads = 0;
-  const first = cache.getOrLoad('filesystem:C:/recordings/one\\0gzip\\01\\01', async () => {
+  const first = cache.getOrLoad('managed:1:recordings/one', async () => {
     loads += 1;
     await loadStarted;
     return createSerializedRecording('stale');
   });
   await Promise.resolve();
 
-  cache.invalidateByPrefix('filesystem:C:/recordings/one\\0');
+  cache.invalidate('managed:1:recordings/one');
   releaseLoad?.();
   assert.deepEqual(await first, { exists: true, value: 'stale' });
 
   assert.deepEqual(
-    await cache.getOrLoad('filesystem:C:/recordings/one\\0gzip\\01\\01', async () => {
+    await cache.getOrLoad('managed:1:recordings/one', async () => {
       loads += 1;
       return createSerializedRecording('fresh');
     }),

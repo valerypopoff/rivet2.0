@@ -154,10 +154,6 @@ function normalizeLegacyWebAppRouteSettings(value: unknown): RuntimePublicRouteS
   };
 }
 
-export function parseLegacyPublicRouteSettingsForMigration(raw: string | null): RuntimePublicRouteSettings {
-  return raw === null ? getDefaultPublicRouteSettings() : normalizeLegacyWebAppRouteSettings(JSON.parse(raw));
-}
-
 function getSettingsRoot(): string {
   return path.resolve(process.env.RIVET_APP_DATA_ROOT?.trim() || getAppDataRoot());
 }

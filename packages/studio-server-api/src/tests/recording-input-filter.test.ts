@@ -836,10 +836,10 @@ test('full recording input filtering also reports an unreadable artifact', async
       [{ id: 'unreadable' }],
       { path: '$.request_id', operator: '==', value: 'recent' },
       async () => {
-        throw new Error('Filesystem recording cannot be read');
+        throw new Error('Recording object cannot be read');
       },
     ),
-    /Filesystem recording cannot be read/,
+    /Recording object cannot be read/,
   );
 });
 

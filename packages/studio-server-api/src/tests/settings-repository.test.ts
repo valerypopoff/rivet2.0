@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-// test-style: fixture-read: reads serialized project fixtures and test-owned persisted artifacts, never implementation source.
+// test-style: fixture-read: Confirm the stale settings file created in this test stays untouched.
 import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -35,43 +35,43 @@ type TestSettings = {
   };
 };
 
-let fixtureBackend: InMemoryAppSettingsBackend | undefined;
-async function withTestRepository(
-  run: (context: {
-    filePath: string;
-    repository: VersionedSettingsRepository<TestSettings>;
-    backend: InMemoryAppSettingsBackend;
-    replace(value: Record<string, unknown>): void;
-  }) => Promise<void> | void,
-  descriptorOverrides: Partial<SettingsRepositoryDescriptor<TestSettings>> = {},
-): Promise<void> {
-  const ownsBackend = getAppSettingsBackendKind() === 'uninitialized';
-  if (ownsBackend) {
-    fixtureBackend = new InMemoryAppSettingsBackend();
-    await configureAppSettingsBackendForTests(fixtureBackend);
-  }
-  const filePath = path.join(os.tmpdir(), 'settings-identity-' + randomUUID(), 'settings.json');
-  const repository = new VersionedSettingsRepository<TestSettings>({
-    key: randomUUID(),
+function createTestRepository(
+  overrides: Partial<SettingsRepositoryDescriptor<TestSettings>> = {},
+): VersionedSettingsRepository<TestSettings> {
+  const identity = randomUUID();
+  return new VersionedSettingsRepository<TestSettings>({
+    key: identity,
     currentVersion: 1,
-    getPath: () => filePath,
+    getPath: () => identity,
     getDefault: () => ({ count: 0, nested: { label: 'default' } }),
     parseStored: (stored) => ({
       count: Number(stored.count ?? 0),
       nested: { label: typeof stored.label === 'string' ? stored.label : 'default' },
     }),
     serialize: (value) => ({ count: value.count, label: value.nested.label }),
-    ...descriptorOverrides,
+    ...overrides,
   });
+}
+
+async function withTestRepository(
+  run: (context: {
+    repository: VersionedSettingsRepository<TestSettings>;
+    backend: InMemoryAppSettingsBackend;
+    replace(value: Record<string, unknown>): void;
+  }) => Promise<void> | void,
+  descriptorOverrides: Partial<SettingsRepositoryDescriptor<TestSettings>> = {},
+): Promise<void> {
+  const backend = new InMemoryAppSettingsBackend();
+  await configureAppSettingsBackendForTests(backend);
+  const repository = createTestRepository(descriptorOverrides);
   try {
     await repository.initialize();
     await run({
-      filePath,
       repository,
-      backend: fixtureBackend!,
+      backend,
       replace(value) {
-        const old = fixtureBackend!.records.get(repository.descriptor.key)!;
-        fixtureBackend!.records.set(old.key, {
+        const old = backend.records.get(repository.descriptor.key)!;
+        backend.records.set(old.key, {
           ...old,
           revision: old.revision + 1n,
           value,
@@ -81,10 +81,7 @@ async function withTestRepository(
     });
   } finally {
     repository.dispose();
-    if (ownsBackend) {
-      await configureAppSettingsBackendForTests(null);
-      fixtureBackend = undefined;
-    }
+    await configureAppSettingsBackendForTests(null);
   }
 }
 
@@ -105,7 +102,7 @@ test('settings repository returns immutable cached snapshots', async () => {
 });
 
 test('settings repository rejects unsupported future schema versions', async () => {
-  await withTestRepository(async ({ filePath, repository, backend, replace }) => {
+  await withTestRepository(async ({ repository, replace }) => {
     replace({ version: 2, count: 1, label: 'future' });
 
     await assert.rejects(repository.read(), /newer than supported version 1/);
@@ -114,7 +111,7 @@ test('settings repository rejects unsupported future schema versions', async () 
 
 test('settings repository applies explicit schema migrations', async () => {
   await withTestRepository(
-    async ({ filePath, repository, backend, replace }) => {
+    async ({ repository, replace }) => {
       replace({ version: 1, oldCount: 7, label: 'migrated' });
 
       const snapshot = await repository.read();
@@ -146,8 +143,7 @@ test('settings repository serializes concurrent partial updates', async () => {
 });
 
 test('settings repository orders external refreshes before queued updates', async () => {
-  await withTestRepository(async ({ filePath, repository, backend, replace }) => {
-    await repository.initialize();
+  await withTestRepository(async ({ repository, backend, replace }) => {
     replace({ version: 1, count: 5, label: 'external' });
 
     const refresh = repository.refreshIfChanged();
@@ -165,7 +161,7 @@ test('settings repository orders external refreshes before queued updates', asyn
 });
 
 void test('freshness sharing never joins running checks or crosses a queued write', async (t) => {
-  await withTestRepository(async ({ filePath, repository, backend, replace }) => {
+  await withTestRepository(async ({ repository, backend, replace }) => {
     await repository.update(() => ({ count: 1, nested: { label: 'first' } }));
     const readRecord = backend.read.bind(backend);
     let release!: () => void;
@@ -209,9 +205,8 @@ void test('freshness sharing never joins running checks or crosses a queued writ
   });
 });
 
-void test('shared freshness failures reject all callers and allow a fresh retry', async (t) => {
-  await withTestRepository(async ({ filePath, repository, backend, replace }) => {
-    await repository.initialize();
+test('shared freshness failures reject all callers and allow a fresh retry', async () => {
+  await withTestRepository(async ({ repository, backend }) => {
     backend.readError = Error('storage unavailable');
     const results = await Promise.allSettled(Array.from({ length: 20 }, () => repository.refreshIfChanged()));
     assert.ok(
@@ -292,7 +287,9 @@ test('queued HTTP bodies retain their original settings snapshots across another
 
 test('settings repository captures every execution domain at the request boundary', async () => {
   await withTestRepository(async ({ repository: firstRepository }) => {
-    await withTestRepository(async ({ repository: secondRepository }) => {
+    const secondRepository = createTestRepository();
+    try {
+      await secondRepository.initialize();
       await firstRepository.update(() => ({ count: 1, nested: { label: 'first' } }));
       await secondRepository.update(() => ({ count: 10, nested: { label: 'second' } }));
 
@@ -316,7 +313,9 @@ test('settings repository captures every execution domain at the request boundar
       assert.equal(snapshots.first.value.count, 1);
       assert.equal(snapshots.second.value.count, 10);
       assert.equal(secondRepository.readSync().value.count, 20);
-    });
+    } finally {
+      secondRepository.dispose();
+    }
   });
 });
 
@@ -401,48 +400,35 @@ test('settings repository isolates subscriber failures from successful writes', 
 });
 
 void test('queued managed freshness checks bound sharing without losing the refreshed request revision', async (t) => {
-  const backend = new InMemoryAppSettingsBackend();
-  await configureAppSettingsBackendForTests(backend);
-  try {
-    await withTestRepository(async ({ repository }) => {
-      await repository.initialize();
-      await repository.refresh();
-      const key = repository.descriptor.key;
-      const previous = backend.records.get(key)!;
-      backend.records.set(key, {
-        ...previous,
-        revision: previous.revision + 1n,
-        value: { version: 1, count: 9, label: 'external' },
-      });
-      const read = backend.read.bind(backend);
-      let calls = 0;
-      t.mock.method(backend, 'read', async (name: string) => {
-        const record = await read(name);
-        if (name === key && record) {
-          calls++;
-          // An external writer advances the saved revision between groups.
-          backend.records.set(key, {
-            ...record,
-            revision: record.revision + 1n,
-            value: { ...record.value, count: Number(record.value.count) + 1 },
-          });
-        }
-        return record;
-      });
-      const values = await Promise.all(
-        Array.from({ length: 20 }, () =>
-          runWithAppSettingsSnapshot(async () => {
-            await repository.refreshIfChanged();
-            return repository.readSync().value.count;
-          }),
-        ),
-      );
-      assert.deepEqual(values, [...Array(8).fill(9), ...Array(8).fill(10), ...Array(4).fill(11)]);
-      assert.equal(calls, 3, 'Twenty callers share three bounded reads');
+  await withTestRepository(async ({ repository, backend, replace }) => {
+    const key = repository.descriptor.key;
+    replace({ version: 1, count: 9, label: 'external' });
+    const read = backend.read.bind(backend);
+    let calls = 0;
+    t.mock.method(backend, 'read', async (name: string) => {
+      const record = await read(name);
+      if (name === key && record) {
+        calls++;
+        // An external writer advances the saved revision between groups.
+        backend.records.set(key, {
+          ...record,
+          revision: record.revision + 1n,
+          value: { ...record.value, count: Number(record.value.count) + 1 },
+        });
+      }
+      return record;
     });
-  } finally {
-    await configureAppSettingsBackendForTests(null);
-  }
+    const values = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        runWithAppSettingsSnapshot(async () => {
+          await repository.refreshIfChanged();
+          return repository.readSync().value.count;
+        }),
+      ),
+    );
+    assert.deepEqual(values, [...Array(8).fill(9), ...Array(8).fill(10), ...Array(4).fill(11)]);
+    assert.equal(calls, 3, 'Twenty callers share three bounded reads');
+  });
 });
 
 test('an unconfirmed settings backend close cannot detach the owner', async () => {
@@ -464,17 +450,21 @@ test('an unconfirmed settings backend close cannot detach the owner', async () =
   assert.equal(getAppSettingsBackendKind(), 'uninitialized');
 });
 
-function createManagedTestRepository(key: string, filePath: string): VersionedSettingsRepository<TestSettings> {
-  return new VersionedSettingsRepository<TestSettings>({
-    key,
-    currentVersion: 1,
-    getPath: () => filePath,
-    getDefault: () => ({ count: 0, nested: { label: 'default' } }),
-    parseStored: (stored) => ({
-      count: Number(stored.count ?? 0),
-      nested: { label: typeof stored.label === 'string' ? stored.label : 'default' },
-    }),
-    serialize: (value) => ({ count: value.count, label: value.nested.label }),
+async function withReplicas(
+  run: (
+    first: VersionedSettingsRepository<TestSettings>,
+    second: VersionedSettingsRepository<TestSettings>,
+    backend: InMemoryAppSettingsBackend,
+  ) => Promise<void>,
+) {
+  await withTestRepository(async ({ repository, backend }) => {
+    const peer = createTestRepository({ key: repository.descriptor.key });
+    try {
+      await peer.initialize();
+      await run(repository, peer, backend);
+    } finally {
+      peer.dispose();
+    }
   });
 }
 
@@ -496,14 +486,15 @@ test('settings initialization ignores legacy files and seeds PostgreSQL defaults
   fs.writeFileSync(firstPath, JSON.stringify({ version: 1, count: 7, label: 'legacy' }));
   fs.writeFileSync(secondPath, JSON.stringify({ version: 1, count: 99, label: 'stale-file' }));
   const backend = new InMemoryAppSettingsBackend();
-  const first = createManagedTestRepository(key, firstPath);
-  const second = createManagedTestRepository(key, secondPath);
+  const first = createTestRepository({ key, getPath: () => firstPath });
+  const second = createTestRepository({ key, getPath: () => secondPath });
 
   try {
     await configureAppSettingsBackendForTests(backend);
     assert.equal((await first.initialize()).value.count, 0);
     assert.equal(backend.records.get(key)?.sourceHash, null);
     assert.deepEqual((await second.initialize()).value, { count: 0, nested: { label: 'default' } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(secondPath, 'utf8')), { version: 1, count: 99, label: 'stale-file' });
   } finally {
     first.dispose();
     second.dispose();
@@ -513,15 +504,7 @@ test('settings initialization ignores legacy files and seeds PostgreSQL defaults
 });
 
 test('managed settings retry concurrent CAS updates without losing fields', async () => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-managed-settings-cas-'));
-  const key = `managed-cas-${path.basename(tempRoot)}`;
-  const backend = new InMemoryAppSettingsBackend();
-  const first = createManagedTestRepository(key, path.join(tempRoot, 'first.json'));
-  const second = createManagedTestRepository(key, path.join(tempRoot, 'second.json'));
-
-  try {
-    await configureAppSettingsBackendForTests(backend);
-    await Promise.all([first.initialize(), second.initialize()]);
+  await withReplicas(async (first, second, backend) => {
     await Promise.all([
       first.update((current) => ({ ...current, count: current.count + 1 })),
       second.update((current) => ({ ...current, nested: { label: 'replica-two' } })),
@@ -530,25 +513,12 @@ test('managed settings retry concurrent CAS updates without losing fields', asyn
     const current = await first.read();
     assert.equal(current.value.count, 1);
     assert.equal(current.value.nested.label, 'replica-two');
-    assert.equal(backend.records.get(key)?.revision, 3n);
-  } finally {
-    first.dispose();
-    second.dispose();
-    await configureAppSettingsBackendForTests(null);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
+    assert.equal(backend.records.get(first.descriptor.key)?.revision, 3n);
+  });
 });
 
 test('managed settings invalidate replica caches and preserve request snapshots', async () => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-managed-settings-snapshot-'));
-  const key = `managed-snapshot-${path.basename(tempRoot)}`;
-  const backend = new InMemoryAppSettingsBackend();
-  const first = createManagedTestRepository(key, path.join(tempRoot, 'first.json'));
-  const second = createManagedTestRepository(key, path.join(tempRoot, 'second.json'));
-
-  try {
-    await configureAppSettingsBackendForTests(backend);
-    await Promise.all([first.initialize(), second.initialize()]);
+  await withReplicas(async (first, second) => {
     const staleRevision = first.readSync().revision;
 
     let releaseRequest!: () => void;
@@ -573,25 +543,17 @@ test('managed settings invalidate replica caches and preserve request snapshots'
       first.update((current) => ({ ...current, count: 5 }), staleRevision),
       SettingsRevisionConflictError,
     );
-  } finally {
-    first.dispose();
-    second.dispose();
-    await configureAppSettingsBackendForTests(null);
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
+  });
 });
 test('managed trusted-client replicas preserve legacy data, fail closed on corruption, and recover by CAS', async () => {
   // Load the application policy only in this integration case; the preceding
   // repository-only snapshot tests intentionally register no application domains.
   const { trustedClientSettingsRepository } = await import('../trusted-client-settings.js');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-managed-trust-'));
   const backend = new InMemoryAppSettingsBackend();
   const descriptor = trustedClientSettingsRepository.descriptor;
-  const key = `managed-trust-${path.basename(root)}`;
-  const settingsPath = path.join(root, 'trusted-hosts.json');
-  fs.writeFileSync(settingsPath, JSON.stringify({ trustedHosts: ['legacy.example'] }));
-  const first = new VersionedSettingsRepository({ ...descriptor, key, getPath: () => settingsPath });
-  const second = new VersionedSettingsRepository({ ...descriptor, key, getPath: () => settingsPath });
+  const key = randomUUID();
+  const first = new VersionedSettingsRepository({ ...descriptor, key, getPath: () => key });
+  const second = new VersionedSettingsRepository({ ...descriptor, key, getPath: () => key });
   try {
     await configureAppSettingsBackendForTests(backend);
     backend.records.set(key, {
@@ -622,12 +584,11 @@ test('managed trusted-client replicas preserve legacy data, fail closed on corru
       first.update((current) => current, invalid.revision),
       SettingsRevisionConflictError,
     );
-    assert.match(fs.readFileSync(settingsPath, 'utf8'), /legacy.example/);
+    assert.deepEqual(backend.records.get(key)!.value.trustedClients, []);
   } finally {
     first.dispose();
     second.dispose();
     await configureAppSettingsBackendForTests(null);
-    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -637,14 +598,10 @@ test('managed settings seed a missing row in memory and never replace an existin
   const key = `managed-memory-seed-${path.basename(root)}`;
   const backend = new InMemoryAppSettingsBackend();
   const createRepository = (count: number) =>
-    new VersionedSettingsRepository<TestSettings>({
+    createTestRepository({
       key,
-      currentVersion: 1,
       getPath: () => filePath,
-      getDefault: () => ({ count: 0, nested: { label: 'default' } }),
       getManagedBootstrap: () => ({ count, nested: { label: 'bootstrap' } }),
-      parseStored: (stored) => ({ count: Number(stored.count), nested: { label: String(stored.label) } }),
-      serialize: (value) => ({ count: value.count, label: value.nested.label }),
     });
   const first = createRepository(7);
   let second: VersionedSettingsRepository<TestSettings> | undefined;
@@ -666,12 +623,7 @@ test('managed settings seed a missing row in memory and never replace an existin
 });
 
 test('managed refresh failures invalidate cached authorization until a successful refresh', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-settings-outage-'));
-  const backend = new InMemoryAppSettingsBackend();
-  const repository = createManagedTestRepository('outage-test', path.join(root, 'settings.json'));
-  try {
-    await configureAppSettingsBackendForTests(backend);
-    await repository.initialize();
+  await withTestRepository(async ({ repository, backend }) => {
     await repository.update(() => ({ count: 1, nested: { label: 'allowed' } }));
     backend.readError = new Error('storage unavailable');
     await assert.rejects(repository.refresh(), /storage unavailable/);
@@ -679,11 +631,7 @@ test('managed refresh failures invalidate cached authorization until a successfu
     backend.readError = null;
     await repository.refresh();
     assert.equal(repository.readSync().value.count, 1);
-  } finally {
-    repository.dispose();
-    await configureAppSettingsBackendForTests(null);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test('managed settings encryption binds ciphertext to its domain and schema version', () => {

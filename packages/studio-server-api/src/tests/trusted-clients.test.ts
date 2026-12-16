@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backend.js';
-
-// test-style: fixture-read: compares owned malformed settings bytes before and after fail-closed repair.
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import express from 'express';
 import type { RuntimeLibraryJobState } from '../../../studio-server-shared/runtime-library-types.js';
 import { runWithAppSettingsSnapshot } from '../app-settings/settings-repository.js';
@@ -36,29 +32,11 @@ import { watchAuthorization } from '../watch-authorization.js';
 import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 
 async function isolated(run: (backend: InMemoryAppSettingsBackend) => Promise<void>) {
-  const keys = [
-    'RIVET_APP_DATA_ROOT',
-    'RIVET_KEY',
-    'RIVET_SERVER_UI_AUTH_MODE',
-    'RIVET_ENABLE_DEVELOPMENT_AUTH',
-    'RIVET_DEVELOPMENT_AUTH_CLIENTS',
-  ];
-  const before = keys.map((key) => process.env[key]);
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rivet-trusted-clients-'));
-  try {
-    process.env.RIVET_APP_DATA_ROOT = root;
-    process.env.RIVET_KEY = 'test-only';
-    process.env.RIVET_SERVER_UI_AUTH_MODE = 'key';
-    delete process.env.RIVET_ENABLE_DEVELOPMENT_AUTH;
-    delete process.env.RIVET_DEVELOPMENT_AUTH_CLIENTS;
-    await withMemoryAppSettings(run);
-  } finally {
-    keys.forEach((key, index) => {
-      if (before[index] === undefined) delete process.env[key];
-      else process.env[key] = before[index];
-    });
-    await fs.rm(root, { recursive: true, force: true });
-  }
+  await withScopedEnv(
+    ['RIVET_KEY', 'RIVET_SERVER_UI_AUTH_MODE', 'RIVET_ENABLE_DEVELOPMENT_AUTH', 'RIVET_DEVELOPMENT_AUTH_CLIENTS'],
+    { RIVET_KEY: 'test-only', RIVET_SERVER_UI_AUTH_MODE: 'key' },
+    () => withMemoryAppSettings(run),
+  );
 }
 
 function request(address: string, extra: Record<string, string> = {}) {

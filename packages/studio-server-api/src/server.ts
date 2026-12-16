@@ -58,7 +58,7 @@ import {
   getHostedEvaluationCoordinator,
   initializeWorkflowStorage,
 } from './routes/workflows/storage-backend.js';
-import { getManagedWorkflowStorageConfig, isManagedWorkflowStorageEnabled } from './routes/workflows/storage-config.js';
+import { getManagedWorkflowStorageConfig } from './routes/workflows/storage-config.js';
 import { getRuntimeHealthOptionsFromEnv, RuntimeHealthController, type RuntimeHealthCheck } from './runtime-health.js';
 import {
   beginRuntimeLibrariesDrain,
@@ -82,7 +82,6 @@ import {
 import { ServerResourceLifecycle, ServerStartupCancelledError } from './server-resource-lifecycle.js';
 import { closeHttpServerBeforeDeadline, settleBeforeDeadline } from './shutdown-deadline.js';
 import { beginPassiveStreamRetirement, isVmMigrationMaintenanceActive } from './vm-migration-maintenance.js';
-import { assertVmMigrationTargetMayServe } from './vm-migration-target-gate.js';
 import { initializeWebAppActionWebSockets, type WebAppActionWebSocketRuntime } from './web-app-action-websocket.js';
 
 const PORT = parseInt(process.env.PORT ?? '3100', 10);
@@ -409,7 +408,6 @@ async function checkServingCatalog(config: PoolConfig) {
   const pool = createPostgresPool(config);
   try {
     await initializeDeploymentIdentity(pool);
-    await assertVmMigrationTargetMayServe(pool);
   } finally {
     await pool.end();
   }
@@ -435,10 +433,7 @@ async function startServer(): Promise<void> {
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
         getPublishedExecutionAdmission();
       }
-      // PostgreSQL settings initialization seeds missing rows. An incomplete
-      // migration target must fail before that first potential target write.
-      const bootstrapDb = getPostgresAppSettingsPoolConfigFromEnv();
-      await checkServingCatalog(bootstrapDb);
+      // Settings initialization checks the bootstrap catalog before seeding any rows.
       await initializeAppSettingsRepositories();
       if (isPublishedExecutionApiProfile(apiRuntimeProfile)) {
         executionPolicy = bindPublishedExecutionSettings(getPublishedExecutionAdmission(), process.env, (value) => {
@@ -448,10 +443,10 @@ async function startServer(): Promise<void> {
         });
       }
       assertStartupActive();
-      if (isManagedWorkflowStorageEnabled()) {
-        // The saved storage row can point at a different catalog than the bootstrap settings.
-        const workflowDb = getManagedDbPoolConfig(getManagedWorkflowStorageConfig());
-        if (workflowDb.connectionString !== bootstrapDb.connectionString) await checkServingCatalog(workflowDb);
+      // The saved storage row can point at a different catalog than the bootstrap settings.
+      const workflowDb = getManagedDbPoolConfig(getManagedWorkflowStorageConfig());
+      if (workflowDb.connectionString !== getPostgresAppSettingsPoolConfigFromEnv().connectionString) {
+        await checkServingCatalog(workflowDb);
       }
       assertApiRuntimeProfileStartupPreconditions(apiRuntimeProfile);
       let startManagedRuntimeLibraries: (() => Promise<void>) | undefined;

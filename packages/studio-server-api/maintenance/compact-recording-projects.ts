@@ -1,10 +1,6 @@
 import { parseArgs } from 'node:util';
-import { Pool } from 'pg';
-import {
-  createPostgresAppSettingsBackendFromEnv,
-  isPostgresAppSettingsBackendEnabled,
-} from '../src/app-settings/managed-settings-store.js';
-import { deploymentStorageSettingsRepository } from '../src/deployment-storage-settings.js';
+import { createPostgresPool } from '../src/managed-postgres-pool.js';
+import { readInstalledWorkflowStorageConfig } from '../src/operator-storage.js';
 import { checkDeploymentIdentity } from '../src/deployment-identity.js';
 import { S3ManagedWorkflowBlobStore } from '../src/routes/workflows/managed/blob-store.js';
 import { getManagedDbPoolConfig } from '../src/routes/workflows/managed/db.js';
@@ -18,27 +14,8 @@ import {
   verifyManagedWorkflowSchema,
 } from '../src/routes/workflows/managed/schema-migrations.js';
 import { createManagedWorkflowTransactionRunner } from '../src/routes/workflows/managed/transactions.js';
-import {
-  getManagedWorkflowStorageConfig,
-  getManagedWorkflowStorageConfigFromSettings,
-} from '../src/routes/workflows/storage-config.js';
 import { isReleaseMaintenanceActive } from '../src/release-maintenance.js';
 import { isVmMigrationMaintenanceActive } from '../src/vm-migration-maintenance.js';
-import { assertVmMigrationTargetMayServe } from '../src/vm-migration-target-gate.js';
-
-async function readStorageConfig() {
-  if (!isPostgresAppSettingsBackendEnabled()) return getManagedWorkflowStorageConfig();
-  const settings = createPostgresAppSettingsBackendFromEnv();
-  try {
-    const { descriptor } = deploymentStorageSettingsRepository;
-    const row = await settings.read(descriptor.key);
-    if (!row || row.schemaVersion !== descriptor.currentVersion)
-      throw new Error('The installed deployment storage settings are unavailable.');
-    return getManagedWorkflowStorageConfigFromSettings(descriptor.parseStored(row.value));
-  } finally {
-    await settings.dispose();
-  }
-}
 
 async function main() {
   const { values } = parseArgs({
@@ -68,9 +45,9 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const config = await readStorageConfig();
+  const config = await readInstalledWorkflowStorageConfig();
   const blobStore = new S3ManagedWorkflowBlobStore(config);
-  const pool = new Pool({ ...getManagedDbPoolConfig(config), max: 2, statement_timeout: 5000 });
+  const pool = createPostgresPool({ ...getManagedDbPoolConfig(config), max: 2, statement_timeout: 5000 });
   const maintenance = createManagedWorkflowMaintenance({
     config: getManagedWorkflowMaintenanceConfig(),
     pool,
@@ -82,8 +59,8 @@ async function main() {
   process.once('SIGTERM', interrupt);
   try {
     await checkDeploymentIdentity(pool, process.env.RIVET_INSTALLATION_ID);
-    await assertVmMigrationTargetMayServe(pool);
     await verifyManagedWorkflowSchema(pool, {
+      logger: { log: console.error, warn: console.warn },
       compatibilityWindow: {
         minimumVersion: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,
         maximumVersion: CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION,

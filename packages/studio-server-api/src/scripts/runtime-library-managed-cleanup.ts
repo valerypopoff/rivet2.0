@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -11,7 +10,8 @@ import {
   pruneManagedRuntimeLibrariesState,
   type ManagedRuntimeLibrariesAuditSnapshot,
 } from '../runtime-libraries/managed/cleanup.js';
-import { getRuntimeLibrariesBackendMode } from '../runtime-libraries/config.js';
+import { readInstalledWorkflowStorageConfig } from '../operator-storage.js';
+import { getManagedRuntimeLibrariesConfig, type ManagedRuntimeLibrariesConfig } from '../runtime-libraries/config.js';
 
 function loadNearestEnvFile(startDir: string): void {
   let currentDir = path.resolve(startDir);
@@ -42,7 +42,7 @@ function findRepoRoot(startDir: string): string {
     if (existsSync(packageJsonPath)) {
       try {
         const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { name?: string };
-        if (packageJson.name === 'rivet-studio-server') {
+        if (packageJson.name === '@valerypopoff/rivet') {
           return currentDir;
         }
       } catch {
@@ -71,7 +71,7 @@ function toSnapshotFolderName(date = new Date()): string {
 
 async function writeSnapshotJson(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(value, null, 2), 'utf8');
+  await fs.writeFile(filePath, JSON.stringify(value, null, 2), { encoding: 'utf8', flag: 'wx' });
 }
 
 function printAuditSummary(snapshot: ManagedRuntimeLibrariesAuditSnapshot): void {
@@ -121,8 +121,8 @@ function printPlannedDeletes(snapshot: ManagedRuntimeLibrariesAuditSnapshot): vo
   }
 }
 
-async function runAudit(snapshotDir: string): Promise<void> {
-  const snapshot = await auditManagedRuntimeLibrariesState();
+async function runAudit(snapshotDir: string, config: ManagedRuntimeLibrariesConfig): Promise<void> {
+  const snapshot = await auditManagedRuntimeLibrariesState({ config });
   const auditPath = path.join(snapshotDir, 'audit.json');
   await writeSnapshotJson(auditPath, {
     snapshot,
@@ -132,24 +132,29 @@ async function runAudit(snapshotDir: string): Promise<void> {
   console.log(`[runtime-libraries:managed] Wrote audit snapshot to ${auditPath}`);
 }
 
-async function runPrune(snapshotDir: string, apply: boolean): Promise<void> {
-  const preflight = await auditManagedRuntimeLibrariesState();
+async function runPrune(snapshotDir: string, apply: boolean, config: ManagedRuntimeLibrariesConfig): Promise<void> {
   const preflightPath = path.join(snapshotDir, 'pre-prune-audit.json');
   const planPath = path.join(snapshotDir, 'prune-plan.json');
 
-  await writeSnapshotJson(preflightPath, {
-    snapshot: preflight,
-    policy: managedRuntimeLibrariesCleanupPolicy,
-  });
-  await writeSnapshotJson(planPath, {
-    generatedAt: new Date().toISOString(),
+  const result = await pruneManagedRuntimeLibrariesState({
+    config,
     apply,
-    prunePlan: preflight.prunePlan,
-    missingArtifactReleaseRows: preflight.releaseRowsMissingArtifacts,
-  });
+    async onPlan(preflight) {
+      await writeSnapshotJson(preflightPath, {
+        snapshot: preflight,
+        policy: managedRuntimeLibrariesCleanupPolicy,
+      });
+      await writeSnapshotJson(planPath, {
+        generatedAt: preflight.generatedAt,
+        apply,
+        prunePlan: preflight.prunePlan,
+        missingArtifactReleaseRows: preflight.releaseRowsMissingArtifacts,
+      });
 
-  printAuditSummary(preflight);
-  printPlannedDeletes(preflight);
+      printAuditSummary(preflight);
+      printPlannedDeletes(preflight);
+    },
+  });
 
   if (!apply) {
     console.log('[runtime-libraries:managed] Dry run only. Re-run with --apply to delete the listed items.');
@@ -158,7 +163,6 @@ async function runPrune(snapshotDir: string, apply: boolean): Promise<void> {
     return;
   }
 
-  const result = await pruneManagedRuntimeLibrariesState({ apply: true });
   const postPrunePath = path.join(snapshotDir, 'post-prune-audit.json');
 
   await writeSnapshotJson(postPrunePath, {
@@ -183,14 +187,11 @@ async function main(): Promise<void> {
   const command = process.argv[2]?.trim().toLowerCase() || 'audit';
   const apply = process.argv.includes('--apply');
 
-  if (getRuntimeLibrariesBackendMode() !== 'managed') {
-    throw new Error('This command only works when Settings -> Storage uses Object storage.');
-  }
-
   if (!['audit', 'prune'].includes(command)) {
     throw new Error('Usage: tsx src/scripts/runtime-library-managed-cleanup.ts <audit|prune> [--apply]');
   }
 
+  const config = getManagedRuntimeLibrariesConfig(await readInstalledWorkflowStorageConfig());
   const repoRoot = findRepoRoot(process.cwd());
   const snapshotDir = path.join(
     repoRoot,
@@ -200,11 +201,11 @@ async function main(): Promise<void> {
   );
 
   if (command === 'audit') {
-    await runAudit(snapshotDir);
+    await runAudit(snapshotDir, config);
     return;
   }
 
-  await runPrune(snapshotDir, apply);
+  await runPrune(snapshotDir, apply, config);
 }
 
 main().catch((error) => {

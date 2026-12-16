@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { containerServerConfig, createManagedCompose } from './lib/container-server-config.mjs';
 import { verifyFolderParentMigration } from './lib/verify-folder-parent-migration.mjs';
@@ -23,6 +25,9 @@ const {
   MANAGED_WORKFLOW_SCHEMA_MIGRATIONS,
 } = await import(
   '../../../packages/studio-server-api/dist/studio-server-api/src/routes/workflows/managed/schema-migrations.js'
+);
+const { checkDeploymentIdentity } = await import(
+  '../../../packages/studio-server-api/dist/studio-server-api/src/deployment-identity.js'
 );
 // Exercise the deployment's actual environment projection, not an options
 // argument the migration writer deliberately does not accept as an override.
@@ -104,6 +109,37 @@ try {
       await delay(250);
     }
   }
+  // A previous release could leave an unverified import behind. Never adopt it as a fresh installation.
+  await checkDeploymentIdentity(pool);
+  await pool.query('CREATE TABLE public.rivet_vm_migration_gate (singleton boolean PRIMARY KEY, phase text)');
+  await assert.rejects(checkDeploymentIdentity(pool), /incomplete legacy import/);
+  await pool.query("INSERT INTO public.rivet_vm_migration_gate VALUES (TRUE, 'copying')");
+  await assert.rejects(checkDeploymentIdentity(pool), /incomplete legacy import/);
+  // Settings projection can run before the API and would otherwise seed an incomplete catalog.
+  const jobEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('RIVET_') && !key.startsWith('KUBERNETES_')),
+    ),
+    RIVET_APP_DATA_ROOT: join(tmpdir(), name),
+    RIVET_KEY: 'schema-fixture-key-'.repeat(3),
+    RIVET_APP_SETTINGS_BACKEND: 'postgres',
+    RIVET_APP_SETTINGS_ENCRYPTION_KEY: 'schema-check-fixture',
+    RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: `postgresql://postgres@127.0.0.1:${port}/rivet_schema_check`,
+    RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'disable',
+    RIVET_DEPLOYMENT_STORAGE_BUCKET: 'rivet-schema-check',
+    RIVET_DEPLOYMENT_STORAGE_REGION: 'us-east-1',
+    RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY_ID: 'fixture',
+    RIVET_DEPLOYMENT_STORAGE_ACCESS_KEY: 'fixture-key',
+  };
+  const projectSettings = require.resolve('./dist/studio-server-api/src/scripts/project-managed-app-settings.js');
+  const projection = spawnSync(process.execPath, [projectSettings], { encoding: 'utf8', timeout: 30_000, env: jobEnv });
+  assert.ifError(projection.error);
+  assert.equal(projection.status, 1);
+  assert.match(projection.stderr, /incomplete legacy import/);
+  await pool.query("UPDATE public.rivet_vm_migration_gate SET phase = 'verified'");
+  await checkDeploymentIdentity(pool);
+  await pool.query('DROP TABLE public.rivet_vm_migration_gate');
+
   // Reader compatibility is not permission to mutate application DDL. When
   // this release has a wider reader window, reproduce the startup rejection.
   if (servingEnv.RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION !== migrationEnv.RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION) {
@@ -118,6 +154,9 @@ try {
   const migrated = await withSchemaEnvironment(migrationEnv, () => migrateManagedWorkflowSchema(pool));
   assert.equal(migrated.currentVersion, CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION);
   assert.equal((await verifyManagedWorkflowSchema(pool, options)).currentVersion, migrated.currentVersion);
+  // A standalone schema command must work before the deployment-storage setting is seeded.
+  const schemaCli = require.resolve('./dist/studio-server-api/src/scripts/migrate-managed-workflow-schema.js');
+  execFileSync(process.execPath, [schemaCli, 'verify'], { timeout: 30_000, env: jobEnv });
   assert.deepEqual(
     (await withSchemaEnvironment(migrationEnv, () => migrateManagedWorkflowSchema(pool))).appliedVersions,
     [],
@@ -333,6 +372,47 @@ try {
   } finally {
     await eventPool.end();
   }
+
+  // Exercise the launcher's three separate processes on a bound installation.
+  const bound = {
+    ...jobEnv,
+    RIVET_API_PROFILE: 'control',
+    RIVET_DEPLOYMENT_TOPOLOGY: 'replicated',
+    RIVET_INSTALLATION_ID: 'docker/rivet-schema-fixture',
+    RIVET_MANAGED_WORKFLOW_SCHEMA_MODE: 'verify',
+    RIVET_MANAGED_WORKFLOW_SCHEMA_MIN_VERSION: String(CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION),
+    RIVET_MANAGED_WORKFLOW_SCHEMA_MAX_VERSION: String(CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION),
+  };
+  const seedSettings = require.resolve('./dist/studio-server-api/src/scripts/import-managed-app-settings.js');
+  execFileSync(process.execPath, [schemaCli, 'migrate'], { timeout: 30_000, env: bound });
+  execFileSync(process.execPath, [seedSettings], {
+    timeout: 30_000,
+    env: { ...bound, RIVET_DEPLOYMENT_STORAGE_SEED_MISSING: '1' },
+  });
+  execFileSync(process.execPath, [projectSettings], { timeout: 30_000, env: bound });
+  assert.equal((await checkDeploymentIdentity(pool))?.deployment, bound.RIVET_INSTALLATION_ID);
+
+  // A separate settings catalog can be healthy while the selected workflow catalog is fenced.
+  await pool.query('CREATE DATABASE rivet_settings_check');
+  const settingsUrl = new URL('/rivet_settings_check', bound.RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING).href;
+  execFileSync(process.execPath, [schemaCli, 'migrate'], {
+    timeout: 30_000,
+    env: { ...bound, RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING: settingsUrl },
+  });
+  const split = { ...bound, RIVET_APP_SETTINGS_DATABASE_URL: settingsUrl };
+  execFileSync(process.execPath, [seedSettings], {
+    timeout: 30_000,
+    env: { ...split, RIVET_DEPLOYMENT_STORAGE_SEED_MISSING: '1' },
+  });
+  const status = require.resolve('./dist/studio-server-api/src/scripts/managed-reconciliation-status.js');
+  const statusOptions = { timeout: 30_000, env: split, encoding: 'utf8' };
+  execFileSync(process.execPath, [status], statusOptions);
+  await pool.query('CREATE TABLE public.rivet_vm_migration_gate (singleton boolean PRIMARY KEY, phase text)');
+  const fenced = spawnSync(process.execPath, [status], statusOptions);
+  assert.ifError(fenced.error);
+  assert.equal(fenced.status, 1, 'A healthy settings database must not bypass an incomplete workflow import');
+  assert.match(fenced.stderr, /incomplete legacy import/);
+  await pool.query('DROP TABLE public.rivet_vm_migration_gate');
 
   // Preserve strict validation: accepting real catalog formatting must not
   // accept a same-named index that omits suspicious recordings.

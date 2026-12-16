@@ -38,7 +38,6 @@ export async function startOAuthHttpFixture(
     RIVET_WORKSPACE_ROOT: root,
     RIVET_WORKFLOWS_ROOT: path.join(root, 'workflows'),
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
-    RIVET_STORAGE_MODE: 'filesystem',
     RIVET_KEY: 'oauth-fixture-key',
     RIVET_SERVER_UI_AUTH_MODE: uiAuthMode,
     RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',

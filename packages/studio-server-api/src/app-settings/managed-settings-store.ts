@@ -1,12 +1,10 @@
 import { Client, Pool, type PoolConfig, type QueryResultRow } from 'pg';
 import { performance } from 'node:perf_hooks';
+import { postgresConnectionConfig } from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
 
-import { checkPostgresPoolHealth, MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS } from '../managed-health.js';
-import {
-  acquireManagedPostgresPool,
-  withAuthoritativePostgresTls,
-  type ManagedPostgresPoolLease,
-} from '../managed-postgres-pool.js';
+import { initializeDeploymentIdentity } from '../deployment-identity.js';
+import { checkPostgresPoolHealth } from '../managed-health.js';
+import { acquireManagedPostgresPool, type ManagedPostgresPoolLease } from '../managed-postgres-pool.js';
 import type { RuntimeHealthCheckContext } from '../runtime-health.js';
 import { recordStudioMetrics, type MetricsManagedSettingsSynchronizationSource } from '../metrics.js';
 import {
@@ -178,6 +176,12 @@ export class PostgresAppSettingsBackend implements AppSettingsBackend {
     else this.#lastSynchronizationFailureAtMs = Date.now();
     recordStudioMetrics((metrics) => metrics.recordManagedSettingsSynchronization({ outcome, source }));
     this.#recordSynchronizationState();
+  }
+
+  /** Serving and standalone settings jobs can both create missing rows during initialization. */
+  async initializeForDeployment(): Promise<void> {
+    await initializeDeploymentIdentity(this.#pool);
+    await this.initialize();
   }
 
   async initialize(): Promise<void> {
@@ -533,22 +537,10 @@ export function isPostgresAppSettingsBackendEnabled(env: NodeJS.ProcessEnv = pro
   return env.RIVET_APP_SETTINGS_BACKEND?.trim().toLowerCase() === 'postgres';
 }
 
-function stripSslMode(connectionString: string): string {
-  try {
-    const url = new URL(connectionString);
-    url.searchParams.delete('sslmode');
-    return url.toString();
-  } catch {
-    return connectionString;
-  }
-}
-
 function buildConnectionString(env: NodeJS.ProcessEnv): string {
   const explicit =
     env.RIVET_APP_SETTINGS_DATABASE_URL?.trim() || env.RIVET_DEPLOYMENT_DATABASE_CONNECTION_STRING?.trim();
-  if (explicit) {
-    return stripSslMode(explicit);
-  }
+  if (explicit) return explicit;
 
   const host = env.RIVET_DEPLOYMENT_DATABASE_HOST?.trim();
   const database = env.RIVET_DEPLOYMENT_DATABASE_NAME?.trim();
@@ -570,14 +562,7 @@ function buildConnectionString(env: NodeJS.ProcessEnv): string {
 
 export function getPostgresAppSettingsPoolConfigFromEnv(env: NodeJS.ProcessEnv = process.env): PoolConfig {
   const sslMode = env.RIVET_DEPLOYMENT_DATABASE_SSL_MODE?.trim().toLowerCase() || 'require';
-  return withAuthoritativePostgresTls({
-    connectionString: buildConnectionString(env),
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS,
-    ...(sslMode === 'disable' ? {} : { ssl: { rejectUnauthorized: sslMode === 'verify-full' } }),
-  });
+  return postgresConnectionConfig(buildConnectionString(env), sslMode);
 }
 
 export function createPostgresAppSettingsBackendFromEnv(

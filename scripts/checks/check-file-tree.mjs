@@ -133,27 +133,15 @@ if (codeRunnerBarrelPath) {
   process.exitCode = 1;
 }
 
-// Offline backup formats must never become live storage owners again.
-const retiredServerStoragePath = findRuntimeDependencyPath(
-  importBoundaryReports,
-  'packages/studio-server-api/src/serve.ts',
-  new Set([
-    'packages/studio-server-api/src/app-settings/sqlite-settings-store.ts',
-    'packages/studio-server-api/src/evaluation-runs/filesystem-store.ts',
-    'packages/studio-server-api/src/llm-profile-health/filesystem-store.ts',
-    'packages/studio-server-api/src/routes/workflows/publication.ts',
-    'packages/studio-server-api/src/routes/workflows/published-versions.ts',
-    'packages/studio-server-api/src/routes/workflows/workflow-query.ts',
-    'packages/studio-server-api/src/routes/workflows/recordings.ts',
-    'packages/studio-server-api/src/routes/workflows/filesystem-project-transactions.ts',
-    'packages/studio-server-api/src/routes/workflows/filesystem-publication-transactions.ts',
-    'packages/studio-server-api/src/routes/workflows/filesystem-project-move-transactions.ts',
-    'packages/studio-server-api/src/local-metadata/workflow-catalog.ts',
-  ]),
-);
-if (retiredServerStoragePath) {
-  console.error(`Serving must use PostgreSQL and object storage: ${retiredServerStoragePath.join(' -> ')}`);
-  process.exitCode = 1;
+// Server code and fixtures must exercise the supported PostgreSQL storage path.
+for (const edge of importBoundaryReports) {
+  if (
+    (edge.file.startsWith('packages/studio-server-') || edge.file.startsWith('packages/app-executor/')) &&
+    ['node:sqlite', 'better-sqlite3', 'sqlite3'].includes(edge.specifier)
+  ) {
+    console.error(`Unexpected SQLite dependency in Rivet Server: ${formatEdge(edge)}`);
+    process.exitCode = 1;
+  }
 }
 
 if (packageDeepImports.length > 0) {

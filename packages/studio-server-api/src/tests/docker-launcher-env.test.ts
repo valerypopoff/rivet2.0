@@ -51,13 +51,18 @@ test('launcher env helpers report retired aliases with launcher-specific context
   };
 
   assert.deepEqual(launcherEnv.listActiveRetiredEnv(env), [
-    'RIVET_STORAGE_BACKEND -> Settings -> Storage',
+    'RIVET_STORAGE_BACKEND -> local-storage or external-storage deployment configuration',
     'RIVET_REQUIRE_WORKFLOW_KEY -> Settings -> Workflow endpoints',
     'RIVET_DOCKER_WAIT_TIMEOUT -> Settings -> Docker',
   ]);
   assert.throws(
     () => launcherEnv.assertNoRetiredEnv(env, { launcherName: 'dev-docker', envFileLabel: '.env.compat' }),
-    /\[dev-docker\] Retired environment variable\(s\) detected in \.env\.compat: RIVET_STORAGE_BACKEND -> Settings -> Storage, RIVET_REQUIRE_WORKFLOW_KEY -> Settings -> Workflow endpoints, RIVET_DOCKER_WAIT_TIMEOUT -> Settings -> Docker/,
+    (error: Error) => {
+      assert.match(error.message, /\[dev-docker\] Retired environment variable\(s\) detected in \.env\.compat/);
+      assert.ok(error.message.includes(launcherEnv.listActiveRetiredEnv(env).join(', ')));
+      assert.doesNotMatch(error.message, /Settings -> Storage|configure them in the App Settings UI/);
+      return true;
+    },
   );
 });
 

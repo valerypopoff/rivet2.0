@@ -32,7 +32,7 @@ export async function verifyManagedEvaluationHistoryCursorContract(pool: Pool) {
     const ids: string[] = [];
     let after: string | undefined;
     do {
-      const query = evaluationHistoryPageQuery('postgres', { projectId, suiteId: 'suite', limit: 1, after });
+      const query = evaluationHistoryPageQuery({ projectId, suiteId: 'suite', limit: 1, after });
       const rows = await client.query<EvaluationHistoryRow>(query.sql, query.values);
       const page = query.page(rows.rows);
       ids.push(...page.runs.map((run) => run.id));

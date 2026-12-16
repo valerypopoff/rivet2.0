@@ -18,8 +18,8 @@ import {
   type TransitionIdentity,
   type TransitionRun,
 } from '../../../deploy/studio-server/scripts/lib/recording-transition-command.mjs';
+import { readInstalledWorkflowStorageConfig } from '../src/operator-storage.js';
 import {
-  readRecordingStorageConfig,
   recordingStorageIdentity,
   recordingStorageRequiredEncodings,
   withRecordingOperatorLease,
@@ -180,7 +180,7 @@ export async function withRecordingStorageTransition<T>(
     }
     const active = proxy ? AbortSignal.any([signal, proxy.signal]) : signal;
     active.throwIfAborted();
-    const config = await readRecordingStorageConfig(env);
+    const config = await readInstalledWorkflowStorageConfig(env);
     active.throwIfAborted();
     if (bootstrap && recordingStorageIdentity(config) !== bootstrap.storageIdentity)
       throw new Error('Configured recording storage differs from the reviewed installation.');

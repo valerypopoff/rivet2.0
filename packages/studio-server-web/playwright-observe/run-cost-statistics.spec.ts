@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type * as WebSocketModule from 'ws';
 import { startAsyncWorkflowProcess } from '../../studio-server-api/src/tests/helpers/workflow-async-process';
 import { listenTestServer } from '../../studio-server-api/src/tests/helpers/http-server-harness';
-import { startRunCostStorage } from '../../studio-server-api/src/tests/helpers/run-cost-storage';
+import { startManagedApiStorage } from '../../studio-server-api/src/tests/helpers/managed-api-storage';
 import {
   connectWebSocket,
   closeWebSocket,
@@ -15,6 +15,8 @@ import {
 import { extractWebAppRevisionKey } from '../../studio-server-api/src/tests/helpers/workflow-web-app-fixtures';
 import type { WorkflowRunStatisticsTarget } from '../../studio-server-shared/workflow-recording-types';
 import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
+
+type CostProject = { workflowId: string; endpointName: string; relativePath: string };
 
 const { createCostProviderServer } = createRequire(import.meta.url)(
   '../../studio-server-api/src/tests/helpers/cost-provider.cjs',
@@ -112,11 +114,11 @@ test('real bundle costs survive recording, failed background work and a statisti
   }
   const provider = configured ? undefined : await listenTestServer(createCostProviderServer());
   const providerUrl = configured ?? provider!.baseUrl;
-  let storage: Awaited<ReturnType<typeof startRunCostStorage>>;
+  let storage: Awaited<ReturnType<typeof startManagedApiStorage>>;
   try {
     const reset = await page.request.post(`${providerUrl}/__reset`);
     expect(reset.ok()).toBe(true);
-    storage = await startRunCostStorage();
+    storage = await startManagedApiStorage('cost-recordings', 'tenant/cost/');
   } catch (error) {
     await provider?.close();
     throw error;
@@ -144,12 +146,12 @@ test('real bundle costs survive recording, failed background work and a statisti
       endpointName: 'cost-execution-fixture',
       projectName: 'Cost execution fixture',
     });
-    const fixture = await api.command<{ workflowId: string; endpointName: string }>('seed-cost');
+    const fixture = await api.command<CostProject>('seed-cost');
     const proxyToken = createHash('sha256').update('async-fixture-key:proxy-auth').digest('hex');
     retireProxy = await installCostApiProxy(page, api.baseUrl, proxyToken);
     const query = {
       target: { surface: 'endpoint', workflowId: fixture.workflowId },
-      period: { from: new Date(Date.now() - 60_000).toISOString(), to: new Date(Date.now() + 60_000).toISOString() },
+      period: { from: new Date(Date.now() - 60_000).toISOString(), to: new Date(Date.now() + 180_000).toISOString() },
       runKind: 'published',
       includeFailed: true,
       includeWarnings: true,
@@ -288,7 +290,7 @@ test('real bundle costs survive recording, failed background work and a statisti
     expect(webCost.cost.averageCompleteCostUsd).toBeCloseTo(0.004 + 3 * 0.000042, 12);
     // The same real runtime/storage pipeline must respect authored prices,
     // including a custom child model and an LLM provider that reports a different USD cost.
-    const priced = await api.command<{ workflowId: string; endpointName: string }>('seed-cost-priced');
+    const priced = await api.command<CostProject>('seed-cost-priced');
     const pricedResponse = await page.request.post(`${executionApi.baseUrl}/workflows/${priced.endpointName}`, {
       data: { ...request, model: 'unpriced-fixture' },
     });
@@ -303,7 +305,7 @@ test('real bundle costs survive recording, failed background work and a statisti
     await waitForDashboardReady(page);
     await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
     const pricedModal = page.getByTestId('run-statistics-modal');
-    await expect(pricedModal.locator('.run-statistics-target-select__control')).toContainText('Cost root priced');
+    await expect(pricedModal.locator('.run-statistics-target-select__control')).toContainText(priced.endpointName);
     await expect(pricedModal.locator('.run-statistics-period-label')).toHaveText(/^1 run, .+ to .+$/);
     await expect(pricedModal.getByRole('region', { name: 'Cost statistics' })).toContainText(/0[.,]009068/);
 
@@ -374,6 +376,70 @@ test('real bundle costs survive recording, failed background work and a statisti
       observers.forEach(closeWebSocket);
       await observations?.catch(() => {}); // Settle owned waiters without replacing the primary failure.
     }
+
+    // Retire the first project's endpoint and reassign its name to the second project.
+    const headers = { 'x-rivet-proxy-auth': proxyToken };
+    const projectsUrl = `${api.baseUrl}/api/workflows/projects`;
+    for (const [action, project] of [
+      ['unpublish', fixture],
+      ['publish', priced],
+    ] as const) {
+      const review = await page.request.get(`${projectsUrl}/web-apps`, {
+        headers,
+        params: { relativePath: project.relativePath },
+      });
+      expect(review.ok(), await review.text()).toBe(true);
+      const snapshot = await review.json();
+      const change = await page.request.post(`${projectsUrl}/${action}`, {
+        headers,
+        data: {
+          relativePath: project.relativePath,
+          preconditions: {
+            expectedProjectId: project.workflowId,
+            expectedPublicationVersion: snapshot.publicationVersion,
+            expectedDraftRevisionId: snapshot.draftRevisionId,
+          },
+          ...(action === 'publish' ? { settings: { endpointName: fixture.endpointName } } : {}),
+        },
+      });
+      expect(change.ok(), await change.text()).toBe(true);
+    }
+    const replacement = await page.request.post(`${executionApi.baseUrl}/workflows/${fixture.endpointName}`, {
+      data: { ...request, model: 'unpriced-fixture' },
+    });
+    expect(replacement.ok(), await replacement.text()).toBe(true);
+    await expect.poll(async () => (await statistics(pricedTarget)).current.runCount).toBe(2);
+    expect((await statistics()).current.runCount).toBe(3);
+    const combined = await statistics({ surface: 'endpoint', endpointName: fixture.endpointName });
+    expect(combined.current.runCount).toBe(4);
+    expect(combined.cost.knownCostUsd).toBeCloseTo(result.cost.knownCostUsd + pricedCost.knownCostUsd, 12);
+    const legacyCatalog = await page.request.get(
+      `${api.baseUrl}/api/workflows/run-statistics/targets?surface=endpoint`,
+      {
+        headers,
+      },
+    );
+    expect(legacyCatalog.ok(), await legacyCatalog.text()).toBe(true);
+    expect((await legacyCatalog.json()).targets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ target: query.target }),
+        expect.objectContaining({ target: pricedTarget }),
+      ]),
+    );
+    const ambiguous = await page.request.post(`${api.baseUrl}/api/workflows/run-statistics/query`, {
+      headers,
+      data: { ...query, target: { ...query.target, endpointName: fixture.endpointName } },
+    });
+    expect(ambiguous.status()).toBe(400);
+
+    await pricedModal.getByRole('button', { name: 'Close run statistics' }).click();
+    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+    await expect(pricedModal.locator('.run-statistics-target-select__control')).toContainText(fixture.endpointName);
+    await pricedModal.getByLabel('Include failed runs').check();
+    await expect(pricedModal.locator('.run-statistics-period-label')).toHaveText(/^4 runs, .+ to .+$/);
+    await pricedModal.getByRole('button', { name: 'Projects' }).click();
+    await expect(pricedModal.locator('.run-statistics-target-select__control')).toContainText('Cost root priced');
+    await expect(pricedModal.locator('.run-statistics-period-label')).toHaveText(/^2 runs, .+ to .+$/);
   } catch (error) {
     await test.info().attach('owned-api-log', { body: api.logs, contentType: 'text/plain' });
     if (executionApi)

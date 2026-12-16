@@ -1,8 +1,8 @@
-import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 
-import { MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS } from '../../../managed-health.js';
-import { withManagedPostgresPoolMax, withAuthoritativePostgresTls } from '../../../managed-postgres-pool.js';
+import { postgresConnectionConfig } from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
+import { withManagedPostgresPoolMax } from '../../../managed-postgres-pool.js';
 import { createHttpError } from '../../../utils/httpError.js';
 import type { ManagedWorkflowStorageConfig } from '../storage-config.js';
 import { WORKFLOW_COLUMNS, splitCurrentDraftRevisionRow } from './mappers.js';
@@ -31,25 +31,8 @@ function isRetryableManagedDbError(error: unknown): boolean {
 
 export function getManagedDbConnectionConfig(
   config: Pick<ManagedWorkflowStorageConfig, 'databaseUrl' | 'databaseSslMode'>,
-) {
-  const sharedConfig = {
-    connectionString: config.databaseUrl,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 30_000,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS,
-  };
-
-  if (config.databaseSslMode === 'disable') {
-    return withAuthoritativePostgresTls({ ...sharedConfig, ssl: false });
-  }
-
-  return withAuthoritativePostgresTls({
-    ...sharedConfig,
-    ssl: {
-      rejectUnauthorized: config.databaseSslMode === 'verify-full',
-    },
-  });
+): PoolConfig {
+  return postgresConnectionConfig(config.databaseUrl, config.databaseSslMode);
 }
 
 export function getManagedDbPoolConfig(config: Pick<ManagedWorkflowStorageConfig, 'databaseUrl' | 'databaseSslMode'>) {

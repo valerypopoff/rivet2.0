@@ -23,11 +23,20 @@ export async function readInstallationBinding(db: Pick<PoolClient, 'query'>): Pr
 // Older releases may have left an unfinished operation in this schema. Never
 // adopt a partial catalog or try to modify its journal from this version.
 export async function checkDeploymentIdentity(db: Pick<PoolClient, 'query'>, deployment?: string) {
-  const { installation, operation } = (
-    await db.query(
-      "SELECT to_regclass('rivet_restore_control.installation') AS installation, to_regclass('rivet_restore_control.operation') AS operation",
-    )
+  const { installation, operation, importing } = (
+    await db.query(`SELECT to_regclass('rivet_restore_control.installation') AS installation,
+      to_regclass('rivet_restore_control.operation') AS operation,
+      to_regclass('public.rivet_vm_migration_gate') AS importing`)
   ).rows[0];
+  // A failed import can predate installation binding. Check it before accepting an empty catalog.
+  if (importing) {
+    const result = await db.query('SELECT phase FROM public.rivet_vm_migration_gate WHERE singleton = TRUE');
+    if (result.rows[0]?.phase !== 'verified') {
+      throw new Error(
+        'This PostgreSQL database has an incomplete legacy import. Complete verification with the original importer before starting Rivet Server.',
+      );
+    }
+  }
   if (operation) {
     if (!installation) throw new Error('Deployment identity is missing.');
     const row = (

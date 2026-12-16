@@ -110,9 +110,10 @@ export function isManagedRuntimeLibrariesEnabled(): boolean {
   return getRuntimeLibrariesBackendMode() === 'managed';
 }
 
-export function getManagedRuntimeLibrariesConfig(): ManagedRuntimeLibrariesConfig {
+export function getManagedRuntimeLibrariesConfig(
+  workflowConfig = getManagedWorkflowStorageConfig(),
+): ManagedRuntimeLibrariesConfig {
   assertNoRetiredEnv();
-  const workflowConfig = getManagedWorkflowStorageConfig();
   const replicaStatusRetentionMs = parsePositiveInt(
     readEnv(RUNTIME_LIBRARIES_REPLICA_STATUS_RETENTION_ENV_NAME),
     getDefaultReplicaStatusRetentionMs(workflowConfig.databaseMode),

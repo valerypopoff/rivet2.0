@@ -105,8 +105,6 @@ for (const kind of ['archive', 'folder'] as const)
           parent.folders.push(folder);
           return route.fulfill({ status: 201, json: { folder, projects, rootProjectId: prepared.rootProjectId } });
         }
-        if (url.pathname.includes('local-upgrade'))
-          return route.fulfill({ json: { available: false, eligible: false } });
         return route.fulfill({ status: 503, json: { error: 'Unknown fixture API route' } });
       },
     );

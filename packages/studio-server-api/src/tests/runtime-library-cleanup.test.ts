@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
-import type { Pool } from 'pg';
+import { Client, type Pool, type PoolConfig } from 'pg';
+import type { ManagedRuntimeLibrariesAuditSnapshot } from '../runtime-libraries/managed/cleanup.js';
+import type { RuntimeLibraryJobRow, RuntimeLibraryReplicaStatusRow } from '../runtime-libraries/managed/schema.js';
+import { getManagedDbPoolConfig } from '../routes/workflows/managed/db.js';
+import { getPostgresAppSettingsPoolConfigFromEnv } from '../app-settings/managed-settings-store.js';
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import { verifyRuntimeLibrarySchemaClaimConcurrency } from './helpers/runtime-library-schema-concurrency.js';
-import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
+import { withDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 
 const cleanup = await import('../runtime-libraries/managed/cleanup.js');
 const managedSchema = await import('../runtime-libraries/managed/schema.js');
@@ -16,46 +17,12 @@ const bootstrapConfig = (await import(
   new URL('../../../studio-server-bootstrap/config.mjs', import.meta.url).href
 )) as {
   isManagedRuntimeLibrariesEnabled: (settings?: unknown) => boolean;
-  shouldBootstrapManagedRuntimeLibrariesInCurrentProcess: () => boolean;
+  getManagedRuntimeLibrariesPoolConfig: (config: Record<string, unknown>) => PoolConfig;
   getManagedRuntimeLibrariesConfig: (settings?: Record<string, unknown>) => Record<string, unknown>;
 };
 const deploymentStorageSettings = await import('../deployment-storage-settings.js');
 
-const managedEnvKeys = [
-  'RIVET_STORAGE_MODE',
-  'RIVET_DATABASE_MODE',
-  'RIVET_DATABASE_CONNECTION_STRING',
-  'RIVET_DATABASE_SSL_MODE',
-  'RIVET_STORAGE_URL',
-  'RIVET_STORAGE_BUCKET',
-  'RIVET_STORAGE_REGION',
-  'RIVET_STORAGE_ENDPOINT',
-  'RIVET_STORAGE_ACCESS_KEY_ID',
-  'RIVET_STORAGE_ACCESS_KEY',
-  'RIVET_STORAGE_PREFIX',
-  'RIVET_STORAGE_FORCE_PATH_STYLE',
-  'RIVET_STORAGE_BACKEND',
-  'RIVET_WORKFLOWS_STORAGE_BACKEND',
-  'RIVET_APP_DATA_ROOT',
-  'RIVET_DATABASE_URL',
-  'RIVET_WORKFLOWS_DATABASE_MODE',
-  'RIVET_WORKFLOWS_DATABASE_URL',
-  'RIVET_WORKFLOWS_DATABASE_CONNECTION_STRING',
-  'RIVET_WORKFLOWS_DATABASE_SSL_MODE',
-  'RIVET_OBJECT_STORAGE_BUCKET',
-  'RIVET_OBJECT_STORAGE_REGION',
-  'RIVET_OBJECT_STORAGE_ENDPOINT',
-  'RIVET_OBJECT_STORAGE_ACCESS_KEY_ID',
-  'RIVET_OBJECT_STORAGE_SECRET_ACCESS_KEY',
-  'RIVET_STORAGE_SECRET_ACCESS_KEY',
-  'RIVET_WORKFLOWS_STORAGE_URL',
-  'RIVET_WORKFLOWS_STORAGE_BUCKET',
-  'RIVET_WORKFLOWS_STORAGE_REGION',
-  'RIVET_WORKFLOWS_STORAGE_ENDPOINT',
-  'RIVET_WORKFLOWS_STORAGE_ACCESS_KEY_ID',
-  'RIVET_WORKFLOWS_STORAGE_SECRET_ACCESS_KEY',
-  'RIVET_WORKFLOWS_STORAGE_ACCESS_KEY',
-  'RIVET_WORKFLOWS_STORAGE_FORCE_PATH_STYLE',
+const runtimeEnvKeys = [
   'RIVET_RUNTIME_LIBS_SYNC_POLL_INTERVAL_MS',
   'RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS',
   'RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_RETENTION_MS',
@@ -65,37 +32,37 @@ const managedEnvKeys = [
   'RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED',
 ] as const;
 
-async function withManagedEnv(
-  overrides: Partial<Record<(typeof managedEnvKeys)[number], string | undefined>>,
-  run: () => Promise<void> | void,
+const managedSettings = {
+  storageMode: 'managed',
+  databaseMode: 'managed',
+  databaseSslMode: 'verify-full',
+  databaseConnectionString: 'postgresql://saved-user:saved-pass@example-db:25060/defaultdb?sslmode=disable',
+  storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
+  storageAccessKeyId: 'saved-key-id',
+  storageAccessKey: 'saved-secret',
+} as const;
+
+const dockerSettings = {
+  storageMode: 'managed',
+  databaseMode: 'local-docker',
+  storageUrl: 'http://workflow-minio:9000/rivet-artifacts',
+  storageAccessKeyId: 'minioadmin',
+  storageAccessKey: 'minioadmin',
+} as const;
+
+async function withRuntimeConfig(
+  env: Partial<Record<(typeof runtimeEnvKeys)[number], string>>,
+  check: () => void,
+  settings: Parameters<typeof withDeploymentStorageSettings>[0] = managedSettings,
 ) {
-  await withScopedEnv(managedEnvKeys, overrides, run);
+  await withScopedEnv(runtimeEnvKeys, env, () => withDeploymentStorageSettings(settings, check));
 }
 
-type DeploymentSettingsDraft = Parameters<typeof deploymentStorageSettings.writeDeploymentStorageSettings>[0];
-
-async function withDeploymentStorageSettings(
-  settings: DeploymentSettingsDraft,
-  overrides: Partial<Record<(typeof managedEnvKeys)[number], string | undefined>>,
-  run: () => Promise<void> | void,
-) {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-runtime-settings-'));
-  const appDataRoot = path.join(tempRoot, 'app-data');
-
-  try {
-    await withManagedEnv(
-      {
-        ...overrides,
-        RIVET_APP_DATA_ROOT: appDataRoot,
-      },
-      async () => {
-        await seedDeploymentStorageSettings(settings);
-        await run();
-      },
-    );
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
+function assertMatchingConfig() {
+  const saved = deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync();
+  const config = runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig();
+  assert.deepEqual(bootstrapConfig.getManagedRuntimeLibrariesConfig(saved), config);
+  return config;
 }
 
 function isoDaysBefore(now: Date, days: number): string {
@@ -106,168 +73,73 @@ function isoHoursBefore(now: Date, hours: number): string {
   return new Date(now.getTime() - hours * 60 * 60 * 1_000).toISOString();
 }
 
-test('API and bootstrap runtime-library config stay in parity for saved storage URL settings', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseSslMode: 'disable',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:25060/defaultdb?sslmode=disable',
-      storageUrl: 'https://test-bucket-111.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'spaces-access-key-id',
-      storageAccessKey: 'spaces-secret-access-key',
-    },
-    {
-      RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '7000',
-      RIVET_RUNTIME_PROCESS_ROLE: 'api',
-    },
+test('API and bootstrap use saved PostgreSQL and object storage settings for runtime libraries', async () => {
+  await withRuntimeConfig(
+    { RIVET_RUNTIME_PROCESS_ROLE: 'api', RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '7000' },
     () => {
+      const settings = deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync();
       assert.equal(runtimeLibrariesConfig.getRuntimeLibrariesBackendMode(), 'managed');
-      assert.equal(
-        bootstrapConfig.isManagedRuntimeLibrariesEnabled(
-          deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-        ),
-        true,
-      );
-      assert.deepEqual(
-        bootstrapConfig.getManagedRuntimeLibrariesConfig(
-          deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-        ),
-        runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig(),
-      );
+      assert.equal(bootstrapConfig.isManagedRuntimeLibrariesEnabled(settings), true);
+      const config = assertMatchingConfig();
+      assert.equal(config.objectStorageBucket, 'saved-bucket');
+      assert.equal(config.objectStorageAccessKeyId, 'saved-key-id');
+      assert.equal(config.databaseSslMode, 'verify-full');
+      assert.equal(config.syncPollIntervalMs, 7_000);
+      assert.equal(config.replicaStatusRetentionMs, 15 * 60 * 1_000);
+      assert.equal(config.replicaStatusCleanupIntervalMs, 5 * 60 * 1_000);
     },
   );
 });
 
-test('API and bootstrap runtime-library config stay in parity for saved local-docker settings', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'local-docker',
-      storageUrl: 'http://workflow-minio:9000/rivet-artifacts',
-      storageAccessKeyId: 'minioadmin',
-      storageAccessKey: 'minioadmin',
-    },
-    {
-      RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '5000',
-      RIVET_RUNTIME_PROCESS_ROLE: 'executor',
-    },
+test('local Docker runtime libraries use PostgreSQL and keep replica status for one day', async () => {
+  await withRuntimeConfig(
+    { RIVET_RUNTIME_PROCESS_ROLE: 'executor' },
     () => {
-      assert.deepEqual(
-        bootstrapConfig.getManagedRuntimeLibrariesConfig(
-          deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-        ),
-        runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig(),
-      );
+      const config = assertMatchingConfig();
+      assert.equal(config.databaseUrl, 'postgres://rivet:rivet@workflow-postgres:5432/rivet');
+      assert.equal(config.replicaStatusRetentionMs, 24 * 60 * 60 * 1_000);
+      assert.equal(config.replicaStatusCleanupIntervalMs, 15 * 60 * 1_000);
     },
+    dockerSettings,
   );
-});
-
-test('API and bootstrap runtime-library config stay in parity for saved deployment storage settings', async () => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-runtime-settings-'));
-
-  try {
-    const appDataRoot = path.join(tempRoot, 'app-data');
-    await withManagedEnv(
-      {
-        RIVET_APP_DATA_ROOT: appDataRoot,
-        RIVET_STORAGE_MODE: 'filesystem',
-        RIVET_STORAGE_BUCKET: 'env-bucket',
-        RIVET_STORAGE_ENDPOINT: 'https://env-storage.example.test',
-        RIVET_STORAGE_ACCESS_KEY_ID: 'env-access-key-id',
-        RIVET_STORAGE_ACCESS_KEY: 'env-secret-access-key',
-        RIVET_STORAGE_BACKEND: 'filesystem',
-        RIVET_DATABASE_CONNECTION_STRING: 'postgresql://env-user:env-pass@example-db:25060/defaultdb',
-        RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '7000',
-        RIVET_RUNTIME_PROCESS_ROLE: 'api',
-      },
-      async () => {
-        await seedDeploymentStorageSettings({
-          storageMode: 'managed',
-          databaseMode: 'managed',
-          databaseSslMode: 'verify-full',
-          databaseConnectionString: 'postgresql://saved-user:saved-pass@example-db:25060/defaultdb?sslmode=disable',
-          storageUrl: 'https://saved-bucket.sfo3.digitaloceanspaces.com',
-          storageAccessKeyId: 'saved-access-key-id',
-          storageAccessKey: 'saved-secret-access-key',
-        });
-        assert.equal(runtimeLibrariesConfig.getRuntimeLibrariesBackendMode(), 'managed');
-        assert.equal(
-          bootstrapConfig.isManagedRuntimeLibrariesEnabled(
-            deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-          ),
-          true,
-        );
-        assert.deepEqual(
-          bootstrapConfig.getManagedRuntimeLibrariesConfig(
-            deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-          ),
-          runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig(),
-        );
-        assert.equal(runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig().objectStorageBucket, 'saved-bucket');
-        assert.equal(
-          runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig().objectStorageAccessKeyId,
-          'saved-access-key-id',
-        );
-      },
-    );
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-  }
 });
 
 test('runtime-library config rejects invalid explicit process roles', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:25060/defaultdb',
-      storageUrl: 'https://test-bucket-111.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'spaces-access-key-id',
-      storageAccessKey: 'spaces-secret-access-key',
-    },
-    {
-      RIVET_RUNTIME_PROCESS_ROLE: 'worker',
-    },
-    () => {
-      assert.throws(() => runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig(), /RIVET_RUNTIME_PROCESS_ROLE/);
-      assert.throws(
-        () =>
-          bootstrapConfig.getManagedRuntimeLibrariesConfig(
-            deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-          ),
-        /RIVET_RUNTIME_PROCESS_ROLE/,
-      );
-    },
-  );
+  await withRuntimeConfig({ RIVET_RUNTIME_PROCESS_ROLE: 'worker' }, () => {
+    const saved = deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync();
+    assert.throws(() => runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig(), /RIVET_RUNTIME_PROCESS_ROLE/);
+    assert.throws(() => bootstrapConfig.getManagedRuntimeLibrariesConfig(saved), /RIVET_RUNTIME_PROCESS_ROLE/);
+  });
 });
 
-test('API and bootstrap runtime-library config keep explicit replica-tier and job-worker flags in parity', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:25060/defaultdb',
-      storageUrl: 'https://test-bucket-111.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'spaces-access-key-id',
-      storageAccessKey: 'spaces-secret-access-key',
-    },
+test('API and bootstrap respect explicit replica-tier and job-worker flags', async () => {
+  await withRuntimeConfig(
     {
       RIVET_RUNTIME_PROCESS_ROLE: 'api',
       RIVET_RUNTIME_LIBRARIES_REPLICA_TIER: 'none',
       RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED: 'false',
     },
     () => {
-      const apiConfig = runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig();
-      const bootstrapManagedConfig = bootstrapConfig.getManagedRuntimeLibrariesConfig(
-        deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-      ) as typeof apiConfig;
+      const config = assertMatchingConfig();
+      assert.equal(config.runtimeReplicaTier, 'none');
+      assert.equal(config.jobWorkerEnabled, false);
+    },
+  );
+});
 
-      assert.equal(apiConfig.runtimeReplicaTier, 'none');
-      assert.equal(apiConfig.jobWorkerEnabled, false);
-      assert.equal(bootstrapManagedConfig.runtimeReplicaTier, 'none');
-      assert.equal(bootstrapManagedConfig.jobWorkerEnabled, false);
-      assert.deepEqual(bootstrapManagedConfig, apiConfig);
+test('API and bootstrap fall back on non-positive interval overrides', async () => {
+  await withRuntimeConfig(
+    {
+      RIVET_RUNTIME_PROCESS_ROLE: 'api',
+      RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '0',
+      RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_RETENTION_MS: '-1',
+      RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_CLEANUP_INTERVAL_MS: '0',
+    },
+    () => {
+      const config = assertMatchingConfig();
+      assert.equal(config.syncPollIntervalMs, 5_000);
+      assert.equal(config.replicaStatusRetentionMs, 15 * 60 * 1_000);
+      assert.equal(config.replicaStatusCleanupIntervalMs, 5 * 60 * 1_000);
     },
   );
 });
@@ -290,6 +162,48 @@ test('managed runtime-library bootstrap accepts the authoritative settings snaps
   assert.equal(config.objectStorageRegion, 'provider-region-7');
   assert.equal(config.objectStorageForcePathStyle, true);
   assert.equal(config.databaseUrl, 'postgresql://user:pass@db.example.test/rivet');
+});
+
+test('executor, settings and workflow pools enforce the same PostgreSQL policy at the driver', () => {
+  const base = 'postgresql://user:pass@db.example.test/rivet';
+  const url = base + '?SSLMODE=disable&application_name=rivet&statement_timeout=0&query_timeout=0';
+  for (const mode of ['disable', 'require', 'verify-full'] as const) {
+    const configs = [
+      bootstrapConfig.getManagedRuntimeLibrariesPoolConfig({ databaseUrl: url, databaseSslMode: mode }),
+      getManagedDbPoolConfig({ databaseUrl: url, databaseSslMode: mode }),
+      getPostgresAppSettingsPoolConfigFromEnv({
+        RIVET_APP_SETTINGS_DATABASE_URL: url,
+        RIVET_DEPLOYMENT_DATABASE_SSL_MODE: mode,
+      }),
+    ];
+    for (const config of configs) {
+      const parameters = (new Client(config) as unknown as { connectionParameters: PoolConfig }).connectionParameters;
+      assert.equal(config.connectionString, base + '?application_name=rivet');
+      assert.deepEqual(parameters.ssl, mode === 'disable' ? false : { rejectUnauthorized: mode === 'verify-full' });
+      assert.equal(config.connectionTimeoutMillis, 10_000);
+      assert.equal(parameters.statement_timeout, 60_000);
+      assert.equal(config.query_timeout, 65_000);
+    }
+  }
+  const executor = (databaseUrl: string, databaseSslMode: string) =>
+    bootstrapConfig.getManagedRuntimeLibrariesPoolConfig({ databaseUrl, databaseSslMode });
+  assert.throws(() => executor(base + '?ssl=no-verify', 'verify-full'), /TLS overrides/);
+  assert.throws(() => executor(base, 'typo'), /SSL mode/);
+  assert.throws(
+    () =>
+      getPostgresAppSettingsPoolConfigFromEnv({
+        RIVET_APP_SETTINGS_DATABASE_URL: base,
+        RIVET_DEPLOYMENT_DATABASE_SSL_MODE: 'typo',
+      }),
+    /SSL mode/,
+  );
+  assert.throws(
+    () => executor('invalid-private-url', 'require'),
+    (error: Error) => {
+      assert.doesNotMatch(JSON.stringify(error) + error.message, /private/);
+      return true;
+    },
+  );
 });
 
 test('the concurrency regression releases partially acquired clients when connection setup fails', async () => {
@@ -384,231 +298,85 @@ test('managed runtime-library schema init preserves the schema error and still r
   assert.equal(warnings[0]?.[1], unlockError);
 });
 
-test('managed runtime-library config keeps long replica-status retention for local-docker and shortens it for managed environments', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'local-docker',
-      storageUrl: 'http://workflow-minio:9000/rivet-artifacts',
-      storageAccessKeyId: 'minioadmin',
-      storageAccessKey: 'minioadmin',
-    },
-    {
-      RIVET_RUNTIME_PROCESS_ROLE: 'api',
-    },
-    () => {
-      const config = runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig();
-      assert.equal(config.replicaStatusRetentionMs, 24 * 60 * 60 * 1_000);
-      assert.equal(config.replicaStatusCleanupIntervalMs, 15 * 60 * 1_000);
-    },
-  );
+const auditTime = new Date('2026-04-05T12:00:00.000Z');
 
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:25060/defaultdb',
-      storageUrl: 'https://test-bucket-111.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'spaces-access-key-id',
-      storageAccessKey: 'spaces-secret-access-key',
-    },
-    {
-      RIVET_RUNTIME_PROCESS_ROLE: 'api',
-    },
-    () => {
-      const config = runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig();
-      assert.equal(config.replicaStatusRetentionMs, 15 * 60 * 1_000);
-      assert.equal(config.replicaStatusCleanupIntervalMs, 5 * 60 * 1_000);
-    },
-  );
-});
+function release(id: string, daysAgo: number) {
+  return {
+    release_id: id,
+    packages_json: {},
+    artifact_blob_key: `releases/${id}/release.tar`,
+    artifact_sha256: `sha-${id}`,
+    created_at: isoDaysBefore(auditTime, daysAgo),
+  };
+}
 
-test('runtime-library config falls back on non-positive interval overrides and stays in parity with bootstrap', async () => {
-  await withDeploymentStorageSettings(
-    {
-      storageMode: 'managed',
-      databaseMode: 'managed',
-      databaseConnectionString: 'postgresql://db-user:db-pass@example-db:25060/defaultdb',
-      storageUrl: 'https://test-bucket-111.sfo3.digitaloceanspaces.com',
-      storageAccessKeyId: 'spaces-access-key-id',
-      storageAccessKey: 'spaces-secret-access-key',
-    },
-    {
-      RIVET_RUNTIME_PROCESS_ROLE: 'api',
-      RIVET_RUNTIME_LIBRARIES_SYNC_POLL_INTERVAL_MS: '0',
-      RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_RETENTION_MS: '-1',
-      RIVET_RUNTIME_LIBRARIES_REPLICA_STATUS_CLEANUP_INTERVAL_MS: '0',
-    },
-    () => {
-      const apiConfig = runtimeLibrariesConfig.getManagedRuntimeLibrariesConfig();
-      const bootstrapManagedConfig = bootstrapConfig.getManagedRuntimeLibrariesConfig(
-        deploymentStorageSettings.readDeploymentStorageRuntimeSettingsSync(),
-      ) as typeof apiConfig;
+function artifact(row: ReturnType<typeof release>) {
+  return { key: row.artifact_blob_key, size: 10, lastModified: row.created_at };
+}
 
-      assert.equal(apiConfig.syncPollIntervalMs, 5_000);
-      assert.equal(apiConfig.replicaStatusRetentionMs, 15 * 60 * 1_000);
-      assert.equal(apiConfig.replicaStatusCleanupIntervalMs, 5 * 60 * 1_000);
-      assert.deepEqual(bootstrapManagedConfig, apiConfig);
-    },
-  );
-});
+function job(
+  id: string,
+  status: 'running' | 'succeeded' | 'failed',
+  daysAgo: number,
+  releaseId: string | null = null,
+): RuntimeLibraryJobRow {
+  const at = isoDaysBefore(auditTime, daysAgo);
+  return {
+    job_id: id,
+    type: 'install',
+    status,
+    packages_json: [],
+    error: status === 'failed' ? 'boom' : null,
+    claimed_by: status === 'running' ? 'worker-1' : null,
+    created_at: at,
+    started_at: at,
+    finished_at: status === 'running' ? null : at,
+    progress_at: at,
+    cancel_requested_at: null,
+    release_id: releaseId,
+  };
+}
+
+// The five newest inactive releases are always protected, even when old.
+function retainedReleases() {
+  return [release('release-active', 1), ...[2, 10, 20, 30, 40].map((days) => release(`release-${days}d`, days))];
+}
+
+function pruneState() {
+  const releases = [...retainedReleases(), release('release-prune', 120)];
+  return {
+    activeReleaseId: 'release-active',
+    releases,
+    jobs: [job('job-prune', 'failed', 35)],
+    objects: [
+      ...releases.map(artifact),
+      { key: 'orphaned/old.tar', size: 7, lastModified: isoDaysBefore(auditTime, 3) },
+    ],
+  };
+}
 
 test('managed runtime-library audit reports integrity issues and prune candidates correctly', () => {
-  const now = new Date('2026-04-05T12:00:00.000Z');
+  const state = pruneState();
+  const inflight = release('release-inflight', 90);
   const snapshot = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
     {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: isoDaysBefore(now, 1),
-        },
-        {
-          release_id: 'release-2d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-2d/release.tar',
-          artifact_sha256: 'sha-2d',
-          created_at: isoDaysBefore(now, 2),
-        },
-        {
-          release_id: 'release-10d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-10d/release.tar',
-          artifact_sha256: 'sha-10d',
-          created_at: isoDaysBefore(now, 10),
-        },
-        {
-          release_id: 'release-20d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-20d/release.tar',
-          artifact_sha256: 'sha-20d',
-          created_at: isoDaysBefore(now, 20),
-        },
-        {
-          release_id: 'release-30d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-30d/release.tar',
-          artifact_sha256: 'sha-30d',
-          created_at: isoDaysBefore(now, 30),
-        },
-        {
-          release_id: 'release-40d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-40d/release.tar',
-          artifact_sha256: 'sha-40d',
-          created_at: isoDaysBefore(now, 40),
-        },
-        {
-          release_id: 'release-missing',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-missing/release.tar',
-          artifact_sha256: 'sha-missing',
-          created_at: isoDaysBefore(now, 50),
-        },
-        {
-          release_id: 'release-inflight',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-inflight/release.tar',
-          artifact_sha256: 'sha-inflight',
-          created_at: isoDaysBefore(now, 90),
-        },
-        {
-          release_id: 'release-prune',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-prune/release.tar',
-          artifact_sha256: 'sha-prune',
-          created_at: isoDaysBefore(now, 120),
-        },
-      ],
+      ...state,
+      releases: [...state.releases, release('release-missing', 50), inflight],
       jobs: [
-        {
-          job_id: 'job-running',
-          type: 'install',
-          status: 'running',
-          packages_json: [],
-          error: null,
-          claimed_by: 'worker-1',
-          created_at: isoDaysBefore(now, 1),
-          started_at: isoDaysBefore(now, 1),
-          finished_at: null,
-          progress_at: isoDaysBefore(now, 0.1),
-          cancel_requested_at: null,
-          release_id: 'release-inflight',
-        },
-        {
-          job_id: 'job-succeeded-recent',
-          type: 'install',
-          status: 'succeeded',
-          packages_json: [],
-          error: null,
-          claimed_by: null,
-          created_at: isoDaysBefore(now, 3),
-          started_at: isoDaysBefore(now, 3),
-          finished_at: isoDaysBefore(now, 3),
-          progress_at: isoDaysBefore(now, 3),
-          cancel_requested_at: null,
-          release_id: 'release-10d',
-        },
-        {
-          job_id: 'job-succeeded-old',
-          type: 'remove',
-          status: 'succeeded',
-          packages_json: [],
-          error: null,
-          claimed_by: null,
-          created_at: isoDaysBefore(now, 40),
-          started_at: isoDaysBefore(now, 40),
-          finished_at: isoDaysBefore(now, 40),
-          progress_at: isoDaysBefore(now, 40),
-          cancel_requested_at: null,
-          release_id: 'release-40d',
-        },
-        {
-          job_id: 'job-failed-recent',
-          type: 'install',
-          status: 'failed',
-          packages_json: [],
-          error: 'boom',
-          claimed_by: null,
-          created_at: isoDaysBefore(now, 5),
-          started_at: isoDaysBefore(now, 5),
-          finished_at: isoDaysBefore(now, 5),
-          progress_at: isoDaysBefore(now, 5),
-          cancel_requested_at: null,
-          release_id: null,
-        },
-        {
-          job_id: 'job-failed-old',
-          type: 'install',
-          status: 'failed',
-          packages_json: [],
-          error: 'boom',
-          claimed_by: null,
-          created_at: isoDaysBefore(now, 20),
-          started_at: isoDaysBefore(now, 20),
-          finished_at: isoDaysBefore(now, 20),
-          progress_at: isoDaysBefore(now, 20),
-          cancel_requested_at: null,
-          release_id: null,
-        },
+        job('job-running', 'running', 1, 'release-inflight'),
+        job('job-succeeded-recent', 'succeeded', 3, 'release-10d'),
+        job('job-succeeded-old', 'succeeded', 40, 'release-40d'),
+        job('job-failed-recent', 'failed', 5),
+        job('job-failed-old', 'failed', 20),
       ],
       objects: [
-        { key: 'releases/release-active/release.tar', size: 10, lastModified: isoDaysBefore(now, 1) },
-        { key: 'releases/release-2d/release.tar', size: 10, lastModified: isoDaysBefore(now, 2) },
-        { key: 'releases/release-10d/release.tar', size: 10, lastModified: isoDaysBefore(now, 10) },
-        { key: 'releases/release-20d/release.tar', size: 10, lastModified: isoDaysBefore(now, 20) },
-        { key: 'releases/release-30d/release.tar', size: 10, lastModified: isoDaysBefore(now, 30) },
-        { key: 'releases/release-40d/release.tar', size: 10, lastModified: isoDaysBefore(now, 40) },
-        { key: 'releases/release-inflight/release.tar', size: 10, lastModified: isoDaysBefore(now, 90) },
-        { key: 'releases/release-prune/release.tar', size: 10, lastModified: isoDaysBefore(now, 120) },
-        { key: 'orphaned/old.tar', size: 7, lastModified: isoDaysBefore(now, 3) },
-        { key: 'orphaned/new.tar', size: 7, lastModified: isoHoursBefore(now, 1) },
+        ...state.objects,
+        artifact(inflight),
+        { key: 'orphaned/new.tar', size: 7, lastModified: isoHoursBefore(auditTime, 1) },
+        { key: 'orphaned/undated.tar', size: 7, lastModified: null },
       ],
     },
-    now,
+    auditTime,
   );
 
   assert.equal(snapshot.activeReleaseId, 'release-active');
@@ -618,7 +386,7 @@ test('managed runtime-library audit reports integrity issues and prune candidate
   );
   assert.deepEqual(
     snapshot.orphanedArtifacts.map((entry) => entry.key),
-    ['orphaned/new.tar', 'orphaned/old.tar'],
+    ['orphaned/new.tar', 'orphaned/old.tar', 'orphaned/undated.tar'],
   );
   assert.deepEqual(snapshot.releasesReferencedByInFlightJobs, ['release-inflight']);
   assert.deepEqual(snapshot.prunePlan.pruneCandidateReleaseIds, ['release-prune']);
@@ -626,319 +394,102 @@ test('managed runtime-library audit reports integrity issues and prune candidate
   assert.deepEqual(snapshot.prunePlan.pruneCandidateOrphanedArtifactKeys, ['orphaned/old.tar']);
 });
 
-test('managed runtime-library prune dry run does not delete anything', async () => {
-  const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: '2026-04-04T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-prune',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-prune/release.tar',
-          artifact_sha256: 'sha-prune',
-          created_at: '2025-12-01T00:00:00.000Z',
-        },
-      ],
-      jobs: [],
-      objects: [
-        { key: 'releases/release-active/release.tar', size: 1, lastModified: '2026-04-04T00:00:00.000Z' },
-        { key: 'releases/release-prune/release.tar', size: 1, lastModified: '2025-12-01T00:00:00.000Z' },
-      ],
-    },
-    new Date('2026-04-05T12:00:00.000Z'),
+function readOnlyPruneDriver() {
+  const snapshot = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(pruneState(), auditTime);
+  const unexpected = async () => assert.fail('pruning requires a saved plan and apply mode');
+  return { audit: async () => snapshot, deleteJobs: unexpected, deleteReleases: unexpected, deleteObjects: unexpected };
+}
+
+test('a failed plan write stops pruning before any mutation', async () => {
+  const failed = new Error('snapshot unavailable');
+  await assert.rejects(
+    cleanup.pruneManagedRuntimeLibrariesState({
+      apply: true,
+      onPlan: async () => {
+        throw failed;
+      },
+      driver: readOnlyPruneDriver(),
+    }),
+    failed,
   );
+});
 
-  const deletes = { jobs: 0, releases: 0, objects: 0 };
-  const result = await cleanup.pruneManagedRuntimeLibrariesState({
-    apply: false,
-    driver: {
-      audit: async () => before,
-      deleteJobs: async () => {
-        deletes.jobs += 1;
-        return 0;
-      },
-      deleteReleases: async () => {
-        deletes.releases += 1;
-        return 0;
-      },
-      deleteObjects: async () => {
-        deletes.objects += 1;
-        return 0;
-      },
-    },
-  });
-
+test('managed runtime-library prune dry run does not delete anything', async () => {
+  const result = await cleanup.pruneManagedRuntimeLibrariesState({ apply: false, driver: readOnlyPruneDriver() });
+  assert.deepEqual(result.before.prunePlan.pruneCandidateReleaseIds, ['release-prune']);
   assert.equal(result.deletedJobCount, 0);
   assert.equal(result.deletedReleaseCount, 0);
   assert.equal(result.deletedObjectCount, 0);
-  assert.deepEqual(result.before, before);
-  assert.deepEqual(result.after, before);
-  assert.deepEqual(deletes, { jobs: 0, releases: 0, objects: 0 });
+  assert.equal(result.after, result.before);
 });
 
-test('managed runtime-library prune revalidates an audited candidate before deletion', async () => {
-  const now = new Date('2026-04-05T12:00:00.000Z');
-  const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: '2026-04-04T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-prune',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-prune/release.tar',
-          artifact_sha256: 'sha-prune',
-          created_at: '2025-01-01T00:00:00.000Z',
-        },
-      ],
-      jobs: [],
-      objects: [
-        { key: 'releases/release-active/release.tar', size: 1, lastModified: '2026-04-04T00:00:00.000Z' },
-        { key: 'releases/release-prune/release.tar', size: 1, lastModified: '2025-01-01T00:00:00.000Z' },
-      ],
-    },
-    now,
-  );
-  const revalidated = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-prune',
-      releases: before.releases.map((release) => ({
-        release_id: release.releaseId,
-        packages_json: {},
-        artifact_blob_key: release.artifactBlobKey,
-        artifact_sha256: release.artifactSha256,
-        created_at: release.createdAt,
-      })),
-      jobs: [],
-      objects: before.objects.map((entry) => ({
-        key: entry.key,
-        size: entry.size,
-        lastModified: entry.lastModified,
-      })),
-    },
-    now,
-  );
+function pruneDriver(before: ManagedRuntimeLibrariesAuditSnapshot, after: ManagedRuntimeLibrariesAuditSnapshot) {
   const deleted = { jobs: [] as string[], releases: [] as string[], objects: [] as string[] };
-  let auditCalls = 0;
+  let audited = false;
+  const collect = (target: string[]) => async (ids: string[]) => {
+    target.push(...ids);
+    return ids.length;
+  };
+  const driver = {
+    audit: async () => {
+      if (audited) return after;
+      audited = true;
+      return before;
+    },
+    deleteJobs: collect(deleted.jobs),
+    deleteReleases: collect(deleted.releases),
+    deleteObjects: collect(deleted.objects),
+  };
+  return { driver, deleted };
+}
+
+test('managed runtime-library prune revalidates an audited candidate before deletion', async () => {
+  const state = pruneState();
+  const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(state, auditTime);
+  assert.deepEqual(before.prunePlan.pruneCandidateReleaseIds, ['release-prune']);
+  // The candidate became active, the job disappeared and the orphan was already removed.
+  // A different release is now eligible, but was never included in the saved plan.
+  const revalidated = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
+    { ...state, activeReleaseId: 'release-prune', jobs: [], objects: state.releases.map(artifact) },
+    auditTime,
+  );
+  assert.deepEqual(revalidated.prunePlan.pruneCandidateReleaseIds, ['release-40d']);
+  const { driver, deleted } = pruneDriver(before, revalidated);
+  let planned: typeof before | undefined;
 
   const result = await cleanup.pruneManagedRuntimeLibrariesState({
     apply: true,
+    onPlan: async (snapshot) => {
+      planned = snapshot;
+    },
     driver: {
-      audit: async () => {
-        auditCalls += 1;
-        return auditCalls === 1 ? before : revalidated;
-      },
-      revalidateBeforeApply: async () => revalidated,
-      deleteJobs: async (ids) => {
-        deleted.jobs = ids;
-        return ids.length;
-      },
-      deleteReleases: async (ids) => {
-        deleted.releases = ids;
-        return ids.length;
-      },
-      deleteObjects: async (keys) => {
-        deleted.objects = keys;
-        return keys.length;
+      ...driver,
+      revalidateBeforeApply: async (snapshot) => {
+        assert.equal(snapshot, planned, 'the saved plan must be the one revalidated for deletion');
+        return revalidated;
       },
     },
   });
 
   assert.deepEqual(deleted, { jobs: [], releases: [], objects: [] });
+  assert.equal(result.deletedJobCount, 0);
   assert.equal(result.deletedReleaseCount, 0);
   assert.equal(result.deletedObjectCount, 0);
 });
 
 test('managed runtime-library prune apply deletes only plan candidates', async () => {
-  const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: '2026-04-04T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-2d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-2d/release.tar',
-          artifact_sha256: 'sha-2d',
-          created_at: '2026-04-03T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-10d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-10d/release.tar',
-          artifact_sha256: 'sha-10d',
-          created_at: '2026-03-26T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-20d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-20d/release.tar',
-          artifact_sha256: 'sha-20d',
-          created_at: '2026-03-16T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-30d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-30d/release.tar',
-          artifact_sha256: 'sha-30d',
-          created_at: '2026-03-06T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-40d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-40d/release.tar',
-          artifact_sha256: 'sha-40d',
-          created_at: '2026-02-24T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-prune',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-prune/release.tar',
-          artifact_sha256: 'sha-prune',
-          created_at: '2025-12-01T00:00:00.000Z',
-        },
-      ],
-      jobs: [
-        {
-          job_id: 'job-prune',
-          type: 'remove',
-          status: 'failed',
-          packages_json: [],
-          error: 'boom',
-          claimed_by: null,
-          created_at: '2026-03-01T00:00:00.000Z',
-          started_at: '2026-03-01T00:00:00.000Z',
-          finished_at: '2026-03-01T00:00:00.000Z',
-          progress_at: '2026-03-01T00:00:00.000Z',
-          cancel_requested_at: null,
-          release_id: null,
-        },
-      ],
-      objects: [
-        { key: 'releases/release-active/release.tar', size: 1, lastModified: '2026-04-04T00:00:00.000Z' },
-        { key: 'releases/release-2d/release.tar', size: 1, lastModified: '2026-04-03T00:00:00.000Z' },
-        { key: 'releases/release-10d/release.tar', size: 1, lastModified: '2026-03-26T00:00:00.000Z' },
-        { key: 'releases/release-20d/release.tar', size: 1, lastModified: '2026-03-16T00:00:00.000Z' },
-        { key: 'releases/release-30d/release.tar', size: 1, lastModified: '2026-03-06T00:00:00.000Z' },
-        { key: 'releases/release-40d/release.tar', size: 1, lastModified: '2026-02-24T00:00:00.000Z' },
-        { key: 'releases/release-prune/release.tar', size: 1, lastModified: '2025-12-01T00:00:00.000Z' },
-        { key: 'orphaned/old.tar', size: 1, lastModified: '2026-03-01T00:00:00.000Z' },
-      ],
-    },
-    new Date('2026-04-05T12:00:00.000Z'),
-  );
-
+  const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(pruneState(), auditTime);
+  const releases = retainedReleases();
   const after = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: '2026-04-04T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-2d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-2d/release.tar',
-          artifact_sha256: 'sha-2d',
-          created_at: '2026-04-03T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-10d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-10d/release.tar',
-          artifact_sha256: 'sha-10d',
-          created_at: '2026-03-26T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-20d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-20d/release.tar',
-          artifact_sha256: 'sha-20d',
-          created_at: '2026-03-16T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-30d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-30d/release.tar',
-          artifact_sha256: 'sha-30d',
-          created_at: '2026-03-06T00:00:00.000Z',
-        },
-        {
-          release_id: 'release-40d',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-40d/release.tar',
-          artifact_sha256: 'sha-40d',
-          created_at: '2026-02-24T00:00:00.000Z',
-        },
-      ],
-      jobs: [],
-      objects: [
-        { key: 'releases/release-active/release.tar', size: 1, lastModified: '2026-04-04T00:00:00.000Z' },
-        { key: 'releases/release-2d/release.tar', size: 1, lastModified: '2026-04-03T00:00:00.000Z' },
-        { key: 'releases/release-10d/release.tar', size: 1, lastModified: '2026-03-26T00:00:00.000Z' },
-        { key: 'releases/release-20d/release.tar', size: 1, lastModified: '2026-03-16T00:00:00.000Z' },
-        { key: 'releases/release-30d/release.tar', size: 1, lastModified: '2026-03-06T00:00:00.000Z' },
-        { key: 'releases/release-40d/release.tar', size: 1, lastModified: '2026-02-24T00:00:00.000Z' },
-      ],
-    },
-    new Date('2026-04-05T12:00:00.000Z'),
+    { activeReleaseId: 'release-active', releases, jobs: [], objects: releases.map(artifact) },
+    auditTime,
   );
-
-  const deleted = {
-    jobs: [] as string[],
-    releases: [] as string[],
-    objects: [] as string[],
-  };
-  let auditCalls = 0;
-
-  const result = await cleanup.pruneManagedRuntimeLibrariesState({
-    apply: true,
-    driver: {
-      audit: async () => {
-        auditCalls += 1;
-        return auditCalls === 1 ? before : after;
-      },
-      deleteJobs: async (jobIds) => {
-        deleted.jobs = [...jobIds];
-        return jobIds.length;
-      },
-      deleteReleases: async (releaseIds) => {
-        deleted.releases = [...releaseIds];
-        return releaseIds.length;
-      },
-      deleteObjects: async (keys) => {
-        deleted.objects = [...keys].sort();
-        return keys.length;
-      },
-    },
-  });
+  const { driver, deleted } = pruneDriver(before, after);
+  const result = await cleanup.pruneManagedRuntimeLibrariesState({ apply: true, driver });
 
   assert.deepEqual(deleted.jobs, ['job-prune']);
   assert.deepEqual(deleted.releases, ['release-prune']);
-  assert.deepEqual(deleted.objects, ['orphaned/old.tar', 'releases/release-prune/release.tar']);
+  assert.deepEqual(deleted.objects.sort(), ['orphaned/old.tar', 'releases/release-prune/release.tar']);
   assert.equal(result.deletedJobCount, 1);
   assert.equal(result.deletedReleaseCount, 1);
   assert.equal(result.deletedObjectCount, 2);
@@ -947,21 +498,8 @@ test('managed runtime-library prune apply deletes only plan candidates', async (
 
 test('managed runtime-library prune fails if retained releases still miss artifacts after apply', async () => {
   const before = cleanup.buildManagedRuntimeLibrariesAuditSnapshotFromState(
-    {
-      activeReleaseId: 'release-active',
-      releases: [
-        {
-          release_id: 'release-active',
-          packages_json: {},
-          artifact_blob_key: 'releases/release-active/release.tar',
-          artifact_sha256: 'sha-active',
-          created_at: '2026-04-04T00:00:00.000Z',
-        },
-      ],
-      jobs: [],
-      objects: [],
-    },
-    new Date('2026-04-05T12:00:00.000Z'),
+    { activeReleaseId: 'release-active', releases: [release('release-active', 1)], jobs: [], objects: [] },
+    auditTime,
   );
 
   await assert.rejects(
@@ -978,82 +516,53 @@ test('managed runtime-library prune fails if retained releases still miss artifa
   );
 });
 
+function replica(
+  id: string,
+  tier: RuntimeLibraryReplicaStatusRow['tier'],
+  heartbeatAgeSeconds: number,
+  overrides: Partial<RuntimeLibraryReplicaStatusRow> = {},
+): RuntimeLibraryReplicaStatusRow {
+  const heartbeat = new Date(auditTime.getTime() - heartbeatAgeSeconds * 1_000).toISOString();
+  return {
+    replica_id: id,
+    tier,
+    process_role: tier === 'editor' ? 'executor' : 'api',
+    display_name: id,
+    hostname: id,
+    pod_name: id,
+    target_release_id: 'release-1',
+    synced_release_id: 'release-1',
+    sync_state: 'ready',
+    last_error: null,
+    last_sync_started_at: heartbeat,
+    last_sync_completed_at: heartbeat,
+    last_heartbeat_at: heartbeat,
+    created_at: heartbeat,
+    updated_at: heartbeat,
+    ...overrides,
+  };
+}
+
 test('managed runtime-library replica readiness excludes stale rows from the live denominator', () => {
-  const now = new Date('2026-04-05T12:00:00.000Z');
   const readiness = managedState.buildManagedRuntimeLibraryReplicaReadinessState(
     [
-      {
-        replica_id: 'api-ready',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-ready',
-        hostname: 'api-ready',
-        pod_name: 'api-ready',
-        target_release_id: 'release-1',
-        synced_release_id: 'release-1',
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:50.000Z',
-        last_sync_completed_at: '2026-04-05T11:59:55.000Z',
-        last_heartbeat_at: '2026-04-05T11:59:58.000Z',
-        created_at: '2026-04-05T11:59:40.000Z',
-        updated_at: '2026-04-05T11:59:58.000Z',
-      },
-      {
-        replica_id: 'api-stale',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-stale',
-        hostname: 'api-stale',
-        pod_name: 'api-stale',
-        target_release_id: 'release-1',
-        synced_release_id: 'release-1',
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:58:00.000Z',
-        last_sync_completed_at: '2026-04-05T11:58:05.000Z',
-        last_heartbeat_at: '2026-04-05T11:58:10.000Z',
-        created_at: '2026-04-05T11:58:00.000Z',
-        updated_at: '2026-04-05T11:58:10.000Z',
-      },
-      {
-        replica_id: 'executor-syncing',
-        tier: 'editor',
-        process_role: 'executor',
-        display_name: 'executor-syncing',
-        hostname: 'executor-syncing',
-        pod_name: 'executor-syncing',
-        target_release_id: 'release-1',
+      replica('api-ready', 'endpoint', 2),
+      replica('api-stale', 'endpoint', 110),
+      replica('executor-syncing', 'editor', 1, {
         synced_release_id: 'release-0',
         sync_state: 'syncing',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:56.000Z',
         last_sync_completed_at: null,
-        last_heartbeat_at: '2026-04-05T11:59:59.000Z',
-        created_at: '2026-04-05T11:59:56.000Z',
-        updated_at: '2026-04-05T11:59:59.000Z',
-      },
-      {
-        replica_id: 'executor-error',
-        tier: 'editor',
-        process_role: 'executor',
-        display_name: 'executor-error',
-        hostname: 'executor-error',
-        pod_name: 'executor-error',
-        target_release_id: 'release-1',
+      }),
+      replica('executor-error', 'editor', 3, {
         synced_release_id: 'release-0',
         sync_state: 'error',
         last_error: 'checksum mismatch',
-        last_sync_started_at: '2026-04-05T11:59:50.000Z',
         last_sync_completed_at: null,
-        last_heartbeat_at: '2026-04-05T11:59:57.000Z',
-        created_at: '2026-04-05T11:59:50.000Z',
-        updated_at: '2026-04-05T11:59:57.000Z',
-      },
+      }),
     ],
     'release-1',
     30_000,
-    now,
+    auditTime,
   );
 
   assert.equal(readiness.endpoint.liveReplicaCount, 1);
@@ -1069,81 +578,30 @@ test('managed runtime-library replica readiness excludes stale rows from the liv
 });
 
 test('managed runtime-library replica readiness collapses duplicate rows for the same logical replica identity', () => {
-  const now = new Date('2026-04-05T12:00:00.000Z');
+  const sameContainer = {
+    display_name: 'api-dev-container',
+    hostname: 'api-dev-container',
+    pod_name: 'api-dev-container',
+  };
   const readiness = managedState.buildManagedRuntimeLibraryReplicaReadinessState(
     [
-      {
-        replica_id: 'api-newest',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-dev-container',
-        hostname: 'api-dev-container',
-        pod_name: 'api-dev-container',
-        target_release_id: 'release-1',
-        synced_release_id: 'release-1',
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:56.000Z',
-        last_sync_completed_at: '2026-04-05T11:59:58.000Z',
-        last_heartbeat_at: '2026-04-05T11:59:59.000Z',
-        created_at: '2026-04-05T11:59:55.000Z',
-        updated_at: '2026-04-05T11:59:59.000Z',
-      },
-      {
-        replica_id: 'api-older-live',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-dev-container',
-        hostname: 'api-dev-container',
-        pod_name: 'api-dev-container',
-        target_release_id: 'release-1',
+      replica('api-older-live', 'endpoint', 3, {
+        ...sameContainer,
         synced_release_id: 'release-0',
         sync_state: 'syncing',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:50.000Z',
         last_sync_completed_at: null,
-        last_heartbeat_at: '2026-04-05T11:59:57.000Z',
-        created_at: '2026-04-05T11:59:49.000Z',
-        updated_at: '2026-04-05T11:59:57.000Z',
-      },
-      {
-        replica_id: 'api-older-stale',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-dev-container',
-        hostname: 'api-dev-container',
-        pod_name: 'api-dev-container',
+      }),
+      replica('api-newest', 'endpoint', 1, sameContainer),
+      replica('api-older-stale', 'endpoint', 110, {
+        ...sameContainer,
         target_release_id: 'release-0',
         synced_release_id: 'release-0',
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:58:00.000Z',
-        last_sync_completed_at: '2026-04-05T11:58:05.000Z',
-        last_heartbeat_at: '2026-04-05T11:58:10.000Z',
-        created_at: '2026-04-05T11:58:00.000Z',
-        updated_at: '2026-04-05T11:58:10.000Z',
-      },
-      {
-        replica_id: 'executor-1',
-        tier: 'editor',
-        process_role: 'executor',
-        display_name: 'executor-1',
-        hostname: 'executor-1',
-        pod_name: 'executor-1',
-        target_release_id: 'release-1',
-        synced_release_id: 'release-1',
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:56.000Z',
-        last_sync_completed_at: '2026-04-05T11:59:58.000Z',
-        last_heartbeat_at: '2026-04-05T11:59:59.000Z',
-        created_at: '2026-04-05T11:59:55.000Z',
-        updated_at: '2026-04-05T11:59:59.000Z',
-      },
+      }),
+      replica('executor-1', 'editor', 1),
     ],
     'release-1',
     30_000,
-    now,
+    auditTime,
   );
 
   assert.equal(readiness.endpoint.liveReplicaCount, 1);
@@ -1158,28 +616,10 @@ test('managed runtime-library replica readiness collapses duplicate rows for the
 
 test('managed runtime-library replica readiness treats null active release as converged empty state', () => {
   const readiness = managedState.buildManagedRuntimeLibraryReplicaReadinessState(
-    [
-      {
-        replica_id: 'api-empty',
-        tier: 'endpoint',
-        process_role: 'api',
-        display_name: 'api-empty',
-        hostname: 'api-empty',
-        pod_name: null,
-        target_release_id: null,
-        synced_release_id: null,
-        sync_state: 'ready',
-        last_error: null,
-        last_sync_started_at: '2026-04-05T11:59:50.000Z',
-        last_sync_completed_at: '2026-04-05T11:59:55.000Z',
-        last_heartbeat_at: '2026-04-05T11:59:59.000Z',
-        created_at: '2026-04-05T11:59:50.000Z',
-        updated_at: '2026-04-05T11:59:59.000Z',
-      },
-    ],
+    [replica('api-empty', 'endpoint', 1, { pod_name: null, target_release_id: null, synced_release_id: null })],
     null,
     30_000,
-    new Date('2026-04-05T12:00:00.000Z'),
+    auditTime,
   );
 
   assert.equal(readiness.endpoint.readyReplicaCount, 1);

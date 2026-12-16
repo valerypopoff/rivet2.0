@@ -130,8 +130,7 @@ See [routing contracts and current verification](access-and-routing.md#channel-i
 New server deployments use PostgreSQL and S3-compatible storage. Docker Compose
 and Kubernetes are deployment choices around the same application.
 See [Supported Server Stack](./server-stack.md) for entry points, profiles and
-migration boundaries. File/SQLite paths below are historical migration/fixture
-internals, not alternative deployments. Desktop/standalone runtimes are unchanged.
+migration boundaries. Desktop and standalone runtimes are unchanged.
 
 Container deployments retain the same control, execution and Evaluation roles;
 they do not revive a combined API profile or require knowledge of replica count.
@@ -160,8 +159,7 @@ authorization remain independent of repository selection.
 
 `managed/backend.ts` constructs these services once. `storage-backend.ts` exposes
 lifecycle, health, reconciliation details and operational stores to the server.
-The reconciliation status CLI reads from `managed/reconciliation.ts` directly. Offline
-migration opens its own resources and uses the historical source readers.
+The reconciliation status CLI reads from `managed/reconciliation.ts` directly.
 
 The serving composition root injects `managed/operations.ts` to create shared
 profile-health/Evaluation stores and the optional Evaluation coordinator with
@@ -194,6 +192,11 @@ result. Failed cleanup retains the selected backend instead of enabling retained
 JSON-file fallback. Failed startup plus failed cleanup remains a failed startup
 on subsequent checks until explicit cleanup is confirmed; diagnostics retain both
 causes. These are process-local lifecycle rules, not new database schemas.
+
+The web app action server attaches its upgrade handler only after PostgreSQL
+coordination and interrupted-run recovery succeed. If either step fails, startup
+closes the gateway without interrupting stored runs, disposes the coordinator
+and releases its pool lease. A cleanup failure preserves both errors.
 
 The managed execution-invalidation listener uses the same acknowledgement rule.
 Its controller owns the client from construction through connection, LISTEN and
@@ -251,8 +254,8 @@ operation journal without modifying it. Resolve unfinished operations with
 the previous release before upgrading.
 
 Storage settings expose connection status and setup guidance. The server
-accepts no backup uploads. See the [offline migration guide](vm-to-managed-migration.md)
-for moving a file or SQLite installation into an empty target.
+accepts no backup uploads. See [upgrading older installations](server-stack.md#upgrading-older-installations)
+for the last revision with legacy transfer tools.
 
 ## HTTP Call response ownership
 
@@ -331,29 +334,18 @@ The server composition in `server.ts` registers resources with
 single-flight; synchronous admission fencing precedes drain. A failed fence is
 retried before disposal, and a failed close retains that resource and its
 downstream dependencies. Confirmed closes alone detach ownership. Existing
-workflow generation leases, worker unknown-outcome rules and recording drains
-remain in their owning services; the lifecycle does not replay transactions.
-`server-activity.ts` provides typed maintenance probes, including queued catalog
-reads and writes. Invalid/unavailable counts fail closed. Transport admission and
+workflow generation leases and recording drains remain in their owning services.
+The lifecycle does not replay transactions. `server-activity.ts` provides typed
+maintenance probes. Invalid or unavailable counts fail closed. Transport admission and
 foreground-versus-terminal execution tracking remain separate.
 
 `workflow-inputs.ts` normalizes public paths. Repository contracts accept typed
 operations and managed storage resolves virtual project paths.
 Recording pagination uses one named
 `WorkflowRecordingPageQuery`, with mutable input filters captured before async
-delegation. `workflow-failure.ts` carries stable conflict/busy codes through
-worker error envelopes; adapters inspect native SQLite extended result codes,
-not error prose. Mutation message translation preserves the original structured
-conflict code; it must not turn a state-change or destination conflict into an
-unclassified HTTP error. Missing published Subgraph fallback requires the specific
-publication-missing code, not any 409 response.
-SQLite uniqueness translation is statement-scoped: project destinations and
-web-app slug writes identify their domain constraints at the catalog boundary.
-Publication-version, recording and composite web-app identity collisions remain
-internal failures. Never blanket-map `SQLITE_CONSTRAINT_*` to a route conflict.
-Worker loss retains its unavailable code and adds
-`operationOutcome: unknown | not-dispatched`, distinguishing dispatched work
-from queued work without automatically replaying either.
+delegation. `workflow-failure.ts` carries stable conflict codes.
+Preserve the structured code when translating a mutation error. Missing
+published Subgraph fallback requires the publication-missing code.
 
 Runtime-library owners fence job admission at drain, not just lazy construction.
 Local disposal cancels and awaits the accepted candidate operation, including
@@ -434,8 +426,7 @@ compatibility exports in `routes/app-settings.ts`. The versioned repositories
 in `app-settings/settings-repository.ts` own validation and request snapshots.
 `app-settings/managed-settings-store.ts` persists revisioned rows in PostgreSQL.
 To test invalid stored data, write the row through the in-memory backend and
-let the repository read it. Legacy files are inputs to the
-[offline importer](vm-to-managed-migration.md).
+let the repository read it.
 Ordinary settings changes cannot activate a different storage backend.
 
 The Evaluation API keeps one router in `routes/workflows/evaluation-runs.ts`,
@@ -456,11 +447,9 @@ require the reviewed mutation data. Prepared bundle imports and direct setup
 operations stay outside those contracts. Adding a method to a managed service
 does not automatically expose it to serving callers.
 
-The [offline importer](./vm-to-managed-migration.md) reads historical files and
-SQLite catalogs. `yarn check:file-tree` checks that the serving dependency graph
-cannot reach the legacy publication, history, catalog, recording or transaction
-modules. Keep shared validation and response formatting independent of those
-readers.
+The API and executors use PostgreSQL for metadata and S3-compatible object
+storage for artifacts. `yarn check:file-tree` rejects SQLite driver imports
+in the server and executor source trees.
 
 `publication-policy.ts` owns reviewed-state validation, version increments,
 endpoint identity and access validation, and web-app email normalization.
@@ -478,8 +467,7 @@ attached so another caller cannot create competing workers or pools.
 
 Recording registration can itself be the first repository request. Failed startup
 must release its resources before reporting the error to that caller. Waiting for
-the recording queue during that cleanup would deadlock. Offline migration also
-closes independently of serving recordings.
+the recording queue during that cleanup would deadlock.
 
 During retirement, stop accepting new work and let the coordinator finish
 accepted jobs. `drain()` blocks new construction immediately, including a
@@ -516,19 +504,15 @@ retain the last validated queue bound without weakening authorization or
 destructive retention checks. Queue policy is detached only after storage drain
 and close, and is reset between storage generations.
 Queue activity is observable before initialization and after policy disposal:
-counts remain available to scrapes, offline migration and drain checks. The
+counts remain available to scrapes and drain checks. The
 capacity is `null` without policy, so metrics omit its gauge rather than claim
 an unlimited or stale limit. This never permits admission before initialization.
 Scheduled recordings check the same dataset-capture policy before exporting
 datasets. Excluded datasets are never loaded just to be discarded by the writer,
 so an unavailable exporter cannot prevent a dataset-free replay from being saved.
 
-Legacy saves initialize the required index without requesting retention cleanup.
-Explicit startup cleanup remains ordered before writers; a failed cleanup does
-not invalidate the index. Regular cleanup follows the post-save callback so
-diagnostic retention holds can be installed first. Post-save notification failures
-cannot erase a committed replay, alter its outcome or trigger another insert.
-The filesystem writer ends its rollback scope once the index is committed.
+Post-save notification failures cannot erase a committed replay, alter its
+outcome or trigger another insert.
 Diagnostic error inspection and logging are both best effort, so even an error
 with throwing accessors or a failed logger cannot interrupt the write queue.
 The same rule applies to cleanup and queue-overflow reports: failed reporting
@@ -543,42 +527,8 @@ claim. They do not alter database schemas, artifact formats or API revision IDs.
 
 ## Serving-path refactors
 
-The serving SQLite workflow catalog has one worker-thread connection owner.
-Complete catalog operations cross the boundary, not SQL fragments. Transactions,
-schema/integrity checks and artifact preparation retain their owning invariants.
-The HTTP process retains maintenance/write leases and operational deletion hooks.
-Worker initialization is single-flight. The queue allows at most 64 outstanding
-operations and 128 MiB of serialized arguments; overload rejects before dispatch.
-Both queued and active catalog RPCs count toward maintenance drain, including
-reads. Parent write leases still cover full multi-operation mutations and host
-callbacks. A worker owner snapshots its selected database/artifact paths before
-lazy startup. `withSignal()` cancels only queued work and releases its admission
-bytes; dispatch removes the cancellation listener. Dispatched work must report
-its real outcome, and a canceled drain wait never cancels a running transaction.
-Readiness passes its abort signal to the queue so expired probes cannot accumulate
-behind slow storage. Shutdown always remains available even with an aborted signal.
-Shutdown drains accepted work and awaits worker termination before returning,
-including when the catalog's close operation fails. The close RPC remains counted
-by drain/status until that acknowledgement; receiving the SQL close reply alone
-does not release it. Closing an unused owner never starts a worker. Backend
-initialization publishes write policy only after success; rejected mode changes
-cannot disable a writer or enter writer leases on a verifier. A lifecycle revision
-prevents late initialization from reopening admission after shutdown starts.
-Serving worker owners are terminal after close; offline direct adapters retain
-explicit reopen support after shutdown completes. Worker loss holds pending write
-leases until termination completes, then fails requests without replaying writes:
-a dispatched operation may have committed, so reload
-durable state before retrying. Offline conversion/verification keeps its direct
-catalog adapter. Other operational stores are not silently moved to this worker.
-If the termination request itself throws or rejects, pending operations and drain
-remain held until an independent worker exit confirms SQL has stopped. Further
-shutdown errors are contained, not treated as exit. A canceled/timed-out drain
-wait cannot release those reservations; never force a generation switch around
-an unconfirmed old worker. Successful termination uses the normal acknowledgement
-path without an extra wait or retry.
-
 Execution materialization reuses immutable source bytes and a bounded parsed-data
-cache, across local and managed storage. Each load returns detached project,
+cache. Each load returns detached project,
 attached-data and dataset objects. Concurrent managed endpoint/web-app requests
 coalesce only source IO and route metadata, never the materialized project or
 dataset provider. Each caller receives
@@ -693,39 +643,6 @@ The same identity bounds shared Remote Debugger sessions and passive projection.
 See [project bundles](project-bundles.md) for topology and copy contracts; publishing
 and cross-project execution remain project-owned.
 
-Ordinary SQLite draft saves use a focused catalog update. They preserve active
-publication, historical version and web-app artifact references without loading
-their bodies, rewriting child rows or rebuilding the folder table. Only changed
-draft/dataset artifacts are published; the metadata snapshot is rechecked inside
-`BEGIN IMMEDIATE`, including concurrent moves/publication/access changes. Missing
-legacy tree summaries may require reading the current draft pair once. Route
-ownership is unchanged by this operation.
-
-SQLite workflow readiness is a bounded metadata probe, not a database-wide
-integrity scan. Catalog initialization still verifies schema, SQLite integrity,
-foreign keys and routes; `LocalWorkflowCatalog.checkIntegrity()` is the explicit
-full check. Per-endpoint recording retention partitions by workflow identity and
-trimmed, case-folded historical endpoint name, matching managed PostgreSQL.
-The recording maintenance pass also collects unreferenced local artifacts in
-bounded batches. Collection has a 24-hour default grace period (minimum one
-hour), excludes staging/unknown files, and scans references in yielding chunks
-of 100 compact metadata rows without holding a writer lock. A separate read
-connection's `data_version` is checked under the final writer lock: any
-intervening catalog write defers deletion until a later pass, including writes
-through the collector's own catalog instance. Only the candidate hashes are
-retained in memory. File identity is rechecked under that lock. Drafts,
-publication history, web apps, replay artifacts and runtime libraries protect
-shared objects. Writers
-check prepared-object presence under that same lock before publishing pointers;
-a racing collector cannot leave a committed dangling reference. This is local
-generation collection, not permission to prune retained source roots or backups.
-
-Publication/access and folder/project moves use focused metadata mutations too.
-They append new history only, keep unchanged artifacts and child rows, and guard
-path topology and revisions atomically. Web-app slug swaps release old claims
-inside the same transaction before assigning new ones. Explicit historical
-restore and project creation retain the general snapshot path.
-
 Managed hosted draft saves prepare immutable objects outside database
 transactions and recheck the observed workflow metadata under the row lock before
 publishing revision pointers. A change during preparation produces a conflict,
@@ -734,24 +651,25 @@ Unused/precommit objects go through reference-aware deletion intents, including
 uncertain commit outcomes. Transaction-local lock/statement timeouts are 5/60
 seconds. Commit/rollback hooks run only after releasing the pool connection;
 cleanup must not acquire another connection while retaining the first one.
-Shared managed pools also default to a 60-second server statement deadline and
-65-second driver query deadline for ordinary reads outside transactions. Explicit
-pool configuration can override these operator limits.
 
-PostgreSQL connection URLs cannot override the selected TLS policy. The legacy
-`sslmode` URL hint is discarded; other `ssl*` and `uselibpqcompat` query options
-are rejected without echoing credentials. The explicit deployment mode owns
-certificate verification, and `disable` explicitly sets `ssl: false` rather than
-inheriting driver environment settings. This applies to settings/listener,
-workflow and runtime-library connection boundaries.
+The settings, workflow and runtime-library clients share PostgreSQL connection
+policy with the editor executor. Defaults are 10 seconds for connection setup,
+60 seconds for server statements and 65 seconds for driver queries. Explicit
+client configuration can change the deadlines. URL options cannot disable them.
+
+The deployment SSL mode controls certificate verification. Rivet removes the
+legacy `sslmode` hint, rejects other `ssl*` and `uselibpqcompat` overrides before
+saving or using a connection, and explicitly sets `ssl: false` in disabled mode.
+An idle connection failure logs only an error code. The pool drops that
+connection and reconnects on demand. Losing an idle connection never triggers
+a replay of work.
 
 New S3 revision/recording keys carry an `artifact-v1` descriptor suffix with the
 expected stored SHA-256, stored size, decoded size and encoding. SQL retains the
 whole immutable key; S3 metadata cannot redefine the expected descriptor. Uploads
 use conditional creation and verify existing bytes on an idempotent retry.
 Managed recording traces default to Brotli quality 4; explicit gzip/identity
-configuration remains supported. Project/dataset snapshots and legacy local
-recording formats retain gzip/identity. All report actual stored and decoded
+configuration remains supported. Project and dataset snapshots retain gzip/identity. All report actual stored and decoded
 sizes. Stream reads and decompression enforce a 100 MiB per-artifact bound;
 oversized or corrupt objects fail closed. Earlier descriptor-free plain-text
 objects remain readable within that bound. Recording input-search workers receive
@@ -759,7 +677,10 @@ the descriptor's encoding. Payload uploads/reads have a five-minute absolute
 deadline in addition to transport timeouts. Reconciliation recognizes both key
 generations, including unique recompressed trace names. The source-only
 `studio-server:recordings:recompress` command uses byte-verified pointer swaps
-and the normal deletion outbox; it does not install a background task.
+and the normal deletion outbox. Without `--apply` the command inventories
+encodings through the [read-only operator connection](server-stack.md#standalone-storage-commands).
+Recompression and project compaction reserve stdout for the JSON result and
+send schema diagnostics to stderr.
 
 Managed schema 23 enables shared recording project snapshots. Durable
 recording persistence reuses one verified snapshot for the exact project and attached
@@ -850,13 +771,11 @@ recordings modal and validates their decoded recording/project formats. An
 authenticated input search also matches each run's unique input through the
 managed encoded-byte/cache/worker path. Logical filename assertions apply before
 the descriptor suffix, not to the end of the physical S3 key.
-Precopy-aware migration stores forward descriptor uploads through the immutable
-boundary; legacy server-side text precopy remains only for descriptor-free writes.
 
 Evaluation history uses `GET /api/workflows/evaluation-runs/history`: compact
 headers, keyset pagination by `(started_at, run_id)` descending, 25 rows by
-default and a maximum of 100. Cursors are bound to project/suite scope. Both SQL
-backends strip trial/evidence bodies in SQL for current-format runs; bounded
+default and a maximum of 100. Cursors are bound to project/suite scope. PostgreSQL
+strips trial and evidence bodies for current-format runs. Bounded
 legacy pages are normalized before stripping so quality semantics stay intact.
 Summary identity and timestamps are checked against their SQL ordering columns;
 an inconsistent stored JSON header fails closed instead of skipping or repeating
@@ -881,32 +800,14 @@ full-history boundary for third-party or stale provider responses.
 Live execution still takes precedence. The old full-list method remains for
 compatibility with non-hosted stores, not the hosted picker. Temporary Evaluation
 recording cleanup runs on a bounded maintenance timer, not list/detail reads.
-The timer and project-scoped write-side cleanup share a maximum of 100 expired
-rows per pass; saving a recording cannot drain an entire backlog in its writer
-transaction. Other projects and non-temporary recordings are excluded from
-write-side expiry cleanup. Background cleanup checks the maintenance marker in
-legacy mode as well as selected SQLite, even without a configured control
-journal: the HTTP barrier alone cannot protect an in-process timer during backup.
-The expiry index is installed only when writes are permitted, including selected
-live SQLite. Paused validation neither creates the index nor deletes rows.
+Recording maintenance uses the PostgreSQL lease and deletion outbox described
+in [recording durability](recording-durability.md).
 
-The operator migration CLI now exports the selected validated live SQLite
-generation to a separate PostgreSQL/S3 destination. It never substitutes retained
-legacy files. It requires a stopped/quiesced source and durable maintenance
-barrier, streams projects individually, preserves catalog identities, history,
-compressed recording contents and operational domains, verifies the frozen
-logical source again, and opens the
-destination serving gate only after exact verification. This is an offline CLI
-adapter. The authenticated Migration tab can also run this adapter through a
-supervised maintenance/drain barrier without requiring a migration enable flag.
-Neither path switches traffic or hot-selects another backend. See
-[VM-to-managed migration](./vm-to-managed-migration.md).
 
 ## Scheduled runs
 
-The sidebar's **Scheduled runs** action manages a server-owned durable SQL queue,
-not browser timers. Local `scheduled-runs.sqlite` and managed schema 14 share the
-transactional claim/revision contract. Execution uses saved project identity and
+The sidebar's **Scheduled runs** action manages a durable PostgreSQL queue
+with transactional claims and revisions. Execution uses saved project identity and
 the shared hosted processor policy, waits for full completion, and records root
 and called-project runs without adding endpoint statistics. Maintenance drains
 scheduled preparation/execution; uncertain worker loss is never automatically
@@ -991,8 +892,7 @@ uses the control API rather than trusting clients merely because they share its 
 ## Runtime shape
 
 All supported deployments use PostgreSQL and S3-compatible object storage.
-Docker can start private PostgreSQL and MinIO for local use. File and SQLite
-readers exist for [explicit migration and recovery](vm-to-managed-migration.md).
+Docker can start private PostgreSQL and MinIO for local use.
 Keep source data frozen until destination verification succeeds.
 
 Installation metadata and workflow revisions live in PostgreSQL. The object
@@ -1046,13 +946,11 @@ The typed `VersionedSettingsRepository` keeps one contract across deployment sha
 
 The PostgreSQL notification connection is owned before connection/LISTEN completion: early errors are observed and shutdown closes an opening client. Reconnects are coalesced; late events from an old socket do not affect its successor. Initialization cannot start a poll timer after disposal. Live published concurrency is a control-only domain: its committed subscription updates the in-memory admission counter instead of adding an eager settings read to each run.
 
-Use the [offline transfer procedure](vm-to-managed-migration.md) to move existing data.
-
 When metrics are enabled in managed mode, maintenance/outbox and reconciliation observations are recorded only while their existing background paths run; `/metrics` renders that in-process state without new PostgreSQL or object-store work. The App Settings listener/poll metrics are deliberately replica-local: a successful poll proves only that API process refreshed its revision index, not that every replica has converged.
 
 `RIVET_APP_SETTINGS_ENCRYPTION_KEY` should come from a dedicated Kubernetes Secret or Vault value; `RIVET_KEY` is only a compatibility fallback. Rotation requires a compatibility rollout before the primary swap: first deploy every pod with the old primary and new secondary, then deploy the new primary and old secondary, and remove the old key only after a final healthy rollout. Reading a fallback-key row re-encrypts it with the local primary; the compatibility rollout ensures every pod can decrypt either form during the second rolling overlap. Losing every key capable of decrypting a row is intentionally fatal rather than silently replacing security-sensitive settings with defaults.
 
-The migration Job applies the managed schema before initializing App Settings. For each absent row the repository inserts the domain's bootstrap value or default, then reads the winning revision if another process inserted first. Existing values remain authoritative. The projection check reports deployment-storage drift without printing secrets. The executor reads runtime configuration over authenticated loopback and the proxy receives a non-secret snapshot. Use the [offline import procedure](vm-to-managed-migration.md) for legacy settings. A mounted legacy volume alone does not seed the PostgreSQL rows.
+The migration Job applies the managed schema before initializing App Settings. For each absent row the repository inserts the domain's bootstrap value or default, then reads the winning revision if another process inserted first. Existing values remain authoritative. The projection check reports deployment-storage drift without printing secrets. The executor reads runtime configuration over authenticated loopback and the proxy receives a non-secret snapshot. A mounted legacy volume alone does not seed the PostgreSQL rows.
 The route map below describes logical ownership. In `RIVET_API_PROFILE=combined`, one API process serves both the control-plane and published-execution surfaces. In split deployments, `RIVET_API_PROFILE=control` and `RIVET_API_PROFILE=execution` separate those surfaces into different API workloads. The optional internal `RIVET_API_PROFILE=evaluation` worker has neither route family: it claims durable hosted-Evaluation jobs from PostgreSQL only.
 
 ```text
@@ -1120,7 +1018,7 @@ Managed API processes share one reference-counted PostgreSQL query pool across w
 
 API lifecycle is split into shallow liveness and cached dependency readiness. Startup initializes App Settings, runtime libraries, workflow storage, and one health snapshot before listening; control, execution, and combined profiles also initialize web-app action coordination, while the internal Evaluation profile deliberately does not. A drain that races the initial health refresh cannot reopen readiness. `/livez` (and legacy `/healthz`) reports process liveness; `/readyz` also requires a fresh successful snapshot for App Settings, workflow storage, and runtime libraries; profiles that expose web-app actions additionally require the web-app action gateway. Managed checks cover the owning PostgreSQL/S3 seams, but they run on a deduplicated background interval rather than in each probe request. Their cancellation signal reaches PostgreSQL probe clients and S3 `HeadBucket` requests; managed PostgreSQL acquisition and S3 connection/socket waits are also bounded so a timed-out provider cannot permanently occupy the health loop.
 
-On termination, readiness changes to draining before resource disposal, pending health checks are aborted, web-app action acceptance closes, and the HTTP server plus already accepted web-app runs share one configurable deadline. Resource disposal is serialized and repeatable so an initializer that settles after the first shutdown pass still receives cleanup; managed runtime-library initialization is stop-aware and cannot start its worker after disposal begins. Work that exceeds the deadline is explicitly interrupted before the recording queue, its linked LLM-profile evidence updates, and managed resources close. Each managed subsystem releases its PostgreSQL pool lease, the shared pool closes after its final owner releases it, and independently owned S3 clients close explicitly. Filesystem workflow storage drains its shared read/write coordinator before disposal; hosted saves journal and checksum the `.rivet-project`/`.rivet-data` pair under `.rivet-transactions`, so a hard stop recovers to the complete pre-commit generation or validates the complete committed generation before startup readiness. The filesystem LLM-profile-health SQLite handle is owned by the same workflow-storage lifecycle and closes before app-data cleanup or a replacement instance can take it over. Kubernetes aligns pre-stop propagation time, application drain, and pod termination grace; replicated tiers also receive zero-unavailable rolling updates, preferred cross-node placement, and conditional disruption budgets. These lifecycle guarantees make the supported singleton-control/scalable-execution topology safe to roll, but they do not remove the singleton control-plane constraint described above.
+On termination, readiness changes to draining before resource disposal, pending health checks are aborted, web-app action acceptance closes, and the HTTP server plus already accepted web-app runs share one configurable deadline. Resource disposal is serialized and repeatable so an initializer that settles after the first shutdown pass still receives cleanup; managed runtime-library initialization is stop-aware and cannot start its worker after disposal begins. Work that exceeds the deadline is explicitly interrupted before the recording queue, its linked LLM-profile evidence updates, and managed resources close. Each managed subsystem releases its PostgreSQL pool lease, the shared pool closes after its final owner releases it, and independently owned S3 clients close explicitly. Kubernetes aligns pre-stop propagation time, application drain, and pod termination grace; replicated tiers also receive zero-unavailable rolling updates, preferred cross-node placement, and conditional disruption budgets. These lifecycle guarantees make the supported singleton-control/scalable-execution topology safe to roll, but they do not remove the singleton control-plane constraint described above.
 
 ### Evaluation Library collaboration
 
@@ -1139,10 +1037,10 @@ LLM Profile suspension state is wrapper-owned operational state, not project con
 - each run receives the selected store through Rivet's `llmProfileHealthStore` processor option; published/latest workflow requests and HTTP/WebSocket web-app actions therefore share the same reliability history. Classifier Profiles reuse this atomic store and recording evidence with a separate `classifier-profile` key namespace and `identity.family = classifier`; legacy entries without a family remain LLM entries. The separate **Classifier profile suspension** Project Settings tab passes a family filter on list/reset, so clearing classifier history never clears LLM history. This is an additive JSON contract, not a new table or schema migration. Classifiers use response deadlines, not streaming first-output/inactivity timers; per-candidate availability failure counts, ignored configuration/auth/validation failures and fenced half-open permits follow the same durable lifecycle. See [Classifier nodes](../CLASSIFIER-NODES.md).
 - every API-owned endpoint or web-app execution receives a per-action opaque correlation id. When the existing Run recording queue finishes storing the replay bundle, it resolves a pending failure-evidence reference to that recording id. Hosted editor execution uses a separate capability-gated path: when **Record local graph executions** is enabled, Browser mode or Studio Server's internal Node executor receives one opaque correlation. Browser mode records directly; Node mode carries the correlation over the private remote-run frame while the browser records only that request's WebSocket events before it is sent. Every captured live editor run uploads its replay/project/dataset snapshot to the authenticated local-editor-recordings route, not only runs with unhealthy LLM-profile evidence. Parent and cross-project child recordings share that correlation, allowing the parent workflow's recordings view to discover both. A socket that cannot produce a terminal recording, or a local snapshot/upload that cannot be retained, resolves any health evidence as unavailable. The API resolves the current saved project by its stable metadata ID, with an exact relative tree-path fallback for an older or temporarily unindexed client, before verifying saved/executed project IDs; it never reads a raw requested filesystem path. It caps the combined UTF-8 payload at 24 MiB, stores it as an `editor` run, and links any pending health evidence to the resulting recording ID. Editor runs are excluded from the production run analytics catalog and statistics. Server recording configuration and retention still apply. This keeps health metadata separate from replay content and makes concurrent actions safe.
 - legacy health JSON is normalized on read. Invalid suspension-link metadata is discarded in memory rather than being allowed to break the Settings view or recording-retention pass; well-formed legacy history remains untouched until a later state transition writes it.
-- active suspension contributors are temporarily excluded from normal recording retention in both filesystem and managed storage. The hold is released on recovery/reset; an explicit recording delete best-effort marks the reference deleted rather than turning an already-successful recording delete into a false API failure.
+- active suspension contributors are temporarily excluded from normal recording retention. The hold is released on recovery/reset; an explicit recording delete best-effort marks the reference deleted rather than turning an already-successful recording delete into a false API failure.
 - the hosted Browser executor uses the authenticated `/api/workflows/llm-profile-health` bridge, while the hosted Node executor uses the wrapper-specific executor entrypoint and the same bridge
 
-Classifier chain deadlines cover provider execution and bounded health completion. Slow reliability storage cannot produce late successful node outputs, and service exception text is not copied into classifier attempt diagnostics. Classifier regression tests exercise fail-open services, no-request fully suspended chains, and single-probe concurrent recovery. The shared classifier health contract runs against independent SQLite connections and real PostgreSQL stores, including lease renewal, stale pre-recovery permits, family-scoped manual reset and recording contributor evidence. The managed migration rehearsal compares exact classifier health rows after both legacy and selected live-SQLite transfer. Operational snapshots retain these records in the existing `llm-profile-health.sqlite`/`llm_profile_health` container; no family-specific backup or database is necessary.
+Classifier chain deadlines cover provider execution and bounded health completion. Slow reliability storage cannot produce late successful node outputs, and service exception text is not copied into classifier attempt diagnostics. Classifier regression tests exercise fail-open services, no-request fully suspended chains, and single-probe concurrent recovery. The shared classifier health contract runs against independent PostgreSQL pools, including lease renewal, stale pre-recovery permits, family-scoped manual reset and recording contributor evidence. Classifier health shares the existing `llm_profile_health` table.
 
 Expiration during failed-candidate cleanup remains a timeout, not an HTTP rejection that the node's status-code switch can suppress. Cancellation during health admission/completion stops the chain; late admissions release their permits as ignored without executing a model.
 
@@ -1155,7 +1053,7 @@ single recovery attempt, and can
 atomically delete one profile's complete reliability history or every profile's history
 for the project. The embedded Rivet editor receives the execution store but not
 the management provider. Workflow catalog entries carry the immutable Rivet
-project metadata id separately from the filesystem path or managed catalog id,
+project metadata id separately from the virtual path or catalog id,
 so health lookup remains correctly scoped even when loading the full project
 for friendly graph and node labels fails. The dashboard loads the full project
 only when an operational reliability row needs those labels.
@@ -1175,7 +1073,7 @@ running request cannot recreate the removed record.
 
 Newly rendered Rivet web apps call graph-backed buttons over `/apps/<slug>/actions/ws` or `/apps-latest/<slug>/actions/ws`. The upstream client owns the WebSocket protocol, button-local progress/loading state, reconnect, replay, cancellation, and idempotent request IDs. The wrapper owns route selection, same-origin upgrade checks, web-app gate/OAuth policy, project/revision resolution, `ManagedCodeRunner`, datasets, project references, latest Remote Debugger attachment, and recorder persistence. It keeps the legacy `POST .../actions/run` endpoint for already-open pages emitted by an older renderer, but never retries a WebSocket action through HTTP because that could repeat an external side effect.
 
-Filesystem deployments use upstream's process-local action ledger. Managed deployments use the wrapper's Postgres-backed run store and coordinator: the run record carries an owner scope, lease, sequenced event replay, and cancellation command; Postgres `LISTEN`/`NOTIFY` wakes connected replicas while batched polling covers missed notifications. Both delivery paths are at-least-once, and the coordinator suppresses already-delivered event sequences before invoking subscriptions. A cancellation stays accepted once its database command is stored even if the notification is temporarily unavailable, because polling will deliver it to the owner. The graph processor stays on its owning API process, so another replica can replay durable events but never takes over a live run. Pod/runner identities come from `RIVET_RUNNER_SLOT_ID` in Kubernetes and hostname elsewhere. A drained or failed owner records an explicit interruption once its lease expires. Short-lived transport rows are intentionally separate from long-lived Run recordings: single-host managed deployments preserve the existing 24-hour enforced cleanup, while the Kubernetes chart moves cleanup to the singleton fenced maintenance owner and starts it in audit mode. Published requests only create/update their own transport rows; they never run a global retention scan. Recorder attachment happens before `processor.run()`, while persistence waits for the upstream durable terminal event.
+Deployments use the wrapper's Postgres-backed run store and coordinator: the run record carries an owner scope, lease, sequenced event replay, and cancellation command; Postgres `LISTEN`/`NOTIFY` wakes connected replicas while batched polling covers missed notifications. Both delivery paths are at-least-once, and the coordinator suppresses already-delivered event sequences before invoking subscriptions. A cancellation stays accepted once its database command is stored even if the notification is temporarily unavailable, because polling will deliver it to the owner. The graph processor stays on its owning API process, so another replica can replay durable events but never takes over a live run. Pod/runner identities come from `RIVET_RUNNER_SLOT_ID` in Kubernetes and hostname elsewhere. A drained or failed owner records an explicit interruption once its lease expires. Short-lived transport rows are intentionally separate from long-lived Run recordings: single-host managed deployments preserve the existing 24-hour enforced cleanup, while the Kubernetes chart moves cleanup to the singleton fenced maintenance owner and starts it in audit mode. Published requests only create/update their own transport rows; they never run a global retention scan. Recorder attachment happens before `processor.run()`, while persistence waits for the upstream durable terminal event.
 
 ## Hosted UI model
 
@@ -1219,7 +1117,6 @@ The focused browser/owner checks are listed in
 - `Run recordings` is controller-driven: `useRunRecordingsController.ts` owns the catalog, session/selection policy, shared view generation and guarded deletion sequence. `useRecordingRunsQuery.ts` owns root browsing, filter state, progressive input search and query reconciliation; `useRecordingSubRuns.ts` owns child metadata pagination, validation and retry/reconciliation. `recording-run-counts.ts` shares the existing count-decrement calculation. `RecordingWorkflowSelect.tsx` and `RecordingRunsTable.tsx` render the same UI facade. Input-filtered pages use an opaque continuation bound to the workflow/filter tuple: only the true initial request makes the one-record newest probe, and continuation responses fill their page within a bounded scheduling budget. Results append while the controller continues searching without rebuilding its deduplication set, and `RecordingRunsTable.tsx` virtualizes those appended cards without resetting measurements for unchanged rows. The controller exposes search progress as server-reported analyzed candidates over the selected status scope's already-loaded recording total; the progress bar needs neither a new count request nor an artifact read, reaches 100% only when the cursor exhausts the search, and preserves its last value after a manual stop. Workflow summaries and ordinary run pages use metadata indexes and omit unused project statistics; compressed recording/replay payloads remain lazy until replay or input-filter scanning needs them. A recording's ordinary parent `nodeExcluded` events, including a Watch branch that exhausts without reaching Stop, replay through the same editor data-flow reducer and retain the recorded **Not ran** state in inline and fullscreen output. Filesystem bundle drift checks run at startup or as throttled background work rather than blocking list requests. The history includes workflow endpoint runs and web-app action graph runs; web-app rows use their route path, such as `/apps/<slug>` or `/apps-latest/<slug>`, as the historical endpoint-at-execution label. Opening a recording hides the modal without flushing that controller state; the explicit modal close button is the reset boundary. The editor opens each virtual replay tab with the active Browser/Node selection instead of the default. Replay and published-version-preview tabs are detached from the workflow tree, so tree synchronization never treats their deliberate absence from it as a remote deletion. Recording mode is bound to both that replay project's ID and its exact virtual path, so its yellow frame, playback controls, and disabled executor status never leak into another open document, even if an old replay artifact reused an ID.
 - `Settings` in the workflow-library bottom action stack opens the wrapper-owned app settings modal. `AppSettingsModal.tsx` is a composition shell: each settings domain owns its form state, normalization, scoped save draft, and post-save behavior in `packages/studio-server-web/dashboard/app-settings/`, while `useSettingsFormResource.ts` provides the shared load/revision/save/conflict lifecycle. This prevents one tab from resetting or saving another tab's unsaved values. The modal uses a macOS-style left vertical tab rail so the many operator settings remain scannable without pushing the active form downward; taller settings panels let the modal grow up to the viewport first, then only the right-side panel scrolls while the tab rail stays fixed. App Settings tab panels do not repeat the active tab name as a heading, and save/error feedback appears in the action row beside the buttons. The `General` tab surfaces app identity and owns the `Trusted hosts` list for exact hostnames that bypass all built-in browser/public-route gates. The `Shell execution` tab sets the timeout and captured-output caps for allowed editor-side server commands, such as Git history and revision comparison; it does not limit workflows, web apps, LLM calls, HTTP Call nodes, or endpoints. The `Rivet Server UI access` tab documents that the editor/dashboard gate mode is selected by deployment env through `RIVET_SERVER_UI_AUTH_MODE`, while storing the OAuth admin-email allowlist in App Settings. The `Storage` tab is a read-only PostgreSQL/S3 deployment summary, with secret configured flags rather than editable passwords or connection strings. It offers no filesystem/database selectors or Save action. Both local-storage and external-storage use the same managed stack; the panel explains how to set the selected tier's `.env` connections and start a separate external installation without claiming an automatic data transfer. The `Endpoints` tab owns published/latest workflow endpoint route slugs plus the default-on bearer-token requirement for public workflow endpoint calls. The `Web apps` tab owns web-app route slugs and browser auth mode: its `Routes` section stores the published/latest app top-level URL slugs in App Settings, and its `Auth` section stores only whether app visitors use `Key`, `OAuth`, or `No gate`. The `OAuth` tab owns the shared provider, dummy-login, and session settings in App Settings instead of reading the old OAuth env vars. The workflow and web-app route tabs update the same revisioned public-route row in PostgreSQL and wait for `/api/config` to reflect changes before showing success. The `Run recordings` tab stores recording queue depth, per-endpoint run history length, and age retention in App Settings instead of reading the old recordings limit env vars. The `Runtime libraries` tab installs, removes, cancels, and observes Code-node packages through the existing runtime-library job APIs. The `Node executor proxy` tab stores runtime `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` values in App Settings so both hosted editor Node execution and API/headless endpoint execution can use an outbound proxy without reading those values from `.env`; the same tab also stores optional websocket URL overrides for the hosted Node executor and default Remote Debugger, while blank values keep the normal host-derived `/ws/executor/internal` and `/ws/latest-debugger` defaults. The `Docker` tab is explicitly launcher-only and has no Kubernetes runtime effect.
 - `Runtime libraries` keeps `useRuntimeLibrariesState.ts` as the public controller. SSE framing, log merging, and job status patching live in `runtimeLibrariesJobStream.ts`, while the settings-tab panels stay largely presentational.
-- in `filesystem` mode, that tab treats install/remove logs and terminal status as session-local UI state: once the user leaves the tab after a finished job, reopening it falls back to the installed libraries list unless another job is still actively running. `managed` mode keeps its persisted job-state behavior.
 - Browser picker filtering for Rivet's custom file extensions is not fully reliable across browsers, so the dashboard validates the selected filename after picking and the API validates it again before writing anything.
 - Dashboard Save and dashboard-originated Ctrl/Cmd+S construct separate data-only bridge commands. The shortcut listener ignores repeated keydown events, while an explicit Save remains available when Evaluations suppresses the shortcut; DOM events must never become command payload fields.
 - The iframe renders the upstream Rivet app plus wrapper-provided overrides and a small `EditorMessageBridge` composition component. `useEditorCommandBridge.ts` owns serialized command validation and FIFO dispatch, while normal open/refresh, detached replay/preview/compare, and delete/path-move implementations live in focused `editorProject*Commands.ts` modules. `usePreviewProjectLifecycle.ts` owns preview promotion/replacement safety, `useWorkflowRecordingBridge.ts` owns replay loading/cache projection, and `useEditorBridgeInteractions.ts` owns hosted find/duplicate replay plus canvas-focus capture. Rivet itself owns iframe-focused Save shortcuts. Save completion, active project changes, and open-project counts are forwarded through `RivetAppHost` callbacks instead of wrapper-owned copies of upstream save/menu hooks. `HostedEditorApp` captures the upstream workspace API through `RivetAppHost.onWorkspaceHostReady`, and open, close, replace-current, path-move, external title/description updates, opening-project loading tabs, compare commands, and dashboard-originated saves enter Rivet through that `RivetWorkspaceHost` instead of wrapper-owned tab-state mutations. While a wrapper-initiated workflow-project open is pending, the dashboard ignores only transient active-path callbacks for other paths so closing/replacing a preview tab cannot briefly reselect a persistent project; normal editor-tab clicks still update the left selection once no wrapper open is pending. Path moves and renames use an acknowledged bridge command so the dashboard does not complete a rename/move interaction before the iframe has retargeted open-project paths, preview bookkeeping, session caches, hosted revision paths, and any externally persisted title/path metadata. Project compare is intentionally transient editor UI state: the dashboard sends a saved-live reference project path, or a current-published-version preview virtual path when the chosen reference side is published, plus optional side labels, the iframe loads and deserializes only that `.rivet-project`, then calls `RivetWorkspaceHost.startProjectCompare(...)` without saving wrapper metadata or importing datasets for the reference project.
@@ -1303,23 +1200,21 @@ session atom, persisted token or copied history is introduced.
 - Bundle upload reuses Core manifest/dependency validation through `project-bundle-import.ts`; the managed `bundle-import.ts` owns atomic folder/group creation and reference-aware artifact cleanup. The dashboard's `projectBundleUpload.ts` owns bounded ZIP/directory reading, not storage mutation. Fresh project identities and remapped Subgraph/dataset ownership let imported projects move independently. See [project bundles](project-bundles.md) for limits, failure recovery and verification.
 - Hosted cross-project Subgraphs use a dedicated target identity (`project metadata ID` plus `latest` or `published`), not a legacy Project Reference. The browser picker reads the workflow tree and an authenticated boundary-only preview that omits Graph Input defaults; execution resolves the exact saved or published artifact and its dataset sidecar through the active filesystem or managed backend. The Node editor executor uses an authenticated internal API fetch; browser and API-hosted runs use the same Core loader seam. A root run resolves each target once, shares the result with nested child processors, and bypasses reusable execution plans when a target pointer may change. The child processor retains normal graph-output streaming and shares the caller's run-global/stored-value state, while separate project-scoped recording events produce a replay under the called project's ID. Hosted browser/Node editor runs upload that replay only when local execution recording is enabled; API endpoint/web-app runs do not allocate child recorders while server recording is disabled and otherwise apply the server's partial-output/trace policy. The central recording persistence boundary enforces the dataset snapshot setting for all surfaces, including editor uploads and called-project runs. The recording list labels these entries as Subgraph runs and shows the called graph rather than calling it an endpoint. Keep the execution target and recording owner based on immutable project ID, not a stale tree path; reject duplicate filesystem IDs instead of choosing an arbitrary file. An unsupported desktop host shows the target as non-editable and cannot execute it.
 - The hosted Node editor enters through `studio-server-executor`, injects the Subgraph loader/recording callbacks into the app executor's `createProcessor` options, and then passes through the Node API's `createNodeProcessContext` to Core. Keep all three seams in sync: an option accepted by `createProcessor` but omitted from the Node process context makes a hosted Node run incorrectly report that Studio Server is unsupported. `packages/node/test/api.test.ts` exercises a real cross-project call through that Node entry point and verifies both target resolution and child-run attribution.
-- The target preloader rejects missing graphs and cross-project dependency cycles before execution. A saved boundary is a wire contract: stable Graph Input/Output node IDs identify renamed ports, while the saved caller `portId` remains the connection key and the current target `id` supplies its label and runtime key. Input boundaries now record the node ID; old saved inputs without it can match only by their unchanged name, and an already-renamed legacy input must be reselected rather than guessed. Removed nodes, type changes, and caller-port collisions still produce a warning and runtime error until the author reviews and reselects. Runtime mapping must cover authored defaults, connected values, output selection/pruning, named partials, and streamed inputs as well as final outputs. Recording readers in both backends must preserve the `subgraph_project` surface; losing it would incorrectly classify child runs as endpoint statistics. Child recordings retain the caller's correlation key when present, allowing parent/child evidence to be matched across project recording lists. The Project Settings publication snapshot includes dynamic Saved-latest Subgraph dependencies, so the warning corresponds to the same draft revision the user reviews before publishing.
+- The target preloader rejects missing graphs and cross-project dependency cycles before execution. A saved boundary is a wire contract: stable Graph Input/Output node IDs identify renamed ports, while the saved caller `portId` remains the connection key and the current target `id` supplies its label and runtime key. Input boundaries now record the node ID; old saved inputs without it can match only by their unchanged name, and an already-renamed legacy input must be reselected rather than guessed. Removed nodes, type changes, and caller-port collisions still produce a warning and runtime error until the author reviews and reselects. Runtime mapping must cover authored defaults, connected values, output selection/pruning, named partials, and streamed inputs as well as final outputs. Recording readers must preserve the `subgraph_project` surface; losing it would incorrectly classify child runs as endpoint statistics. Child recordings retain the caller's correlation key when present, allowing parent/child evidence to be matched across project recording lists. The Project Settings publication snapshot includes dynamic Saved-latest Subgraph dependencies, so the warning corresponds to the same draft revision the user reviews before publishing.
 - The saved cross-project boundary keeps its caller port IDs after a passive preview refresh. Compatible target renames update visible labels by stable Graph Input/Output node ID without rewriting those port IDs; changed types, removed nodes, and collisions keep the saved layout visible and require explicit review. The hosted settings panel owns the **This project / Other projects** mode and **Saved latest / Published** version. An explicit version switch fetches the requested graph first, then changes the version and authored boundary together; a missing graph or failed preview leaves the previous version intact. Compatible renames reconcile the boundary before saving it, while incompatible changes still show a warning-colored connection-review message. The node body and settings share a searchable graph dropdown. For **This project**, it uses the graph panel's folder-first, alphabetic tree order and displays graph names under their folder headings rather than flattening path labels. Graph-folder headings reuse the graph panel's expanded-folder SVG; the Studio Server workflow-tree navigation keeps its separate expansion affordance. For **Other projects**, workflow folders and projects expand inline in a single depth-first option list; expanding a project shows its graphs in that same graph-panel tree order, using on-demand boundary-only previews. Do not build separate selector option groups and append expanded children after their siblings. An incomplete **Other projects** choice is serialized as `targetScope: 'other-projects'` and rejected before execution instead of accidentally running a same-project graph. Opening the dropdown refreshes the selected target; choosing a graph is the explicit boundary-acceptance step. Deleted graphs and failed previews are reported separately, with the last known preview retained on transient failure. Desktop mode hides the hosted controls while continuing to reject an existing external target. None of these cases silently rewrites the authored target or its wires.
 - The hosted Subgraph settings label the scope switch **Graph source** and place **Use Error Output** and **Skip unused outputs** in the foldable **Outputs** group. The Saved-latest explanatory hint is not shown in this panel. A warning caused by a version switch appears immediately below **Version**, while passive boundary and preview warnings remain with the graph selector. Version selection and runtime behavior are unchanged.
 - A selected external Subgraph target displays `Project name > graph name` in the settings and canvas selectors. Its header link sends the stable project/graph IDs through the same-origin editor bridge. The dashboard resolves the project ID against a fresh workflow tree and uses the ordinary project-opening command with a preferred graph ID. The editor verifies both IDs before switching tabs; a moved/deleted project or missing saved graph fails visibly rather than opening an unrelated project or graph. Existing open tabs are focused through the normal project-opening path.
 - Request correlation is owned by packages/studio-server-api/src/request-correlation.ts: proxy-originated IDs are authenticated, direct IDs are server-generated, sanitized graph context receives the value, and both recording stores retain it. It is a diagnostic join key, never a metrics label.
-- The Run recordings browser opts into `includeSubgraphRuns` for selected projects. `recording-workflow-scope.ts` owns the equivalent filesystem, SQLite and managed SQL predicates: direct rows plus called-project rows sharing a nonempty correlation key with a retained non-Subgraph root owned by the selected project. An inbound child is not an anchor for its caller's siblings. Counts, pagination and input search use the same scope; continuations include the scope flag. This is a metadata-only browse expansion, not a change to replay ownership, retention or statistics. Deleting a root can unlink retained children from that caller view; Any and the called project's view still expose them.
+- The Run recordings browser opts into `includeSubgraphRuns` for selected projects. `recording-workflow-scope.ts` owns the PostgreSQL predicate for direct rows plus called-project rows sharing a nonempty correlation key with a retained non-Subgraph root owned by the selected project. An inbound child is not an anchor for its caller's siblings. Counts, pagination and input search use the same scope; continuations include the scope flag. This is a metadata-only browse expansion, not a change to replay ownership, retention or statistics. Deleting a root can unlink retained children from that caller view; Any and the called project's view still expose them.
 - Managed workflow storage internals now live under `packages/studio-server-api/src/routes/workflows/managed/`, with `backend.ts` acting as a facade/composition root over `context.ts`, `db.ts`, `transactions.ts`, `mappers.ts`, `revision-factory.ts`, `endpoint-sync.ts`, the domain services (`catalog.ts`, `revisions.ts`, `publication.ts`, `recordings.ts`), and the execution-support modules. `recording-retention.ts` owns recording retention's SQL task and policy reference; `recordings.ts` constructs/registers it while retaining startup/recovery state and its public service methods. The existing maintenance owner still owns scheduling, fencing and physical object deletion; the extraction adds no execution-path work or runtime resources.
-- Managed tree reads bulk-join current revision statistics rather than querying each revision separately. Current catalogs need three metadata queries (folders, workflow/revision summaries, web-app publications), independent of project count, and no S3 reads. Compatibility backfills for old revisions with missing statistics fetch only project definitions, in batches of at most four, then persist the derived counts. Hosted-I/O path lists select only relative paths. SQLite trees retain their compact persisted-summary path.
-- Publication settings in both SQL backends read only the draft project definition, not datasets or historical snapshots. SQLite uses its saved, dataset-inclusive revision/statistics summary; legacy catalogs without a summary retain the bounded cached fallback. Its content read is checked against captured metadata before returning. PostgreSQL captures publication metadata under its existing transaction before reading the immutable project object. Actual publication/restore/export operations still read the payloads they need.
-- SQLite publication stars/comments update just the selected version's metadata row under a write transaction; they preserve draft revision/publication version and other annotations, honor maintenance/read-only guards, and never read or rewrite immutable artifacts. Duplication loads only the chosen latest/published project and dataset pair. Full snapshots remain the authority for structural/publication mutation CAS and migration certification; do not replace those checks with caches. SQL-backed run statistics likewise use compact projections and aggregate catalogs; see [Recording performance](./recording-search-performance.md#sql-backed-browsing-and-statistics).
+- Managed tree reads bulk-join current revision statistics rather than querying each revision separately. Current catalogs need three metadata queries (folders, workflow/revision summaries, web-app publications), independent of project count, and no S3 reads. Compatibility backfills for old revisions with missing statistics fetch only project definitions, in batches of at most four, then persist the derived counts. Hosted-I/O path lists select only relative paths.
+- Publication settings read only the draft project definition, not datasets or historical snapshots. PostgreSQL captures publication metadata under its existing transaction before reading the immutable project object. Actual publication/restore/export operations still read the payloads they need.
 - Managed warm execution is internally split across `execution-cache.ts`, `execution-invalidation.ts`, and `execution-service.ts`; this is an internal maintainability boundary only, not a separate product/API surface. `execution-cache.ts` uses `lru-cache` only for generic bounded eviction; workflow-scoped reverse indexes, exact byte accounting, oversized-entry rejection, and invalidation remain wrapper-owned policy.
-- Filesystem recording compatibility code stays under `packages/studio-server-api/src/routes/workflows/`, with `recordings.ts` as the public orchestrator over `recordings-artifacts.ts`, `recordings-metadata.ts`, `recordings-maintenance.ts`, `recordings-store.ts`, and `recordings-db.ts`.
 - Native hosted filesystem routes stay under `packages/studio-server-api/src/routes/`, with `native-io.ts` delegating managed virtual-path rules to `workflows/managed-virtual-io.ts` instead of mixing them into one long route file.
 - Runtime-library management lives under `packages/studio-server-api/src/runtime-libraries/`, with `backend.ts` choosing the per-process backend singleton and the managed path split into a facade plus `context.ts`, `job-store.ts`, `job-stream.ts`, `job-worker.ts`, `artifact-activation.ts`, `process-registry.ts`, and `replica-status.ts`. Historical retention and orphan cleanup stay in `managed/cleanup.ts` as a separate operator-facing orchestrator.
 - Dashboard/editor iframe coordination lives in `packages/studio-server-shared/editor-bridge.ts` and `packages/studio-server-web/dashboard/`.
 - Composite canvas controls can mark their container with `data-canvas-focus-preserve`. The hosted pointer-down focus handler must leave focus alone anywhere inside that container, including non-input dropdown options. The searchable Subgraph body selector uses this boundary: otherwise canvas focus blurs the select and removes its menu before the option click. Stopping React event propagation alone cannot protect against the bridge's document capture listener. `subgraph-output-pruning.spec.ts` covers mouse selection, replacement, and persistence after saving and reopening with mocked configuration and evaluation-library initialization.
-- Workflow-library UI orchestration is composed by `useWorkflowLibraryController.ts`; tree loading/expansion, SSE-driven remote tree invalidation, selection and preview debounce, drag/drop, filesystem mutations, saved-version actions, and retained Run recordings state live in `useWorkflowLibraryTree.ts`, `useWorkflowLibraryTreeSync.ts`, `useWorkflowLibrarySelection.ts`, `useWorkflowLibraryDragAndDrop.ts`, `useWorkflowLibraryMutations.ts`, `useWorkflowProjectVersionActions.ts`, and `useRunRecordingsModalState.ts`. `workflow-tree-events.ts` is an intentionally API-local invalidation notifier: it emits revision tokens only after successful control-plane mutations, while every dashboard rereads the normal storage-backed tree. It is not an execution-plane stream or a substitute for future shared cross-replica fan-out. Folder and project inline rename rows share `WorkflowInlineRenameInput.tsx`, and all move/rename operations still converge on the controller's single `movedProjectPaths` bridge handoff so selected rows, Project Settings state, and editor tabs move together. Wrapper-owned multi-position choices use the shared compact `SegmentedControl.tsx` primitive across App Settings modes, Project Settings sections, Run recordings controls, and Run statistics controls; the vertical App Settings tab rail remains a separate navigation pattern. App Settings, Project Settings, published-history, and workflow overlay styles live beside their surfaces instead of extending the project-tree stylesheet.
+- Workflow-library UI orchestration is composed by `useWorkflowLibraryController.ts`; tree loading/expansion, SSE-driven remote tree invalidation, selection and preview debounce, drag/drop, project and folder mutations, saved-version actions, and retained Run recordings state live in `useWorkflowLibraryTree.ts`, `useWorkflowLibraryTreeSync.ts`, `useWorkflowLibrarySelection.ts`, `useWorkflowLibraryDragAndDrop.ts`, `useWorkflowLibraryMutations.ts`, `useWorkflowProjectVersionActions.ts`, and `useRunRecordingsModalState.ts`. `workflow-tree-events.ts` is an intentionally API-local invalidation notifier: it emits revision tokens only after successful control-plane mutations, while every dashboard rereads the normal storage-backed tree. It is not an execution-plane stream or a substitute for future shared cross-replica fan-out. Folder and project inline rename rows share `WorkflowInlineRenameInput.tsx`, and all move/rename operations still converge on the controller's single `movedProjectPaths` bridge handoff so selected rows, Project Settings state, and editor tabs move together. Wrapper-owned multi-position choices use the shared compact `SegmentedControl.tsx` primitive across App Settings modes, Project Settings sections, Run recordings controls, and Run statistics controls; the vertical App Settings tab rail remains a separate navigation pattern. App Settings, Project Settings, published-history, and workflow overlay styles live beside their surfaces instead of extending the project-tree stylesheet.
 - Project settings, run recordings, and runtime-library modal logic now sit behind focused dashboard controllers and helpers instead of staying inline in the modal components.
 - Project Settings → General edits `Project.metadata.globalVariables` in the upstream editor project, then uses the normal hosted save path; the dashboard does not maintain a second project-global store or bridge command. Core validates portable literals, nonblank IDs, and each declared data-type shape at the project-file boundary and before each root run, which emits ordinary `globalSet` lifecycle events after `graphStart`; recording replay replays those stored events rather than assigning values again. The upstream editor clears old definitions before loading the complete reference closure, ignores late completion after replacement/unmount, verifies each loaded project identity, and follows Core’s cycle-tolerant first-visit traversal so project-global discovery matches execution. Hosted browser checks should exercise the editor modal itself, while Core serialization/runtime tests own the project-file and executor contract.
 - Dashboard shell orchestration now sits in `useDashboardSidebar.ts`, `useEditorBridgeEvents.ts`, and `editorBridgeFocus.ts`, with `DashboardPage.tsx` mostly composing those seams instead of owning all iframe, layout, and focus logic itself.
@@ -1419,7 +1314,7 @@ Workflow recording settings are documented in detail in [workflow-publication.md
 - dataset snapshots disabled by default
 - trace and partial-output capture disabled by default
 
-These retention limits have the same meaning in both storage modes. The per-endpoint cap is keyed by workflow plus historical endpoint name, so reusing an unpublished slug for another project cannot evict the first project's history. Filesystem mode removes SQLite rows and bundle directories. In managed mode, control-plane APIs coordinate retention through one PostgreSQL maintenance lease at startup and on a bounded timer (five minutes by default); endpoint-serving replicas do not scan global history. The maintenance worker selects and deletes at most one configured batch of PostgreSQL rows per pass after validating and holding its PostgreSQL fencing lease in the same transaction and enqueues the resulting recording/replay blob keys in a durable outbox. It then rechecks that each key has no remaining database reference immediately before deleting it from object storage. Transient object-store failures stay pending with exponential backoff; a key still referenced is marked `blocked` for investigation rather than being deleted; a later deletion intent reopens it after its final reference is removed. Explicit recording and project deletion use the same outbox. Completed outbox rows are retained for seven days for auditability. Known pre-commit upload failures also use this outbox rather than immediately deleting: the worker validates ownership first, and a PostgreSQL outage leaves the object for reconciliation instead of risking a duplicate-key delete. Reconciliation now has one additional, separately typed workflow stale-upload policy: after a key survives the configured age for its current unresolved finding plus completed-scan proof, matches Rivet's immutable revision/recording artifact grammar, and still has no live metadata reference, `staleUploadRetention.mode: enforce` may queue it through the same outbox. The chart defaults to `audit`; returning it to `audit` or `disabled` blocks already queued stale-upload intents at the final delete boundary. This is still not a generic object-prefix reconciler: runtime-library cleanup and future object-store payload domains need separate policy/adapters.
+The per-endpoint cap is keyed by workflow plus historical endpoint name, so reusing an unpublished slug for another project cannot evict the first project's history. Control-plane APIs coordinate retention through one PostgreSQL maintenance lease at startup and on a bounded timer (five minutes by default); endpoint-serving replicas do not scan global history. The maintenance worker selects and deletes at most one configured batch of PostgreSQL rows per pass after validating and holding its PostgreSQL fencing lease in the same transaction and enqueues the resulting recording/replay blob keys in a durable outbox. It then rechecks that each key has no remaining database reference immediately before deleting it from object storage. Transient object-store failures stay pending with exponential backoff; a key still referenced is marked `blocked` for investigation rather than being deleted; a later deletion intent reopens it after its final reference is removed. Explicit recording and project deletion use the same outbox. Completed outbox rows are retained for seven days for auditability. Known pre-commit upload failures also use this outbox rather than immediately deleting: the worker validates ownership first, and a PostgreSQL outage leaves the object for reconciliation instead of risking a duplicate-key delete. Reconciliation now has one additional, separately typed workflow stale-upload policy: after a key survives the configured age for its current unresolved finding plus completed-scan proof, matches Rivet's immutable revision/recording artifact grammar, and still has no live metadata reference, `staleUploadRetention.mode: enforce` may queue it through the same outbox. The chart defaults to `audit`; returning it to `audit` or `disabled` blocks already queued stale-upload intents at the final delete boundary. This is still not a generic object-prefix reconciler: runtime-library cleanup and future object-store payload domains need separate policy/adapters.
 
 Every outbox claim also checks and briefly locks the current maintenance lease
 in the same SQL statement. Expired or replaced owners cannot claim new deletions.
@@ -1442,9 +1337,7 @@ be using the same keys.
 ## Dev and production modes
 
 The supported launchers all run the same managed control, execution and
-Evaluation roles. Docker is the default local orchestrator, not a distinct
-application storage mode. The earlier filesystem/combined-profile descriptions
-in this guide describe migration sources and compatibility fixtures only.
+Evaluation roles. Docker is the default local orchestrator.
 
 | Mode                          | Entry command                                                                               | Browser entry                 | Notes                                                                                                                                               |
 | ----------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1457,8 +1350,6 @@ Tier-specific `DEV_`, `STAGING_` and `PROD_` values select connections and ports
 without changing application behavior. Legacy production/direct-process aliases
 are retired rather than silently redirecting to another deployment. See
 [Supported Server Stack](server-stack.md) for flags, receipts, shutdown and recovery.
-
-The API now depends on Node's built-in `node:sqlite`, so host-based API execution requires Node 24+.
 
 For the current Kubernetes handoff contract, see [kubernetes.md](kubernetes.md).
 

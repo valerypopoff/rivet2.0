@@ -9,14 +9,14 @@ load_optional_dotenv() {
     dotenv_path="/vault/secrets/${dotenv_file_name}"
   fi
 
-  if [ ! -f "$dotenv_path" ]; then
-    return
+  if [ -f "$dotenv_path" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$dotenv_path"
+    set +a
   fi
-
-  set -a
-  # shellcheck disable=SC1090
-  . "$dotenv_path"
-  set +a
+  # A mounted dotenv can reintroduce old credentials after the supervisor filters the environment.
+  unset RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN RIVET_LOCAL_METADATA_ENCRYPTION_KEY
 }
 
 load_optional_dotenv_preserving_deployment_storage() {
@@ -47,18 +47,6 @@ load_optional_dotenv_preserving_deployment_storage() {
   ha_maintenance_url="${RIVET_HA_MAINTENANCE_URL:-}"
   if [ "${RIVET_DEPLOYMENT_TOPOLOGY:-}" != "replicated" ]; then
     deployment_topology="${RIVET_DEPLOYMENT_TOPOLOGY:-}"
-    # The combined supervisor owns this selection and private capability. A
-    # stale dotenv cannot override an already selected UI-managed generation.
-    preserve_local_selection="${RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE:-${RIVET_LOCAL_METADATA_SUPERVISED:-}}"
-    local_control_root="${RIVET_LOCAL_METADATA_CONTROL_ROOT:-}"
-    local_encryption_key="${RIVET_LOCAL_METADATA_ENCRYPTION_KEY:-}"
-    local_upgrade_enabled="${RIVET_LOCAL_METADATA_UPGRADE_ENABLED:-}"
-    local_supervised="${RIVET_LOCAL_METADATA_SUPERVISED:-}"
-    local_boot_generation="${RIVET_LOCAL_METADATA_BOOT_GENERATION:-}"
-    local_boot_revision="${RIVET_LOCAL_METADATA_BOOT_REVISION:-}"
-    local_supervisor_token="${RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN:-}"
-    local_prepare_available="${RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE:-}"
-    local_restart_available="${RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE:-}"
     load_optional_dotenv "$@"
     export RIVET_ROLLING_RETIREMENT_PROTOCOL="$retirement_protocol"
     export RIVET_ROLLING_RETIREMENT_TOKEN="$retirement_token"
@@ -80,17 +68,6 @@ load_optional_dotenv_preserving_deployment_storage() {
       export RIVET_DEPLOYMENT_TOPOLOGY=single-host
       if [ -n "$deployment_bundle_scratch_root" ]; then
         export RIVET_PROJECT_BUNDLE_SCRATCH_ROOT="$deployment_bundle_scratch_root"
-      fi
-      if [ "$preserve_local_selection" = "1" ]; then
-        export RIVET_LOCAL_METADATA_CONTROL_ROOT="$local_control_root"
-        export RIVET_LOCAL_METADATA_ENCRYPTION_KEY="$local_encryption_key"
-        export RIVET_LOCAL_METADATA_UPGRADE_ENABLED="$local_upgrade_enabled"
-        export RIVET_LOCAL_METADATA_SUPERVISED="$local_supervised"
-        export RIVET_LOCAL_METADATA_BOOT_GENERATION="$local_boot_generation"
-        export RIVET_LOCAL_METADATA_BOOT_REVISION="$local_boot_revision"
-        export RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN="$local_supervisor_token"
-        export RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE="$local_prepare_available"
-        export RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE="$local_restart_available"
       fi
       set_bounded_scratch_env
     fi

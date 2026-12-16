@@ -384,7 +384,7 @@ export class PostgresRivetEvaluationStore
   }
 
   async listPage(input: EvaluationRunHistoryQuery) {
-    const query = evaluationHistoryPageQuery("postgres", input);
+    const query = evaluationHistoryPageQuery(input);
     const result = await this.#pool.query<EvaluationHistoryRow>(query.sql, query.values);
     return query.page(result.rows);
   }

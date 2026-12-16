@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runtimeTestRepo } from './runtime-test-entry.js';
 import { waitForManagedStorage } from './managed-storage-readiness.js';
 import type { CommandTreeDiagnostic } from '../../../../../deploy/studio-server/scripts/lib/owned-command-tree.mjs';
+import type { DeploymentStorageRuntimeSettings } from '../../deployment-storage-settings.js';
 
 const images = {
   postgres: 'postgres:16.8-alpine',
@@ -22,6 +23,9 @@ type CommandOptions = {
   onSettlement?: (diagnostic: CommandTreeDiagnostic) => void;
 };
 type HistoryStorageOptions = {
+  database?: 'rivet_history' | 'rivet_async';
+  minioImage?: string;
+  region?: string;
   signal?: AbortSignal;
   createClient?: Parameters<typeof waitForManagedStorage>[0]['createClient'];
   runCommand?: (program: string, args: string[], options: CommandOptions) => Promise<CommandResult>;
@@ -59,8 +63,43 @@ export function managedHistoryDockerLabels(): string[] {
   return ['--label', `com.rivet.local-transition.run=${owner}`];
 }
 
+const accessKeyId = 'rivet-history';
+const secretAccessKey = 'local-verification-only';
+
+export function managedHistorySettings(
+  storage: { databaseUrl: string; objectStorageUrl: string },
+  bucket: string,
+  prefix = 'workflows/',
+  region = 'us-east-1',
+) {
+  return {
+    storageMode: 'managed',
+    databaseMode: 'managed',
+    databaseSslMode: 'disable',
+    databaseConnectionString: storage.databaseUrl,
+    storageUrl: `${storage.objectStorageUrl}/${bucket}`,
+    objectStorageBucket: bucket,
+    objectStorageEndpoint: storage.objectStorageUrl,
+    objectStorageRegion: region,
+    objectStoragePrefix: prefix,
+    objectStorageForcePathStyle: true,
+    storageAccessKeyId: accessKeyId,
+    storageAccessKey: secretAccessKey,
+    artifactsHostPath: '',
+    updatedAt: null,
+    source: 'app-settings',
+  } satisfies DeploymentStorageRuntimeSettings;
+}
+
 /** Disposable services only: never accepts a deployment address or existing ID. */
-export async function startManagedHistoryStorage({ signal, runCommand, createClient }: HistoryStorageOptions = {}) {
+export async function startManagedHistoryStorage({
+  signal,
+  runCommand,
+  createClient,
+  database = 'rivet_history',
+  minioImage,
+  region = 'us-east-1',
+}: HistoryStorageOptions = {}) {
   const { runLocalCommand } = await import(
     pathToFileURL(path.join(runtimeTestRepo, 'scripts/ci/local-command.mjs')).href
   );
@@ -270,7 +309,7 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
       pathToFileURL(path.join(runtimeTestRepo, 'deploy/studio-server/scripts/lib/docker-image-pull.mjs')).href
     );
     const resolved: Record<string, string> = {};
-    for (const [role, reference] of Object.entries(images)) {
+    for (const [role, reference] of Object.entries({ ...images, minio: minioImage || images.minio })) {
       let raw;
       try {
         raw = await docker('image', 'inspect', reference);
@@ -288,7 +327,7 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
       '-e',
       'POSTGRES_HOST_AUTH_METHOD=trust',
       '-e',
-      'POSTGRES_DB=rivet_history',
+      `POSTGRES_DB=${database}`,
     ]);
     const s3Port = await launch(
       'minio',
@@ -296,15 +335,15 @@ export async function startManagedHistoryStorage({ signal, runCommand, createCli
       resolved.minio,
       [
         '-e',
-        'MINIO_ROOT_USER=rivet-history',
+        `MINIO_ROOT_USER=${accessKeyId}`,
         '-e',
-        'MINIO_ROOT_PASSWORD=local-verification-only',
+        `MINIO_ROOT_PASSWORD=${secretAccessKey}`,
         '-e',
-        'MINIO_REGION_NAME=us-east-1',
+        `MINIO_REGION_NAME=${region}`,
       ],
       ['server', '/tmp/minio'],
     );
-    const databaseUrl = `postgres://postgres@127.0.0.1:${dbPort}/rivet_history`;
+    const databaseUrl = `postgres://postgres@127.0.0.1:${dbPort}/${database}`;
     const objectStorageUrl = `http://127.0.0.1:${s3Port}`;
     await waitForManagedStorage({ databaseUrl, objectStorageUrl, timeoutMs: 45000, signal, createClient });
     signal?.throwIfAborted();

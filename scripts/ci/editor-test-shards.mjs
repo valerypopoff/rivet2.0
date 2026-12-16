@@ -11,6 +11,7 @@ const weightedSpecs = [
   ['modal-sizing.spec.ts', 30],
   ['deployment-status.spec.ts', 35],
   ['storage-retirement.spec.ts', 10],
+  ['managed-workflow-tree.spec.ts', 60],
   ['scheduled-runs.spec.ts', 200],
   ['fullscreen-output-search-paging.spec.ts', 30],
   ['hosted-modal-focus.spec.ts', 170],
@@ -65,9 +66,9 @@ const weightedSpecs = [
 ];
 
 export const editorCiSpecs = Object.freeze(weightedSpecs.map(([spec]) => spec));
-// Both suites launch actual PostgreSQL, MinIO, API and executor processes.
+// These suites launch dedicated PostgreSQL, MinIO and API processes.
 // Run them serially on the existing single-worker shard.
-const isolatedSpecs = ['backend-restart.spec.ts', 'hosted-subgraph-auth.spec.ts'];
+const isolatedSpecs = ['backend-restart.spec.ts', 'hosted-subgraph-auth.spec.ts', 'managed-workflow-tree.spec.ts'];
 const groups = Array.from({ length: 6 }, () => ({ specs: [], seconds: 0, workers: 2 }));
 for (const [spec, seconds] of [...weightedSpecs]
   .filter(([spec]) => !isolatedSpecs.includes(spec))

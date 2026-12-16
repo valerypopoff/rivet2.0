@@ -58,13 +58,15 @@ export function childEnvironments(env = process.env) {
     RIVET_EXECUTOR_RUNTIME_CONFIG_URL: `http://127.0.0.1:${apiPort}/internal/executor-runtime-config`,
     RIVET_APP_DATA_ROOT: '/home/rivet/.local/share/com.valerypopoff.rivet2',
   };
+  // An old deployment can still inject credentials for the retired importer.
+  for (const child of [api, executor]) {
+    delete child.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN;
+    delete child.RIVET_LOCAL_METADATA_ENCRYPTION_KEY;
+  }
   executor.RIVET_RUNTIME_LIBRARIES_REPLICA_TIER = 'editor';
   delete executor.RIVET_LLM_PROFILE_HEALTH_API_URL;
   delete executor.RIVET_EXECUTION_ENVIRONMENT_API_URL;
   delete executor.RIVET_API_PROFILE;
-  delete executor.RIVET_LOCAL_METADATA_SUPERVISOR_TOKEN;
-  delete executor.RIVET_LOCAL_METADATA_UI_PREPARE_AVAILABLE;
-  delete executor.RIVET_LOCAL_METADATA_UI_RESTART_AVAILABLE;
   delete executor.RIVET_RUNNER_SLOT_ID;
   delete executor.RIVET_MANAGED_MAINTENANCE_ENABLED;
   delete executor.RIVET_RUNTIME_LIBRARIES_JOB_WORKER_ENABLED;

@@ -702,7 +702,6 @@ test('folder conversion and one-click duplication preserve the tree without a mo
         directCreations++;
         return route.fulfill({ status: 503, json: { error: 'Direct bundle creation must not be used' } });
       }
-      if (path.includes('local-upgrade')) return route.fulfill({ json: { available: false } });
       return route.fulfill({ status: 503, json: { error: 'No ambient API in bundle fixture' } });
     },
   );

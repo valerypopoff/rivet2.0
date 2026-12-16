@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { normalizePostgresConnectionString } from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
 
 import type {
   AppSettingsSource,
@@ -184,23 +185,6 @@ function validateUrl(value: string, fieldLabel: string): void {
   }
 }
 
-function validateDatabaseConnectionString(value: string): void {
-  if (!value) {
-    return;
-  }
-
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw badRequest('Managed PostgreSQL connection string must be a valid URL');
-  }
-
-  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
-    throw badRequest('Managed PostgreSQL connection string must use postgres or postgresql');
-  }
-}
-
 function validateActiveSettings(settings: DeploymentStorageRuntimeSettings): void {
   if (settings.storageMode !== 'managed') {
     return;
@@ -222,7 +206,11 @@ function validateActiveSettings(settings: DeploymentStorageRuntimeSettings): voi
     throw badRequest('Managed workflow storage requires an object storage secret access key');
   }
 
-  validateDatabaseConnectionString(settings.databaseConnectionString);
+  try {
+    normalizePostgresConnectionString(settings.databaseConnectionString);
+  } catch (error) {
+    throw badRequest(error instanceof Error ? error.message : 'Invalid PostgreSQL connection string.');
+  }
   validateUrl(settings.storageUrl, 'Object storage URL');
 }
 
@@ -313,16 +301,8 @@ function normalizeSettings(
   return settings;
 }
 
-/** Legacy files used filesystem as their implicit mode. This parser is for offline import only. */
-export function parseLegacyDeploymentStorageSettingsForMigration(
-  stored: Record<string, unknown>,
-): DeploymentStorageRuntimeSettings {
-  return normalizeSettings(stored, { ...getDefaultSettings(), storageMode: 'filesystem' });
-}
-
-function storageModeChangeBlockedReason(settings: DeploymentStorageRuntimeSettings): string {
-  return 'Rivet Server requires PostgreSQL and S3-compatible object storage. Connection changes require a verified operator migration and restart.';
-}
+const storageModeChangeBlockedReason =
+  'Rivet Server requires PostgreSQL and S3-compatible object storage. Connection changes require a verified operator migration and restart.';
 
 function toPublicSettings(settings: DeploymentStorageRuntimeSettings): DeploymentStorageSettings {
   return {
@@ -341,7 +321,7 @@ function toPublicSettings(settings: DeploymentStorageRuntimeSettings): Deploymen
     storageModeChangeBlockedReason:
       process.env.RIVET_DEPLOYMENT_TOPOLOGY === 'replicated'
         ? 'Storage settings are managed by the deployment and read-only. Choose local-storage or external-storage when starting Rivet; this does not transfer existing data.'
-        : storageModeChangeBlockedReason(settings),
+        : storageModeChangeBlockedReason,
     storageAccessKeyId: settings.storageAccessKeyId,
     storageAccessKeyConfigured: Boolean(settings.storageAccessKey),
     updatedAt: settings.updatedAt,
@@ -417,8 +397,7 @@ export async function writeDeploymentStorageSettings(
   }
   const saved = await deploymentStorageSettingsRepository.update((previous) => {
     const requestedMode = normalizeStorageMode(toSettingsRecord(draft).storageMode, previous.storageMode);
-    const blockedReason = storageModeChangeBlockedReason(previous);
-    if (requestedMode !== previous.storageMode) throw badRequest(blockedReason);
+    if (requestedMode !== previous.storageMode) throw badRequest(storageModeChangeBlockedReason);
     const next = normalizeSettings(draft, previous, 'app-settings');
     if (
       previous.objectStorageBucket &&

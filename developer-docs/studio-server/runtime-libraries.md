@@ -206,7 +206,7 @@ Managed PostgreSQL activation and immutable object-storage archives remain the
 authority. A damaged managed cache is rebuilt from that authority; an invalid
 legacy file authority fails preparation rather than becoming an empty release.
 Missing manifests also fail when retained releases or legacy activation state
-exist; offline migration uses the same rule. A fresh empty directory is distinct
+exist. A fresh empty directory is distinct
 from lost activation metadata. Install/remove jobs also use a strict authority
 read, rather than using the display normalizer as the basis for new state.
 Managed startup reconstructs legacy-format caches
@@ -263,8 +263,10 @@ waiters request a follow-up round rather than starting concurrent writers. Each
 round returns its actual prepared descriptor; readiness reports that release.
 Shutdown waits for all accepted synchronization rounds, including a forced round
 queued while its predecessor settles, before closing clients. Concurrent disposal
-callers share that wait; restarting synchronization waits for disposal to finish. No npm
-install or workflow execution is automatically replayed.
+callers share that result. A failed startup allows a retry only after its clients
+close successfully. If a pool close fails, recover the process before restarting
+synchronization. An idle connection loss permits the next poll to reconnect.
+Neither case automatically replays an npm install or workflow execution.
 
 Migration, candidate staging and recovery read one validated
 manifest/directory pair. Selected-runtime exports archive only that directory.
@@ -446,29 +448,33 @@ sync still able to overwrite it.
 ## Managed cleanup tooling
 
 Managed runtime-library state accumulates historical release rows, job rows, and
-release artifacts. The repo now includes safe cleanup commands:
+release artifacts. Use the [installation's settings connection and key](server-stack.md#standalone-storage-commands)
+for these commands.
 
 - `yarn studio-server:runtime-libraries:managed:audit`
 - `yarn studio-server:runtime-libraries:managed:prune`
 - `yarn studio-server:runtime-libraries:managed:prune -- --apply`
 
-`audit` is read-only and writes a JSON snapshot under:
+`audit` and dry-run `prune` read the activation, releases and jobs in one
+read-only PostgreSQL snapshot. They require an initialized runtime-library
+catalog. If tables or the default activation row are missing, check the installed
+database and start the runtime-library service before retrying. The tools never
+create an empty catalog to classify existing objects.
 
-- `artifacts/runtime-library-cleanup/<timestamp>/audit.json`
+`audit` writes `artifacts/runtime-library-cleanup/<timestamp>/audit.json`.
+`prune` defaults to a dry run and writes `pre-prune-audit.json` and
+`prune-plan.json` in its own timestamped directory. Git ignores these records.
 
-Those generated snapshots are operational artifacts, not source files, and are ignored by Git.
+With `--apply`, both files must be saved before deletion starts. The command
+can only remove candidates from its saved plan. It rechecks the installation
+and candidates under the release-mutation lock, then checks object references
+again immediately before deleting the exact listed keys. A newly activated
+release or a newly referenced artifact therefore stays in place.
 
-`prune` is dry-run by default. It writes a pre-prune snapshot and prints the exact
-release rows, job rows, and orphaned object-storage keys that would be deleted.
-On `--apply`, that snapshot remains an audit record rather than a deletion
-authority: the command revalidates database candidates under the release-mutation
-lock and rechecks blob references at the final deletion boundary, so concurrent
-activation/cancellation cannot turn a formerly safe candidate into a deleted live
-artifact. If object storage partially rejects a delete batch, prune reports the
-failure rather than counting the batch as removed; any remaining artifact stays
-available for the next audited prune.
-An incomplete or non-progressing object-store listing is also an audit failure,
-never an assumed empty or complete result.
+Incomplete listings, repeated continuation tokens and out-of-prefix keys stop
+cleanup. An orphan with no modification time stays in place. A partially
+rejected delete batch reports failure. Inspect the error and run a fresh audit
+before retrying.
 
 Retention policy:
 

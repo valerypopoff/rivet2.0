@@ -11,7 +11,6 @@
     "runtime-libraries:managed:audit": "tsx src/scripts/runtime-library-managed-cleanup.ts audit",
     "runtime-libraries:managed:prune": "tsx src/scripts/runtime-library-managed-cleanup.ts prune",
     "managed-reconciliation:status": "tsx src/scripts/managed-reconciliation-status.ts",
-    "recording-input:benchmark": "node dist/studio-server-api/src/scripts/benchmark-recording-input-search.js",
     "recording-input:benchmark:managed": "node dist/studio-server-api/src/scripts/benchmark-recording-search-managed.js",
     "workflow-execution:measure": "tsx src/scripts/measure-workflow-execution.ts",
     "hosted-isolation:verify": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/verify.js",
@@ -29,15 +28,10 @@
     "hosted-isolation:candidate:contracts": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/candidate-contracts.js",
     "hosted-isolation:candidate:capacity": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/candidate-capacity.js",
     "hosted-isolation:candidate:web-apps": "yarn build && node dist/studio-server-api/src/scripts/hosted-isolation/candidate-web-apps.js",
-    "serving-refactors:benchmark": "node dist/studio-server-api/src/scripts/benchmark-serving-refactors.js",
     "serving-refactors:managed-workload": "node dist/studio-server-api/src/scripts/benchmark-serving-managed.js",
     "workflow-schema:migrate": "tsx src/scripts/migrate-managed-workflow-schema.ts migrate",
     "workflow-schema:verify": "tsx src/scripts/migrate-managed-workflow-schema.ts verify",
     "workflow-references:backfill": "tsx src/scripts/backfill-project-references.ts",
-    "workflow-storage:migrate": "tsx src/scripts/migrate-workflow-storage.ts migrate",
-    "workflow-storage:freeze-source": "tsx src/scripts/migrate-workflow-storage.ts freeze-source",
-    "workflow-storage:precopy": "tsx src/scripts/migrate-workflow-storage.ts precopy",
-    "workflow-storage:verify": "tsx src/scripts/migrate-workflow-storage.ts verify",
     "workflow-storage:dangerously-nuke-managed-state": "tsx src/scripts/dangerously-nuke-managed-workflow-storage.ts",
     "test": "node ../../deploy/studio-server/scripts/run-api-tests.mjs",
     "test:files": "tsx --test --test-concurrency=1",
@@ -51,7 +45,6 @@
     "test:statistics-managed": "tsx src/tests/recording-statistics-managed.integration.ts",
     "test:recording-durability-managed": "tsx src/tests/recording-durability-managed.integration.ts",
     "recording-durability:measure": "tsx src/tests/recording-durability-managed.integration.ts --measure",
-    "test:migration-managed": "yarn build && tsx src/tests/workflow-storage-migration-managed.integration.ts",
     "test:workflow-events-managed": "tsx src/tests/workflow-events-managed.integration.ts"
   },
   "dependencies": {
@@ -82,7 +75,6 @@
     "@types/ws": "^8.18.1",
     "@types/yazl": "^3.3.0",
     "esbuild": "0.25.12",
-    "json-stream-es": "^1.2.1",
     "tsx": "^4.6.2",
     "typescript": "^5.7.3"
   }

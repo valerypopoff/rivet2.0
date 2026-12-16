@@ -11,8 +11,7 @@ opt-out. Use the [release procedure](release.md) for changes to recorded data.
 Managed recording traces now support `identity`, `gzip` and Brotli (`br`) in the
 existing hash/length descriptor. New managed traces default to Brotli quality 4;
 the existing explicit compression setting still overrides the default. Projects
-and datasets retain their codecs. Legacy filesystem/SQLite writers reject an
-explicit `br` setting, and otherwise preserve their format. Search workers and
+and datasets retain their codecs. Search workers and
 playback decode all managed codecs with the same integrity and output-size checks.
 
 Deploy compatible readers before enabling a new codec. Recompression skips every
@@ -290,8 +289,8 @@ can finish in either order. A child, larger capture or job without a durable
 root handle waits for exclusive access. Later jobs cannot pass it.
 
 Only the serving backend for the dedicated `execution` profile enables an
-upload worker per workflow store. Combined servers and offline migrations
-use the ordinary client. The worker runs the S3 SDK for durable trace PUTs.
+upload worker per workflow store. Combined servers use the ordinary
+client. The worker runs the S3 SDK for durable trace PUTs.
 This keeps signing and request processing off the
 event loop that serves endpoint requests. The worker accepts up to four
 concurrent transfers of at most 1 MiB of stored bytes each. It copies only the

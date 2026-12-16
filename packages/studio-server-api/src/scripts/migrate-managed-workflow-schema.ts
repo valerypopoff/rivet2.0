@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { createPostgresPool } from '../managed-postgres-pool.js';
 
 import { getManagedDbPoolConfig, withManagedDbRetry } from '../routes/workflows/managed/db.js';
 import {
@@ -6,12 +6,8 @@ import {
   verifyManagedWorkflowSchema,
   type ManagedWorkflowSchemaMode,
 } from '../routes/workflows/managed/schema-migrations.js';
-import {
-  getManagedWorkflowStorageConfig,
-  getManagedWorkflowStorageConfigFromSettings,
-} from '../routes/workflows/storage-config.js';
+import { getManagedWorkflowStorageConfigFromSettings } from '../routes/workflows/storage-config.js';
 import { readDeploymentStorageBootstrapSettings } from '../deployment-storage-settings.js';
-import { assertVmMigrationTargetMayServe } from '../vm-migration-target-gate.js';
 import { assertManagedSchemaMigrationSafe } from '../managed-schema-cutover.js';
 import { checkDeploymentIdentity, withDeploymentMigration } from '../deployment-identity.js';
 
@@ -27,14 +23,12 @@ async function main(): Promise<void> {
   const deployment = process.env.RIVET_INSTALLATION_ID;
   if (replicated && command === 'migrate' && !deployment)
     throw new Error('Deployment migration requires an installation identity.');
-  const storageConfig = replicated
-    ? getManagedWorkflowStorageConfigFromSettings(readDeploymentStorageBootstrapSettings())
-    : getManagedWorkflowStorageConfig();
+  // The first migration runs before app_settings exists, including on a single server.
+  const storageConfig = getManagedWorkflowStorageConfigFromSettings(readDeploymentStorageBootstrapSettings());
   const config = getManagedDbPoolConfig(storageConfig);
-  const pool = new Pool(config);
+  const pool = createPostgresPool(config);
   try {
     const prepare = async () => {
-      await assertVmMigrationTargetMayServe(pool);
       if (command === 'migrate') await assertManagedSchemaMigrationSafe(pool);
       else await checkDeploymentIdentity(pool, deployment);
       return withManagedDbRetry(`managed schema ${command}`, () =>

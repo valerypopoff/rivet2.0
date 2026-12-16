@@ -15,7 +15,7 @@ import type {
   WorkflowRunStatisticsCatalogResponse,
   WorkflowRunStatisticsQuery,
   WorkflowRunStatisticsResponse,
-  WorkflowRunStatisticsSurface,
+  WorkflowRunStatisticsView,
 } from '../../../../../studio-server-shared/workflow-recording-types.js';
 import { WORKFLOW_PROJECT_EXTENSION } from '../../../../../studio-server-shared/workflow-types.js';
 import { createHttpError } from '../../../utils/httpError.js';
@@ -471,18 +471,9 @@ export function createManagedWorkflowRecordingService(options: ManagedWorkflowRe
       const offset = (normalizedPage - 1) * normalizedPageSize;
       // Empty workflow ID represents the all-workflow scope, never a stored ID.
       // Keep its bound parameter so cursor/limit placeholders use the same positions in both scopes.
-      const workflowClause = recordingWorkflowScopeClause(
-        workflowId,
-        includeSubgraphRuns,
-        'managed',
-        1,
-        runScope,
-        statusFilter,
-      );
+      const workflowClause = recordingWorkflowScopeClause(workflowId, includeSubgraphRuns, 1, runScope, statusFilter);
       const countsClause =
-        runScope === 'families'
-          ? recordingWorkflowScopeClause(workflowId, includeSubgraphRuns, 'managed')
-          : workflowClause;
+        runScope === 'families' ? recordingWorkflowScopeClause(workflowId, includeSubgraphRuns) : workflowClause;
       const inputAfterCursor = inputFilter
         ? parseWorkflowRecordingInputAfter(inputAfter, {
             workflowId,
@@ -558,7 +549,7 @@ export function createManagedWorkflowRecordingService(options: ManagedWorkflowRe
             ORDER BY created_at DESC, recording_id DESC
             LIMIT ${limitParameter} OFFSET ${offsetParameter}
           )
-          SELECT recording_page.*${inputFilter ? '' : `, ${recordingHasSubRunsSql('managed', 'recording_page')} AS has_sub_runs`}
+          SELECT recording_page.*${inputFilter ? '' : `, ${recordingHasSubRunsSql('recording_page')} AS has_sub_runs`}
           FROM recording_page
           ORDER BY created_at DESC, recording_id DESC
         `,
@@ -605,7 +596,7 @@ export function createManagedWorkflowRecordingService(options: ManagedWorkflowRe
             FROM workflow_recordings
             WHERE ${workflowClause} ${filterClause} AND recording_id = ANY($2::text[])
           )
-          SELECT recording_matches.*, ${recordingHasSubRunsSql('managed', 'recording_matches')} AS has_sub_runs
+          SELECT recording_matches.*, ${recordingHasSubRunsSql('recording_matches')} AS has_sub_runs
           FROM recording_matches`,
                   [workflowId, selected.map((row) => row.recording_id)],
                   signal,
@@ -687,17 +678,17 @@ export function createManagedWorkflowRecordingService(options: ManagedWorkflowRe
     },
 
     async listWorkflowRunStatisticsCatalog(
-      surface: WorkflowRunStatisticsSurface,
+      view: WorkflowRunStatisticsView,
     ): Promise<WorkflowRunStatisticsCatalogResponse> {
       await deps.initialize();
-      const query = recordingStatisticsCatalogSql('postgres', surface, !!evidence);
+      const query = recordingStatisticsCatalogSql(view, !!evidence);
       const rows = await deps.queryRows<RecordingStatisticsSqlRow>(deps.pool, query.sql, query.values);
-      return buildWorkflowRunStatisticsCatalog(rows.map(statisticsSqlRow), surface);
+      return buildWorkflowRunStatisticsCatalog(rows.map(statisticsSqlRow), view);
     },
 
     async getWorkflowRunStatistics(query: WorkflowRunStatisticsQuery): Promise<WorkflowRunStatisticsResponse> {
       await deps.initialize();
-      const statement = recordingStatisticsRowsSql('postgres', query, !!evidence);
+      const statement = recordingStatisticsRowsSql(query, !!evidence);
       const rows = await deps.queryRows<RecordingStatisticsSqlRow>(deps.pool, statement.sql, statement.values);
       const result = buildWorkflowRunStatistics(rows.map(statisticsSqlRow), query, { includeCost: true });
       if (evidence) {

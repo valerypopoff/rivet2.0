@@ -4,7 +4,7 @@ import type { NodeHttpHandlerOptions } from '@smithy/node-http-handler';
 
 import type { RuntimeHealthCheckContext } from './runtime-health.js';
 
-export const MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS = 10_000;
+export { MANAGED_POSTGRES_CONNECTION_TIMEOUT_MS } from '@valerypopoff/rivet-studio-server-bootstrap/postgres.mjs';
 export const MANAGED_OBJECT_STORAGE_CONNECTION_TIMEOUT_MS = 10_000;
 export const MANAGED_OBJECT_STORAGE_SOCKET_TIMEOUT_MS = 60_000;
 

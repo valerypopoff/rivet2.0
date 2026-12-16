@@ -1,14 +1,13 @@
 import {
-  DeleteObjectsCommand,
   GetObjectCommand,
   HeadBucketCommand,
-  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
   type S3ClientConfig,
 } from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 
+import { deleteManagedObjectBatch, listManagedObjectPages } from '../../managed-object-cleanup.js';
 import { createManagedObjectStorageHttpHandlerOptions } from '../../managed-health.js';
 import { createManagedBucketCommand } from '../../managed-bucket-creation.js';
 import { observeObjectStorageOperation } from '../../metrics.js';
@@ -50,11 +49,6 @@ export function getRuntimeLibrariesBlobKeyWithPrefix(prefix: string, key: string
   return `${normalizeKeyPrefix(prefix)}${normalizeBlobKey(key)}`;
 }
 
-export function stripRuntimeLibrariesBlobPrefix(prefix: string, key: string): string {
-  const normalizedPrefix = normalizeKeyPrefix(prefix);
-  return normalizedPrefix && key.startsWith(normalizedPrefix) ? key.slice(normalizedPrefix.length) : key;
-}
-
 export function createRuntimeLibrariesBlobKey(...segments: string[]): string {
   return segments
     .filter(Boolean)
@@ -91,43 +85,12 @@ export async function listRuntimeLibrariesBlobObjects(
     const client = new S3Client(createRuntimeLibrariesS3ClientConfig(config));
     const prefix = getRuntimeLibrariesBlobPrefix(config.objectStoragePrefix);
     const objects: RuntimeLibrariesBlobObject[] = [];
-    const seenContinuationTokens = new Set<string>();
-    let continuationToken: string | undefined;
-
     try {
-      while (true) {
-        const response = await client.send(
-          new ListObjectsV2Command({
-            Bucket: config.objectStorageBucket,
-            Prefix: prefix,
-            ContinuationToken: continuationToken,
-          }),
-        );
-
-        for (const entry of response.Contents ?? []) {
-          if (!entry.Key) {
-            continue;
-          }
-
-          objects.push({
-            key: stripRuntimeLibrariesBlobPrefix(prefix, entry.Key),
-            size: typeof entry.Size === 'number' ? entry.Size : 0,
-            lastModified: entry.LastModified ? entry.LastModified.toISOString() : null,
-          });
+      for await (const page of listManagedObjectPages(client, config.objectStorageBucket, prefix)) {
+        for (const object of page) {
+          // Ignore the optional zero-length folder marker at the prefix itself.
+          if (object.key !== prefix) objects.push({ ...object, key: object.key.slice(prefix.length) });
         }
-
-        if (!response.IsTruncated) {
-          break;
-        }
-
-        if (!response.NextContinuationToken) {
-          throw new Error('Runtime-library object listing was truncated without a continuation token.');
-        }
-        if (seenContinuationTokens.has(response.NextContinuationToken)) {
-          throw new Error('Runtime-library object listing returned the same continuation token more than once.');
-        }
-        seenContinuationTokens.add(response.NextContinuationToken);
-        continuationToken = response.NextContinuationToken;
       }
     } finally {
       client.destroy();
@@ -140,7 +103,7 @@ export async function deleteRuntimeLibrariesBlobObjects(
   config: ManagedRuntimeLibrariesConfig,
   keys: string[],
 ): Promise<number> {
-  const uniqueKeys = Array.from(new Set(keys.map((key) => key.trim()).filter(Boolean)));
+  const uniqueKeys = Array.from(new Set(keys.filter(Boolean)));
 
   if (uniqueKeys.length === 0) {
     return 0;
@@ -148,31 +111,13 @@ export async function deleteRuntimeLibrariesBlobObjects(
 
   return observeObjectStorageOperation('runtime_libraries', 'delete_many', async () => {
     const client = new S3Client(createRuntimeLibrariesS3ClientConfig(config));
+    const prefix = getRuntimeLibrariesBlobPrefix(config.objectStoragePrefix);
     let deletedCount = 0;
 
     try {
       for (let index = 0; index < uniqueKeys.length; index += 1_000) {
-        const batch = uniqueKeys.slice(index, index + 1_000);
-        const response = await client.send(
-          new DeleteObjectsCommand({
-            Bucket: config.objectStorageBucket,
-            Delete: {
-              Objects: batch.map((key) => ({
-                Key: getRuntimeLibrariesBlobKeyWithPrefix(config.objectStoragePrefix, key),
-              })),
-              Quiet: true,
-            },
-          }),
-        );
-        if (response.Errors?.length) {
-          const details = response.Errors.slice(0, 3)
-            .map((error) => `${error.Key ?? 'unknown key'} (${error.Code ?? 'unknown error'})`)
-            .join(', ');
-          throw new Error(
-            `Runtime-library artifact deletion failed for ${response.Errors.length} object(s): ${details}`,
-          );
-        }
-        deletedCount += batch.length;
+        const batch = uniqueKeys.slice(index, index + 1_000).map((key) => prefix + key);
+        deletedCount += await deleteManagedObjectBatch(client, config.objectStorageBucket, prefix, batch);
       }
     } finally {
       client.destroy();
