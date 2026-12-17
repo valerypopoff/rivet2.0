@@ -46,6 +46,10 @@ static model shows the notice; absent/blank Model resolves to its provider
 default. OpenAI and unverified custom models do not show that claim. Model input
 ports hide it because the actual model is determined at runtime. This metadata
 controls explanatory text only, not execution, pricing rates or saved model IDs.
+Run and Profile trim surrounding whitespace from the selected model ID before
+checking capabilities, sending requests and calculating Cost. Only an unset or
+blank static model uses the provider default. An enabled Model port requires a
+nonblank string, even if a saved selection exists.
 Pricing lives in its own initially collapsed **Token pricing** settings group,
 shared with LLM nodes via `getTokenPricingEditor`. Folding is presentation-only
 and preserves settings. The panel labels stored rates **Default rates**, offers
@@ -813,9 +817,8 @@ Stop the simulation afterwards. No live model quality/access claim is implied.
 
 ### Experimental Jev images
 
-[TypeSafe's image contract](https://docs.typesafe.ai/images), verified 2026-10-24,
-supports `jev-1.13.0`, `jev-1.14.0`, `jev-latest` and `jev-preview`. It is explicitly
-experimental, not a provider production-readiness guarantee. The shared Model
+[TypeSafe's image contract](https://docs.typesafe.ai/images) supports all
+versions listed in `JEV_MODELS`. Images remain experimental. The shared Model
 inspector in run/Profile nodes displays this warning. Unknown models remain
 image-incapable until their contract is verified.
 
@@ -823,19 +826,19 @@ image-incapable until their contract is verified.
 base64 and assembled user text/image messages. It creates per-request UUID asset
 references in the original part/message order, with one `assets` entry per distinct
 image. Each entry contains `type: image`, `format: png|jpg` and raw `data_base64`
-without a data-URL prefix. The HTTP runner adds `TypeSafe-Danger-Zone-Images: true`
-only for image requests, through a provider-owned header hook; no graph-authored
-headers or endpoints are accepted. Text-only JSON/message behavior stays unchanged.
-Build the wire once, so retries reuse identical asset references and bytes.
+without a data-URL prefix. Retries reuse identical asset references and bytes.
+
+Question preparation returns image metadata separately from the serializable
+question. The provider reuses it for image limits and adds
+`TypeSafe-Danger-Zone-Images: true` from `imageRequestHeaders` only when the
+request contains images. Graphs cannot supply headers or endpoints.
 
 Preflight accepts PNG/JPEG, 280–1568 pixels on each side and at most 16 MiB decoded
 per image. The shared 32 MiB request and resource limits still apply. Jev validates
 full image content (including animated PNG rejection), processed/expanded image
 size and token/context limits; Rivet's header inspection is not a decoder. No
 automatic resizing, format conversion or experimental long-context header is added.
-Usage already includes image input tokens: charge the ordinary Jev input rate once.
-For Jev, Bounding Box requires the verified 1.14 models described below. Question-local
-Instructions use the same image contract.
+Usage includes image tokens in the input total. Apply the standard rate once.
 
 `JevImages.test.ts` covers inline/Profile use, aliases, ordered/repeated images,
 PNG/JPEG assets, retry stability, Cost, unchanged text requests and local limits.
@@ -855,17 +858,12 @@ postman simulation run postman/simulations/rivet-jev-images.sim.yaml --port 4921
 yarn workspace @valerypopoff/rivet2-core exec tsx scripts/check-jev-image-simulation.mts
 ```
 
-Run the second command in another terminal. It uses only the loopback mock, fixture
-credentials and actual fetch/parser paths; it never calls Jev. The repo-owned mock
-models the verified Noul/Box/image subset and rejects missing opt-in headers; unmatched
-paths/types return 501. The owner-mock lookup required unavailable Postman login,
-and Orbit discovery was unavailable, so this uses the primary documentation rather
-than claiming upstream-mock or live-account qualification. Check simulation request
-events for sixteen 200s (Jev shared State, Jev/OpenAI question Instructions and
-Jev Bounding Box with shared/local images in both modes) and two deliberate
-missing-header 400s. Stop the simulation afterward. The simulation also has an
-OpenAI member; its narrow handler supports the predicate/image contract exercised
-here and returns 501 for unmodeled operations. See its sibling context document.
+Run the second command in another terminal. It sends a synthetic PNG and
+fixture credentials to [local Jev and OpenAI handlers](../postman/simulations/rivet-jev-images.context.md).
+The script checks inline and Profile requests, including the version returned
+for each Jev alias, the `jev-1.16.0` Box response and standard Cost. Expect
+sixteen HTTP 200 responses and two deliberate HTTP 400 responses for missing
+image headers. Stop the simulation afterward. No live account is required.
 
 The provider boundary snapshots all State/questions/images before IO and submits the complete question batch in one request per candidate, subject to the existing retry policy. There is no image-based grouping, repeated State for different question scopes, usage aggregation, or multi-request diagnostic envelope. Inline mode has one candidate; profile mode advances only after the previous candidate fails or is suspended. Request/response diagnostics retain the winning native single-call JSON shape and can contain full image data, so they must be treated as sensitive. The obsolete question `images` field is still rejected, with guidance to use Question Instructions for local evidence or run State for shared evidence; never silently discard images or promote question evidence to shared State.
 
@@ -935,8 +933,8 @@ No live provider key is needed. Keep browser/HTTP artifacts out of source contro
 ### Bounding Box questions
 
 The Question editor labels native `type: 'box'` as **Bounding Box**. The
-[Jev Box contract](https://docs.typesafe.ai/primitives/box) requires 1.14;
-`JEV_BOX_MODELS` allows only `jev-1.14.0`, `jev-latest` and `jev-preview`.
+[Jev Box contract](https://docs.typesafe.ai/primitives/box) requires 1.14 or later.
+`JEV_BOX_MODELS` allows `jev-1.16.0`, `jev-1.14.0`, `jev-latest` and `jev-preview`.
 `supportsBoxQuestions` is separate from image capability (Jev 1.13 has images
 but no Box). Liquid enables Box only for `d1.3-ultra`. Other models fail as `capability` before
 HTTP; ordered Profile fallback preserves the complete mixed question batch.
@@ -1196,7 +1194,16 @@ authored metric-name overrides, and incomplete-pricing semantics.
 
 Rates were rechecked against the primary provider documentation on 2026-10-07. Charge the successful response's aggregate `usage.input_tokens` once: do not estimate tokens from text length/base64 bytes, multiply by question count, or add image tokens separately. [Liquid's usage contract](https://docs.liquid.ai/lfm/models/d1) includes shared images once per request, even with multiple questions. Jev reports request-level usage. OpenAI Decisions' cache-read, cache-write and output charges are zero; do not import Chat/Responses caching discounts or output rates even if those detail fields are present. Its long-context threshold uses `input_tokens`, not `total_tokens` or output tokens. `ClassifierCredentialsAndPricing.test.ts` exercises these rules through the calculator and real Evaluate nodes, with multi-question text/image evidence, diagnostics, Usage details on/off, tiny fractional USD costs, and both sides of the context threshold.
 
-Core's provider registry owns exact model-pricing groups. Both requested and returned model IDs must belong to the same verified group; do not infer rates from prefixes or treat aliases as proof about a future returned version. [TypeSafe's models](https://docs.typesafe.ai/models), rechecked on 2026-10-24, document `jev-1.13.0` and `jev-1.14.0` at $0.042/MTok input with free output. Both `jev-latest` and `jev-preview` currently resolve to 1.14.0. All four IDs belong to the verified Jev pricing group; an unlisted future version remains unpriced. Regression tests cover explicit 1.14.0 and alias requests through both inline and profile modes, with Usage details on/off. Liquid `d1.3-ultra` costs $0.042/MTok input with free output. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
+Core's provider registry owns exact model-pricing groups. Both requested and
+returned model IDs must belong to the same verified group. Never infer rates
+from a prefix or an alias that resolves to an unknown version.
+
+`JEV_MODELS` lists `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0`, `jev-latest` and
+`jev-preview` for the Run and Profile selectors, standard pricing and image
+support. The UI and usage estimates use [TypeSafe's standard rate](https://docs.typesafe.ai/models)
+of $0.042 per million input tokens with free output. Temporary discounts are excluded.
+
+Liquid `d1.3-ultra` costs $0.042/MTok input with free output. Liquid's documented paid `d1` rate is $0.02/MTok input, rechecked on 2026-10-26; `d1.1`, `d1:free` and unrecognized IDs have unknown pricing here, not assumed paid or zero. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) prices `gpt-6-luna` input at $0.10/MTok with free output, cached reads at $0.01/MTok and cache writes at $0.125/MTok; its [model documentation](https://developers.openai.com/api/docs/models/gpt-6-luna) doubles input and cache rates for the entire request above 272,000 input tokens. Regional/account-specific premiums are not inferred from token usage.
 
 `calculateClassifierUsageCost` receives requested/returned identities and safe successful-response usage. `modelPricing` supports explicit alias groups and long-context rates; the legacy descriptor `pricing` shorthand now applies only when both IDs exactly match `defaultModel`. No identities or unknown pricing returns `undefined`, excluding Cost and omitting Usage.totalCost while preserving Answers/Usage. The same result feeds both outputs and existing GraphProcessor accumulation. Tests cover strict credential selection with conflicting sources, new-node/legacy Automatic behavior, unpriced models, mismatched identities, aliases, threshold boundaries and real graph accounting.
 

@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import {
-  ClassifierQuestionNodeImpl,
-  ClassifierEvaluateNodeImpl,
-  ClassifierProfileNodeImpl,
-} from '../../../src/index.js';
+import { ClassifierQuestionNodeImpl, ClassifierEvaluateNodeImpl } from '../../../src/index.js';
 import type { InternalProcessContext } from '../../../src/model/ProcessContext.js';
-import type { ClassifierQuestionDefinition } from '../../../src/model/classifier/types.js';
 import { getClassifierProvider } from '../../../src/model/classifier/providers.js';
 import { validateClassifierEvaluationResponse } from '../../../src/model/classifier/response.js';
+import { buildClassifierProfile, jevResponseModel } from '../Classifier.testUtils.js';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -35,12 +31,6 @@ const context = (): InternalProcessContext =>
     contextValues: {},
     getGlobal: () => undefined,
   }) as InternalProcessContext;
-async function buildProfile(provider: string, model: string) {
-  const node = ClassifierProfileNodeImpl.create();
-  Object.assign(node.data, { provider, model, apiKeySource: 'classifier-settings' });
-  const { profile } = await new ClassifierProfileNodeImpl(node).process({}, { ...context(), node });
-  return profile!;
-}
 
 const reply = (answer: unknown = { type: 'box', box, confidence: 0.92 }) => ({
   model: 'jev-1.14.0',
@@ -89,6 +79,8 @@ void test('Verified Jev Box models execute in inline/Profile modes with either s
     ['jev-1.14.0', 'inline', true],
     ['jev-preview', 'profile', true],
     ['jev-1.14.0', 'profile', false],
+    ['jev-1.16.0', 'profile', false],
+    ['jev-1.16.0', 'inline', true],
   ] as const) {
     const question = ClassifierQuestionNodeImpl.create();
     Object.assign(question.data, {
@@ -105,6 +97,7 @@ void test('Verified Jev Box models execute in inline/Profile modes with either s
     node.data.configurationMode = mode;
     node.data.outputResponseBody = true;
     if (mode === 'inline') node.data.model = model;
+    const response = { ...reply(), model: jevResponseModel(model) };
     let calls = 0;
     let sent: any;
     let headers: Headers | undefined;
@@ -112,20 +105,21 @@ void test('Verified Jev Box models execute in inline/Profile modes with either s
       calls++;
       sent = JSON.parse(String(init?.body));
       headers = new Headers(init?.headers);
-      return Response.json(reply());
+      return Response.json(response);
     };
     const output = await new ClassifierEvaluateNodeImpl(node).process(
       {
         question1: built.question,
         ...(!local ? { state: image } : {}),
-        classifierProfile: mode === 'profile' ? await buildProfile('jev', model) : undefined,
+        classifierProfile:
+          mode === 'profile' ? await buildClassifierProfile(context(), { provider: 'jev', model }) : undefined,
       },
       context(),
     );
     assert.equal(calls, 1);
     assert.equal(sent.model, model);
-    assert.deepEqual(output.answers!.value, reply().answers);
-    assert.deepEqual(output.responseBody!.value, reply());
+    assert.deepEqual(output.answers!.value, response.answers);
+    assert.deepEqual(output.responseBody!.value, response);
     assert.equal(output.cost!.value, (290 * 0.042) / 1_000_000);
     assert.equal(headers!.get('TypeSafe-Danger-Zone-Images'), 'true');
     const references = Object.keys(sent.assets);
@@ -162,7 +156,7 @@ void test('Liquid Ultra Profile sends one shared image and bills the entire box 
   };
   const output = await new ClassifierEvaluateNodeImpl(node).process(
     {
-      classifierProfile: await buildProfile('liquid', model),
+      classifierProfile: await buildClassifierProfile(context(), { provider: 'liquid', model }),
       state: image,
       question1: { type: 'object[]', value: [q, { ...q, questionId: 'other', instructions: 'Find the plate' }] },
     },
@@ -249,16 +243,19 @@ void test('Unsupported Box models, absent visible images and explicit criteria a
     liquid.evaluate({ ...ultra, questions: [{ ...q, instructions: '', instructionsMessages: args.stateMessages }] }),
     /does not support images in question instructions/,
   );
-  for (const questions of [
-    [q],
-    [q, { questionId: 'other', type: 'noul', instructions: '', instructionsMessages: args.stateMessages }],
-  ])
+  const other = {
+    questionId: 'other',
+    type: 'noul' as const,
+    instructions: '',
+    instructionsMessages: args.stateMessages,
+  };
+  for (const questions of [[q], [q, other], [other, q]])
     await assert.rejects(
       getClassifierProvider('jev').evaluate({
         ...args,
-        model: 'jev-latest',
+        model: 'jev-1.16.0',
         stateMessages: undefined,
-        questions: questions as ClassifierQuestionDefinition[],
+        questions,
       }),
       /requires an image.*shared State.*own Instructions/,
     );
@@ -314,7 +311,10 @@ void test('Box responses require own finite coordinates and confidence but prese
 });
 
 void test('Box can share a batch with Noul and incompatible Profiles fall through without splitting or reinterpreting it', async () => {
-  const profiles = [(await buildProfile('jev', 'jev-1.13.0')).value, (await buildProfile('jev', 'jev-1.14.0')).value];
+  const profiles = [
+    (await buildClassifierProfile(context(), { provider: 'jev', model: 'jev-1.13.0' })).value,
+    (await buildClassifierProfile(context(), { provider: 'jev', model: 'jev-1.14.0' })).value,
+  ];
   let calls = 0;
   globalThis.fetch = async (_url, init) => {
     calls++;

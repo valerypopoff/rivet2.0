@@ -7,7 +7,7 @@ import { graphState } from '../state/graph';
 import { type BuiltInNodes, type GraphInputNode, type PortId } from '@valerypopoff/rivet2-core';
 import { max, range } from 'lodash-es';
 import { css } from '@emotion/react';
-import { evaluationsState } from '../state/evaluations';
+import { evaluationLibraryLoadState, evaluationsState } from '../state/evaluations';
 import Button from '@atlaskit/button';
 import { overlayOpenState } from '../state/ui';
 import { useDataRefs } from '../providers/ProvidersContext.js';
@@ -51,6 +51,7 @@ export const AddRunInputsToEvaluationModal: FC<{
   const [selectedExecutionNum, setSelectedExecutionNum] = useState(1);
   const [selectedSuiteId, setSelectedSuiteId] = useState<string | undefined>(undefined);
   const [{ data, datasets }, setEvaluationsState] = useAtom(evaluationsState);
+  const evaluationLoad = useAtomValue(evaluationLibraryLoadState);
   const setOverlay = useSetAtom(overlayOpenState);
   const dataRefs = useDataRefs();
 
@@ -147,7 +148,11 @@ export const AddRunInputsToEvaluationModal: FC<{
         <Modal onClose={onClose} width="large">
           <AppModalHeader title="Add run inputs to evaluation dataset" onClose={onClose} />
           <ModalBody>
-            {numExecutions === 0 ? (
+            {evaluationLoad ? (
+              <p>
+                {evaluationLoad.failure ? 'Open Evaluations to retry loading your datasets.' : 'Loading evaluations…'}
+              </p>
+            ) : numExecutions === 0 ? (
               <p>Could not find any graph input nodes that have executed.</p>
             ) : (
               <div css={body}>
@@ -188,7 +193,7 @@ export const AddRunInputsToEvaluationModal: FC<{
             <Button onClick={onClose}>Close</Button>
             <Button
               appearance="primary"
-              isDisabled={numExecutions === 0 || selectedSuiteId == null}
+              isDisabled={!!evaluationLoad || numExecutions === 0 || selectedSuiteId == null}
               onClick={addInputsToDataset}
             >
               Add inputs

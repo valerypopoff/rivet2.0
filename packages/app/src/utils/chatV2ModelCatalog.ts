@@ -362,8 +362,7 @@ export function invalidateChatV2DiscoveredModelOptions(
   modelCatalogCache.delete(getChatV2ModelCatalogCacheKey(provider, context));
 }
 
-export function prefetchChatV2DiscoveredModelOptions(context: ChatModelCatalogContext): void {
-  for (const provider of ['openai', 'anthropic', 'google', 'openrouter'] as const) {
-    void getChatV2DiscoveredModelOptions(provider, context);
-  }
+export async function prefetchChatV2DiscoveredModelOptions(context: ChatModelCatalogContext): Promise<void> {
+  const providers = ['openai', 'anthropic', 'google', 'openrouter'] as const;
+  await Promise.all(providers.map((provider) => getChatV2DiscoveredModelOptions(provider, context)));
 }

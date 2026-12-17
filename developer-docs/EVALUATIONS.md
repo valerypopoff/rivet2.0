@@ -187,6 +187,12 @@ An older installation can have an aggregate record and individually written arti
 
 ### Desktop upgrades
 
+Desktop and standalone browser providers set `localLibrary` even when a legacy adapter handles run history. Check this flag because class identity can change across module reloads. Explicit hosted stores retain the [hosted startup contract](#hosted-store-contract).
+
+`LocalEvaluationRunStore.getLibrary()` runs in the background. While it loads or waits for **Retry loading evaluations**, the editor stays usable. Rivet disables library edits, **Open in Evaluations** in Prompt Designer and adding run inputs to an evaluation dataset. Hydration alone never writes an empty library. Local edits go directly to the store's write queue. Changing the storage owner invalidates the previous load and its retry control.
+
+Recovered tabs can reopen without rereading their files. The local workspace checkpoint therefore keeps pending legacy attachments under `pendingEvaluationImports` by project ID, including inactive bundle members. Merge them against the real library's migration markers. Clear each pending entry only after its import is confirmed or its contents are found invalid. Before replacing an affected project or sidecar, `flushProjectEvaluationsState` waits for that write or retries a failed save. Other projects can save independently.
+
 The first desktop connection uses [the desktop source marker](APP-ARCHITECTURE.md#app-owned-local-databases) before any reads or writes. An explicit hosted store bypasses this path.
 
 1. For an existing `evaluations.sqlite3` in the Tauri application-local-data directory, the upgrade command opens the database read-only with the system library (`winsqlite3.dll`, `/usr/lib/libsqlite3.dylib` or `libsqlite3.so.0`). It checks the earlier `webview-evaluations-v1` adoption marker. Unmarked, nonempty data requires recovery. A completed source takes precedence even when it contains zero rows.
@@ -194,9 +200,11 @@ The first desktop connection uses [the desktop source marker](APP-ARCHITECTURE.m
 3. IndexedDB stages original strings separately from pre-upgrade WebView keys. It checks the library envelope, verifies each value and compares the number of distinct keys and staged rows with the source count. Only the last transaction activates the copy. A concurrent window rechecks the marker before writing. A retry can replay matching rows. Only an unpublished partial copy is replaceable when the old source changes.
 4. Once the source is selected, the marker bypasses native access on future launches. No changes are synchronized back to the old file. Keep the same WebView profile and origin across releases. Clearing its site data can erase changes made since the upgrade.
 
-If initialization fails, leave the profile and original files intact. Close older Rivet windows, check available space and access to the system library, then retry. When backing up or recovering, close Rivet and keep the database with any `-wal` and `-shm` files. A stale browser copy can contain deliberately deleted resources. Never merge it automatically or mark a partial import complete.
+If SQLite reports [`SQLITE_CANTOPEN` (14)](https://sqlite.org/rescode.html#cantopen) before the first page is sent, Rivet retries once on a private temporary copy of the database and WAL. Only the copy opens for writing. The copy's SQLite connection cannot observe changes to the original, so compare both files byte for byte before activation. A rollback journal or any mismatch stops recovery. After sending any page, abort on error to avoid combining different snapshots.
 
-Run `yarn workspace @valerypopoff/rivet-app test:files src/providers/EvaluationRunStore.test.ts src/providers/ProvidersContext.test.ts` and `cargo test --manifest-path packages/app/src-tauri/Cargo.toml --locked` to check the store and the upgrade reader.
+If the import fails, keep the WebView profile and original files intact. Close older Rivet windows, check free space and file access, then choose **Evaluations → Retry loading evaluations**. This retries in place without resetting the workspace. For a backup, close Rivet and keep the database with any `-wal` and `-shm` files. A stale browser copy can contain deliberately deleted resources. Never merge it automatically or mark a partial import complete.
+
+Run `yarn workspace @valerypopoff/rivet-app test:files src/hooks/useInitializeWorkspace.test.tsx src/hooks/workspaceHost/useWorkspaceHostSave.test.tsx src/providers/EvaluationRunStore.test.ts` and `cargo test --manifest-path packages/app/src-tauri/Cargo.toml --locked`. With the [source Vite server](studio-server/development.md) running, `yarn studio-server:ui:observe desktop-evaluation-startup.spec.ts` checks a stalled import, error 14, retry in place, and persistence of the first edit across reload.
 
 ### Execution event accounting
 

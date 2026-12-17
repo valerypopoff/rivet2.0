@@ -16,11 +16,10 @@ import {
   GOOGLE_DEFAULT_CREDENTIAL_NAMES,
 } from './credentials.js';
 import type { DataValue } from '../DataValue.js';
-import { assertLiquidImageLimits } from './images.js';
+import { assertLiquidImageLimits, type PreparedClassifierImage } from './images.js';
 import {
   prepareClassifierState,
   inlineDecisionMessages,
-  inspectStateMessages,
   systemOneState,
   type ClassifierStateMessage,
   type PreparedClassifierState,
@@ -30,7 +29,7 @@ import { createOpenAIDecisionRequest, validateOpenAIDecisionResponse } from './o
 import { assertGeminiDecisionLimits, createGeminiDecisionRequest, normalizeGeminiDecisionResponse } from './gemini.js';
 import { assertPerplexityDecisionLimits, PERPLEXITY_DECISION_MODELS } from './perplexity.js';
 import { prepareClassifierQuestion, createQuestionMap } from './questions.js';
-import { assertJevImageLimits, JEV_IMAGE_MODELS, JEV_BOX_MODELS, createJevDecisionRequest } from './jev.js';
+import { assertJevImageLimits, JEV_MODELS, JEV_BOX_MODELS, createJevDecisionRequest } from './jev.js';
 import { assertSubQDecisionLimits, SUBQ_DECISION_MODELS, subqDecisionState, subqDecisionLimits } from './subq.js';
 import { classifierArrayValues } from './json.js';
 import { assertBasetenDecisionLimits, BASETEN_DECISION_MODELS, basetenDecisionState } from './baseten.js';
@@ -61,7 +60,7 @@ export const PERPLEXITY_DECISIONS_ENDPOINT = 'https://api.perplexity.ai/v1/decis
 export const SUBQ_DECISIONS_ENDPOINT = 'https://api.subq.ai/v1/systemone';
 export const BASETEN_DECISIONS_ENDPOINT = 'https://inference.baseten.co/v1/systemone';
 
-/** Jev 1.13/1.14 USD rates, verified 2026-10-24: https://docs.typesafe.ai/models */
+/** Use standard USD rates for estimates, excluding temporary promotions. https://docs.typesafe.ai/models */
 export const JEV_TOKEN_PRICING = {
   inputPerMillionTokens: 0.042,
   outputPerMillionTokens: 0,
@@ -185,13 +184,16 @@ type ClassifierProviderSpec = Omit<ClassifierProvider, 'evaluate' | 'evaluateInp
   requestLimits?(model: string): { maxRequestBytes: number; maxChoiceOptions: number };
   endpoint: string;
   buildRequest(args: PreparedClassifierEvaluation): Record<string, unknown>;
-  requestHeaders?(args: PreparedClassifierEvaluation): Record<string, string>;
+  imageRequestHeaders?: Record<string, string>;
   authHeaders?(apiKey: string): Record<string, string>;
   /** Project native JSON for both answer validation and per-attempt accounting. */
   normalizeResponse?(body: unknown, requestedModel: string): unknown;
   validateResponse: typeof validateClassifierEvaluationResponse;
   checkState?(state: PreparedClassifierState, check: () => void): void;
-  checkRequest?(request: PreparedClassifierEvaluation, check: () => void): void;
+  checkRequest?(
+    request: PreparedClassifierEvaluation & { images: readonly PreparedClassifierImage[] },
+    check: () => void,
+  ): void;
 };
 
 export type ApiCompatibleClassifierProviderConfig = {
@@ -242,38 +244,19 @@ export const jevClassifierProvider = createClassifierProvider({
   id: 'jev',
   label: 'Jev',
   defaultModel: 'jev-latest',
-  modelOptions: ['jev-latest', 'jev-preview', 'jev-1.14.0', 'jev-1.13.0'].map((value) => ({
-    value,
-    label: value,
-    aggregateTokenUsageOnly: true,
-  })),
+  modelOptions: JEV_MODELS.map((value) => ({ value, label: value, aggregateTokenUsageOnly: true })),
   modelHelp:
     'Jev images are experimental: use still PNG/JPEG, 280–1568 pixels per side. Image requests enable TypeSafe’s experimental image API.',
   credentialNames: JEV_DEFAULT_CREDENTIAL_NAMES,
   endpoint: JEV_SYSTEM_ONE_ENDPOINT,
   browserExecutionSupported: false,
-  modelPricing: [{ models: ['jev-latest', 'jev-preview', 'jev-1.13.0', 'jev-1.14.0'], pricing: JEV_TOKEN_PRICING }],
-  supportsImages: (model) => JEV_IMAGE_MODELS.includes(model),
-  supportsQuestionImages: (model) => JEV_IMAGE_MODELS.includes(model),
+  modelPricing: [{ models: JEV_MODELS, pricing: JEV_TOKEN_PRICING }],
+  supportsImages: (model) => JEV_MODELS.includes(model),
+  supportsQuestionImages: (model) => JEV_MODELS.includes(model),
   supportsBoxQuestions: (model) => JEV_BOX_MODELS.includes(model),
-  checkState: (state, check) => {
-    if (state.kind === 'messages') assertJevImageLimits(state.images, check);
-  },
-  checkRequest: ({ questions }, check) => {
-    for (const question of questions)
-      if (question.instructionsMessages)
-        assertJevImageLimits(inspectStateMessages(question.instructionsMessages, check), check);
-  },
+  checkRequest: ({ images }, check) => assertJevImageLimits(images, check),
   buildRequest: createJevDecisionRequest,
-  requestHeaders: ({ state, questions }): Record<string, string> =>
-    (state.kind === 'messages' && state.images.length) ||
-    questions.some(
-      (question) =>
-        question.type === 'box' ||
-        question.instructionsMessages?.some(({ parts }) => parts.some((part) => part.type === 'image')),
-    )
-      ? { 'TypeSafe-Danger-Zone-Images': 'true' }
-      : {},
+  imageRequestHeaders: { 'TypeSafe-Danger-Zone-Images': 'true' },
   validateResponse: validateClassifierEvaluationResponse,
 });
 
@@ -572,7 +555,7 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
   const {
     endpoint,
     buildRequest,
-    requestHeaders,
+    imageRequestHeaders,
     authHeaders,
     normalizeResponse,
     validateResponse,
@@ -607,10 +590,11 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
     if (args.questions.length > CLASSIFIER_LIMITS.questions)
       throw new Error('Decision AI run supports at most 1000 questions.');
     const state = prepareClassifierState(args, budget);
-    const questions: PreparedClassifierQuestion[] = [];
+    const batch = [];
     const ids = new Set<string>();
     for (const value of classifierArrayValues(args.questions, 'Questions')) {
-      const question = prepareClassifierQuestion(value, budget);
+      const entry = prepareClassifierQuestion(value, budget);
+      const { question } = entry;
       if (question.type === 'choice' && Object.keys(question.criteria).length > maxChoiceOptions)
         throw new ClassifierProviderError(
           `${provider.label} model '${args.model}' supports at most ${maxChoiceOptions} choice options.`,
@@ -619,41 +603,41 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
       if (ids.has(question.questionId))
         throw new Error(`Question ID '${question.questionId}' is duplicated in this evaluation.`);
       ids.add(question.questionId);
-      questions.push(question);
+      batch.push(entry);
     }
-    let imageCount = state.kind === 'messages' ? state.images.length : 0;
-    for (const question of questions) {
-      const images = question.instructionsMessages
-        ? inspectStateMessages(question.instructionsMessages, operation.check)
-        : [];
-      imageCount += images.length;
+    const sharedImages = state.kind === 'messages' ? state.images : [];
+    const images = [...sharedImages];
+    for (const { question, images: localImages } of batch) {
       if (question.type === 'box') {
         if (!provider.supportsBoxQuestions?.(args.model))
           throw new ClassifierProviderError(
             `${provider.label} model '${args.model}' does not support Bounding Box questions.`,
             'capability',
           );
-        if (!(state.kind === 'messages' && state.images.length) && !images.length)
+        if (!sharedImages.length && !localImages.length)
           throw new ClassifierProviderError(
             `Bounding Box question '${question.questionId}' requires an image in shared State or its own Instructions.`,
             'capability',
           );
       }
-      if (images.length && !provider.supportsQuestionImages?.(args.model))
+      if (localImages.length && !provider.supportsQuestionImages?.(args.model))
         throw new ClassifierProviderError(
           `${provider.label} model '${args.model}' does not support images in question instructions. Use a compatible Jev or OpenAI profile.`,
           'capability',
         );
+      if (images.length + localImages.length > 128)
+        throw new Error('State and questions together must contain at most 128 images.');
+      images.push(...localImages);
     }
-    if (imageCount > 128) throw new Error('State and questions together must contain at most 128 images.');
-    if (state.kind === 'messages' && state.images.length && !provider.supportsImages?.(args.model))
+    if (sharedImages.length && !provider.supportsImages?.(args.model))
       throw new ClassifierProviderError(
         `${provider.label} model '${args.model}' does not support Decision AI images.`,
         'capability',
       );
+    const prepared = { model: args.model, state, questions: batch.map(({ question }) => question) };
     try {
       checkState?.(state, operation.check);
-      checkRequest?.({ model: args.model, state, questions }, operation.check);
+      checkRequest?.({ ...prepared, images }, operation.check);
     } catch (error) {
       operation.check();
       throw new ClassifierProviderError(
@@ -664,13 +648,7 @@ function createClassifierProvider(spec: ClassifierProviderSpec): ClassifierProvi
       );
     }
     operation.check();
-    const result = await callClassifierHttp(
-      args,
-      { ...spec, maxRequestBytes },
-      { model: args.model, state, questions },
-      operation,
-      imageCount > 0,
-    );
+    const result = await callClassifierHttp(args, { ...spec, maxRequestBytes }, prepared, operation, images.length > 0);
     operation.check();
     return result;
   };
@@ -775,7 +753,7 @@ async function callClassifierHttp(
   const { signal, deadline, timeoutMessage } = operation;
   const request = spec.buildRequest(prepared);
   const authHeaders = spec.authHeaders?.(apiKey) ?? { Authorization: `Bearer ${apiKey}` };
-  const requestHeaders = spec.requestHeaders?.(prepared);
+  const requestHeaders = hasImageInput ? spec.imageRequestHeaders : undefined;
   const configuredRetryCount = retryOnNon200 ? normalizeClassifierNon200RetryCount(retryOnNon200RepeatTimes) : 0;
   const configuredCooldownMs = normalizeClassifierNon200RetryCooldownMs(retryOnNon200CooldownMs);
   let automaticRetryCount = 0;

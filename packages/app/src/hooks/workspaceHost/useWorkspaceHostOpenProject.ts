@@ -7,7 +7,7 @@ import { openingProjectTabsState, selectedOpeningProjectTabIdState } from '../..
 import { projectTabUiState, updateProjectTabUiState } from '../../state/projectTabUi.js';
 import { isPathBasedIOProvider, type LoadedProjectData } from '../../io/IOProvider.js';
 import { useWorkspaceHostCleanBaseline } from './useWorkspaceHostCleanBaseline.js';
-import { evaluationLibraryState, mergeLegacyEvaluationLibrary } from '../../state/evaluations.js';
+import { importProjectEvaluationsState } from '../../state/evaluations.js';
 import { addOpenedProject, removeOpenedProject } from '../../utils/openedProjects.js';
 import { handleError } from '../../utils/errorHandling.js';
 import { useLoadProject } from '../useLoadProject.js';
@@ -264,14 +264,7 @@ export function useWorkspaceHostOpenProject() {
         const { data, ...project } = member.project;
         setOpenedProjectSnapshots((previous) => ({ ...previous, [id]: { project, data } }));
         setProjects((previous) => addOpenedProject(previous, member.project, { fsPath: member.path }));
-        store.set(evaluationLibraryState, (library) =>
-          mergeLegacyEvaluationLibrary(
-            library,
-            member.evaluation.evaluationData,
-            member.evaluation.evaluationDatasets,
-            id,
-          ),
-        );
+        store.set(importProjectEvaluationsState, id, member.evaluation);
         void markProjectClean(id, { project, data });
       }
       if (loaded.bundleManifestPath)

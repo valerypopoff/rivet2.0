@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { afterEach, test } from 'node:test';
-import { noulReply } from './Classifier.testUtils.js';
+import { noulReply } from '../Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl } from '../../../src/model/nodes/ClassifierEvaluateNode.js';
 import { ClassifierQuestionNodeImpl } from '../../../src/model/nodes/ClassifierQuestionNode.js';
 import { classifierProviders } from '../../../src/model/classifier/providers.js';

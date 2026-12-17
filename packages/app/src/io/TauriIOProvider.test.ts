@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { serializeProject } from '@valerypopoff/rivet2-core';
+import { type CombinedDataset, serializeProject } from '@valerypopoff/rivet2-core';
 import { createBlankProjectWithDefaultGraph } from '../utils/blankProject.js';
 import { TauriIOProvider } from './TauriIOProvider.js';
 import type { AppDatasetProvider } from '../providers/ProvidersContext.js';
@@ -10,6 +10,8 @@ function nativeFixture(t: TestContext, asBundle = false) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const project = createBlankProjectWithDefaultGraph();
   const calls: string[] = [];
+  const files = new Map<string, string>();
+  const writes: string[] = [];
   const bundleReads: { projectFilePath?: string; bundleManifestPath?: string }[] = [];
   const dialogs: { cmd: string; options?: { filters?: { name: string; extensions: string[] }[] } }[] = [];
   let selectedPath: string | null = asBundle ? '/fixture/rivet-bundle.json' : '/fixture/project.rivet-project';
@@ -19,16 +21,24 @@ function nativeFixture(t: TestContext, asBundle = false) {
     invoke: async (
       command: string,
       request: {
+        path?: string;
         projectFilePath?: string;
         bundleManifestPath?: string;
         options?: { filters?: { name: string; extensions: string[] }[] };
       },
+      options?: { headers: { path: string } },
     ) => {
       calls.push(command);
       if (command === 'read_project_bundle') bundleReads.push(request);
       if (command === 'plugin:dialog|open' || command === 'plugin:dialog|save')
         dialogs.push({ cmd: command, options: request.options });
-      if (command === 'plugin:fs|write_text_file' && failWrite) throw 'native write failed';
+      if (command === 'plugin:fs|exists') return files.has(request.path!);
+      if (command === 'plugin:fs|write_text_file') {
+        if (failWrite) throw 'native write failed';
+        const path = decodeURIComponent(options!.headers.path);
+        writes.push(path);
+        files.set(path, new TextDecoder().decode(request as Uint8Array));
+      }
       return command === 'plugin:dialog|open' || command === 'plugin:dialog|save'
         ? selectedPath
         : command === 'read_project_bundle' && asBundle
@@ -66,7 +76,7 @@ function nativeFixture(t: TestContext, asBundle = false) {
               ],
             }
           : command === 'plugin:fs|read_text_file'
-            ? new TextEncoder().encode(serializeProject(project) as string)
+            ? new TextEncoder().encode(files.get(request.path!) ?? (serializeProject(project) as string))
             : false;
     },
   };
@@ -75,18 +85,22 @@ function nativeFixture(t: TestContext, asBundle = false) {
     if (descriptor) Object.defineProperty(globalThis, 'window', descriptor);
     else Reflect.deleteProperty(globalThis, 'window');
   });
-  let imports = 0;
-  const provider = new TauriIOProvider(
-    {
-      importDatasetsForProject: async () => {
-        imports++;
-      },
-      exportDatasetsForProject: async () => [],
-    } as unknown as AppDatasetProvider,
-    { allowDataFileNeighbor: async () => {} },
-  );
+  const imported: CombinedDataset[][] = [];
+  const datasets = {
+    importDatasetsForProject: async (_projectId: string, data: CombinedDataset[]) => {
+      imported.push(data);
+    },
+    exportDatasetsForProject: async () => [],
+  } as unknown as AppDatasetProvider;
+  const provider = new TauriIOProvider(datasets, { allowDataFileNeighbor: async () => {} });
   return {
     provider,
+    datasets,
+    files,
+    writes,
+    selectPath: (path: string) => {
+      selectedPath = path;
+    },
     calls,
     bundleReads,
     dialogs,
@@ -94,7 +108,7 @@ function nativeFixture(t: TestContext, asBundle = false) {
       selectedPath = null;
     },
     project,
-    imports: () => imports,
+    imported,
     failWrite: () => {
       failWrite = true;
     },
@@ -108,7 +122,7 @@ test('native Open picker offers project and explicit bundle filters and opens a 
     (loaded) => {
       loadedPath = loaded.path;
       assert.equal(loaded.project.metadata.id, fixture.project.metadata.id);
-      assert.equal(fixture.imports(), 0);
+      assert.equal(fixture.imported.length, 0);
     },
     { deferCommit: true },
   );
@@ -126,7 +140,7 @@ test('cancelling the native Open picker performs no project reads or dataset imp
   fixture.cancelDialog();
   await fixture.provider.loadProjectData(() => assert.fail('Cancelled picker must not open a project'));
   assert.deepEqual(fixture.calls, ['plugin:dialog|open']);
-  assert.equal(fixture.imports(), 0);
+  assert.equal(fixture.imported.length, 0);
 });
 
 test('native Save picker stays project-only', async (t) => {
@@ -145,14 +159,14 @@ test('native reads prepare datasets without side effects and honor guarded commi
     signal: controller.signal,
   });
   assert.equal(result.project.metadata.id, fixture.project.metadata.id);
-  assert.equal(fixture.imports(), 0);
+  assert.equal(fixture.imported.length, 0);
   assert.equal(await result.commit!(() => false), false);
-  assert.equal(fixture.imports(), 0);
+  assert.equal(fixture.imported.length, 0);
   assert.equal(await result.commit!(() => true), true);
-  assert.equal(fixture.imports(), 1);
+  assert.equal(fixture.imported.length, 1);
   controller.abort();
   assert.equal(await result.commit!(() => true), false);
-  assert.equal(fixture.imports(), 1);
+  assert.equal(fixture.imported.length, 1);
 });
 
 test('opening a native bundle manifest returns its actual project save path and imports only after guarded commit', async (t) => {
@@ -160,9 +174,9 @@ test('opening a native bundle manifest returns its actual project save path and 
   const result = await fixture.provider.loadProjectDataNoPrompt('/fixture/rivet-bundle.json', { deferCommit: true });
   assert.equal(result.path, '/fixture/projects/root.rivet-project');
   assert.equal(result.project.metadata.id, fixture.project.metadata.id);
-  assert.equal(fixture.imports(), 0);
+  assert.equal(fixture.imported.length, 0);
   assert.equal(await result.commit!(() => true), true);
-  assert.equal(fixture.imports(), 1);
+  assert.equal(fixture.imported.length, 1);
   assert.deepEqual(fixture.calls, ['read_project_bundle']);
 });
 
@@ -204,6 +218,52 @@ test('a missing remembered bundle rejects before standalone execution', async (t
   );
 });
 
+test('native Save As and Open use only the neighboring data file, even with unusual project paths', async (t) => {
+  const { project, provider, datasets, files, writes, selectPath, imported } = nativeFixture(t);
+  const dataset = { meta: { projectId: project.metadata.id, id: 'sample' }, data: { id: 'sample', rows: [] } };
+  t.mock.method(datasets, 'exportDatasetsForProject', async () => [dataset]);
+  for (const [path, sidecar] of [
+    ['/fixture/Book.RIVET-PROJECT', '/fixture/Book.rivet-data'],
+    ['C:\\my.rivet-projects\\Book.v2.rivet-project', 'C:\\my.rivet-projects\\Book.v2.rivet-data'],
+    ['/fixture/Book', '/fixture/Book.rivet-data'],
+  ] as const) {
+    selectPath(path);
+    assert.equal(await provider.saveProjectData(project), path);
+    assert.deepEqual(writes.splice(0), [path, sidecar]);
+    assert.deepEqual(JSON.parse(files.get(sidecar)!), { datasets: [dataset] });
+    const loaded = await provider.loadProjectDataNoPrompt(path);
+    assert.equal(loaded.project.metadata.id, project.metadata.id);
+    assert.deepEqual(imported.shift(), [dataset]);
+  }
+});
+
+test('an empty dataset export clears an existing sidecar without creating one for a new project', async (t) => {
+  const { provider, project, files, writes } = nativeFixture(t);
+  const path = '/fixture/Book.rivet-project';
+  const sidecar = '/fixture/Book.rivet-data';
+  await provider.saveProjectDataNoPrompt(project, path);
+  assert.deepEqual(writes.splice(0), [path]);
+  files.set(sidecar, '{"datasets":[{"old":true}]}');
+  await provider.saveProjectDataNoPrompt(project, path);
+  assert.deepEqual(writes, [path, sidecar]);
+  assert.deepEqual(JSON.parse(files.get(sidecar)!), { datasets: [] });
+});
+
+test('native save refuses a data file as the project destination before writing', async (t) => {
+  const { provider, project, writes } = nativeFixture(t);
+  await assert.rejects(provider.saveProjectDataNoPrompt(project, '/fixture/Book.RIVET-DATA'), /rivet-project/);
+  assert.deepEqual(writes, []);
+});
+
+test('a failed dataset export cannot overwrite the project or its legacy attachments', async (t) => {
+  const { provider, project, datasets, writes } = nativeFixture(t);
+  t.mock.method(datasets, 'exportDatasetsForProject', async () => {
+    throw new Error('Dataset storage unavailable');
+  });
+  await assert.rejects(provider.saveProjectDataNoPrompt(project, '/fixture/Book.rivet-project'), /storage unavailable/);
+  assert.deepEqual(writes, []);
+});
+
 test('native save rejects a failed write instead of acknowledging persistence', async (t) => {
   const fixture = nativeFixture(t);
   fixture.failWrite();
@@ -211,5 +271,5 @@ test('native save rejects a failed write instead of acknowledging persistence', 
     fixture.provider.saveProjectDataNoPrompt(fixture.project, 'fixture.rivet-project'),
     (error) => error === 'native write failed',
   );
-  assert.deepEqual(fixture.calls, ['plugin:fs|write_text_file']);
+  assert.deepEqual(fixture.calls, ['plugin:fs|exists', 'plugin:fs|write_text_file']);
 });

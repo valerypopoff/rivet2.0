@@ -17,6 +17,7 @@ import { toast } from 'react-toastify';
 import { useLoadRecording } from '../../hooks/useLoadRecording.js';
 import { useEvaluationRunStore, useIOProvider } from '../../providers/ProvidersContext.js';
 import {
+  evaluationLibraryLoadState,
   evaluationsState,
   getEvaluationRunHistoryScopeKey,
   getEvaluationSuitePresentation,
@@ -80,8 +81,26 @@ export const EvaluationsRenderer: FC<{
   retryInterruptedEvaluation: TryRetryInterruptedEvaluation;
   abortEvaluation: AbortEvaluation;
 }> = ({ tryRunEvaluation, abortEvaluation, retryInterruptedEvaluation }) => {
-  const openOverlay = useAtomValue(overlayOpenState);
+  const [openOverlay, setOpenOverlay] = useAtom(overlayOpenState);
+  const loading = useAtomValue(evaluationLibraryLoadState);
   if (openOverlay !== 'evaluations') return null;
+  if (loading) {
+    const { failure } = loading;
+    return (
+      <div css={styles}>
+        <section className="evaluation-loading" role={failure ? 'alert' : 'status'}>
+          <h2>{failure ? 'Could not load evaluations' : 'Loading evaluations…'}</h2>
+          <p>{failure?.message ?? 'You can keep editing while Rivet loads your evaluations.'}</p>
+          <Button onClick={() => setOpenOverlay(undefined)}>Back to editor</Button>
+          {failure && (
+            <Button appearance="primary" onClick={failure.retry}>
+              Retry loading evaluations
+            </Button>
+          )}
+        </section>
+      </div>
+    );
+  }
   return (
     <EvaluationsContainer
       tryRunEvaluation={tryRunEvaluation}

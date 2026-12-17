@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { ClassifierEvaluateNodeImpl, type InternalProcessContext } from '../../../src/index.js';
+import {
+  ClassifierEvaluateNodeImpl,
+  ClassifierProfileNodeImpl,
+  type InternalProcessContext,
+} from '../../../src/index.js';
 import { resolveClassifierApiKey } from '../../../src/model/classifier/credentials.js';
 import {
   calculateClassifierUsageCost,
   classifierProviders,
   getClassifierProvider,
 } from '../../../src/model/classifier/providers.js';
+import { buildClassifierProfile, jevResponseModel } from '../Classifier.testUtils.js';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -61,11 +66,12 @@ void test('Pricing recognizes exact aliases, rejects unverified model pairs and 
       { ...usage, input_tokens },
       { requestedModel, responseModel },
     );
-  for (const requested of ['jev-latest', 'jev-preview', 'jev-1.13.0', 'jev-1.14.0']) {
-    for (const returned of ['jev-1.13.0', 'jev-1.14.0']) assert.equal(cost('jev', requested, returned), 0.042);
-    assert.equal(cost('jev', requested, 'jev-1.15.0'), undefined);
+  const jevVersions = ['jev-1.13.0', 'jev-1.14.0', 'jev-1.16.0'];
+  for (const requested of ['jev-latest', 'jev-preview', ...jevVersions]) {
+    for (const returned of jevVersions) assert.equal(cost('jev', requested, returned), 0.042);
+    assert.equal(cost('jev', requested, 'jev-1.16.0-custom'), undefined);
   }
-  assert.equal(cost('jev', 'jev-1.15.0', 'jev-1.14.0'), undefined);
+  assert.equal(cost('jev', 'jev-1.16.0-custom', 'jev-1.16.0'), undefined);
   assert.equal(cost('liquid', 'd1', 'd1'), 0.02);
   assert.equal(cost('liquid', 'd1.3-ultra', 'd1.3-ultra'), 0.042);
   for (const [requested, returned] of [
@@ -87,44 +93,48 @@ void test('Pricing recognizes exact aliases, rejects unverified model pairs and 
   assert.equal(calculateClassifierUsageCost(getClassifierProvider('liquid'), usage), undefined);
 });
 
-void test('Jev 1.14 produces numeric Cost in inline and profile modes, independent of Usage details', async () => {
+const jevContext = {
+  executor: 'nodejs',
+  signal: new AbortController().signal,
+  settings: { classifierProviders: { jev: { apiKey: 'fixture' } } },
+} as InternalProcessContext;
+const question1 = { type: 'object' as const, value: { questionId: 'q', type: 'noul', instructions: 'Check' } };
+
+void test('A blank Model input cannot silently fall back to a saved Jev model', async () => {
+  globalThis.fetch = async () => assert.fail('Blank model reached HTTP');
+  const inputs = { model: { type: 'string' as const, value: '  \n' }, question1 };
+  for (const node of [ClassifierEvaluateNodeImpl.create(), ClassifierProfileNodeImpl.create()]) {
+    node.data.useModelInput = true;
+    node.data.model = 'jev-1.16.0';
+    const impl =
+      node.type === 'classifierProfile' ? new ClassifierProfileNodeImpl(node) : new ClassifierEvaluateNodeImpl(node);
+    await assert.rejects(impl.process(inputs, { ...jevContext, node }), /model is required/);
+  }
+});
+
+void test('Jev pins and aliases use standard rates in inline and profile modes, independent of Usage details', async () => {
   const body = {
-    model: 'jev-1.14.0',
     answers: { q: { type: 'noul', noul: 0.8 } },
     usage: { input_tokens: 1_000_000, output_tokens: 999 },
   };
   for (const configurationMode of ['inline', 'profile'] as const)
-    for (const model of ['jev-1.14.0', 'jev-latest', 'jev-preview'])
+    for (const model of ['jev-1.16.0', 'jev-preview', 'jev-1.14.0', 'jev-latest'])
       for (const outputUsage of [false, true]) {
         let calls = 0;
         globalThis.fetch = async (_url, init) => {
           calls++;
           assert.equal(JSON.parse(String(init?.body)).model, model);
-          return Response.json(body);
+          return Response.json({ ...body, model: jevResponseModel(model) });
         };
         const node = ClassifierEvaluateNodeImpl.create();
-        Object.assign(node.data, { configurationMode, model, outputUsage });
+        node.data.configurationMode = configurationMode;
+        node.data.outputUsage = outputUsage;
+        if (configurationMode === 'inline') node.data.model = model;
+        const classifierProfile =
+          configurationMode === 'profile' ? await buildClassifierProfile(jevContext, { model }) : undefined;
         const outputs = await new ClassifierEvaluateNodeImpl(node).process(
-          {
-            question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Check' } },
-            ...(configurationMode === 'profile'
-              ? {
-                  classifierProfile: {
-                    type: 'classifier-config' as const,
-                    value: {
-                      version: 1 as const,
-                      configuration: { provider: 'jev', model },
-                      credential: { value: 'fixture' },
-                    },
-                  },
-                }
-              : {}),
-          },
-          {
-            executor: 'nodejs',
-            signal: new AbortController().signal,
-            settings: { classifierProviders: { jev: { apiKey: 'fixture' } } },
-          } as InternalProcessContext,
+          { question1, classifierProfile },
+          jevContext,
         );
         assert.equal(calls, 1);
         assert.deepEqual(outputs.cost, { type: 'number', value: 0.042 });

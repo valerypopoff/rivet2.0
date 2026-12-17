@@ -2,41 +2,34 @@ import { type Project, deserializeDatasets, serializeDatasets } from '@valerypop
 import { validateEvaluationDataset, type EvaluationDataset } from '@valerypopoff/rivet2-evaluations';
 import { allowDataFileNeighbor } from '../utils/tauri.js';
 import { type AppDatasetProvider, type PathPolicyProvider } from '../providers/ProvidersContext.js';
-import { nativeExists, nativeReadTextFile, nativeWriteFile } from '../utils/platform/fs.js';
+import { nativeExists, nativeReadTextFile } from '../utils/platform/fs.js';
 
-export async function saveDatasetsFile(
+// Match Path::with_extension in the native scope check. Only the final
+// filename can supply the extension, even inside a ".rivet-projects" folder.
+function datasetsPath(projectPath: string) {
+  const start = Math.max(projectPath.lastIndexOf('/'), projectPath.lastIndexOf('\\')) + 1;
+  const dot = projectPath.lastIndexOf('.');
+  const name = projectPath.slice(start);
+  if (!name || name === '.' || (dot > start && projectPath.slice(dot).toLowerCase() !== '.rivet-project')) {
+    throw new Error('Choose a project file with the .rivet-project extension.');
+  }
+  return `${dot > start ? projectPath.slice(0, dot) : projectPath}.rivet-data`;
+}
+
+export async function prepareDatasetsFile(
   projectFilePath: string,
   project: Project,
   datasetProvider: AppDatasetProvider,
   pathPolicy?: PathPolicyProvider,
 ) {
+  const path = datasetsPath(projectFilePath);
   const datasets = await datasetProvider.exportDatasetsForProject(project.metadata.id);
   await (pathPolicy?.allowDataFileNeighbor ?? allowDataFileNeighbor)(projectFilePath);
 
-  const dataPath = projectFilePath.replace('.rivet-project', '.rivet-data');
-
-  if (datasets.length > 0 || (await nativeExists(dataPath))) {
-    const serializedDatasets = JSON.parse(serializeDatasets(datasets)) as { datasets: unknown };
-
-    await nativeWriteFile({
-      // Evaluation datasets were stored here by older Rivet builds. They are
-      // migrated to the local library on open and intentionally never written
-      // back into a project sidecar.
-      contents: JSON.stringify(serializedDatasets),
-      path: dataPath,
-    });
-  }
-}
-
-export async function loadDatasetsFile(
-  projectFilePath: string,
-  project: Project,
-  datasetProvider: AppDatasetProvider,
-  pathPolicy?: PathPolicyProvider,
-): Promise<EvaluationDataset[]> {
-  const { datasets, evaluationDatasets } = await readDatasetsFile(projectFilePath, project, pathPolicy);
-  await datasetProvider.importDatasetsForProject?.(project.metadata.id, datasets);
-  return evaluationDatasets;
+  // Clear an existing sidecar when its last dataset is deleted. Legacy
+  // evaluations migrate to the library and are never serialized back here.
+  if (!datasets.length && !(await nativeExists(path))) return undefined;
+  return { path, contents: serializeDatasets(datasets) };
 }
 
 /** Parse the sidecar without changing the selected project's dataset state. */
@@ -45,14 +38,10 @@ export async function readDatasetsFile(
   project: Project,
   pathPolicy?: PathPolicyProvider,
 ): Promise<{ datasets: ReturnType<typeof deserializeDatasets>; evaluationDatasets: EvaluationDataset[] }> {
+  const datasetsFilePath = datasetsPath(projectFilePath);
   await (pathPolicy?.allowDataFileNeighbor ?? allowDataFileNeighbor)(projectFilePath);
 
-  const datasetsFilePath = projectFilePath.replace('.rivet-project', '.rivet-data');
-
-  const datasetsFileExists = await nativeExists(datasetsFilePath);
-
-  // No data file, so just no datasets
-  if (!datasetsFileExists) {
+  if (!(await nativeExists(datasetsFilePath))) {
     return { datasets: [], evaluationDatasets: [] };
   }
 

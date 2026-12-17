@@ -1083,11 +1083,17 @@ See the [release guide](studio-server/release.md) for approval, backups, rollbac
 
 ### Shared setup and cache behavior
 
+The JavaScript actions in this repository use Node 24. When refreshing a
+pin, check `runs.using` in the upstream `action.yml` at that revision, including
+steps inside composite actions. The `node-version` input selects the runtime
+for project commands separately.
+
 Node/Yarn CI jobs should use
 [`.github/actions/setup-yarn`](../.github/actions/setup-yarn/action.yml)
-after checkout. The composite action installs Node `22.21.1` by default and
-restores only Yarn's generated `.yarn/install-state.gz` file with a key based
-on the OS, Node version, `yarn.lock`, and `.yarnrc.yml`.
+after checkout. It defaults to Node `22.21.1` for desktop builds. Studio Server
+jobs select `24.22.1`. Keep `package-manager-cache: false` on pinned
+`actions/setup-node` steps. The shared action explicitly caches only
+`.yarn/install-state.gz`, keyed by OS, Node version, `yarn.lock` and `.yarnrc.yml`.
 
 The Build workflow installs through `node scripts/ci/install-dependencies.mjs`.
 It runs the pinned Yarn binary with `--immutable --immutable-cache`, preserving
@@ -1556,8 +1562,6 @@ The repository's GitHub Pages source must be configured for GitHub Actions deplo
 
 The developer deploy job uses the historically named `developer-windows-pages` environment instead of the default `github-pages` environment. Even though the workflow now publishes Windows and macOS desktop downloads, keeping the existing environment name avoids requiring a one-time GitHub environment migration. This keeps the develop-branch installer feed from being blocked by production-oriented `github-pages` environment protection rules, such as "only main can deploy." If the `developer-windows-pages` environment is later given branch restrictions, it must allow `develop`.
 
-The Pages release workflows use Node 24-compatible action majors (`actions/checkout@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v7`, and `actions/upload-pages-artifact@v5`) and do not force Node 24 globally with `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The build itself uses the pinned Node `22.21.1` toolchain; that is separate from the JavaScript runtime used by GitHub's actions.
-
 ### Secrets/environment
 
 The Pages release workflows do not pass updater-signing secrets. They explicitly request only Windows installer bundles and the two native macOS DMGs, so Tauri does not create updater zip bundles and does not need `TAURI_PRIVATE_KEY` or `TAURI_KEY_PASSWORD`.
@@ -1631,29 +1635,28 @@ generated `packages/core/dist`, `packages/node/dist`, `packages/evaluations/dist
 
 ### Versioning policy
 
-The package manifest version is the release source of truth. The four public
-npm packages are versioned in lockstep and must stay on major version `2`.
-When bumping one npm-published package for a `main` release, bump all four
-manifests together:
-`packages/core/package.json`, `packages/node/package.json`,
-`packages/evaluations/package.json`, and `packages/cli/package.json`.
+Each release track takes its version from its package manifest. Find the last
+version change for that track with
+`git log -1 -G '^  "version":' -- packages/core/package.json`, substituting the
+relevant manifest. Review changes since that commit, including bundled runtime
+dependencies. A new Decision AI provider in Core can also give Desktop and
+App Executor new capabilities.
 
-This lockstep rule is a repository publishing contract, not a general npm
-requirement. The publisher emits the four packages as one compatible release
-family and rewrites internal `workspace:` dependencies to `^<family version>`.
-Desktop, app-executor, documentation, and private Studio Server versions are
-separate release tracks and must not be forced to match the public npm family.
+Use a patch for compatible fixes and a minor bump for compatible features.
+Updates to existing documentation pages can ship as a Docs patch.
 
-- patch releases: `2.0.1`, `2.0.2`, etc. for compatible fixes
-- minor releases: `2.1.0`, `2.2.0`, etc. for compatible features
-- prereleases: `2.1.0-beta.1`, etc. publish with the `next` dist-tag unless `NPM_DIST_TAG` overrides it
+| Release track | What to update and verify |
+| --- | --- |
+| Public npm packages | Keep Core, Node, Evaluations and CLI on the same major-2 semver. Match `RIVET_CLI_VERSION` in the [CLI Dockerfile](../packages/cli/Dockerfile). Run `yarn check:npm-publish-versions`. |
+| Desktop | Update the [app manifest](../packages/app/package.json), then [synchronize and verify Tauri and Cargo](#desktop-version-synchronization). |
+| App Executor | Version the [sidecar manifest](../packages/app-executor/package.json) independently. |
+| Docs | Version the [site manifest](../packages/docs/package.json) independently. |
+| Studio Server | Update all [five private workspaces](studio-server/development.md#versioning) together. Run `yarn studio-server:verify:repo-structure`. |
 
-The publish script refuses to publish if the four package versions disagree, if
-the version is not semver, or if the major version is not `2`. It also checks
-that the CLI Dockerfile's local-build fallback matches the lockstep package
-version. It checks npm before publishing each package and skips package versions
-that are already present in the registry, so re-running the same main-branch
-workflow does not turn an already-published package into a hard failure.
+The npm publisher enforces the shared version and CLI fallback, rewrites
+internal `workspace:` dependencies to `^<family version>` and skips versions
+already in the registry. Prereleases such as `2.1.0-beta.1` use the `next`
+dist-tag unless `NPM_DIST_TAG` overrides it.
 
 ### npm trusted publishing
 

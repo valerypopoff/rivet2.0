@@ -7,7 +7,7 @@ import Button from '@atlaskit/button';
 import { overlayOpenState } from '../state/ui';
 import { graphState } from '../state/graph.js';
 import { projectState } from '../state/savedGraphs.js';
-import { evaluationsState } from '../state/evaluations.js';
+import { evaluationLibraryLoadState, evaluationsState } from '../state/evaluations.js';
 import { wrapAsync } from '../utils/errorHandling';
 import { toast } from 'react-toastify';
 import { usePromptDesignerMessages } from '../hooks/usePromptDesignerMessages';
@@ -186,6 +186,7 @@ export const PromptDesigner: FC<PromptDesignerProps> = ({ onClose }) => {
   const graph = useAtomValue(graphState);
   const project = useAtomValue(projectState);
   const setEvaluations = useSetAtom(evaluationsState);
+  const evaluationLoad = useAtomValue(evaluationLibraryLoadState);
   const { messages, setMessages, messageChanged, deleteMessage, addMessage } = usePromptDesignerMessages();
   const { attachedNode, attachmentKey, config, setConfig } = usePromptDesignerAttachedNode({ setMessages });
   const { response, tryRunSingle, inProgress } = usePromptDesignerRunActions({
@@ -284,7 +285,12 @@ export const PromptDesigner: FC<PromptDesignerProps> = ({ onClose }) => {
             inProgress={inProgress}
           />
           <div className="controls-buttons">
-            <Button appearance="subtle" onClick={openInEvaluations}>
+            <Button
+              appearance="subtle"
+              onClick={openInEvaluations}
+              isDisabled={!!evaluationLoad}
+              title={evaluationLoad?.failure ? 'Open the Evaluations tab to retry loading.' : undefined}
+            >
               Open in Evaluations
             </Button>
           </div>

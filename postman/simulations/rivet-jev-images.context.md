@@ -13,6 +13,12 @@ Use the printed listener address; stop the owned simulation with Ctrl+C after ch
 
 ## Assumptions
 
+- [TypeSafe's model table](https://docs.typesafe.ai/models) defines the IDs
+  used in this fixture. Shared State uses `jev-latest` → `jev-1.14.0` and
+  question Instructions use `jev-preview` → `jev-1.16.0`. Box pins `jev-1.16.0`.
+  Inline and Profile checks verify the requested and returned IDs, the
+  [image header](https://docs.typesafe.ai/images) and the standard estimate
+  of $0.042 per million input tokens. Live alias targets and billing can differ.
 - Contracts come from official provider documentation; owner-mock discovery requires
   unavailable Postman login. No live upstream requests are made. (observed 2026-10-25)
 - Both client and listener must run outside the Windows sandbox together; mixed

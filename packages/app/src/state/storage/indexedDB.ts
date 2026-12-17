@@ -87,7 +87,9 @@ export class IndexedDBStorage implements AsyncStorageBackend {
 }
 
 export function createDefaultAsyncStorage(): AsyncStorageBackend {
-  return typeof indexedDB === 'undefined' ? new MemoryAsyncStorage() : new IndexedDBStorage();
+  // Accessing a blocked getter can throw at module import, before the recovery
+  // UI exists. Defer access to openDB so the same backend can be retried.
+  return 'indexedDB' in globalThis ? new IndexedDBStorage() : new MemoryAsyncStorage();
 }
 
 function openJotaiStorageDatabase(onUnavailable: () => void): Promise<IDBPDatabase<JotaiStorageDatabase>> {

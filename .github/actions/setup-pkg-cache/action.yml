@@ -20,7 +20,7 @@ runs:
         echo "PKG_CACHE_PATH=$RUNNER_TEMP/pkg-cache" >> "$GITHUB_ENV"
 
     - name: Restore pkg binary cache
-      uses: actions/cache@v4
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pkg-cache
         key: ${{ runner.os }}-${{ runner.arch }}-pkg-${{ hashFiles('yarn.lock', 'packages/app-executor/package.json', 'packages/app-executor/scripts/build-executor.cjs') }}

@@ -247,7 +247,8 @@ port. Question definitions remain text/JSON only; question-level image fields
 fail with guidance to use Evaluate's State. Unsupported models reject images rather than
 dropping them. OpenAI request/answer adaptation retains the existing node output
 and error contracts without image-based batching or aggregate diagnostic envelopes.
-Jev 1.13/1.14 and their verified aliases support experimental shared-State images.
+Jev 1.13, 1.14, 1.16 and their verified aliases support experimental images in
+shared State and question Instructions.
 The shared Model inspector warns about this status. Core encodes PNG/JPEG into
 Jev-native assets with per-request UUID references, preserving order and retry
 payloads. Only image requests enable `TypeSafe-Danger-Zone-Images: true`; text-only

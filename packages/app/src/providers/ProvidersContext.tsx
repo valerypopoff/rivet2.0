@@ -92,18 +92,24 @@ export type SubgraphProjectTreeFolder = {
 
 export type SubgraphProjectCatalogProvider = {
   listTree(): Promise<{ folders: SubgraphProjectTreeFolder[]; projects: SubgraphProjectTreeItem[] }>;
-  preview(target: {
+  preview(
+    target: {
+      projectId: ProjectId;
+      version: 'latest' | 'published';
+      callerProjectId?: ProjectId;
+      sourceGraphId?: GraphId;
+      sourceNodeId?: string;
+      targetGraphId?: GraphId;
+    },
+    signal?: AbortSignal,
+  ): Promise<Project>;
+  openGraph(target: {
     projectId: ProjectId;
-    version: 'latest' | 'published';
+    graphId: GraphId;
     callerProjectId?: ProjectId;
+    version?: 'latest' | 'published';
     sourceGraphId?: GraphId;
     sourceNodeId?: string;
-    targetGraphId?: GraphId;
-  }, signal?: AbortSignal): Promise<Project>;
-  openGraph(target: {
-    projectId: ProjectId; graphId: GraphId;
-    callerProjectId?: ProjectId; version?: 'latest' | 'published';
-    sourceGraphId?: GraphId; sourceNodeId?: string;
   }): void;
   loadHistoryProjectReference?(sourcePath: string, projectId: ProjectId): Promise<Project>;
   /** Advisory saved/publication scan; absence means only local open projects can be inspected. */
@@ -236,6 +242,8 @@ export type ProjectActivationPolicy = {
   normalizeExecutorMode?: (mode: ProjectExecutorMode | undefined) => ProjectExecutorMode | undefined;
 };
 
+type AppEvaluationStore = EvaluationStore & { readonly localLibrary?: boolean };
+
 export type Providers = {
   packagePluginLoader?: (spec: PackagePluginLoadSpec, log: (message: string) => void) => Promise<RivetPlugin>;
   openedProjectSync?: OpenedProjectSynchronizationPolicy;
@@ -255,7 +263,7 @@ export type Providers = {
   localExecutionRecordingPersistence?: LocalExecutionRecordingPersistenceProvider;
   hostedEvaluationCoordinator?: HostedEvaluationCoordinatorProvider;
   /** Complete persistence boundary for local evaluation resources and evidence. */
-  evaluationStore: EvaluationStore;
+  evaluationStore: AppEvaluationStore;
   /** @deprecated Supply and consume evaluationStore instead. */
   evaluationRunStore: EvaluationRunStore;
 };
@@ -334,7 +342,7 @@ export function useEvaluationRunStore(): EvaluationRunStore {
   return useProviders().evaluationStore;
 }
 
-export function useEvaluationStore(): EvaluationStore {
+export function useEvaluationStore(): AppEvaluationStore {
   return useProviders().evaluationStore;
 }
 
@@ -388,9 +396,13 @@ function createDefaultDataRefs(): DataRefStore {
   };
 }
 
-function combineLegacyEvaluationRunStore(runStore: EvaluationRunStore, libraryStore: EvaluationStore): EvaluationStore {
+function combineLegacyEvaluationRunStore(
+  runStore: EvaluationRunStore,
+  libraryStore: LocalEvaluationRunStore,
+): AppEvaluationStore {
   return {
-    initialize: () => libraryStore.initialize?.() ?? Promise.resolve(),
+    localLibrary: true,
+    initialize: () => libraryStore.initialize(),
     getLibrary: () => libraryStore.getLibrary(),
     putLibrary: (library) => libraryStore.putLibrary(library),
     put: (run) => runStore.put(run),
@@ -410,7 +422,7 @@ function combineLegacyEvaluationRunStore(runStore: EvaluationRunStore, librarySt
 
 export function resolveEvaluationStoreProvider(
   overrides: Pick<ProviderOverrides, 'evaluationRunStore' | 'evaluationStore'>,
-): EvaluationStore {
+): AppEvaluationStore {
   if (overrides.evaluationStore) return overrides.evaluationStore;
 
   const localStore = new LocalEvaluationRunStore({

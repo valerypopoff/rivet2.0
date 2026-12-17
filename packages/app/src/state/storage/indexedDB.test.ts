@@ -83,6 +83,26 @@ void describe('browser IndexedDB storage', () => {
     upgradedDatabase.close();
   });
 
+  void it('defers a blocked IndexedDB getter to recoverable reads and retries the real store', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')!;
+    const existing = new IndexedDBStorage();
+    await existing.setItem('project', 'saved');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      },
+    });
+    let storage;
+    try {
+      storage = createDefaultAsyncStorage();
+      await assert.rejects(storage.getItem('project'), /Storage blocked/);
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', original);
+    }
+    assert.equal(await storage.getItem('project'), 'saved');
+  });
+
   void it('keeps the in-memory fallback contract when IndexedDB is unavailable', async () => {
     const indexedDBDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
     Reflect.deleteProperty(globalThis, 'indexedDB');

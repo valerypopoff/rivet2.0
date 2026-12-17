@@ -355,6 +355,7 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
     await expect(usageNotice).toBeVisible(); // An unset model resolves to Jev's default.
     for (const [providerName, modelLabel, showNotice] of [
       ['Jev', 'jev-1.13.0', true],
+      ['Jev', 'jev-1.16.0', true],
       ['Liquid AI', 'd1.1', true],
       ['OpenRouter', 'Microsoft Decision-1 (9b)', true],
       ['OpenRouter', 'Gemini Decision 2', true],
@@ -372,6 +373,12 @@ for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
       await model.press('Enter');
       if (showNotice) await expect(usageNotice).toBeVisible();
       else await expect(usageNotice).toHaveCount(0);
+      if (providerName === 'Jev') {
+        await expect(
+          editor.locator('.row.custom').filter({ has: model }).getByText(modelLabel, { exact: true }),
+        ).toBeVisible();
+        await expect(pricing.getByLabel('Default token prices')).toContainText('Input: $0.042 · Output: $0 ·');
+      }
       if (modelLabel === 'Gemini Decision 2')
         await expect(pricing.getByLabel('Default token prices')).toContainText('Input: $0.1');
       if (providerName === 'SubQ') {

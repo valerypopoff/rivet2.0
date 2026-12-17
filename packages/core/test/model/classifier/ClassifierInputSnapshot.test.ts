@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { noulReply } from './Classifier.testUtils.js';
+import { noulReply } from '../Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl, type DataValue, type InternalProcessContext } from '../../../src/index.js';
 import { classifierProviders, getClassifierProvider } from '../../../src/model/classifier/providers.js';
 import { normalizeClassifierState } from '../../../src/model/classifier/state.js';

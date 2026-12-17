@@ -3,13 +3,27 @@ import test from 'node:test';
 import React from 'react';
 import { JSDOM } from 'jsdom';
 import { Provider, createStore } from 'jotai';
-import { InMemoryEvaluationRunStore } from '@valerypopoff/rivet2-evaluations';
+import {
+  InMemoryEvaluationRunStore,
+  type EvaluationLibrary,
+  type EvaluationStore,
+} from '@valerypopoff/rivet2-evaluations';
+import type { ProjectId } from '@valerypopoff/rivet2-core';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { HostCallbacksProvider } from '../providers/HostCallbacksContext.js';
 import { ProvidersProvider } from '../providers/ProvidersContext.js';
+import { LocalEvaluationRunStore } from '../providers/EvaluationRunStore.js';
+import {
+  createEmptyEvaluationLibrary,
+  evaluationLibraryLoadState,
+  evaluationLibraryState,
+  flushProjectEvaluationsState,
+  importProjectEvaluationsState,
+} from '../state/evaluations.js';
 import {
   configureHybridStorageBackend,
+  flushWorkspaceRecovery,
   MemoryAsyncStorage,
   memoryStorage,
   type AsyncStorageBackend,
@@ -17,7 +31,7 @@ import {
 import { useInitializeWorkspace } from './useInitializeWorkspace.js';
 import { WorkspaceRecoveryDataError } from '../state/storage/workspaceRecovery.js';
 
-function fixture() {
+function fixture(evaluationStore: EvaluationStore = new InMemoryEvaluationRunStore()) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
   const globals: Record<string, unknown> = {
     window: dom.window,
@@ -38,7 +52,7 @@ function fixture() {
   const previous = configureHybridStorageBackend(new MemoryAsyncStorage());
   const root = createRoot(document.getElementById('root')!);
   const store = createStore();
-  const providers = { evaluationStore: new InMemoryEvaluationRunStore() };
+  const providers = { evaluationStore };
   function Harness({ backend }: { backend: AsyncStorageBackend }) {
     const state = useInitializeWorkspace(backend);
     return (
@@ -49,6 +63,7 @@ function fixture() {
     );
   }
   return {
+    store,
     render: (backend: AsyncStorageBackend, onError: (error: unknown) => void = () => {}) =>
       root.render(
         <Provider store={store}>
@@ -73,6 +88,113 @@ function fixture() {
     },
   };
 }
+
+test('local evaluation failure leaves the editor ready and retries pending project imports against the real library', async () => {
+  const local = new LocalEvaluationRunStore();
+  const f = fixture(local);
+  const old = 'already-imported' as ProjectId;
+  const current = 'new' as ProjectId;
+  const errors: unknown[] = [];
+  const writes: EvaluationLibrary[] = [];
+  const stalled = Promise.withResolvers<EvaluationLibrary>();
+  local.getLibrary = () => stalled.promise;
+  local.putLibrary = async (library) => {
+    writes.push(library);
+  };
+  try {
+    await act(async () => f.render(new MemoryAsyncStorage(), (error) => errors.push(error)));
+    assert.equal(document.body.textContent, 'Ready');
+    const attach = (id: ProjectId) =>
+      f.store.set(importProjectEvaluationsState, id, {
+        evaluationDatasets: [{ id, name: id, fields: [], cases: [] }],
+      });
+    attach(old);
+    await act(async () => stalled.reject(new Error('Cannot open legacy evaluations (14)')));
+    attach(current);
+    const load = f.store.get(evaluationLibraryLoadState)!;
+    assert.match(load.failure!.message, /\(14\)/);
+    await assert.rejects(f.store.set(flushProjectEvaluationsState, current), /finish importing/);
+    assert.deepEqual(writes, []);
+    assert.equal(document.body.textContent, 'Ready');
+    assert.deepEqual(errors, []);
+    let retries = 0;
+    local.getLibrary = async () => {
+      retries++;
+      return { ...createEmptyEvaluationLibrary(), migratedLegacyProjectIds: [old] };
+    };
+    await act(async () => {
+      load.failure!.retry();
+      load.failure!.retry();
+    });
+    assert.equal(retries, 1);
+    assert.equal(f.store.get(evaluationLibraryLoadState), undefined);
+    const restored = f.store.get(evaluationLibraryState);
+    assert.deepEqual(
+      restored.datasets.map((dataset) => dataset.name),
+      [current],
+    );
+    assert.deepEqual(restored.migratedLegacyProjectIds, [old, current]);
+    assert.deepEqual(writes, [restored]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a recovered project keeps its legacy attachments until a successful library write, even after a failed save', async () => {
+  const local = new LocalEvaluationRunStore();
+  const f = fixture(local);
+  const original = new MemoryAsyncStorage();
+  const id = 'recover' as ProjectId;
+  const attached = { id: 'only-copy', name: 'Original', fields: [], cases: [] };
+  local.getLibrary = async () => {
+    throw new Error('File unavailable');
+  };
+  try {
+    await act(async () => f.render(original));
+    f.store.set(importProjectEvaluationsState, id, { evaluationDatasets: [attached] });
+    await flushWorkspaceRecovery();
+    await act(async () => f.render(new MemoryAsyncStorage()));
+    await f.store.set(flushProjectEvaluationsState, id);
+    await act(async () => f.render(original));
+    await assert.rejects(f.store.set(flushProjectEvaluationsState, id), /finish importing/);
+
+    local.getLibrary = async () => createEmptyEvaluationLibrary();
+    local.putLibrary = async () => {
+      throw new Error('Disk full');
+    };
+    await act(async () => f.store.get(evaluationLibraryLoadState)!.failure!.retry());
+    assert.equal(f.store.get(evaluationLibraryState).datasets[0]?.id, attached.id);
+    await assert.rejects(f.store.set(flushProjectEvaluationsState, id), /Disk full/);
+    const writes: EvaluationLibrary[] = [];
+    local.putLibrary = async (library) => {
+      writes.push(library);
+    };
+    await f.store.set(flushProjectEvaluationsState, id);
+    await f.store.set(flushProjectEvaluationsState, id);
+    assert.deepEqual(writes, [f.store.get(evaluationLibraryState)]);
+    assert.equal(memoryStorage.get('project').pendingEvaluationImports, undefined);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a local evaluation read that finishes after a workspace switch cannot publish into the new workspace', async () => {
+  const local = new LocalEvaluationRunStore();
+  const f = fixture(local);
+  const stalled = Promise.withResolvers<EvaluationLibrary>();
+  local.getLibrary = () => stalled.promise;
+  try {
+    await act(async () => f.render(new MemoryAsyncStorage()));
+    const replacement = createEmptyEvaluationLibrary();
+    local.getLibrary = async () => replacement;
+    await act(async () => f.render(new MemoryAsyncStorage()));
+    await act(async () => stalled.resolve(createEmptyEvaluationLibrary()));
+    assert.equal(f.store.get(evaluationLibraryState), replacement);
+    assert.equal(f.store.get(evaluationLibraryLoadState), undefined);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test('changing only the error callback does not restart pending bootstrap and the current callback receives failure', async () => {
   const f = fixture();
@@ -200,13 +322,14 @@ test('temporary bootstrap failure automatically retries the same authority witho
   }
 });
 
-test('persistent bootstrap failure offers an in-place retry without requiring an empty reset', async (t) => {
+test('unavailable hosted settings offer an in-place retry without an empty workspace reset', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   const backend = new MemoryAsyncStorage();
   const read = backend.getItem.bind(backend);
-  backend.getItem = async () => {
-    throw new Error('Unavailable');
+  backend.getItem = async (key) => {
+    if (key === 'recoil-persist') throw new Error('Unavailable');
+    return read(key);
   };
   const errors: unknown[] = [];
   try {

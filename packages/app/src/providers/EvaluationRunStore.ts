@@ -73,6 +73,9 @@ function isEvaluationLibraryEnvelope(value: unknown): value is EvaluationLibrary
 
 /** Desktop and standalone browser history. Hosted editors supply their own store. */
 export class LocalEvaluationRunStore implements EvaluationStore {
+  /** Stable across module reloads and adapters that delegate library storage. */
+  readonly localLibrary = true;
+
   readonly #pendingProjectOperations = new Map<ProjectId, Promise<void>>();
   readonly #getDatabase = createRecoverableIndexedDbConnection((onUnavailable) =>
     openEvaluationDatabase(onUnavailable, this.#readLegacyDesktopPage, (serialized) =>

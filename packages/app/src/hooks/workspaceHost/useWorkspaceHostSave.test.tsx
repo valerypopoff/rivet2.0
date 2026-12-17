@@ -16,7 +16,12 @@ import { act } from 'react-dom/test-utils';
 import { getDefaultStore } from 'jotai';
 import { toast } from 'react-toastify';
 import type { IOProvider, PathBasedIOProvider } from '../../io/IOProvider.js';
-import { createEmptyEvaluationProjectData } from '@valerypopoff/rivet2-evaluations';
+import { createEmptyEvaluationProjectData, InMemoryEvaluationRunStore } from '@valerypopoff/rivet2-evaluations';
+import {
+  evaluationLibraryLoadState,
+  importProjectEvaluationsState,
+  initializeEvaluationLibraryState,
+} from '../../state/evaluations.js';
 import { useSaveProject } from '../useSaveProject.js';
 import { graphRunningState } from '../../state/dataFlow.js';
 import { executionSnapshotsState } from '../../state/projectExecutionSnapshot.js';
@@ -310,6 +315,54 @@ test('an in-flight save cannot replace another active tab path or redirect its n
 
     assert.deepEqual(savedPaths, ['project-a.rivet-project', 'project-b.rivet-project']);
   } finally {
+    await fixture.unmount();
+  }
+});
+
+test('only a project with unimported evaluation attachments is prevented from overwriting its source', async () => {
+  let writes = 0;
+  const fixture = await mountSaveHost(
+    createSaveableIOProvider({
+      async saveProjectDataNoPrompt() {
+        writes++;
+      },
+    }),
+    () => {},
+    { loaded: true, path: 'original.rivet-project' },
+  );
+  const store = getDefaultStore();
+  const projectId = store.get(projectState).metadata.id;
+  const source = { evaluationDatasets: [{ id: 'dataset', name: 'Only copy', fields: [], cases: [] }] };
+  const local = new InMemoryEvaluationRunStore();
+  const read = local.getLibrary.bind(local);
+  const committed = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  local.putLibrary = () => {
+    started.resolve();
+    return committed.promise;
+  };
+  local.getLibrary = async () => {
+    throw new Error('Unavailable');
+  };
+  try {
+    await act(async () => {
+      store.set(initializeEvaluationLibraryState, local, () => true);
+      store.set(importProjectEvaluationsState, 'another' as ProjectId, source);
+      assert.equal(await fixture.saveCurrentProject(), true);
+      store.set(importProjectEvaluationsState, projectId, source);
+      assert.equal(await fixture.saveCurrentProject(), false);
+      assert.equal(writes, 1);
+      local.getLibrary = read;
+      store.get(evaluationLibraryLoadState)!.failure!.retry();
+      await started.promise;
+      const saving = fixture.saveCurrentProject();
+      assert.equal(writes, 1);
+      committed.resolve();
+      assert.equal(await saving, true);
+      assert.equal(writes, 2);
+    });
+  } finally {
+    store.set(initializeEvaluationLibraryState, undefined, () => true);
     await fixture.unmount();
   }
 });

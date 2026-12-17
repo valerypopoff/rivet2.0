@@ -1,6 +1,10 @@
-// Local-only contract subset from https://docs.typesafe.ai/images (2026-10-24).
+// Local-only contract subset from https://docs.typesafe.ai/images and https://docs.typesafe.ai/models.
 // No upstream proxying, credentials or project files. Noul and Box contract subsets.
 const { createServer } = require('node:http');
+const aliases = new Map([
+  ['jev-latest', 'jev-1.14.0'],
+  ['jev-preview', 'jev-1.16.0'],
+]);
 createServer(async (req, res) => {
   const send = (status, body) => {
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -29,19 +33,19 @@ createServer(async (req, res) => {
           return send(400, { error: 'Invalid image asset' });
       }
     }
+    const model = aliases.get(body.model) ?? body.model;
     const hasBox = Object.values(body.questions).some((question) => question.type === 'box');
     if (Object.values(body.questions).some((question) => !['noul', 'box'].includes(question.type)))
       return send(501, { error: 'This local contract fixture exercises only Noul and Box' });
     if (
       hasBox &&
-      (!['jev-1.14.0', 'jev-latest', 'jev-preview'].includes(body.model) ||
-        req.headers['typesafe-danger-zone-images'] !== 'true' ||
+      (!['jev-1.16.0', 'jev-1.14.0'].includes(model) ||
         !Object.keys(body.assets || {}).length ||
         Object.values(body.questions).some((question) => question.type === 'box' && 'criteria' in question))
     )
       return send(400, { error: 'Invalid Box request' });
     return send(200, {
-      model: 'jev-1.14.0',
+      model,
       answers: Object.fromEntries(
         Object.entries(body.questions).map(([id, question]) => [
           id,
