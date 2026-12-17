@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   assertRepositoryPolicyRegistration,
@@ -6,6 +10,24 @@ import {
   repositoryPolicyEntry,
   runRepositoryPolicy,
 } from './repository-policy.mjs';
+
+test('documentation links use Git paths even when a retired directory still exists locally', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'rivet-doc-links-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet'], { cwd });
+  const checker = join(cwd, 'scripts/checks/check-doc-links.mjs');
+  mkdirSync(join(cwd, 'scripts/checks'), { recursive: true });
+  copyFileSync(new URL('../checks/check-doc-links.mjs', import.meta.url), checker);
+  mkdirSync(join(cwd, 'retired'));
+  mkdirSync(join(cwd, 'docs'));
+  writeFileSync(join(cwd, 'docs/guide.md'), '# Guide');
+  execFileSync('git', ['add', 'docs/guide.md'], { cwd });
+  writeFileSync(join(cwd, 'README.md'), '[Docs](docs/) [Guide](docs/guide.md) [Old](retired/)');
+  const result = spawnSync(process.execPath, [checker], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /broken local link retired\//);
+  assert.doesNotMatch(result.stderr, /broken local link docs\//);
+});
 
 test('Build policy registration cannot be omitted, substituted or masked', () => {
   const root = `node ${repositoryPolicyEntry} && yarn later`;

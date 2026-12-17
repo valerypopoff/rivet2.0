@@ -52,7 +52,6 @@ evidence, not proof that every future vulnerability is known.
 | Workspace dependency | Trace its consumer and lockfile resolution. Verify the installed package in the final image. Test the affected runtime path before pruning or replacing anything. |
 | Package-manager dependency | Inspect global npm, pnpm and their nested packages as well as workspace dependencies. API and executor need the managers for runtime libraries. |
 | Compiled binary | Check the binary shipped by the final stage, including embedded Go modules. Regenerate the pinned build inputs and checksums as a unit. |
-| Deployment tooling | Check the qualification actor and cleanup worker separately when building those images. Each needs its own identity, platform, scan and runtime evidence. |
 
 ### Runtime packaging
 
@@ -75,12 +74,6 @@ result. A Go main module can omit its version. Reject malformed vulnerability
 IDs, package names or installed versions. Use sanitized failing assessments
 to diagnose the blocker. Keep the scan result separate from the registry's
 digest acknowledgment.
-
-For qualification-image publication, the narrowly recognized registry
-`unknown blob` failure can retry the same archive twice after one and two
-seconds. Recheck the tag against the admitted image ID each time. Authentication
-failures, timeouts and other diagnostics stop publication. Confirm the final
-digest against the local repository digest before issuing a receipt.
 
 ## Local verification
 
@@ -132,24 +125,3 @@ pooled application requests, address replacement and active WebSockets.
 
 These probes exercise the disposable test stack. [Release verification](release.md)
 checks the selected images and the target environment.
-
-## Qualification tooling
-
-The cleanup worker has a [dedicated image](../../deploy/studio-server/images/janitor/).
-Its offline smoke imports the bundled janitor under the final non-root user.
-Check that the child can resolve its WebSocket dependency and actually binds
-its health port. A different process answering an occupied port must fail the
-check.
-
-The qualification actor carries browser and deployment tooling. Its supported
-sparse projection excludes only `packages/app/src-tauri`. Validate the full
-source commit and tree, the projection and the absence of excluded files.
-Full clean checkouts remain valid. Check hidden untracked content, unexpected
-index flags, replacement refs, worktree configuration and filesystem monitor
-hooks before trusting source identity. Keep verification consistent across
-the installer, offline actor and provider entry point.
-
-Use the pinned Helm and kubectl build inputs. Verify module checksums,
-tool versions and rebuild markers in the final image. Run non-root startup
-and tool probes without credentials. A scan covers the artifact that was
-inspected. It grants no permission to deploy it.

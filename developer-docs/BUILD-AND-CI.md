@@ -55,6 +55,12 @@ build order. Use the [package map](PACKAGES.md) to choose a target.
 | Documentation site | `yarn test:docs` and `yarn docs build` |
 | Studio Server | [Development and verification](studio-server/development.md) |
 
+For a quick link check, run `node scripts/checks/check-doc-links.mjs`.
+Links in root and developer Markdown must match the spelling and case of
+files Git lists, or a directory containing such files. The check includes
+new, non-ignored files while editing. Include those files in the commit so
+the same links resolve in a clean checkout.
+
 ### `yarn dev`
 
 Runs:
