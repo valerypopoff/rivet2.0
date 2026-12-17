@@ -1083,11 +1083,17 @@ See the [release guide](studio-server/release.md) for approval, backups, rollbac
 
 ### Shared setup and cache behavior
 
+The JavaScript actions in this repository use Node 24. When refreshing a
+pin, check `runs.using` in the upstream `action.yml` at that revision, including
+steps inside composite actions. The `node-version` input selects the runtime
+for project commands separately.
+
 Node/Yarn CI jobs should use
 [`.github/actions/setup-yarn`](../.github/actions/setup-yarn/action.yml)
-after checkout. The composite action installs Node `22.21.1` by default and
-restores only Yarn's generated `.yarn/install-state.gz` file with a key based
-on the OS, Node version, `yarn.lock`, and `.yarnrc.yml`.
+after checkout. It defaults to Node `22.21.1` for desktop builds. Studio Server
+jobs select `24.22.1`. Keep `package-manager-cache: false` on pinned
+`actions/setup-node` steps. The shared action explicitly caches only
+`.yarn/install-state.gz`, keyed by OS, Node version, `yarn.lock` and `.yarnrc.yml`.
 
 The Build workflow installs through `node scripts/ci/install-dependencies.mjs`.
 It runs the pinned Yarn binary with `--immutable --immutable-cache`, preserving
@@ -1555,8 +1561,6 @@ The repository's GitHub Pages source must be configured for GitHub Actions deplo
 `PAGES_ENABLEMENT_TOKEN` must be stronger than the default `GITHUB_TOKEN`; `actions/configure-pages` requires a separate token for enablement. Use a fine-grained token with Pages write access for this repository, a classic token with `repo` scope, or a GitHub App token with `administration:write` and `pages:write`. After Pages is enabled, the normal deployment still uses the workflow's `pages: write` and `id-token: write` permissions.
 
 The developer deploy job uses the historically named `developer-windows-pages` environment instead of the default `github-pages` environment. Even though the workflow now publishes Windows and macOS desktop downloads, keeping the existing environment name avoids requiring a one-time GitHub environment migration. This keeps the develop-branch installer feed from being blocked by production-oriented `github-pages` environment protection rules, such as "only main can deploy." If the `developer-windows-pages` environment is later given branch restrictions, it must allow `develop`.
-
-The Pages release workflows use Node 24-compatible action majors (`actions/checkout@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v7`, and `actions/upload-pages-artifact@v5`) and do not force Node 24 globally with `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`. The build itself uses the pinned Node `22.21.1` toolchain; that is separate from the JavaScript runtime used by GitHub's actions.
 
 ### Secrets/environment
 

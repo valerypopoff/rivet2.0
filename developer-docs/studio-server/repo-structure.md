@@ -72,6 +72,9 @@ deployment entrypoints. Branch triggers and release-gate decisions belong to
 keep their policy assertions there instead of duplicating them in the layout
 guard or the proxy image contract test.
 
+Pin Studio Server actions and their shared setup steps to full commit SHAs.
+When refreshing pins, verify [the action runtime and cache settings](../BUILD-AND-CI.md#shared-setup-and-cache-behavior).
+
 Linux shell scripts are LF-normalized by the root `.gitattributes` file.
 
 ## Documentation Ownership
