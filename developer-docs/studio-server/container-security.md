@@ -55,6 +55,22 @@ evidence, not proof that every future vulnerability is known.
 
 ### Runtime packaging
 
+When a BusyBox advisory affects Alpine, check `busybox`, `busybox-binsh`
+and `ssl_client` together in the final API, executor, proxy and web stages.
+Raise the affected minimum versions in each `apk add` command. This invalidates
+the cached layer even if the base digest stays the same. Verify the installed
+versions and scan every platform in the image matrix.
+
+The proxy and web jobs run on ARM64 so that a missing Alpine 3.24 ARM64
+security update can be compiled natively. If the repository lacks BusyBox
+`1.37.0-r34`, the [build helper](../../deploy/studio-server/images/lib/build-busybox.sh)
+checks a pinned Alpine aports archive and uses Alpine's recipe to verify and
+build the patched sources. The runtime verifies those three local packages
+offline with the build's temporary public key. The normal package floors
+and vulnerability scans still apply. No build key is installed in the image.
+Once the signed ARM64 index provides the fix, remove the helper and its two
+build stages and return the image jobs to the default runner.
+
 The [shared image helpers](../../deploy/studio-server/images/lib/) own package
 manager hardening. The tar adapter checks the exact supported consumers and
 source hashes before changing their stream API calls. Keep archive integrity,
