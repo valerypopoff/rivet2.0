@@ -283,7 +283,6 @@ test('managed web app execution lookup uses the published web app slug and pinne
   assert.equal(result.pointer.relativePath, 'Main.rivet-project');
   assert.equal(result.pointer.revisionId, 'resolved-revision');
   assert.equal(result.pointer.webAppUiGraphId, 'ui-graph-a');
-  assert.deepEqual(result.pointer.webAppAllowedEmails, ['user@example.com']);
   assert.equal(result.pointer.webAppId, 'web-app-a');
   assert.equal(queries.length, 1);
   assert.deepEqual(queries[0]?.params, ['app-slug']);
@@ -292,7 +291,7 @@ test('managed web app execution lookup uses the published web app slug and pinne
   assert.match(normalizedSql, /FROM workflow_web_apps app/);
   assert.match(normalizedSql, /app\.app_id AS web_app_id/);
   assert.match(normalizedSql, /JOIN workflow_revisions r ON r\.revision_id = app\.revision_id/);
-  assert.match(normalizedSql, /app\.allowed_emails/);
+  assert.doesNotMatch(normalizedSql, /app\.allowed_emails/);
   assert.match(normalizedSql, /WHERE app\.slug_lookup_name = \$1$/);
 });
 
@@ -304,6 +303,7 @@ test('managed web app access-policy lookup reads the current binding without a r
 
   assert.deepEqual(result, {
     appId: 'web-app-a',
+    revisionId: 'resolved-revision',
     relativePath: 'Main.rivet-project',
     uiGraphId: 'ui-graph-a',
     allowedEmails: ['user@example.com'],
@@ -313,7 +313,8 @@ test('managed web app access-policy lookup reads the current binding without a r
 
   const normalizedSql = queries[0]!.text.replace(/\s+/g, ' ').trim();
   assert.match(normalizedSql, /FROM workflow_web_apps app JOIN workflows w ON w\.workflow_id = app\.workflow_id/);
-  assert.match(normalizedSql, /SELECT app\.app_id, w\.relative_path/);
+  assert.match(normalizedSql, /app\.revision_id/);
+  assert.match(normalizedSql, /app\.allowed_emails/);
   assert.equal(normalizedSql.includes('workflow_revisions'), false);
   assert.match(normalizedSql, /WHERE app\.slug_lookup_name = \$1$/);
 });
@@ -328,7 +329,6 @@ test('managed latest web app execution lookup uses the published web app slug an
   assert.equal(result.pointer.relativePath, 'Main.rivet-project');
   assert.equal(result.pointer.revisionId, 'resolved-revision');
   assert.equal(result.pointer.webAppUiGraphId, 'ui-graph-a');
-  assert.deepEqual(result.pointer.webAppAllowedEmails, ['user@example.com']);
   assert.equal(result.pointer.webAppId, 'web-app-a');
   assert.equal(queries.length, 1);
   assert.deepEqual(queries[0]?.params, ['app-slug']);
@@ -336,7 +336,7 @@ test('managed latest web app execution lookup uses the published web app slug an
   const normalizedSql = queries[0]!.text.replace(/\s+/g, ' ').trim();
   assert.match(normalizedSql, /FROM workflow_web_apps app/);
   assert.match(normalizedSql, /JOIN workflow_revisions r ON r\.revision_id = w\.current_draft_revision_id/);
-  assert.match(normalizedSql, /app\.allowed_emails/);
+  assert.doesNotMatch(normalizedSql, /app\.allowed_emails/);
   assert.match(normalizedSql, /WHERE app\.slug_lookup_name = \$1$/);
 });
 

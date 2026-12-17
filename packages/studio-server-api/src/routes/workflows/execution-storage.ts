@@ -31,6 +31,7 @@ export async function resolveWebAppAccessPolicy(slug: string): Promise<WorkflowW
         uiGraphId: policy.uiGraphId,
         allowedEmails: policy.allowedEmails,
         bindingId: `managed:${policy.appId}`,
+        publishedRevisionKey: `managed:${policy.revisionId}`,
       };
 }
 

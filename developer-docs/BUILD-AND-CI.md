@@ -40,37 +40,26 @@ Windows SDK resource compiler (`RC.EXE`) on `PATH`. If `yarn dev` reaches
 $PATH?`, install the Desktop development with C++ workload/Windows SDK or run
 the command from Developer PowerShell for Visual Studio.
 
-## Root Scripts
+## Root scripts
 
-Current root scripts from `package.json`:
+[package.json](../package.json) is the source of truth for script names and
+build order. Use the [package map](PACKAGES.md) to choose a target.
 
-```bash
-yarn dev
-yarn build
-yarn build:all
-yarn build:runtime
-yarn build:hosted-web-deps
-yarn build:executor-runtime
-yarn build:npm-public
-yarn build:packages:local
-yarn sync:desktop-version
-yarn verify:desktop-version
-yarn test
-yarn test:all
-yarn test:core
-yarn test:node
-yarn test:evaluations
-yarn test:app
-yarn test:app-executor
-yarn test:cli
-yarn test:docs
-yarn test:style
-yarn security:audit
-yarn bench:build-timing
-yarn lint
-yarn prettier:fix
-yarn publish
-```
+| Task | Command |
+| --- | --- |
+| Desktop development | `yarn dev` |
+| Shared package and desktop build | `yarn build` |
+| Runtime tests | `yarn test` |
+| Developer docs links and repository policy | `yarn node scripts/ci/verify-repository-policy.mjs` |
+| Product guardrails and generated assets | `yarn test:style` |
+| Documentation site | `yarn test:docs` and `yarn docs build` |
+| Studio Server | [Development and verification](studio-server/development.md) |
+
+For a quick link check, run `node scripts/checks/check-doc-links.mjs`.
+Links in root and developer Markdown must match the spelling and case of
+files Git lists, or a directory containing such files. The check includes
+new, non-ignored files while editing. Include those files in the commit so
+the same links resolve in a clean checkout.
 
 ### `yarn dev`
 
@@ -137,49 +126,19 @@ core build, node build, Evaluations build, app-executor build, and app build. Us
 wrapper does not need the browser app build. This is a build-time diagnostic,
 not a graph-runtime benchmark.
 
-### `yarn sync:desktop-version`
+### Desktop version synchronization
 
-Runs:
-
-- `node scripts/sync-desktop-version.mjs`
-
-This reads `packages/app/package.json` and writes the matching desktop version
-to Tauri and Cargo metadata:
-
-- `packages/app/src-tauri/tauri.conf.json` `package.version`
-- `packages/app/src-tauri/Cargo.toml` `[package].version`
-- the app package entry in `packages/app/src-tauri/Cargo.lock`
-
-The app package manifest is the source of truth. Tauri uses
-`tauri.conf.json` `package.version` for installer filenames, so this sync is
-what makes Windows bundle names follow `packages/app/package.json`. On Windows,
-the sync retries a small set of transient write errors because Tauri or Rust
-tooling can briefly hold `Cargo.toml` open during a development restart. A
-persistent failure still surfaces normally; close the process holding the file
-and rerun the command rather than manually editing generated metadata.
-
-### `yarn verify:desktop-version`
-
-Runs:
-
-- `node scripts/sync-desktop-version.mjs --check`
-
-This verifies the same metadata without writing files.
+Change the version in [the app manifest](../packages/app/package.json), then
+run `yarn sync:desktop-version`. It updates the top-level `version` in
+`tauri.conf.json`, the package version in `Cargo.toml` and the desktop entry
+in `Cargo.lock`. Installer names come from Tauri. If a Windows process holds
+a file through the retry window, stop that process and rerun the command.
+Use `yarn verify:desktop-version` to check all three without writing.
 
 ### `yarn test`
 
-Runs the default runtime/package test matrix:
-
-- `yarn workspace @valerypopoff/rivet2-core run test`
-- `yarn workspace @valerypopoff/rivet2-node run test`
-- `yarn workspace @valerypopoff/rivet2-evaluations run test`
-- `yarn test:app` (Core ESM prerequisite, explicit bounded TS/TSX test batches)
-- `yarn workspace @valerypopoff/rivet-app-executor run test`
-- `yarn workspace @valerypopoff/rivet2-cli run test`
-
-This intentionally includes app-executor tests because the Node executor sidecar
-owns worker/code-runner behavior used by the desktop and hosted app runtime.
-Packages without a `test` script are not included.
+Runs Core, Node, Evaluations, App, App Executor and CLI. Studio Server,
+browser checks and the documentation site have separate commands.
 
 #### Test Guardrails
 
@@ -305,19 +264,11 @@ its explicit development flag to preserve the promo static root while compiling
 the search client in production mode. Restart it after changing searchable
 documentation so its development snapshot remains current.
 
-Before committing or pushing, run the exact aggregate gates `yarn test:style`,
-`yarn build`, `yarn lint`, `yarn test`, `yarn test:docs`,
-`yarn prettier:check`, and `yarn check:pnp:fresh`. Focused package builds are
-useful for fast feedback but are not substitutes for the root `yarn build`:
-composite project-boundary failures can appear only when the full workspace is
-compiled in CI order. A passing `yarn test` does not cover the other gates or
-the Studio Server API/web suites. Finish `test:style` before starting runtime
-tests in the same checkout: its authoring checks rebuild Core's ESM output,
-which consumers must not import while it is being replaced. After changing a
-hosted editor seam, run the full API suite as well as the focused owner tests,
-after building its workspace dependencies. The API suite still contains legacy
-integration guards that can become stale when a caller changes without changing
-its observable behavior.
+Use the [CI workflow](#develop-staging-and-main) to select the checks for a
+change. A full workspace build also tests composite TypeScript boundaries
+that focused builds can miss. Finish `yarn test:style` before starting
+runtime suites in the same checkout. Its asset checks rebuild Core ESM
+while other workspaces import that output.
 
 On PowerShell, run each native command separately and inspect its exit code.
 If grouping checks in a script, stop immediately after a failure:
@@ -427,10 +378,10 @@ boundaries and are not substitutes for, or duplicates of, those unit suites.
 Do not remove security, migration fault injection, rollback, restored-copy or
 same-commit image promotion gates merely to reduce the assertion count.
 
-The October 2026 cleanup replaces font/CSS/TSX source assertions with one isolated
-dashboard browser contract in `hosted-dashboard-contracts.spec.ts`. It renders all
-seven dashboard dialogs, checks their shared theme and editor font registration,
-and exercises the project-health tab using the project's metadata identity.
+The isolated dashboard contract in `hosted-dashboard-contracts.spec.ts`
+checks the shared dialog theme, editor font registration and project-health
+tab against the project's metadata identity.
+
 The four node-editor ownership scenarios now exercise focused and unfocused
 switches in the same workspace, using distinct edit markers; library ownership,
 invalid drafts and lifecycle races remain separate. This removes repeated app
@@ -800,7 +751,8 @@ Current dev/build detail:
 - The root Yarn setup uses Plug'n'Play. Keep the root `.pnp.cjs` and `.pnp.loader.mjs` files tracked even though they are generated, because `yarn dev` and other Yarn commands refuse to run scripts when `.pnp.cjs` is missing. `.yarn/install-state.gz` remains ignored/cacheable because Yarn can regenerate it from the tracked PnP loader and lock/cache state.
 - `packages/app/scripts/dev.mjs` and `packages/app/scripts/prepare-tauri.mjs` use the shared `packages/app/scripts/pnp-env.mjs` child-process environment helper. It strips stale `NODE_OPTIONS` preloads for missing `.pnp.cjs` / `.pnp.loader.mjs` files, because some local checkouts can temporarily have Yarn PnP config plus a `node_modules` install layout; nested Tauri, Node, and Yarn sidecar commands must be allowed to start the pinned Yarn file instead of failing before Yarn runs.
 - `packages/app/src-tauri/tauri.conf.json` runs `node ../../.yarn/releases/yarn-4.17.1.cjs prepare:tauri` before both dev and build commands, then uses that same pinned Yarn file for `start`/`build`. Keep those Tauri commands on the explicit root Yarn path instead of bare `yarn`: Tauri runs them from `packages/app`, and the explicit path avoids workspace package-manager drift and missing `.pnp.cjs` loader failures while still rebuilding the sidecar when app/core code has changed.
-- `packages/app/src-tauri/vendor/` now carries the small vendored Tauri v1 plugin crates (`tauri-plugin-persisted-scope` and `tauri-plugin-window-state`) so Cargo no longer has to parse the upstream `plugins-workspace` template manifest during metadata/check/dev runs
+- The [desktop packaging contract](#tauri-build-and-packaging) covers the Tauri 2 plugins, native permissions and updater artifacts.
+
 - Vite bundle visualization is opt-in for normal app builds. Set `RIVET_BUNDLE_ANALYZE=true`
   before running `yarn workspace @valerypopoff/rivet-app run build` when a Rollup visualizer
   report is needed; CI leaves it off so routine builds do not spend time generating analysis
@@ -848,11 +800,7 @@ then installs it as the canonical `app-executor` runtime executable inside the
 macOS app bundle. The finished-DMG verifier must check that runtime filename,
 not the build-time target-suffixed source filename.
 
-#### Apple Silicon packaging incident record and guardrails
-
-Keep this section as institutional memory. In September 2026, Apple Silicon
-support failed in several distinct layers. Fixing only the first visible error
-would not have produced a trustworthy release:
+#### Apple Silicon packaging checks
 
 | Stage                                           | Observed failure                                                                                                                                | Root cause                                                                                                                                                                                                                          | Durable fix                                                                                                                                                                                                                                                     |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -861,12 +809,7 @@ would not have produced a trustworthy release:
 | Packaged executor smoke test                    | Expected `{ type: 'string', ... }`, received `{ type: 'any', ... }`                                                                             | The smoke assertion had drifted from the current Code node whole-output contract. The executor was correct; the test graph was not.                                                                                                 | The smoke graph declares an `any` Graph Output and asserts `{ type: 'any', value: 'native sidecar' }`, matching real execution semantics.                                                                                                                       |
 | macOS bundle creation on GitHub's hosted runner | `hdiutil: create failed - Resource busy`, `hdiutil: couldn't eject "disk<N>" - Resource busy`, or `A timestamp was expected but was not found.` | The DMG helper can be busy during creation or unmount, or Apple's online secure-timestamp service can fail. The October 5 Intel failure occurred after successful app notarization and stapling, while detaching the scratch image. | `build-macos-dmg.mjs` retries these specific failures twice. It identifies mounted target-local scratch images through the system inventory, detaches them safely before deletion, and rebuilds through the full Tauri path. All other failures remain visible. |
 
-The resulting Apple Silicon DMG was subsequently installed and its Node
-executor was confirmed working on Apple Silicon hardware. That real-device
-result is the acceptance baseline; an Intel build passing, a successful
-TypeScript build, or a correctly named file is not equivalent evidence.
-
-The following invariants are non-negotiable:
+Verify the installed Node executor on the intended hardware as well as the finished DMG.
 
 - Keep separate `aarch64-apple-darwin` and `x86_64-apple-darwin` matrix builds
   on matching native GitHub runners. Keep their Rust and `pkg` caches separated
@@ -1193,228 +1136,17 @@ longer requires `dependenciesMeta` or an unplugged package copy.
 
 ### Dependency security
 
-Container dependencies have a separate fail-closed gate; Yarn/Cargo audits do not
-cover NGINX or Alpine packages. Each runtime-image build scans its immutable
-digest with pinned Trivy as soon as it is available, retaining sanitized reports
-for the service/run/attempt. The manifest job needs all four scans to pass before
-it assembles `images.json`. The scanner blocks publication of that manifest on
-High/Critical findings (including unfixed ones), incomplete reports or scanner
-errors. There is no container exception or allow-failure path. See
-[Container security](./studio-server/container-security.md) for local commands,
-evidence, NGINX pins and the remaining lower-severity dependency findings.
+Follow the [audit policy](DEPENDENCY-AUDIT.md) for JavaScript and Rust,
+including the unfiltered report and expiry checks. [Container verification](studio-server/container-security.md)
+covers system packages, bundled managers and tools outside the workspace
+dependency graph. Refresh checked-in sidecars using their
+[provenance and checksums](../packages/app/sidecars/pnpm/README.md).
 
-`yarn security:audit` parses Yarn's recursive NDJSON audit output, discarding only
-Yarn reporter lines in its `➤ YN####:` format, and fails closed on every other
-non-JSON line. A nonzero audit command exit must first contain JSON finding output,
-then is accepted only when at least one audit finding row was parsed, so a
-reporter-only or transport failure cannot look like a clean audit. It fails on every
-critical finding and every unreviewed high finding. Three bounded retries (after 10,
-30, and 60 seconds) are reserved for known transient registry socket, DNS, rate-limit,
-timeout, and server failures; malformed reports and all other command failures surface
-immediately. Each audit child is also limited to three minutes, so a process that
-stops responding is retried using the same bounded schedule rather than holding CI
-indefinitely. The audit child alone defaults to npm's canonical
-`https://registry.npmjs.org` registry and a two-minute HTTP timeout, while honoring
-explicit `YARN_NPM_REGISTRY_SERVER` and `YARN_HTTP_TIMEOUT` overrides. Normal dependency
-installation keeps its existing registry and timeout configuration. The audit passes
-Yarn's `--no-deprecations` option because deprecation annotations require a metadata
-request for every audited package but do not affect vulnerability findings. Temporary high-severity
-exceptions live in
-[`security/dependency-audit-exceptions.json`](../security/dependency-audit-exceptions.json)
-and must name their package/advisory, normalized direct dependents, scope, reason,
-owner, and expiry. The dependent allowlist prevents a docs/build exception from
-silently waiving a new runtime ancestry for the same vulnerable package. The check
-validates policy rather than a frozen advisory count, so a newly published high
-finding or a new unreviewed dependent fails CI even when lower-severity counts
-change.
-
-The October 2026 CI repair replaces six obsolete exceptions with pinned upstream
-fixes: Babel SystemJS 7.29.8, React Router's path-to-regexp 1.9.0, Picomatch 2.3.2,
-serialize-javascript 7.1.2, pkg-fetch's tar-fs 2.1.5, and image-size 2.0.4. The
-overrides preserve the consumers' APIs; serialization's newer major remains
-CommonJS-compatible on the repository's supported Node 22+ runtime. Check the
-documentation production build when refreshing its webpack/Babel dependencies.
-
-No JavaScript audit exceptions remain after container remediation. A local Yarn
-security patch remains necessary even though the newer upstream version lies
-outside the advisory's current version range:
-
-- Patched `http-cache-semantics` 4.3.0 synchronously revalidates zero-lifetime responses
-  before honoring `max-stale` or stale-while-revalidate. This prevents security-
-  zeroed cookies/private/no-store/no-cache/proxy-revalidate responses from being
-  revived. Ordinary fresh and positive-lifetime stale public caching is retained;
-  zero-TTL public entries conservatively revalidate too.
-
-The `braces` 3.0.3 hardening patch remains: it limits nesting to 256 levels in
-the parser and compile, expand and stringify AST walkers, without a caller
-override. Ordinary watcher patterns and expansion retain their behavior. Its
-exception was removed on 2026-10-24 because the current registry report no longer
-contains that finding; an unused exception fails the gate. Removing the unused
-waiver does not remove the independently regression-tested protection.
-
-Yarn still reports the underlying versions for locally patched packages. No
-current exception waives those versions: the audit gate still rejects new high
-findings, expired or unused exceptions, and every critical finding. Remove a
-local patch only when its replacement passes the same consumer-level regression tests.
-Patch files retain LF endings. Their unified-diff format requires a single
-context-marker space on empty context lines; the path-scoped Git whitespace
-attribute recognizes that format without relaxing source-file whitespace checks.
-
-`dependency-security-regressions.test.mjs` exercises these patches through
-Docusaurus and both executor watcher paths, not a root library copy. Parser
-attacks run in disposable children with a 15-second timeout so an infinite-loop
-regression fails instead of hanging CI. It covers deeply nested patterns and
-caller-supplied ASTs, serialized HTTP cache policies, security-zeroed entries,
-normal expansion/caching, malformed image containers and ordinary PNG reads.
-
-An exception for a parser used only by a build tool must state that the input is
-repository-controlled and identify the owning toolchain. An exception for a
-runtime dependency must instead identify the exact safe API boundary (for
-example, a default-only ID generator) and must not treat unused vulnerable APIs
-as a blanket runtime waiver. In both cases, retain the shortest practical expiry
-and remove the entry as soon as a compatible upstream release exists.
-
-When a transitive finding has a compatible upstream fix, prefer refreshing that
-resolution with `node .yarn/releases/yarn-4.17.1.cjs up -R <package>` instead of
-adding an exception. Commit the resulting `yarn.lock`, `.pnp.cjs`, and
-replacement `.yarn/cache` archive together so zero-install CI resolves the same
-patched dependency as local development.
-
-The 2026-10-31 refresh advances the existing `follow-redirects` pin to 1.16.2
-([cross-realm sensitive-header advisory](https://github.com/follow-redirects/follow-redirects/security/advisories/GHSA-mrwp-f3q8-3g9p))
-and the scoped `joi@npm:^17.9.2` pin to 17.13.9
-([multiple-email splitting advisory](https://github.com/hapijs/joi/security/advisories/GHSA-4528-x5fx-h6hg)).
-These compatible patches preserve Axios and Docusaurus versions and add no audit
-exception. The redirect regression resolves through Gentrace's Axios dependency
-and exercises follow-redirects directly with real cross-realm option arrays,
-object/array headers, ordinary same-origin requests and cross-host credential
-stripping. This validates the underlying library without claiming Axios itself
-reproduces the cross-realm issue. The Joi regression resolves through Docusaurus
-Types and bounds malicious whitespace splitting in a disposable child, including
-custom separators and validation after a length error with `abortEarly:false`,
-while retaining valid multi-address input.
-
-The 2026-10-24 refresh uses body-parser 1.20.9/2.4.0
-([compressed-body advisory](https://github.com/advisories/GHSA-27r3-jxmh-p828)),
-Undici 6.29.1/7.30.1
-([response-decoding advisory](https://github.com/advisories/GHSA-xjj6-f33q-929c)),
-DOMPurify 3.4.17 across app, web and Node asset consumers
-([shadow-template](https://github.com/advisories/GHSA-cg2g-xh64-v4q7) and
-[detached-hook](https://github.com/advisories/GHSA-mrv2-3pqr-j5jr) advisories),
-and Zod 4.6.7 in the application and MCP SDK
-([bounded-validation advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)).
-These fixes add no audit exceptions. Direct minimum ranges, transitive pins,
-lockfile, PnP map and zero-install archives must stay aligned.
-
-The version-specific `@google/genai@npm:0.12.0/zod` resolution also uses 4.6.7.
-The pinned Google SDK 0.12.0 declares Zod 3 but its shipped JavaScript and declarations do
-not import it. This narrowly scoped refresh avoids changing the Google SDK API;
-it does not apply to future SDK versions or force all Zod 3 consumers onto Zod 4.
-A child-process regression exercises an actual SDK tool-schema request and response through a
-synthetic fetch transport, without credentials or external requests. Other
-consumer-level regressions exercise both Express parser generations, both Undici
-majors, and upper collection bounds before element validation. Sanitizer tests
-cover split shadow-root expressions and hook-detached handlers in JSDOM and
-headless Chromium, retaining ordinary Markdown and web-app rendering checks.
-
-When a Studio Server workspace bundles a Rivet dependency that is also pinned by
-Rivet Core, use Core's exact tested version rather than a wider caret range. A
-separate range can silently select a different AI SDK adapter and introduce a
-second runtime dependency chain; this happened with the OpenAI-compatible
-adapter and its vulnerable Undici 5 dependency. Treat intentional adapter
-upgrades as coordinated Core-and-host changes with their own compatibility
-verification.
-
-For vulnerable descriptors that multiple upstream tools still constrain, a root
-`resolutions` override may be the safer refresh mechanism. Pin the reviewed
-fixed release (rather than a floating caret), then run `yarn install` and the
-audit. This keeps the zero-install lockfile deterministic while the owning
-upstream packages catch up.
-
-The root `shell-quote` resolution pins 1.11.0 across the `concurrently` development
-launcher and other consumers. This fixes GHSA-pqg4-j6r4-53mv: a line terminator in
-a string after a shell comment could end that comment and inject a command. No
-audit exception is used. `dependency-security-regressions.test.mjs` resolves the
-library through `concurrently`, verifies rejection of all four affected line
-terminators (including parse/quote composition), and preserves ordinary quoting.
-Keep its lockfile, PnP mapping and cache archive aligned with the root pin.
-
-The root `js-yaml` resolutions keep `gray-matter`'s js-yaml 3.x path on 3.15.2
-and ESLint's js-yaml 4.x path on 4.3.2, the patched releases for merge-source
-CPU exhaustion. The root `svgo` resolutions keep both the SVGR and PostCSS
-toolchains on 3.3.5, the patched 3.x release for `removeScripts` URL filtering.
-Keep these pins until the owning documentation, lint, and SVG toolchains refresh
-their declared ranges; this preserves zero-install determinism without a broad
-major-version override. The root `postcss@npm:^8.4.21` resolution keeps the `rtlcss` documentation
-toolchain on the same patched PostCSS 8.x release used by the rest of the
-workspace. Keep that descriptor pinned until `rtlcss` or its owning Docusaurus
-dependency refreshes the transitive lock entry; do not replace that fix with an
-audit exception. The `nanoid@npm:^3.3.16` resolution keeps PostCSS's CommonJS
-dependency on the supported NanoID 3.3.18 security patch, while the workspace's
-direct NanoID dependencies use the same release. The `tar@npm:^7.5.4`
-resolution keeps fsevents' optional `node-gyp` build helper on tar 7.5.22,
-which fixes the audited `filesFilter` recursion denial of service without
-changing node-gyp's supported major range. Likewise, keep the direct
-`brace-expansion` resolutions for the `^1.1.7`, `^2.0.2`, `^5.0.5`, and
-`^5.0.8` descriptors on their reviewed fixed releases. Keep the matching
-`fast-uri` and `ip-address` resolutions current as well: they patch the Ajv and
-Express rate-limiting dependency paths without waiting for every upstream range
-to refresh. These paths are used by build-time glob consumers and server/runtime
-dependencies; keep their deterministic lock entries current instead of
-restoring the former audit exceptions.
-
-The build workflow runs that JavaScript audit immediately after dependency
-installation. A separate Rust job restores the pinned `cargo-audit` release from a versioned binary cache (installing it only on a cache miss) and
-scans `packages/app/src-tauri/Cargo.lock`; keeping it separate avoids adding Rust
-setup time to the normal Node build and avoids an indirect Node runtime from an
-audit action. JavaScript exceptions that no longer match an audit finding are
-blocking: remove them instead of carrying stale approvals forward. RustSec
-advisories may be temporarily ignored only when the checked-in
-[`audit.toml`](../packages/app/src-tauri/.cargo/audit.toml) and structured
-[`rust-audit-exceptions.json`](../security/rust-audit-exceptions.json) agree.
-The workflow validates that every Rust ignore is documented, has the upstream
-constraint, scope, mitigation, owner, and re-review date, and is not expired.
-It also audits the same lockfile without those ignores before the normal audit,
-so a temporary Rust exception that no longer matches an advisory fails CI and
-must be removed. Remove it as soon as a compatible fix is available.
-The unfiltered report must explicitly declare empty advisory/target filters and
-no severity threshold; its finding count and presence flag must match its list.
-A filtered report can otherwise omit new vulnerabilities while still containing
-every approved finding. CI accepts only the scanner's normal exit codes 0/1
-before policy validation; unexpected exits and termination remain failures even
-if JSON has already been written. The configured audit still runs afterward.
-
-Desktop CI uses stable Rust. The app declares Rust 1.90 for Tauri 2.
-Evaluations use IndexedDB. The desktop binary bundles no SQLite engine or
-driver crate. The [upgrade reader](EVALUATIONS.md#desktop-upgrades) loads
-the platform library for old data only. Run
-`cargo test --manifest-path packages/app/src-tauri/Cargo.toml --locked`
-on a machine with the system reader available. The tests create temporary
-legacy files and exercise read-only import with committed WAL data. Keep
-the locked dependency checks and fresh unfiltered audit in place.
-
-The November 30 desktop migration replaces Tauri 1 with Tauri 2.12.7,
-its maintained HTTP/updater plugins, and the existing native platform wrappers.
-The locked graph now uses h2 0.4.21 and ZIP 9.9.0. A fresh unfiltered audit reports
-zero vulnerabilities; all seven former h2/ZIP exceptions have been removed from
-the JSON policy and Cargo ignores. The generic expiry, stale/new-finding and
-unfiltered-report checks remain. The [dated review](./rust-audit-review-2026-11-30.md)
-retains the historical exception decisions. Verify installed updates on each supported
-platform separately from the dependency audit.
-
-Tauri 2.13 currently conflicts with the dialog plugin's GTK dependency. The
-native Tauri/build crates are pinned to the compatible 2.12/2.7 maintenance
-versions, and the JavaScript API is kept at 2.12.5 across plugins. Rust 1.90 and
-Cargo resolver 3 keep the selected native dependency graph compatible with its
-declared minimum. Native TLS/system proxy behavior is retained; HTTP cookies
-are not newly enabled. Informational RustSec reports remain visible and no
-new vulnerability waiver was introduced.
-
-Keep `plugins.http.scopeRedirects: true`: the HTTP plugin otherwise validates
-only the starting URL and can follow a redirect outside the HTTPS scope. The
-desktop shell contract guard enforces this setting. The native follow-up probe
-verified that allowed redirects still work and forbidden destinations receive
-no request; filesystem, updater and local-window permissions are unchanged.
+The [desktop Cargo manifest](../packages/app/src-tauri/Cargo.toml) owns
+the minimum Rust version and compatible Tauri pins. Review the dialog
+plugin's GTK dependencies before changing native versions. Preserve native
+TLS, system proxy handling and `plugins.http.scopeRedirects`. Test both
+allowed redirects and a disallowed destination that receives no request.
 
 The desktop npm-plugin loader retrieves replacement metadata and archive bytes
 before deleting the installed copy. HTTP errors are reported before writing or
@@ -1425,13 +1157,6 @@ well as those failure cases.
 Weekly Dependabot groups Yarn
 production/development updates, Cargo updates, and GitHub Action updates into
 reviewable pull requests.
-
-Current reviewed JavaScript exceptions are limited to docs/build/lint tooling,
-native build tooling, and the archived `pkg` executor packager. They are not a
-waiver for runtime dependencies. The checked-in pnpm 8.8 desktop sidecar binaries
-are outside Yarn's audit graph; their version, provenance, and hashes remain owned
-by `packages/app/sidecars/pnpm/README.md` and `SHA256SUMS` and must be reviewed as a
-binary dependency during each sidecar refresh.
 
 Use the pinned Yarn file for CI installs so workflow behavior follows the
 repository toolchain instead of the runner's package-manager shim. Regular
@@ -1478,24 +1203,10 @@ builds and scans main commits separately.
 
 ### Recovering a desktop runner-allocation cancellation
 
-On 2026-11-04, [Developer Desktop Release 41891512301](https://github.com/valerypopoff/rivet2.0/actions/runs/41891512301)
-for `488019eb9` lost its Apple Silicon job before checkout. GitHub recorded
-`runner_id: 0`, no steps, a 15-minute acquisition interval and the annotation
-"The job was not acquired by Runner of type hosted even after multiple attempts",
-alongside ARM capacity notices. Build and Studio Server verification passed;
-Windows packaging passed and Intel packaging continued independently. This is
-hosted-runner unavailability, not evidence of a compiler or signing defect.
-`macos-15` remains a supported ARM runner label; see the
-[GitHub-hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-
-Intel subsequently passed, including its packaged-executor checks, signing and
-notarization. One job-specific rerun reused the successful jobs; Apple Silicon
-again waited 15 minutes without a runner or any steps, then ended with the same
-acquisition failure and capacity notices. [Attempt 2](https://github.com/valerypopoff/rivet2.0/actions/runs/41891512301/attempts/2)
-therefore remains unqualified for desktop publication. No further retry was
-started and no compiler, signing or architecture check was weakened.
-
-For this failure, preserve completed jobs and recover only the cancelled job:
+A job with `runner_id: 0`, no steps and a runner acquisition annotation
+failed before checkout. Check capacity notices and the
+[hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+before changing compiler, signing or packaging settings.
 
 1. Inspect its check annotations and confirm that no runner or build step started.
 2. Wait for the containing workflow to finish. GitHub rejects a job rerun while
@@ -1508,13 +1219,10 @@ For this failure, preserve completed jobs and recover only the cancelled job:
 4. Verify that the native build, architecture checks, signing/notarization and
    publication succeed. An infrastructure retry is not proof of a working build.
 
-Keep the remote branch head unchanged during that recovery if the release should
-publish. The existing freshness checks intentionally skip publication after a
-new push; pushing a documentation-only recovery note early must not invalidate
-the attempt being recovered. Commit locally if needed, then push after release
-settlement. Do not weaken native checks, rebuild successful platforms or switch
-OS/architecture labels solely to conceal an acquisition failure. Continued ARM
-capacity failures remain an infrastructure blocker requiring a new decision.
+Keep the remote branch head unchanged during recovery if the run should
+publish. A new push can fail the freshness check. Preserve native verification
+and successful artifacts. Persistent capacity failures require a runner
+decision.
 
 ## `release.yml`
 
@@ -1742,7 +1450,7 @@ docker run --rm --network none --mount "type=bind,source=$((Get-Location).Path),
 ```
 
 The macOS matrix invokes [`.github/scripts/build-macos-dmg.mjs`](../.github/scripts/build-macos-dmg.mjs)
-because the Tauri v1 DMG helper can occasionally receive
+because the Tauri DMG helper can occasionally receive
 `hdiutil: create failed - Resource busy` or fail to eject its temporary image
 with `Resource busy` on a hosted macOS runner. Those errors and Apple's
 `A timestamp was expected but was not found.` signing error receive at most two
@@ -1765,7 +1473,7 @@ The child build now gets a scoped PATH adapter,
 [`.github/scripts/macos-build-tools/xcrun`](../.github/scripts/macos-build-tools/xcrun),
 which intercepts only `xcrun stapler staple` and delegates to
 [`.github/scripts/tauri-app-stapler.mjs`](../.github/scripts/tauri-app-stapler.mjs).
-That helper accepts Tauri v1's exact `stapler staple -v <app>` invocation and
+That helper accepts Tauri's exact `stapler staple -v <app>` invocation and
 uses the six-attempt ticket retry budget below against the same signed app.
 Its native command is absolute `/usr/bin/xcrun`, preventing adapter recursion;
 argv (including spaces), cwd and final failure status are preserved. Other
@@ -1781,8 +1489,8 @@ the native macOS test also checks non-stapling xcrun pass-through. Both macOS
 release jobs run these contracts before signing. The extensionless
 adapter must retain executable Git mode and LF endings. Linux fixtures do not
 prove Apple availability or native release acceptance; those require macOS CI.
-The complete failure history and the invariants that protect this path are
-recorded under [Apple Silicon packaging incident record and guardrails](#apple-silicon-packaging-incident-record-and-guardrails).
+Follow the [Apple Silicon packaging checks](#apple-silicon-packaging-checks)
+when diagnosing an architecture or packaging failure.
 
 DMG ticket retrieval has a separate, narrower retry boundary in
 [`.github/scripts/staple-macos-dmg.mjs`](../.github/scripts/staple-macos-dmg.mjs).
@@ -2070,8 +1778,6 @@ Startup checks stay quiet when the stable feed is missing or temporarily unavail
 
 The skipped-version notice in Settings > Updates is display-only and uses semantic-version comparison against the installed desktop app version. Keep the stored `skippedMaxVersion` preference intact, but hide the notice when the current installed version is the same as or newer than the skipped version so upgraded apps do not keep showing obsolete skip text.
 
-## Publish Scripts
-
 ## `scripts/publish-npm-packages.mjs`
 
 Current behavior:
@@ -2103,29 +1809,11 @@ Useful local validation flags:
 - `--dry-run`: run `npm publish --dry-run` against the staged package directories
 - `--skip-clean-check`: allow validation from a dirty working tree; the main-branch GitHub Actions publish workflow uses this only after it has already verified that the checkout was clean before building generated package artifacts
 
-## Release Process As Implemented
+## Choosing a release path
 
-The current effective release flow is:
-
-1. update the four public npm package manifests to the same version; for desktop app releases, `packages/app/package.json` is the source and `yarn sync:desktop-version` updates Tauri/Cargo metadata
-2. push to `main` to publish npm packages, update the current stable Windows/macOS installers in the rolling GitHub Release feed, and publish their metadata through GitHub Pages
-3. push `app-v*` tag for updater-enabled desktop release drafts when that path is needed
-4. let `release.yml` create draft desktop artifacts
-5. let the release-page workflows publish the Docusaurus site and both release-feed metadata documents through GitHub Pages
-
-## Known Operational Risks
-
-Visible from the current scripts/workflows:
-
-- npm publishing depends on correct npm scope authentication or trusted publisher configuration
-- npm package publishing and desktop release versioning are separate workflows and must be kept intentionally aligned
-- app release depends on sidecar and Tauri packaging staying aligned
-- build/test coverage is not symmetrical across all packages
-
-## Practical Refactor Guidance
-
-- Keep root build order aligned with runtime/package dependencies.
-- If moving or renaming packages, update root scripts, CI workflows, and publish scripts together.
-- If changing app-executor packaging, update both Tauri config and release/build assumptions.
-- If changing app execution/session code, manual verification should cover both Browser executor mode and Node executor mode in the desktop app, plus at least one multi-consumer path that listens to executor events while the main graph execution UI is mounted.
-- Treat docs publish and package publish scripts as operational code that deserves review, not just maintenance glue.
+| Deliverable | Owning procedure |
+| --- | --- |
+| npm packages | [Versioning policy](#versioning-policy) and [trusted publishing](#npm-trusted-publishing) |
+| Installer and documentation channels | [Desktop Release and Pages](#desktop-release-and-pages-workflows) |
+| Tagged updater artifacts | [Release workflow](#releaseyml) |
+| Hosted service | [Studio Server release](studio-server/release.md) |

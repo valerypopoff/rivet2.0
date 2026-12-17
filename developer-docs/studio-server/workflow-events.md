@@ -11,18 +11,12 @@ target. It collapses the actions again; open modals and their retained state are
 Pointer clicks do not move focus to the replacement toggle. Keyboard activation
 retains that focus transfer so Enter/Space navigation remains usable.
 
-The [final run result and run time implementation](#root-run-results-and-run-time)
-adds one completion record per root, reusing the identity in existing events
-without changing their INSERT. It covers typed filtering, stable outcome values
-during pagination/CSV and matching Run Activity duration while preserving event
-retention semantics. Its qualification closed on 2 December 2026 with the
-user-accepted latency deviation documented at the end of this guide.
+[Run result and run time](#root-run-results-and-run-time) use one completion
+record per root. This keeps historical events immutable and lets reports and
+CSV exports use the same outcome and duration as Run Activity.
 
-**Combine events is available on supported control-plane servers.**
-The outcome lookup joins retained events to the root completion record.
-In the 4,000-request comparison at 15 requests per second all expected events
-and completions were present. The 16-run limit returned HTTP 429 only during
-deliberate overload. This measured workload does not establish a general limit.
+**Combine events** joins retained events to the root completion record.
+
 Recording can be switched off while retained events remain queryable.
 Older servers do not advertise Combine. There is no environment switch.
 
@@ -318,6 +312,9 @@ even with a minute step, so limit both the displayed value and incoming edits
 to minute precision. Result timestamps show UTC to the minute. Preserve full
 precision in untouched query bounds, calculations and CSV exports.
 
+The initial date fields cover 24 hours ending at the next minute boundary
+(or the current boundary if already exact). This is a display default.
+
 **Last** starts at 24 hours and accepts a positive whole number of hours, days,
 weeks or months. Days span 24 elapsed hours and weeks span 168, including across
 daylight-saving transitions. Months go back to the same local time and day of
@@ -593,12 +590,10 @@ metadata filters. They are display/query evidence, never access authority.
   second click cannot compete with its own read for the single analytics slot.
   Draft editing and dismissal remain available; another client may still cause
   an explicit busy response.
-  The initial range spans 24 hours at the date inputs' minute precision, with its
-  exclusive end rounded up to include the current minute. It is independent of
-  the retention setting. Both Events and Combine retain absolute UTC instants in
-  their default drafts and convert to local time only for display. Do not round-trip
-  default bounds through unzoned local time: the repeated daylight-saving hour can
-  shift them by an hour.
+The initial range is independent of retention. Preserve UTC instants across
+  repeated local hours. See [time periods](#time-periods) for the distinction
+  between initial display bounds and the time captured on each run.
+
 - Event writes, run outcomes, reports and retention use the same PostgreSQL
   search path as the managed schema migration. Keep that search path consistent
   across all connections. The reader preserves connection options and applies
@@ -815,24 +810,16 @@ Saved-query settings version 2 stores the ordered column list. Version 1
 definitions migrate to Time (UTC), Event, Project and their optional extra
 field. Reordering needs no settings or database migration.
 
-Migration 24 adds `workflow_events`, its constraints and three indexes. The
-rollback schema floor remains 23. Existing migration checksums are unchanged.
-Schema verification checks the new table, columns, defaults, keys and checks.
-Full PostgreSQL backups include events.
+Migration 24 adds `workflow_events`, its constraints and three indexes.
+Full PostgreSQL backups include events. The compiled schema gate exercises
+fresh installation and a populated upgrade under a non-superuser owner.
+Check rollback after injected failure, concurrent startup, idempotent retry
+and retained settings and data.
 
-The release path explicitly qualifies the **23 → 24** rolling transition.
-Its mixed-image probe keeps ordinary recording reads/writes working alongside
-candidate event writes, receipt deduplication and queries. The actual migration
-is transactional and uses the existing one-second lock/five-second statement
-budgets. A failed pre-upgrade hook does not authorize replacing serving pods or
-replaying an uncertain deployment. Existing migration ledger entries and the
-first 23 migration checksums are unchanged.
-
-The compiled CI schema gate covers fresh installation and a populated schema-23
-upgrade under a non-superuser database owner, including injected failure,
-rollback, concurrent startup, idempotent retry and retained settings/data.
-The normal release workflow still requires exact-image staging evidence and
-production preflight; local checks alone are not production certification.
+For mixed versions, run the [schema compatibility checks](release.md#schema-compatibility)
+for the actual image pair. Verify ordinary recording reads and writes alongside
+event writes, receipt deduplication and outcome queries. Reconcile an uncertain
+migration result before taking further action.
 
 **Settings → Workflow events** contains **Event recording** and **Days retained**.
 Choose Enabled or Disabled, enter 1–3650 whole days, and Save. The defaults are
@@ -1105,26 +1092,12 @@ completion as an observational event, not another resource-settlement command.
 
 ### Run-result release qualification
 
-The run-result/time implementation has passed its focused correctness checks,
-including the full 12-case browser suite with PostgreSQL and the non-superuser
-schema-25 release gate. The 2 December GCP study passed the three-pair no-event,
-one-event and outcome-query-pressure comparisons within the 1/3/3-ms incremental
-budgets. Acknowledged event/completion counts, blocked-completion release and
-shutdown checks also passed within the unchanged resource and timeout limits.
+Check no-event, single-event, ten-event and outcome-query workloads. Verify
+acknowledged event and completion counts, recording capture, shutdown and
+database outage recovery independently of latency. Include a same-code
+comparison to expose noise.
 
-The user accepted the observed 8.74-ms same-code p99 variation on 2 December;
-further control-noise investigation is not required. The follow-up completed
-the actual ten-event comparison and complete database-outage checks. Outage,
-recovery, recording capture, acknowledged-event preservation and shutdown passed.
-The larger ten-event comparison retained all expected data but exceeded the
-unchanged limits: one pair added 1.504 ms at the median and two added 21.825 ms
-and 6.429 ms at p99. The user subsequently accepted the larger comparison's
-worst observed added latency: **1.50 ms median, 1.65 ms p95 and 21.82 ms p99**.
-The feature qualification gate is **closed with that accepted deviation** for
-candidate `7b77c26aa`. The strict timing reports remain failed, and the general
-1/3/3-ms harness limits are unchanged.
-
-A short instrumented diagnostic did not reproduce the large difference and
-did not establish a safe application fix. It is not a passing qualification
-receipt. The small 100-event burst also remains a reliability observation, not
-a statistically qualified latency claim.
+The incremental median, p95 and p99 limits remain 1, 3 and 3 ms. The
+ten-event exception for `7b77c26aa` covered that candidate only. The measured
+worst increases of 1.50, 1.65 and 21.82 ms did not pass the strict gate.
+Requalify subsequent changes against the original limits.

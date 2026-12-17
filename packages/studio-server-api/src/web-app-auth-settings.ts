@@ -35,6 +35,8 @@ const emailSchema = z.string().regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/);
 
 export type WebAppAuthRuntimeSettings = {
   mode: WebAppAuthMode;
+  /** A malformed row uses OAuth as a closed fallback, never as a public opt-in. */
+  invalidWebAppAuth?: true;
   provider: WebAppOAuthProvider;
   dummyEmail: string;
   dummyAllowNonLocalhost: boolean;
@@ -80,6 +82,7 @@ const DEFAULT_WEB_APP_AUTH_SETTINGS: WebAppAuthRuntimeSettings = {
 const FAIL_CLOSED_WEB_APP_AUTH_SETTINGS: WebAppAuthRuntimeSettings = {
   ...DEFAULT_WEB_APP_AUTH_SETTINGS,
   mode: 'oauth',
+  invalidWebAppAuth: true,
 };
 
 function normalizeLimitedString(value: unknown, fieldLabel: string, maxLength = MAX_SHORT_TEXT_LENGTH): string {
@@ -221,7 +224,7 @@ function normalizeStoredSettings(value: unknown, source: AppSettingsSource): Web
     ? FAIL_CLOSED_WEB_APP_AUTH_SETTINGS.mode
     : DEFAULT_WEB_APP_AUTH_SETTINGS.mode;
 
-  return {
+  const settings: WebAppAuthRuntimeSettings = {
     mode: normalizeWebAppAuthMode(raw.mode, modeFallback),
     provider: normalizeOAuthProvider(raw.provider, DEFAULT_WEB_APP_AUTH_SETTINGS.provider),
     dummyEmail: normalizeLimitedString(raw.dummyEmail, 'Dummy OAuth email') || DEFAULT_WEB_APP_AUTH_SETTINGS.dummyEmail,
@@ -242,6 +245,21 @@ function normalizeStoredSettings(value: unknown, source: AppSettingsSource): Web
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
     source,
   };
+  if (settings.mode === 'oauth') {
+    // Keep settings readable for repair, including the separate server UI gate.
+    if (
+      normalizeTrimmedString(raw.mode).toLowerCase() !== 'oauth' ||
+      (raw.provider !== undefined && normalizeTrimmedString(raw.provider).toLowerCase() !== settings.provider)
+    ) {
+      settings.invalidWebAppAuth = true;
+    }
+    try {
+      validateActiveOAuthSettings(settings);
+    } catch {
+      settings.invalidWebAppAuth = true;
+    }
+  }
+  return settings;
 }
 
 function normalizeDraftSettings(value: unknown, previous: WebAppAuthRuntimeSettings): WebAppAuthRuntimeSettings {

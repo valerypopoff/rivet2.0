@@ -1073,11 +1073,7 @@ test.describe('Workflow library layout', () => {
     await expect(webAppAuthMode.getByRole('button', { name: 'Key' })).toHaveCSS('height', '28px');
     await expect(appSettingsModal.getByText('Visitors enter the Rivet key before opening web apps.')).toBeVisible();
     await appSettingsModal.getByRole('button', { name: 'OAuth' }).click();
-    await expect(
-      appSettingsModal.getByText(
-        "Visitors sign in with the provider configured in the OAuth tab and are checked against each web app's allowed-email list.",
-      ),
-    ).toBeVisible();
+    await expect(appSettingsModal.getByText(/allowed email.*Allow public access/)).toBeVisible();
 
     const webAppButtonDataSection = appSettingsModal.locator('section[aria-label="Web app button data"]');
     await expect(webAppButtonDataSection.getByText('Large payloads are buffered in the API process.')).toBeVisible();

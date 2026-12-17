@@ -9,19 +9,10 @@ cursor, never another run command. Missing owner/cursor evidence is an unknown
 outcome, not authorization to replay. Installation/pod/incarnation routing belongs
 to the Studio Server API. See [session recovery](studio-server/architecture.md#hosted-editor-executor-recovery).
 
-This is the detailed event/storage reference. The shorter canonical ownership guide
-is [Execution Identity And Snapshots](./EXECUTION-IDENTITY-AND-SNAPSHOTS.md).
-For behavior-preserving changes to bundle execution routing, compare against the
-dated [functional baseline](./EXECUTION-ROUTING-BEHAVIOR-BASELINE.md), including its
-explicit current differences and characterization gaps.
-
-> Internal reference for how graph execution, subgraph runs, navigation context,
-> and node data storage interact in the desktop app.
->
-> This document exists because the interaction between these systems has been
-> a recurring source of bugs. Understanding the key mismatch between "how you
-> navigated to a graph" and "how execution data was stored for that graph" is
-> essential for working in this area.
+This guide traces graph events through storage and display. The graph a user
+navigated to can have many invocations. Use [snapshot identity](EXECUTION-IDENTITY-AND-SNAPSHOTS.md)
+to choose the right one and the [routing checklist](EXECUTION-ROUTING-BEHAVIOR-BASELINE.md)
+to verify cross-tab changes.
 
 ## Overview
 
@@ -117,8 +108,7 @@ retain only a bounded completed-display tail. See
 Local receiver conflicts are sticky for that root, including before the first
 child event and between events. Captured binding generations plus synchronous subscriptions
 exclude reopened/rebound/moved members and source bindings from old projection.
-The next root can observe an eligible tab normally. See LOC-01–08 and GAP-01–05
-in the baseline for the deliberate distinctions from the remote path.
+The next root can observe an eligible tab normally.
 
 Both versioned cross-project Subgraphs and legacy referenced-graph aliases emit
 foreign-scoped live events. Root recorders exclude those child events because the
@@ -1409,95 +1399,21 @@ This distinction is irrelevant for remote execution but critical for browser
 execution, because the two modes deliver events on fundamentally different
 scheduling boundaries.
 
-### Remote execution: natural macrotask boundaries
+### Remote execution and rendering
 
-In remote/Node execution mode, each event arrives as a separate **WebSocket
-message**. The browser delivers each message as its own macrotask:
+WebSocket messages arrive in separate browser tasks. This gives React and
+the browser opportunities to render between messages. It does not guarantee
+a separate paint for every event.
 
-```
-[macrotask] WebSocket message: nodeStart  -> setState -> React commit -> browser paint
-[macrotask] WebSocket message: nodeFinish -> setState -> React commit -> browser paint
-[macrotask] WebSocket message: nodeStart  -> setState -> React commit -> browser paint
-```
+| Session | Ownership and controls |
+| --- | --- |
+| Desktop Node | The [desktop sidecar](APP-ARCHITECTURE.md#desktop-sidecar-lifecycle) must report readiness before opening the loopback socket. |
+| Hosted Node | `RivetAppHost` supplies `executor.internalExecutorUrl`. Use `connectInternalHostedExecutor(...)` and preserve the internal classification on reconnect. The host owns process startup. |
+| Standalone browser | Without a desktop sidecar or hosted executor URL, reset a stale Node preference to Browser. |
+| External Remote Debugger | Use `connectExternalDebugger(...)`. While connecting or observing, hide editor Run and partial-run actions and suppress their shortcuts. Manual disconnect restores the selected internal session. |
 
-Each event gets its own render cycle automatically. No special handling is needed.
-
-Node executor mode is available only in the desktop/Tauri app because it relies
-on Tauri's sidecar launcher. When Node mode is selected, the renderer starts the
-app-executor sidecar and waits until the sidecar reports that its websocket
-server is listening before opening the internal websocket at
-`ws://127.0.0.1:21889/internal`. The sidecar binds that internal debugger server
-to `127.0.0.1` by default, matching the renderer URL and avoiding localhost
-IPv4/IPv6 resolution mismatches. Hosted wrappers that run the executor in a
-container can override the bind address with `--host` or `RIVET_EXECUTOR_HOST`,
-and can override the default port with `--port` / `-p` or `RIVET_EXECUTOR_PORT`;
-custom ports must be valid TCP ports from `1` to `65535`. The desktop app keeps
-the loopback default. If the plain web app loads a stale
-persisted Node executor preference, it resets to Browser mode instead of
-attempting an internal sidecar connection that cannot be created in a normal
-browser.
-
-The app-executor prewarms its shared CodeRunner worker pool before announcing
-that the executor websocket is ready. Ordinary Code (legacy), Code, and Expression
-node runs use single-use workers from that pool, then terminate them and
-replenish the pool in the background. This keeps fresh-worker isolation while
-avoiding the common cold-start cost on minimal Node-executor workflows.
-`RIVET_CODE_RUNNER_WORKER_POOL_SIZE` controls the number of prewarmed workers,
-and `0` disables prewarming.
-The shared pool is lazy outside the sidecar entrypoint, and idle workers are
-unrefed plus guarded with error/exit cleanup so failed idle workers are dropped
-and replenished without surfacing as executor process errors.
-
-The app-executor worker code is intentionally split by ownership. [`AppExecutorWorkerCodeRunner.mts`](../packages/app-executor/bin/AppExecutorWorkerCodeRunner.mts)
-is the orchestration adapter that implements the core `CodeRunner` interface,
-prepares hosted runtime libraries, chooses worker execution versus the
-`includeRivet` current-thread fallback, and passes the active run's console
-bridge. [`codeRunnerWorkerPool.mts`](../packages/app-executor/bin/codeRunnerWorkerPool.mts)
-owns pool configuration, shared prewarm/shutdown lifecycle, idle-worker checkout,
-replenishment, stats, and cleanup. [`codeRunnerWorkerHost.mts`](../packages/app-executor/bin/codeRunnerWorkerHost.mts)
-owns the string-evaluated worker source, worker creation, ready/result handling,
-exit-before-result errors, worker console forwarding, and worker-error
-deserialization. This keeps performance-sensitive pool policy separate from the
-package-sensitive worker source while preserving fresh-worker isolation: after a
-run starts, that worker is never returned to the idle pool.
-
-If the user connects an external remote debugger while Node executor mode is
-selected, that external websocket temporarily replaces the internal sidecar
-session. Manual remote-debugger disconnect must restore the internal Node
-executor session immediately when Node mode is still selected, using
-`executor.internalExecutorUrl` in hosted shells or
-`ws://127.0.0.1:21889/internal` in Tauri, so the Run button becomes usable again
-without requiring a Browser -> Node mode toggle.
-
-Hosted executor URLs are still internal executor sessions: callers must connect
-them through `executorSession.connectInternalHostedExecutor(...)` or the
-compatibility `connectInternal(...)` wrapper, not through the external
-remote-debugger `connectExternalDebugger(...)` path, so ActionBar/debugger UI
-does not mistake the hosted executor for a user-attached remote debugger.
-
-Hosted wrappers that mount the editor through
-[`RivetAppHost`](../packages/app/src/host.tsx) can opt back into Node executor
-mode in a browser shell by passing `executor.internalExecutorUrl`. In that mode
-the shared executor-session coordinator connects to the provided websocket URL
-directly and skips Tauri sidecar start/stop ownership; all
-run/upload/message handling continues through the same `useRemoteExecutor` and
-executor-session runtime as the desktop app.
-
-`executor.internalExecutorUrl` is also a UI/session classification contract. A
-hosted executor URL connected as `internal-hosted` is treated as the active
-internal Node executor, so manual remote-debugger disconnect restores that
-session and the ActionBar keeps Node-mode run controls in an explicit disabled
-loading state only while the internal executor is genuinely connecting. Hosted
-internal executor reconnects must preserve that internal classification after
-proxy, server, or idle websocket closes; otherwise `/ws/executor/internal` can
-be misrepresented as a user-attached remote debugger. External remote debuggers
-should continue to use the public `connectExternalDebugger(...)` path, and
-remote-debugger UI should only show stop/debugger affordances for
-external-debugger sessions. While an external Remote Debugger is connected or
-connecting, the ActionBar hides editor-side run buttons, menu and
-hotkey run commands no-op, and node `Run to here` / `Run from here` context-menu
-items stay hidden; live execution data is expected to arrive from the remote
-process instead.
+See the [app-executor package](PACKAGES.md#valerypopoffrivet-app-executor-packagesapp-executor)
+for bind settings, worker prewarming and the CodeRunner lifecycle.
 
 Editor-side run eligibility also derives from the active per-project `ProjectWorkspaceTarget`, not separate Node-library/web-app flags. Graph targets are executable; Node library and UI-graph targets are not. Switching targets commits live graph state only when leaving a graph, so a Node-library canvas viewport can never be mistaken for the hidden graph viewport. This target policy gates UI commands only and does not change core project execution APIs or hosted execution of a selected graph.
 
@@ -1508,14 +1424,10 @@ node fails, provider setup fails, or plugin assembly fails, the sidecar sends an
 from the debugger server, and keeps the websocket connection alive. The app can
 then clear `graphRunningState` through the normal remote event dispatcher
 without forcing the user to reconnect the Node executor.
-The ActionBar intentionally keeps Node-mode Run controls rendered while the
-internal sidecar is starting, connecting, or reconnecting; readiness only moves
-the button into a disabled loading state that keeps its normal text and appends
-the same ring indicator used by running node headers. It must not collapse the
-control or make a handled node failure look like the executor UI disappeared.
-This internal-executor rule must not be applied to
-external Remote Debugger sessions, which replace editor-run controls with a
-`Stop Remote Debugger` banner.
+Keep Node-mode Run controls visible but disabled with a loading indicator
+during internal startup and reconnect. External observation shows **Stop
+Remote Debugger**.
+
 The app logs the internal Node executor lifecycle at the sidecar/session seam.
 Sidecar spawn, readiness marker, readiness timeout failures, socket close/reconnect
 scheduling, disconnect requests, and skipped run attempts are runtime debug logs

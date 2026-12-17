@@ -1,37 +1,29 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = dirname(fileURLToPath(new URL('../../package.json', import.meta.url)));
 const markdownLinkPattern = /!?\[[^\]]*]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const externalTargetPattern = /^(?:https?:|mailto:|app:|file:|#)/i;
 
-function git(args) {
-  return execFileSync('git', args, {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-}
+// Keep new, non-ignored files visible during editing. An empty or ignored
+// directory left by an earlier checkout cannot satisfy a link on CI.
+const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+  cwd: repoRoot,
+  encoding: 'utf8',
+  stdio: ['ignore', 'pipe', 'pipe'],
+  maxBuffer: 16 * 1024 * 1024,
+})
+  .split('\0')
+  .filter((file) => file && existsSync(join(repoRoot, file)));
 
-function listCandidateDocs() {
-  const output = git(['ls-files', '--cached', '--others', '--exclude-standard']);
-  return output
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((file) => file.replaceAll('\\', '/'))
-    .filter((file) => file.endsWith('.md'))
-    .filter((file) => !file.includes('/'))
-    .concat(
-      output
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map((file) => file.replaceAll('\\', '/'))
-        .filter((file) => /^developer-docs\/.+\.md$/.test(file)),
-    )
-    .filter((file, index, files) => files.indexOf(file) === index)
-    .sort();
+const targets = new Set(['']);
+for (const file of files) {
+  targets.add(file);
+  for (let i = file.indexOf('/'); i !== -1; i = file.indexOf('/', i + 1)) {
+    targets.add(file.slice(0, i));
+  }
 }
 
 function stripFencedCodeBlocks(source) {
@@ -50,19 +42,11 @@ function normalizeTarget(rawTarget) {
   }
 }
 
-function isInsideRepo(absolutePath) {
-  const relativePath = relative(repoRoot, absolutePath);
-  return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath));
-}
-
 const brokenLinks = [];
 
-for (const file of listCandidateDocs()) {
+for (const file of files) {
+  if (!/^(?:[^/]+|developer-docs\/.+)\.md$/.test(file)) continue;
   const absoluteFile = join(repoRoot, file);
-  if (!existsSync(absoluteFile)) {
-    continue;
-  }
-
   const source = stripFencedCodeBlocks(readFileSync(absoluteFile, 'utf8'));
   const fileDir = dirname(absoluteFile);
 
@@ -78,13 +62,9 @@ for (const file of listCandidateDocs()) {
     }
 
     const absoluteTarget = resolve(fileDir, target);
-    if (!isInsideRepo(absoluteTarget) || !existsSync(absoluteTarget)) {
+    const repoPath = relative(repoRoot, absoluteTarget).split(sep).join('/');
+    if (!targets.has(repoPath)) {
       brokenLinks.push(`${file}: broken local link ${rawTarget}`);
-      continue;
-    }
-
-    if (statSync(absoluteTarget).isDirectory()) {
-      continue;
     }
   }
 }

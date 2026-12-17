@@ -1,6 +1,7 @@
-import type {
-  WorkflowProjectWebAppAccessDraft,
-  WorkflowProjectWebAppPublicationDraft,
+import {
+  WEB_APP_PUBLIC_ACCESS,
+  type WorkflowProjectWebAppAccessDraft,
+  type WorkflowProjectWebAppPublicationDraft,
 } from '../../../../studio-server-shared/workflow-types.js';
 import { badRequest } from '../../utils/httpError.js';
 import { normalizeStoredEndpointName, normalizeWorkflowEndpointLookupName } from './endpoint-names.js';
@@ -8,7 +9,7 @@ import { normalizeEmailList } from './publication-policy.js';
 
 function validateAllowedEmailList(allowedEmails: readonly string[]): void {
   for (const email of allowedEmails) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (email !== WEB_APP_PUBLIC_ACCESS && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw badRequest(`Invalid allowed email: ${email}`);
     }
   }

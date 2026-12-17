@@ -24,9 +24,7 @@ Brotli preparation reserves 32 MiB of transient codec workspace within the
 existing shared recording-memory ceiling and releases it after native compression
 settles. This is separate from retained input/output accounting. Capacity exhaustion
 keeps the existing recording-unavailable behavior; it does not fail a successful
-business run. Local 5/32/99 MiB incompressible probes observed up to roughly
-22 MiB higher compression peaks than gzip. These probes are not a hard bound on
-whole-process RSS or a production latency measurement.
+business run. Account for peak compression memory separately from retained bytes.
 
 If artifact preparation fails, all started compressors settle before the retained
 recording reservation is released. Successful preparations remain concurrent.
@@ -408,19 +406,15 @@ not measurements of distinct heap objects or whole-process memory.
 
 ## Activation and rollback
 
-Once schema 20 and compatible binaries are already installed, enabling the flag
-is a configuration-only rolling change. Reuse the exact successful image
-qualification and focused flag-validation evidence while their bindings remain
-valid; enabling the flag alone does not require rebuilding images, rerunning the
-migration or repeating full staging qualification. Keep the Helm setting and
-protected CI installation configuration consistent. Verify available durable
-evidence as well as protocol capability and healthy Pods after activation.
+Migration 20 introduced the durable handoff protocol. When all components
+already support it, activation changes configuration only. Keep Helm and
+protected installation settings aligned and verify durable evidence after
+activation, in addition to capability negotiation and pod health.
 
-1. Keep the flag false while applying schema 20 through the maintained migration
-   task and rolling all relevant binaries. Chart defaults are 20/20; the existing
-   rollback-compatible reader floor remains 17, subject to exact-image evidence.
-   When upgrading older binaries, set the opt-out explicitly in Helm values or
-   the shared `.env` before the mixed-version rollout; the new default is true.
+1. For an older installation, check [schema compatibility](release.md#schema-compatibility)
+   before upgrading. If any component still lacks handoff support, explicitly
+   set `RIVET_RECORDING_DURABILITY_ENABLED=false` in Helm values or the
+   shared `.env` until the required binaries are installed.
 2. Verify that **all** maintenance, reconciliation and deletion owners understand
    the new reference set. An old GC binary does not know pending manifest keys.
 3. Qualify the exact candidate images through the normal staging process, then
@@ -488,21 +482,13 @@ yarn workspace @valerypopoff/rivet-studio-server-api recording-durability:measur
 This uses the same disposable fixture with `--measure`. It prints
 `LOCAL_DURABILITY_MEASUREMENTS` for equal 512 KiB payloads,
 five sequential samples per writer, registration time, recovery time and fixture
-peak RSS. These measure storage work, not added run latency. A representative local sample measured median registration around
-2.3 ms, ordinary writes around 12 ms and durable writes around 24 ms; a short
-recovery pass took 4.4 ms. Fixture peak RSS was about 465 MiB, including the
-TypeScript/test runtime. This is a loopback diagnostic with compressible data,
-not production load or a strict memory-ceiling proof. Production latency and
-backlog behavior must be observed during approved activation.
+peak RSS. This isolates storage work. Measure request latency and backlog
+separately on the intended deployment.
 
 Measurement mode also prints `LOCAL_EXECUTION_LATENCY`: warmed requests through
 the real published route, four at a time, with alternating durability-off/on
 blocks in the same process and persistence drains outside the timed windows.
-On 2026-11-13, the final 16 samples per mode measured median/p95 **8.3/14.5 ms off** and
-**8.2/11.7 ms on**. Four additional requests finished in **8.6–16.5 ms** while
-registration was deliberately blocked; all execution slots were released before
-unblocking, and all four recordings then became available. Unit faults also
-hold outcome writes and reject registration while preserving the graph result.
-These checks prove storage is not an execution dependency and showed no slowdown
-in this local sample. They do not establish zero CPU cost or production tail
-latency under sustained load; background storage still consumes finite resources.
+Block registration and check that execution slots return before releasing
+the write. Then verify every recording becomes available. Also hold outcome
+writes and reject registration while checking the original graph result.
+Local timing samples cannot establish production tail latency under load.

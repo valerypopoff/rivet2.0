@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { WEB_APP_PUBLIC_ACCESS } from '../../studio-server-shared/workflow-types.js';
 import { getDevelopmentAuthPolicyVersion, isDevelopmentAuthRequest } from './development-auth.js';
 import type { IncomingMessage } from 'node:http';
 import { Router, type Request, type Response } from 'express';
@@ -27,6 +28,7 @@ import type { WebAppAuthMode } from '../../studio-server-shared/app-settings-typ
 
 const OAUTH_STATE_COOKIE_NAME = 'rivet_web_app_oauth_state';
 const OAUTH_SESSION_COOKIE_NAME = 'rivet_web_app_oauth_session';
+const PUBLIC_VISITOR_COOKIE_NAME = 'rivet_web_app_visitor';
 const DEFAULT_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const STATE_TTL_SECONDS = 10 * 60;
 const DUMMY_OAUTH_CODE_PREFIX = 'dummy:';
@@ -323,16 +325,37 @@ export function getWebAppOAuthSessionOwnerKey(session: WebAppOAuthSession): stri
   return createHmac('sha256', getSigningSecret()).update(`web-app-owner:${session.email}`).digest('base64url');
 }
 
-export function isWebAppOAuthSessionAllowed(
+// This random identifier scopes run replay and cancellation. It grants no access.
+function readPublicVisitorId(req: IncomingMessage): string | null {
+  const value = readCookie(req, PUBLIC_VISITOR_COOKIE_NAME);
+  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
+}
+
+export function ensurePublicWebAppVisitor(req: Request, res: Response): void {
+  if (readPublicVisitorId(req)) return;
+  res.cookie(PUBLIC_VISITOR_COOKIE_NAME, randomBytes(32).toString('base64url'), {
+    path: getPublishedWebAppsBasePath(),
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: getForwardedProtocol(req) === 'https',
+  });
+}
+
+export function getPublicWebAppVisitorOwnerKey(req: IncomingMessage): string {
+  // A cookieless client may still use the app, with an isolated scope per connection.
+  return createHash('sha256').update(readPublicVisitorId(req) ?? randomBytes(32)).digest('base64url');
+}
+
+export function resolveWebAppOAuthAccess(
+  routeKind: 'published' | 'latest',
   session: WebAppOAuthSession | null,
   allowedEmails: readonly string[] = [],
-): boolean {
-  if (!session) {
-    return false;
-  }
-
-  const allowed = new Set(allowedEmails.map((email) => email.trim().toLowerCase()).filter(Boolean));
-  return allowed.size > 0 && allowed.has(session.email);
+): 'public' | 'member' | null {
+  const settings = readWebAppAuthSettingsSync();
+  if (settings.mode !== 'oauth' || settings.invalidWebAppAuth) return null;
+  if (routeKind === 'published' && allowedEmails.includes(WEB_APP_PUBLIC_ACCESS)) return 'public';
+  if (!session?.email || session.email === WEB_APP_PUBLIC_ACCESS) return null;
+  return allowedEmails.some((email) => email.trim().toLowerCase() === session.email) ? 'member' : null;
 }
 
 async function exchangeCodeForToken(req: Request, code: string): Promise<string> {

@@ -29,6 +29,7 @@ import { acquireManagedPostgresPool } from './managed-postgres-pool.js';
 import type { RuntimeHealthCheckContext } from './runtime-health.js';
 import { createRivetCorrelationId } from './request-correlation.js';
 import { getManagedDbConnectionConfig, getManagedDbPoolConfig } from './routes/workflows/managed/db.js';
+import { resolveWebAppAccessPolicy } from './routes/workflows/execution-storage.js';
 import { getManagedWorkflowStorageConfig } from './routes/workflows/storage-config.js';
 import {
   createWebAppProcessorOptions,
@@ -258,7 +259,7 @@ function closeForAuthorization(
 function checkResolvedWebAppSocketAuthorization(
   resolved: ResolvedWebAppSocketExecution,
   lookups: WebAppSocketPolicyLookupCoordinator,
-  options: { fresh?: boolean } = {},
+  check: 'opening' | 'fresh' | 'background',
 ): Promise<WebAppSocketAuthorizationStatus> {
   try {
     if (!runOutsideAppSettingsSnapshot(resolved.isAuthorized)) {
@@ -275,12 +276,12 @@ function checkResolvedWebAppSocketAuthorization(
     .read(
       resolved.accessPolicyLookupKey,
       () => runOutsideAppSettingsSnapshot(resolved.readCurrentAccessPolicy),
-      options,
+      { fresh: check !== 'background' },
     )
     .then(
       (policy) => {
         try {
-          return runOutsideAppSettingsSnapshot(() => resolved.evaluateCurrentAccessPolicy(policy));
+          return runOutsideAppSettingsSnapshot(() => resolved.evaluateCurrentAccessPolicy(policy, check === 'opening'));
         } catch {
           return 'unavailable' as const;
         }
@@ -345,7 +346,7 @@ function createWebAppSocketAuthorizationController(
     // authorize a new action after that change. Commands therefore require
     // their own policy read; periodic checks can still share in-flight work.
     if (!requireFreshRead && inFlight) return inFlight;
-    const check = checkResolvedWebAppSocketAuthorization(resolved, lookups, { fresh: requireFreshRead });
+    const check = checkResolvedWebAppSocketAuthorization(resolved, lookups, requireFreshRead ? 'fresh' : 'background');
     if (requireFreshRead) return check;
     const current = check.finally(() => {
       if (inFlight === current) inFlight = undefined;
@@ -597,14 +598,14 @@ export async function initializeWebAppActionWebSockets(
 
     void (async () => {
       try {
-        const resolved = await resolveWebAppSocketExecution(req, route.routeKind, route.slug);
+        const resolved = await resolveWebAppSocketExecution(req, route.routeKind, route.slug, (slug) =>
+          policyLookups.read(slug, () => resolveWebAppAccessPolicy(slug), { fresh: true }),
+        );
         if (!('executionProject' in resolved)) {
           rejectUpgrade(socket, resolved.statusCode, resolved.message);
           return;
         }
-        const initialAuthorization = await checkResolvedWebAppSocketAuthorization(resolved, policyLookups, {
-          fresh: true,
-        });
+        const initialAuthorization = await checkResolvedWebAppSocketAuthorization(resolved, policyLookups, 'opening');
         if (initialAuthorization !== 'authorized') {
           rejectUpgrade(
             socket,
@@ -674,6 +675,7 @@ export async function initializeWebAppActionWebSockets(
             isAuthorized: authorization.isAuthorized,
             authorizeOperation: authorization.authorizeOperation,
             onPolicyRevoked: authorization.onPolicyRevoked,
+            hideInternalErrors: route.routeKind === 'published',
             ownerScope: resolved.ownerScope,
             ...(executionRuntime
               ? {

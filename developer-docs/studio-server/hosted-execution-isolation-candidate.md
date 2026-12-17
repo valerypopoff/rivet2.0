@@ -37,13 +37,13 @@ the worker unavailable rather than claiming a usable slot.
 A prepared definition must not survive an abandoned start outside the bounded
 cache. Cancellation after preparation and definition/start transport or observer
 setup failures retire the child through that same guarded settlement path before
-releasing its slot. The [adaptive-pool review](./adaptive-execution-pools.md#adjacent-prepared-memory-review)
-records the regression cases and real Linux before/after proof for an oversized
-uncached definition.
+releasing its slot. The [prepared definition checks](adaptive-execution-pools.md#prepared-definitions)
+cover oversized uncached definitions.
+
 Deliberate cancellation before dispatch also has a distinct retirement cause:
 it replenishes the worker without consuming or resetting the crash-replacement
 budget. A prior failure keeps its original cause, and guardian/termination
-failures remain fenced. See the [repeated-cancellation review](./adaptive-execution-pools.md#repeated-cancellation-review).
+failures remain fenced. See the [cancellation checks](adaptive-execution-pools.md#repeated-cancellation).
 
 The guardian runs independently of authored JavaScript. Windows uses kernel
 Job Objects, opened process handles and creation timestamps. Linux workers start
@@ -109,8 +109,10 @@ a later root transfer turn. Synchronous Code in the worker cannot strand metadat
 or prevent that callback from running. Terminal receipt or physical child loss
 drains accepted transfers, recovers a missing final release, and waits for queue
 work before slot reuse. Request context, cancellation and strict turn ownership
-are retained. Private parent/child protocol version 4 rejects mixed runtime
-implementations. The legacy
+are retained. Private parent/child protocol version 5 rejects mixed runtime
+implementations. The worker receives the HTTP web-app component, optional
+Chat state and an explicit flag controlling raw outputs. It applies the same
+response mapping as in-process execution before serialization. The legacy
 recorder-shaped callback retains its existing awaited behavior. It does
 not decode and re-encode events. Queue rejection, persistence failure,
 abandoned transfer and disposal release that lease. The codec, persisted format,

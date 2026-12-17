@@ -1,10 +1,10 @@
 import Button, { LoadingButton } from '@atlaskit/button';
+import Checkbox from '@atlaskit/checkbox';
 import ModalDialog, { ModalBody, ModalTransition } from '@atlaskit/modal-dialog';
 import TextField from '@atlaskit/textfield';
 import { type FC, Fragment, useEffect, useMemo, type ReactNode, useState } from 'react';
 
 import {
-  parseWebAppAllowedEmailDraft,
   formatLastPublishedAtLabel,
   getWorkflowProjectStatusLabel,
   isWorkflowProjectFullyUnpublished,
@@ -156,9 +156,7 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
     savingEndpointAccess,
     webApps,
     webAppSlugDrafts,
-    webAppAllowedEmailDrafts,
     webAppSlugValidationErrors,
-    webAppAccessValidationErrors,
     loadingWebApps,
     reviewedPublication,
     publicationConflict,
@@ -169,10 +167,11 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
     handleSettingsDraftChange,
     handleWebAppSlugDraftChange,
     handleWebAppAllowedEmailsDraftChange,
+    handleWebAppPublicAccessChange,
     handlePublishProject,
     handleUnpublishProject,
     handleEndpointAccessChange,
-    handlePublishWebApps,
+    handlePublishWebApp,
     handleUnpublishWebApp,
     handleSaveWebAppAccess,
     handleDeleteActiveProject,
@@ -408,15 +407,10 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
         <div className="project-settings-web-app-list">
           {webApps.map((webApp) => {
             const slugDraft = webAppSlugDrafts[webApp.uiGraphId] ?? '';
-            const allowedEmailDraft = webAppAllowedEmailDrafts[webApp.uiGraphId] ?? '';
-            const allowedEmails = webApp.allowedEmails ?? [];
+            const { access } = webApp;
             const validationError = webAppSlugValidationErrors[webApp.uiGraphId] ?? null;
-            const accessValidationError = webAppAccessValidationErrors[webApp.uiGraphId] ?? null;
             const isPublished = webApp.publishedSlug != null;
             const hasWebAppSlugDraftChange = isPublished && slugDraft.trim() !== webApp.publishedSlug;
-            const parsedAllowedEmails = parseWebAppAllowedEmailDraft(allowedEmailDraft);
-            const hasWebAppAccessDraftChange =
-              isPublished && parsedAllowedEmails.join('\n') !== allowedEmails.join('\n');
             const hasWebAppChangesToPublish = webApp.status === 'unpublished_changes' && !webApp.isMissingFromProject;
             const showLatestWebAppLink = hasWebAppChangesToPublish;
             const displaySlug = isPublished ? webApp.publishedSlug! : slugDraft.trim() || 'slug';
@@ -447,10 +441,11 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
                       <LoadingButton
                         appearance="primary"
                         className="project-settings-primary-button button-size-l"
-                        onClick={() => void handlePublishWebApps(webApp.uiGraphId)}
+                        onClick={() => void handlePublishWebApp(webApp)}
                         isDisabled={
                           disableWebAppActions ||
                           validationError != null ||
+                          access.error != null ||
                           (isPublished && !hasWebAppSlugDraftChange && !hasWebAppChangesToPublish)
                         }
                         isLoading={savingWebApps}
@@ -473,42 +468,54 @@ export const ProjectSettingsModal: FC<ProjectSettingsModalProps> = ({
                 </div>
                 {showWebAppOauthSettings ? (
                   <div className="project-settings-field project-settings-web-app-access-field">
-                    <label
-                      className="project-settings-field-label"
-                      htmlFor={`workflow-project-web-app-access-${webApp.uiGraphId}`}
-                    >
-                      Allowed emails
-                    </label>
+                    <Checkbox
+                      label="Allow public access"
+                      isChecked={access.publicAccess}
+                      isDisabled={disableWebAppActions || (!access.publicAccess && !!access.error)}
+                      onChange={(event) => handleWebAppPublicAccessChange(webApp.uiGraphId, event.currentTarget.checked)}
+                    />
+                    {!access.publicAccess ? (
+                      <label
+                        className="project-settings-field-label"
+                        htmlFor={`workflow-project-web-app-access-${webApp.uiGraphId}`}
+                      >
+                        Allowed emails
+                      </label>
+                    ) : null}
                     <div className="project-settings-web-app-access-row">
-                      <textarea
-                        id={`workflow-project-web-app-access-${webApp.uiGraphId}`}
-                        className="project-settings-textarea"
-                        value={allowedEmailDraft}
-                        onChange={handleWebAppAllowedEmailsDraftChange(webApp.uiGraphId)}
-                        disabled={disableWebAppActions || webApp.isMissingFromProject}
-                        aria-invalid={accessValidationError != null}
-                        placeholder="user@example.com"
-                        rows={3}
-                        spellCheck={false}
-                      />
-                      {isPublished && !webApp.isMissingFromProject ? (
+                      {access.publicAccess ? (
+                        <div className="project-settings-help">
+                          Anyone with the link can use the published app without signing in.
+                        </div>
+                      ) : (
+                        <textarea
+                          id={`workflow-project-web-app-access-${webApp.uiGraphId}`}
+                          className="project-settings-textarea"
+                          value={access.emails}
+                          onChange={handleWebAppAllowedEmailsDraftChange(webApp.uiGraphId)}
+                          disabled={disableWebAppActions}
+                          aria-invalid={access.error != null}
+                          placeholder="user@example.com"
+                          rows={3}
+                          spellCheck={false}
+                        />
+                      )}
+                      {isPublished ? (
                         <LoadingButton
                           appearance="primary"
                           className="project-settings-primary-button button-size-l"
                           onClick={() => void handleSaveWebAppAccess(webApp)}
-                          isDisabled={
-                            disableWebAppActions || accessValidationError != null || !hasWebAppAccessDraftChange
-                          }
+                          isDisabled={disableWebAppActions || access.error != null || !access.changed}
                           isLoading={savingWebApps}
                         >
                           Save access
                         </LoadingButton>
                       ) : null}
                     </div>
-                    {accessValidationError ? (
-                      <div className="project-settings-error">{accessValidationError}</div>
+                    {access.error ? <div className="project-settings-error">{access.error}</div> : null}
+                    {!access.publicAccess ? (
+                      <div className="project-settings-help">Leave empty to deny all signed-in OAuth users.</div>
                     ) : null}
-                    <div className="project-settings-help">Leave empty to deny all signed-in OAuth users.</div>
                   </div>
                 ) : null}
                 {isPublished ? (

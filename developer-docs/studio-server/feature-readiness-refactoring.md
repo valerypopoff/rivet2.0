@@ -40,6 +40,6 @@ write to mask a connection/storage failure.
 Exercise same-path replacement, cross-frame focus and delayed project
 activation with the current [editor fixtures](development.md#observable-playwright-flow).
 Cover successful and failed recording persistence in both Browser and Node.
-Use the [execution baseline](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) to
+Use the [routing checklist](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) to
 check event ownership, cancellation and terminal outcomes. Measure startup
 and playback with the [editor benchmark](editor-performance-results.md).

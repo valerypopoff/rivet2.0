@@ -68,6 +68,11 @@ The footer opens **Endpoints**. Select a name to see root runs across every proj
 
 **Projects** groups root endpoint runs by immutable workflow ID across all its endpoint names. The project context menu opens this view directly. **Web apps** keeps its separate action identities. Each view remembers its selection while the modal stays open. Period, version, outcome filters and chart groupings carry across views. The period and version affect the metrics only, so a name with no matches stays selectable.
 
+When opening statistics from a project, wait for the catalog and include the
+requested project even with zero runs. Closing clears the selection. In
+regression tests, republish one endpoint under a second project and verify
+both combined and project-only totals.
+
 - `GET /api/workflows/run-statistics/targets?surface=endpoint&groupBy=endpoint` returns one target per recorded name. Use `groupBy=project` for one per project. Omitting `groupBy` preserves the existing project catalog for older clients. `surface=web_app` is independent of this option.
 - `POST /api/workflows/run-statistics/query` accepts either `{ "surface": "endpoint", "endpointName": "orders" }` or `{ "surface": "endpoint", "workflowId": "..." }` as `target`. Send exactly one identity. Endpoint names and project IDs use separate selection keys even when their text matches. A dashboard talking to a server that only returns project IDs directs the operator to **Projects**.
 - All summaries, outcome counts, cost estimates and charts use the same target. The server computes percentiles and averages from the combined runs. The latest project label in an endpoint summary only describes the latest retained run. The dashboard omits its path in **Endpoints** to avoid implying sole ownership.
@@ -166,8 +171,6 @@ Core accounting coverage is concentrated in existing suites rather than a second
 - `GraphProcessor.asyncBranches.test.ts`: foreground and background observations at the actual output-ready/completion boundary, independently of authored cost outputs.
 - `chat-v2/openRouter.test.ts`: physical retry/streaming observations, editor cache reuse and repeated recording replay without new provider calls or accounting charges.
 
-These are local implementation gates. Release validation still requires normal CI, schema-18 migration approval and the ordinary deployment checks; local evidence does not establish production or GKE qualification.
-
 The statistics details panel owns vertical scrolling at every width. Do not switch it to `overflow: visible` under a responsive breakpoint while the shell/body hide overflow: the second chart's cost controls become unreachable. The available-cost browser scenario resizes to tablet and phone widths, uses actual mouse-wheel input to reach Cost's grouping controls, and checks label fit. Programmatic scrolling resets the starting position and then reaches the bottom separately to check both series' legends.
 
 ## Local synthetic history previews
@@ -205,13 +208,10 @@ previous success file cannot fail a valid rerun or masquerade as fresh evidence.
 
 ## All-workflow scope
 
-The Run recordings controller
-separates root browsing/search into `useRecordingRunsQuery.ts` and child-family
-loading into `useRecordingSubRuns.ts`. The parent retains catalog, session,
-selection and deletion coordination. This changes ownership, not the behavior
-or performance contract described below.
+See [browsing and opening runs](recording-browser.md#browsing-and-opening-runs)
+for UI ownership, scope selection and refresh behavior.
 
-### Immediate modal interaction (November 12, 2026)
+### Immediate modal interaction
 
 The modal renders its Project picker and filter controls without waiting for the
 recordings catalog or the first unfiltered page. Any and a project supplied by
@@ -288,62 +288,13 @@ Its isolated fixture reuses the shared hosted-editor bootstrap and supplies idle
 tree/evaluation streams, disabled local-upgrade setup, empty model choices and an
 empty schedule summary. The startup regression rejects unmatched API requests rather than
 letting tests read an ambient server or provider credentials.
-These timings measure browser/request sequencing, not real PostgreSQL query time
-or cold-worker extraction cost. Server-query changes remain a separate measured
-follow-up if project-choice or data latency still requires them.
+Hold catalog and browse responses explicitly to test opening and search reuse.
+This checks request ordering. Measure PostgreSQL query time and cold-worker
+extraction separately.
 
-The matched local delayed-response fixture measured 5.54 seconds to open filters
-and 10.66 seconds to filtered results before this change. Three final runs measured
-medians of 1.44 and 1.95 seconds respectively; the catalog response still arrived
-at 5.19 seconds. These include Playwright interaction and modal animation time.
-They demonstrate removal of the blocking dependency, not faster database queries
-or a verified sub-half-second/production latency guarantee.
-
-These opening timings are historical measurements. The normal browser suite now
-tests the same ordering with explicitly held catalog/browse responses, and tests
-pending and completed search reuse together. It does not repeat the five-second
-measurement waits on every run.
-
-### Refresh and session lifecycle
-
-The icon-only **Refresh run recordings** button follows the modal title. It
-reloads the catalog and the current Project selection, including Any. **Inspect
-recordings** seeds the project when opening a fresh session. During refresh,
-the picker uses the available catalog options while their replacements load.
-Refresh resets to All outcomes, page 1, 20 top-level families per page, a cleared
-input filter and collapsed families. Explicit close clears the inspected project,
-so a subsequent ordinary opening uses Any. The dialog and backdrop stay mounted
-and Refresh keeps focus. Both query effects use the refresh token to replace old
-reads and fence late catalog, run, search and child results.
-It does not reload the editor or replay writes. Dismissing via the backdrop still
-retains the existing session as before. Persistent input-path history is untouched.
-Refresh is disabled while opening or deleting a recording; it remains available
-during reads and after read failures. Browser regressions check request renewal,
-search replacement, reset defaults, stale catalog rejection, stable dialog identity
-and icon placement.
-
-The workflow-details card (name, status, endpoint and project path) is rendered only for an individual workflow. Any omits the entire card, including its heading; the runs panel and filters remain visible. Browser coverage checks both the default Any view and switching from a workflow back to Any.
-
-The Run recordings header stacks the title/refresh row above a full-width Project row. The Project label and searchable selector share that second row, with the header divider beneath it. The former instructional subtitle is removed. Combined shared/component selectors keep header spacing and alignment independent of lazy-loaded Project Settings styles. The content uses two columns: a scrollable left sidebar holds project details, unboxed run counts and All/Bad only controls, input filters and search progress/warnings; the right panel owns the virtualized recordings. An unboxed Filter by input button is replaced by a bordered, titled form with a corner close button. Closing uses the existing filter reset/cancellation handler, restores focus to the opener and retains draft values; it never leaves an applied filter hidden. A shared, non-scrolling modal footer places Per page at the left edge and Previous/Next at the right edge. Navigation keeps its existing visibility and loading/edge disabling rules; page size remains left-aligned when navigation is hidden. The groups wrap on narrow windows without horizontal overflow. The same controller, query ownership, continuation and retention behavior apply in Any and project scopes. Typing an input path dismisses its saved-path popup so it cannot cover the next stacked field; clicking the field or pressing Arrow Down reopens history, including its selection/deletion controls. The operator/pagination regression checks dismissal before clicking the Operator control.
-
-The recordings list has no enclosing card border or background. Its virtualized
-viewport keeps 12 px of vertical clearance from the header and footer, and rows
-reserve 8 px beside the scrollbar so it does not touch the cards. Row measurements
-still account for wrapped content. The sidebar owns its own vertical padding, and
-a full-width horizontal separator distinguishes the fixed footer. Browser
-coverage checks spacing at the scroll limits and keeps pagination visible.
-
-At widths up to 720 px, the panels stack with natural-height filter content. The content area scrolls between the fixed header and shared pagination/page-size footer. The Project label and selector remain inline on their own row below the title at all widths. The recording list retains a bounded, independently scrollable viewport for virtualization. Keep content-area scrolling available so filters and pagination remain reachable. Browser coverage measures header/sidebar/footer alignment at desktop and 390 px, verifies keyboard opening/closing and search cancellation, and uses actual mouse-wheel scrolling to verify controls remain reachable in both scopes with the filter form open.
-
-The catalog may supply aggregate `totals` independently of its selectable workflow summaries. The Any badge, status counters, and input-search progress use these totals rather than counting only current tree entries. Responses without totals retain the summed-workflow fallback. PostgreSQL enforces recording ownership. All-workflow queries preserve each recording's real workflow ID.
-
-The Run recordings **Project** selector lists Rivet projects and starts with **Any**, selected by default and available even when its project catalog is empty. The Any option description also uses project terminology. Status filters, ordinary pagination, progressive input search, replay and deletion work in this scope as well as for an individual project. Switching scope resets pagination and cancels obsolete searches; deleting the last recording of a removed catalog entry returns to Any.
-
-Ordinary footer sessions initialize and reset their selection to the empty all-workflow scope. Explicitly closing the modal starts a fresh session on Any when reopened; a temporary dismissal retains the existing search and selection. The browser regression `a fresh session defaults to Any after closing a workflow-specific view` protects this default independently of option ordering.
-
-Each project tree context menu groups **Inspect recordings** and **Run statistics**, in that order, immediately before **Delete project**, with separators above and below. Recordings uses the footer recording icon; statistics uses a simple rising zigzag line without a frame. It opens a fresh recordings session scoped to that project's stable ID, replacing any retained filters or selection. Projects with no recording catalog entry remain selected with an empty history. The Project label is associated with the picker input for accessible naming and click-to-focus. Browser coverage exercises mouse and keyboard activation, project selection through delayed catalog loading, empty history, and explicit-close reset. Explicit close restores the ordinary Any default; temporary dismissal and footer reopening retain the current session.
-
-**Run statistics** opens [Projects](#run-statistics-by-endpoint-and-project) with the clicked project's immutable ID. The modal waits for its catalog and includes a zero-run choice if the requested project has no history. Closing discards the request and selections. Opening from the footer starts in **Endpoints**. Browser coverage gates catalog loading, checks mouse and keyboard activation, filters both pickers and checks projects without recordings. The managed cost scenario republishes a retained endpoint under a second project and checks combined and project-only totals.
+Use catalog `totals` for aggregate counters when supplied, otherwise sum
+the workflow summaries. Each recording keeps its actual workflow ID in
+the all-project view.
 
 Catalog counters are snapshots, not pagination or search authorities. Clamp an out-of-range page only after its runs response has loaded; never use catalog estimates while that request is pending. Search progress uses the scanner's cumulative analyzed count, expanding the estimate if needed and reconciling it on completion instead of inventing analyzed runs from stale totals. Deletion stops an active search immediately, even if the mutation fails; retained matches remain available and Apply can retry. Browser regressions cover counts growing/shrinking since catalog load, Any pagination beyond the old catalog's last page, and failed deletion during a held continuation.
 
@@ -351,34 +302,12 @@ Catalog counters are snapshots, not pagination or search authorities. Clamp an o
 
 ## Scope and invariants
 
-Current input searches select only non-Subgraph root recordings, including legacy rows without execution-surface metadata. Their `scopeCounts`, progress and matches exclude children. Ordinary modal browsing uses `groupByRoot=true` to paginate top-level families, not individual children. Expanding an entry uses the separate authenticated metadata-only `GET /api/workflows/recordings/:recordingId/sub-runs` route, without input or status predicates. Child pages are checked for identity, ownership, progress and consistent totals before publishing a complete family. See [Development](./development.md#collapsible-recording-families) for context groups and pagination invariants. Catalog/status summary counts still include retained recordings; they must not replace authoritative family-page or root-search totals. Flat API browsing without the grouping flag is unchanged.
+Current input searches select only non-Subgraph root recordings, including legacy rows without execution-surface metadata. Their `scopeCounts`, progress and matches exclude children. Ordinary modal browsing uses `groupByRoot=true` to paginate top-level families, not individual children. Expanding an entry uses the separate authenticated metadata-only `GET /api/workflows/recordings/:recordingId/sub-runs` route, without input or status predicates. Child pages are checked for identity, ownership, progress and consistent totals before publishing a complete family. See [Recording families](recording-browser.md#collapsible-recording-families) for context groups and pagination invariants. Catalog/status summary counts still include retained recordings; they must not replace authoritative family-page or root-search totals. Flat API browsing without the grouping flag is unchanged.
 
-Run and sub-run cards show **Project name** and **Path** separately, using the
-metadata captured with that recording. Paths retain their full relative location
-but omit the terminal `.rivet-project` extension; the sidebar path follows the
-same display rule. Older records without a name fall back to the path's filename,
-then workflow ID. Missing paths display **Unknown**. Stored metadata and replay
-identities are unchanged.
-
-An expanded group with multiple sub-runs shows **Chronological** and **Project
-name (A–Z)** controls in a **Sub-run sorting** row directly above its first child.
-This separate virtual row follows the child indentation; the parent card retains
-only the Show/Hide action. The label sits directly beside the controls, without a
-green connector. The connector beside actual sub-run cards remains continuous
-across their spacing, including virtualized rows, and stops at the last card.
-Chronological remains the default. Alphabetical order uses
-the same displayed name as the card, with chronology and recording ID resolving
-ties. The choice affects that family only, including Related sub-runs groups,
-and does not reorder primary runs or alter filtering/pagination. The modal owns
-sorting alongside family expansion, so both survive temporary dismissal and
-reopening (including opening a replay), as well as collapse and virtualization.
-Both reset with a new result view or an explicit close that ends the session.
-The browser regression verifies the selected control, actual child order and
-unchanged request count after reopening, plus chronological defaults in a new session.
-Changing order uses the already-loaded metadata, makes no requests and never
-opens a replay. Each child remains a separately measured virtual row.
-
-The November 11 optimization changes read queries, request scheduling and transient process-local work. Recording artifacts, compression, retention, input matching, missing-input semantics, newest-first ordering, and precise PostgreSQL cursor timestamps remain unchanged. Cursors advance through consumed candidates, not completed speculative reads. Errors are not silently converted into non-matches.
+Keep PostgreSQL timestamp precision in cursors. Advance only through
+consumed candidates in newest-first order. A speculative read completing
+ahead of the cursor must never cause an unconsumed match to be skipped.
+Report extraction failures separately from non-matches.
 
 The shared scanner batches metadata windows, drains ready ordered decisions, guarantees progress after a budget overrun, and yields between windows. Cache handoff grace is bounded and separate from explicit cancellation. Weighted admission limits simultaneous large reads; compiled workers recover without a permanent inline fallback. No persistent index of extracted inputs or sidecar is introduced.
 
@@ -386,7 +315,7 @@ The statistical queries use PostgreSQL indexes installed by schema migration **1
 
 Invalidation detaches an in-flight load from new consumers, without interrupting its existing consumers. Only the current load identity may populate the cache; cancelling the last consumer also stops detached work. This replaces per-key generation bookkeeping and prevents stale joins after reset.
 
-The production artifact extractor rejects malformed JSON or a missing recording object with a payload-free error, while a valid recording without captured input remains a cacheable `exists: false` result. A filesystem candidate already removed before its stat check can still be skipped as absent. The scanner handles read and matching failures together, including falsy rejection values, and only surfaces them when their ordered candidate is consumed; speculative matching cannot cause an unhandled rejection.
+The production artifact extractor rejects malformed JSON or a missing recording object with a payload-free error, while a valid recording without captured input remains a cacheable `exists: false` result. The scanner handles read and matching failures together, including falsy rejection values, and only surfaces them when their ordered candidate is consumed; speculative matching cannot cause an unhandled rejection.
 
 ## Search batching and worker preparation
 

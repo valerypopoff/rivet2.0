@@ -93,29 +93,14 @@ Pool totals describe reporting instances, not an authoritative Pod inventory.
 Presentation labels do not alter report identities, retention, statistics, API
 field names or workflow execution behavior.
 
-### UI follow-up plan and completion (2026-11-22)
+### Chart and navigation checks
 
-- [x] Show a readable local timestamp and metric in both chart tooltips.
-- [x] Use the shared segmented control for periods and resource views, keeping
-      dimensions stable and showing a spinner only after 150 ms of loading.
-- [x] Keep resource choices in a canonical order and retain charts while a period
-      request or deferred role render is pending. Preserve cancellation, timeouts
-      and the existing 30-second polling interval without extra role-switch requests.
-- [x] Keep session counts, explanations and omission warnings beside the session
-      cards. Remove temporary loading paragraphs that shift controls and charts;
-      retain known errors while a retry is pending.
-- [x] Let wrapped settings tabs grow with symmetric padding, preserving desktop
-      rail scrolling and the shared narrow-layout scroller.
-- [x] Validate the final production web build and focused headless journeys locally.
-
-The period-loading regression reproduced a 42px shift before the fix. The updated
-`deployment-status.spec.ts` verifies stable positions during pending requests,
-cancellation and retries, canonical order despite reordered responses, readable
-tooltips, the 149/151-ms spinner boundary and desktop/narrow navigation. Its two
-tests and the adjacent trusted-client settings journey passed against the final
-build. Formatting, documentation links, import boundaries and Studio Server test
-style checks also passed. These UI-only changes leave the schema, backend, rollout
-configuration and production recompression unchanged.
+In `deployment-status.spec.ts`, verify local timestamps and metric labels in
+both tooltips. Reorder the response and check that resource choices stay in
+canonical order. Keep the previous charts, error messages and control positions
+stable while a request or retry is pending. Test the spinner just before and
+after 150 ms, cancellation, desktop rail scrolling and narrow wrapped tabs.
+Switching roles should reuse the current response without extra requests.
 
 ## Automatic startup and ownership
 
@@ -256,41 +241,14 @@ Installation scope reuses the existing opaque deployment ID exactly,
 including legacy punctuation and case. It is not interpreted as a path. The
 shared validator bounds its length and rejects empty or NUL-containing values.
 
-### Seven-day history timeout investigation (2026-11-27)
+### Diagnosing unavailable history
 
-Read-only Cloud SQL logs tied the reported empty seven-day view to PostgreSQL
-`57014` statement timeouts in the resource-history aggregation. About 30,000
-retained minute buckets and 14 monitoring sessions were present. Collection
-continued; the HTTP 200 response was the existing unavailable-history/live-data
-fallback, not evidence that the historical query had succeeded.
-
-Local profiles showed large materialized raw sets and per-slot hash aggregation
-spilling to temporary files. Query rewrites and a larger scratch-memory budget
-did not resolve the production timeout. Sequential bounded reads completed
-against the retained production data in about 7.2 seconds, using read-only
-transactions with the original 16 MiB scratch allowance and five-second
-per-statement cap. Both pools returned all 337 chart intervals. This was a
-read-only candidate verification; no production application, persistent
-configuration, schema, retention or resource allocation was changed. It is one observed
-comparison, not a guarantee under arbitrary database load.
-The exact local reader implementation, including histogram merging, subsequently
-returned the same seven-day coverage in about 7.5 seconds from a short-lived
-read-only diagnostic process. An earlier optional-bound variant exhausted the
-overall budget; the final batch query emits direct range predicates.
-
-That 7.5-second result left insufficient headroom under the eight-second budget.
-A further review narrowed the per-slot membership scan, avoiding full metadata
-tuples and historical sessions that cannot overlap the batch. Alternating
-read-only production checks measured **7.29 seconds / timeout at 8.01 seconds**
-before that change and **6.43 / 6.42 seconds** afterward. Both successful updated
-reads returned 14 sessions and 337 populated chart intervals per pool, with the
-same observed peaks and p95. These are observations against the retained data,
-not a guarantee under arbitrary database load. The diagnostic does not replace
-ordinary release qualification or change the deployed reader.
-After adding settlement/result-assembly deadline checks, the exact final reader
-passed a separate read-only check in **101 ms / 1.06 s / 6.38 s** for 1h / 24h /
-7d; the seven-day result again included 14 sessions and 337 populated chart
-intervals in each pool.
+An HTTP 200 can contain live data with unavailable history. Check the history
+status and PostgreSQL logs for statement cancellation (`57014`) before
+diagnosing a collection failure. Compare short and full-week reads. Inspect
+batch range predicates, the session lifetime filter and temporary file usage.
+A batch must read only overlapping sessions. Keep the per-statement cap and
+the overall deadline in effect through result assembly.
 
 Regression checks cover cross-batch histogram/peak/chart parity, a concurrent
 write between batches, the global session/omission cap across all four views,
@@ -299,38 +257,21 @@ exhaustion including a late confirmed commit, and connection discard after
 failed rollback. Empty-history recovery verifies that the remaining batches are
 skipped. A read that settles after its deadline is discarded without rolling back
 an already confirmed read-only commit.
-The full-week `--measure --workers=8` fixture includes both control and execution
-roles and process restarts; its upserts update samples and summaries together.
-The earlier fixture incorrectly extended a retired control session's lifetime,
-preventing valid control totals for most of the week. Its response-size and
-timing checks did not catch that. The corrected fixture requires more than six
-days of CPU and RAM coverage in both pools and all 25 retained sessions.
-The final review passed all 12 focused unit cases, the real PostgreSQL
-integration, API typechecking, focused typed lint and all three headless
-`deployment-status.spec.ts` journeys. The browser checks use controlled API
-responses; the separate read-only checks above establish the reader's behavior
-against retained production history.
+Use the full-week `--measure --workers=8` fixture with process restarts.
+Verify more than six days of CPU and RAM coverage in both pools and all
+25 retained sessions. Check retired-session lifetimes as well as timing and
+response size. The browser fixture uses controlled responses. Verify reader
+behavior with the PostgreSQL integration.
 
 ## Release preparation
-
-The original monitoring release advanced schema 20 to 21 before starting the
-candidate. Both tables were additive; schema-20 readers could continue serving
-against schema 21. That release's fresh-install Helm defaults selected 21;
-the release runner supplied its reviewed mixed-version window during upgrades.
-Its local compatibility check used a cached schema-20 image and the candidate
-image, with no API source overlays, and exercised writes and cross-reads from
-both versions. The seven-day history repair changes no schema and retains the
-current schema 23; do not reset current compatibility bounds to those historical
-values.
 
 When changing the schema version, run `yarn studio-server:verify:kubernetes` as
 well as the migration checks. Its actual Helm renders assert that migration Jobs,
 serving compatibility bounds and release manifests agree with the API version.
 
-Render the intended installation values before release. The separate production
-(2 CPU / 4 GiB, 32 runs) and staging (500m / 1 GiB, 4 runs) profiles retain their
-own settings; telemetry reads each container's admitted requests and declared
-limits. It does not change worker counts, reservations or admission policy.
+Render the installation's actual values before release. Telemetry reads each
+container's admitted requests and declared limits. It leaves worker counts,
+reservations and admission policy unchanged.
 
 Include the installation's private recovery adapter in the normal release
 readiness review: it must validate the actual installed schema and the candidate
@@ -340,21 +281,11 @@ Telemetry tables have no application-table foreign keys.
 
 ## Local validation and performance
 
-The implementation plan is covered by counter/sampler/authentication/cache unit
-tests, the real PostgreSQL integration, launcher/Helm tests, the real API image
-and `deployment-status.spec.ts` in the headless observe runner. The migration
-fixture covers 20→21 compatibility, lock contention and preserved execution data.
-The optional cached-image check tests only the declared predecessor/candidate
-pair. It must not reuse that same pair for a different historical transition.
-The review also exercises blocked telemetry writes/cleanup, shared-connection
-reuse after timeout, read-cache omission counts and disabled/observe admission.
-The maintained migration, reference-index and production-cutover suites verify
-that the additive schema preserves existing storage and release behavior.
-The normal generated local-storage services have been started and restarted:
-exactly one cgroup reporter per API container, old and new incarnation histories,
-actual authenticated history reads, and unset reservations were verified.
-
-Repeatable focused commands (run from the repository):
+Use the sampler and cache tests for blocked writes, cleanup, connection reuse,
+omission counts and disabled or observe-only admission. Restart the generated
+stack and check for one reporter per API container, old and new incarnation
+histories, authenticated reads and unset reservations. Run the focused checks
+from the repository root.
 
 ```sh
 yarn workspace @valerypopoff/rivet-studio-server-api test:files src/tests/resource-monitoring.test.ts src/tests/managed-workflow-schema-migrations.test.ts
@@ -370,52 +301,12 @@ Performance acceptance budgets: collector below 10 millicores, bounded telemetry
 buffers, small-run added p95 below 1 ms, and no repeatable throughput regression
 above 3%. Large-payload and concurrent measurements must be reported separately,
 with noise and cold starts visible. These are budgets, not zero-overhead claims.
-Local measurement artifacts live under `artifacts/resource-monitoring-20261117/`.
-The controlled HTTP fixture uses a 10-ms mock provider, 32-byte/64-KiB payloads,
-durable recording, and concurrency 1/8/32. Its main run persisted all **4,658**
-recordings before cleanup and confirmed that a telemetry-table outage did not
-stop endpoint execution. Small-payload p95 changed by -0.31 / -0.05 / -1.78 ms
-at those concurrency levels; those differences are noise, not a speedup claim.
-
-Separate-process large-payload comparisons showed larger differences, so a
-second check alternated monitoring in the **same warmed process**, excluding
-diagnostic IPC from HTTP timing. Across eight pairs per case, 64-KiB p95 changed
-from **57.84 to 58.38 ms** at concurrency 8 and **110.95 to 101.46 ms** at 32.
-Mean per-round throughput changed by approximately **+0.9% / -1.4%**. All
-**3,272** crossover recordings persisted. This isolates incremental monitoring
-cost more closely; it does not prove identical performance across arbitrary
-process placement, GC state or production workloads. The raw comparisons are
-retained alongside the crossover results.
-
-A deliberately larger 512-request burst exceeded recording capacity even in
-the monitoring-disabled baseline. That result was excluded from the latency
-comparison; the retained evidence records why. Normal benchmark phases use
-bounded 96-request bursts and wait for their recordings before the next phase.
-
-The Linux container-counter probe measured 391 microseconds CPU per read, or
-approximately **0.08m** at five-second sampling. Its 1,000-read stress loop grew
-RSS by 8.8 MiB; that is allocator behavior under compressed stress, not a
-steady-state retained-memory measurement. The original monitoring release's review with eight reporters
-and a full seven days of samples measured about **34 ms / 542 ms / 3.72 s** for
-1h / 24h / 7d cold queries on the local Docker fixture. The initial three-second
-deadline rejected that valid larger pool. Those were historical local
-single-query observations; the later production timeout above showed that they
-did not establish production headroom. An initial batched-reader fixture measured
-**37 ms / 615 ms / 4.53 s**, but the invalid retired-session lifetime described
-above meant that this did not establish full control-pool coverage. The corrected
-eight-reporter fixture, limited to **2 CPU / 1 GiB**, retains 25 sessions across
-process restarts and verifies both pools' full-week totals. It measured about
-**38 ms / 679 ms / 5.10 s** for 1h / 24h / 7d, including merging. A slower/busier database can still exhaust
-the bounded read; the UI then retains accepted data with an error.
-An additional forced-GC retention diagnostic measured about **49 KiB** for a
-six-minute collector buffer and **1.32 MiB** for the control hub's 128-incarnation
-buffer. Its largest collector report was **11 KiB**, below the 128-KiB request
-limit. These are retained JavaScript allocations, not whole-process RSS and not
-a reason to run forced GC in production.
-
-These are local implementation checks, not GCP sizing or 32-run capacity
-qualification. Kubernetes metadata rendering is verified locally; no cloud
-deployment, production load or resource change was performed.
+For a controlled comparison, alternate monitoring on and off in the same
+warmed process. Exclude diagnostic IPC from HTTP timing. Compare a 10 ms mock
+provider with 32-byte and 64 KiB payloads at concurrency 1, 8 and 32. Bound
+bursts to recording capacity and check that every recording persists before
+the next phase. Measure telemetry outages separately. Keep collector allocation
+and container RSS measurements distinct.
 
 References: [cgroup v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html),
 [cgroup v1 CPU accounting](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v1/cpuacct.html),

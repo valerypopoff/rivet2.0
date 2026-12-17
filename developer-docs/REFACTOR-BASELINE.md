@@ -1,17 +1,9 @@
 # Refactor Baseline And Verification
 
-Use this document to plan and assess a behavior-preserving refactor. It joins the
-feature guides to source owners and observable checks. It is a checklist for
-collecting evidence, not a claim that every listed scenario has passed on the
-current machine or deployment. The documentation audit began at `6dd9466af` on
-2026-09-07; record the actual baseline commit again when refactor work starts.
-
-The implemented editor/Evaluation/Core ownership split is documented in
-[Execution And Evaluation Ownership](./EXECUTION-REFACTOR-ACCEPTANCE.md).
-Use that guide for current capture, cancellation, history and inheritance owners;
-this document remains the general compatibility/evidence checklist. Introducing
-helper owners does not imply that full run completion, database transactions or
-transport ownership moved out of their established adapters.
+Record the revision, relevant host and test setup before changing behavior.
+Use this checklist to compare results across revisions. See
+[execution and Evaluation ownership](EXECUTION-REFACTOR-ACCEPTANCE.md) for the
+boundaries between capture, cancellation, history and adapter cleanup.
 
 ## Establish the baseline
 

@@ -60,10 +60,9 @@ The current-request diagnostic endpoint is operator-only and returns no secrets.
 
 Malformed trusted-client content disables the optional bypass policy and exposes
 `policyError` to authenticated administrators. It does not block ordinary login.
-The repository's narrowly scoped `recoverParseError` hook runs only after content
-has been read/decrypted; filesystem, database and decryption failures are not
-converted to healthy defaults. Other mandatory settings retain their fail-closed
-behavior. Reloading invalid content revokes trusted-client connections.
+The repository calls `recoverParseError` only after reading and decrypting
+the settings row. Database and decryption failures still block access.
+Reloading invalid content revokes trusted-client connections.
 
 Reads preserve malformed files/managed rows unchanged. Save a corrected list
 (including an explicitly empty list) to repair the policy; a partial write without
@@ -113,9 +112,9 @@ only one outstanding storage poll, discards results after revocation/disconnect,
 and closes an already-started stream if its job disappears instead of sending a
 second HTTP response.
 
-Settings refresh failures, including filesystem metadata errors and managed
-read/decryption failures, invalidate the cached policy until a successful refresh.
-An unchanged file signature must not prevent recovery from a transient read error.
+A database read or decryption failure invalidates the cached policy until
+a successful refresh.
+
 Malformed optional policy content still follows the explicit disabled-policy repair
 path; storage failures are not silently converted to empty/default settings.
 Managed revision-index polling has its own cached-policy boundary: a failed poll or

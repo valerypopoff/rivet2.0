@@ -14,13 +14,11 @@ import {
   updateWorkflowProjectWebAppAccess,
 } from './workflowApi';
 import { WORKFLOW_ENDPOINT_MAIN_GRAPH_REQUIRED_MESSAGE } from '../../studio-server-shared/workflow-types';
-import { ENDPOINT_NAME_PATTERN, validateEndpointName, parseWebAppAllowedEmailDraft } from './projectSettingsForm';
+import { ENDPOINT_NAME_PATTERN, validateEndpointName, webAppAccessForm } from './projectSettingsForm';
 import { isUnconfirmedPublication } from './publicationVersion';
 import type {
   WorkflowPublicationPreconditions,
   WorkflowProjectItem,
-  WorkflowProjectWebAppAccessDraft,
-  WorkflowProjectWebAppPublicationDraft,
   WorkflowProjectWebAppSummary,
   WorkflowTreeResponse,
 } from './types';
@@ -37,10 +35,7 @@ type UseProjectSettingsActionsOptions = {
   onStructuralMutation?: (message: string) => void;
 };
 
-function validateAllowedEmails(emails: readonly string[]): string | null {
-  const invalidEmail = emails.find((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
-  return invalidEmail ? `Invalid email: ${invalidEmail}` : null;
-}
+type WebAppWithAccess = WorkflowProjectWebAppSummary & { access: ReturnType<typeof webAppAccessForm> };
 
 export function useProjectSettingsActions(options: UseProjectSettingsActionsOptions) {
   const { activeProject, allProjects, getDirtyProjectIds, isOpen, onClose, onDeleteProject, onRefresh } = options;
@@ -59,12 +54,13 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     publicationConflict,
     webApps,
     webAppSlugDrafts,
-    webAppAllowedEmailDrafts,
+    accessDrafts,
     hasMainGraph,
     loadingWebApps,
     handleSettingsDraftChange,
     handleWebAppSlugDraftChange,
     handleWebAppAllowedEmailsDraftChange,
+    handleWebAppPublicAccessChange,
     reloadWebApps,
     acceptReturnedPublication,
     refreshUnconfirmedPublication,
@@ -141,19 +137,14 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     return errors;
   }, [webApps, webAppSlugDrafts]);
 
-  const webAppAccessValidationErrors = useMemo(() => {
-    const errors: Record<string, string> = {};
-    for (const webApp of webApps) {
-      const error = validateAllowedEmails(
-        parseWebAppAllowedEmailDraft(webAppAllowedEmailDrafts[webApp.uiGraphId] ?? ''),
-      );
-      if (error) {
-        errors[webApp.uiGraphId] = error;
-      }
-    }
-
-    return errors;
-  }, [webAppAllowedEmailDrafts, webApps]);
+  const webAppsWithAccess = useMemo(() => webApps.map((app) => ({
+    ...app,
+    access: webAppAccessForm(
+      app,
+      accessDrafts.emails[app.uiGraphId] ?? '',
+      accessDrafts.publicAccess[app.uiGraphId] ?? false,
+    ),
+  })), [accessDrafts, webApps]);
 
   const requireReviewedPublication = (): WorkflowPublicationPreconditions | null => {
     if (reviewedPublication) return reviewedPublication;
@@ -298,57 +289,20 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     }
   };
 
-  const createWebAppPublicationDrafts = (uiGraphId?: string): WorkflowProjectWebAppPublicationDraft[] => {
-    const selectedWebApps = uiGraphId ? webApps.filter((webApp) => webApp.uiGraphId === uiGraphId) : webApps;
-
-    return selectedWebApps.reduce<WorkflowProjectWebAppPublicationDraft[]>((drafts, webApp) => {
-      if (webApp.isMissingFromProject) {
-        return drafts;
-      }
-
-      const slug = (webAppSlugDrafts[webApp.uiGraphId] ?? '').trim();
-      if (webApp.publishedSlug != null && webApp.status !== 'unpublished_changes' && slug === webApp.publishedSlug) {
-        return drafts;
-      }
-
-      drafts.push({
-        uiGraphId: webApp.uiGraphId,
-        slug,
-        allowedEmails: parseWebAppAllowedEmailDraft(webAppAllowedEmailDrafts[webApp.uiGraphId] ?? ''),
-      });
-      return drafts;
-    }, []);
-  };
-
-  const handlePublishWebApps = async (uiGraphId?: string) => {
+  const handlePublishWebApp = async ({ uiGraphId, access, isMissingFromProject }: WebAppWithAccess) => {
     const preconditions = requireReviewedPublication();
-    if (!preconditions?.expectedDraftRevisionId) return;
-    const validationError = uiGraphId
-      ? webAppSlugValidationErrors[uiGraphId]
-      : Object.values(webAppSlugValidationErrors)[0];
+    if (!preconditions?.expectedDraftRevisionId || isMissingFromProject) return;
+    const validationError = webAppSlugValidationErrors[uiGraphId] ?? access.error;
     if (validationError) {
       toast.error(validationError);
       return;
     }
 
-    const accessValidationError = uiGraphId
-      ? webAppAccessValidationErrors[uiGraphId]
-      : Object.values(webAppAccessValidationErrors)[0];
-    if (accessValidationError) {
-      toast.error(accessValidationError);
-      return;
-    }
-
-    const publications = createWebAppPublicationDrafts(uiGraphId);
-    if (publications.length === 0) {
-      toast.error(uiGraphId ? 'No web app changes to update.' : 'No web app changes to publish.');
-      return;
-    }
-
+    const slug = (webAppSlugDrafts[uiGraphId] ?? '').trim();
     setSavingWebApps(true);
 
     try {
-      const project = await publishWorkflowProjectWebApps(activeProject.relativePath, publications, preconditions);
+      const project = await publishWorkflowProjectWebApps(activeProject.relativePath, [{ ...access.update, slug }], preconditions);
       await reloadWebApps(project, preconditions);
       await refreshTreeAfterSuccess();
     } catch (err: any) {
@@ -358,17 +312,11 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     }
   };
 
-  const createWebAppAccessDraft = (webApp: WorkflowProjectWebAppSummary): WorkflowProjectWebAppAccessDraft => ({
-    uiGraphId: webApp.uiGraphId,
-    allowedEmails: parseWebAppAllowedEmailDraft(webAppAllowedEmailDrafts[webApp.uiGraphId] ?? ''),
-  });
-
-  const handleSaveWebAppAccess = async (webApp: WorkflowProjectWebAppSummary) => {
+  const handleSaveWebAppAccess = async ({ access }: WebAppWithAccess) => {
     const preconditions = requireReviewedPublication();
     if (!preconditions) return;
-    const validationError = webAppAccessValidationErrors[webApp.uiGraphId];
-    if (validationError) {
-      toast.error(validationError);
+    if (access.error) {
+      toast.error(access.error);
       return;
     }
 
@@ -377,7 +325,7 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     try {
       const project = await updateWorkflowProjectWebAppAccess(
         activeProject.relativePath,
-        [createWebAppAccessDraft(webApp)],
+        [access.update],
         preconditions,
       );
       await reloadWebApps(project, preconditions);
@@ -415,11 +363,9 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     snapshotProject,
     savingSettings,
     savingEndpointAccess,
-    webApps,
+    webApps: webAppsWithAccess,
     webAppSlugDrafts,
-    webAppAllowedEmailDrafts,
     webAppSlugValidationErrors,
-    webAppAccessValidationErrors,
     loadingWebApps,
     reviewedPublication,
     publicationConflict,
@@ -432,10 +378,11 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     handleSettingsDraftChange,
     handleWebAppSlugDraftChange,
     handleWebAppAllowedEmailsDraftChange,
+    handleWebAppPublicAccessChange,
     handlePublishProject,
     handleUnpublishProject,
     handleEndpointAccessChange,
-    handlePublishWebApps,
+    handlePublishWebApp,
     handleUnpublishWebApp,
     handleSaveWebAppAccess,
     handleDeleteActiveProject,

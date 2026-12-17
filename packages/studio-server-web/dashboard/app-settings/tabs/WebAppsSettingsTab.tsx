@@ -15,7 +15,7 @@ export function WebAppsSettingsTab({
   routes: ReturnType<typeof usePublicRoutesForm>;
 }) {
   const authHelp = auth.form.mode === 'oauth'
-    ? 'Visitors sign in with the provider configured in the OAuth tab and are checked against each web app\'s allowed-email list.'
+    ? 'Visitors must sign in with an allowed email unless you enable Allow public access for a published app in Project Settings.'
     : auth.form.mode === 'none'
       ? 'Web app routes are open at the API layer. Use this only behind another access-control layer.'
       : 'Visitors enter the Rivet key before opening web apps.';

@@ -13,6 +13,8 @@ The storage scope preserves Rivet's existing boundary: browser origin, normalize
 - the server never writes browser Stored Value payloads to PostgreSQL, object storage, recordings, logs, or shared Kubernetes volumes;
 - host-provided storage callbacks remain authoritative and bypass this browser database.
 
+Signing out or changing **Allow public access** leaves this browser data in place. People sharing a browser profile can see the same saved Chat and Stored Values when they open the same app. Use separate browser profiles for separate users on a shared device. The anonymous visitor cookie scopes server-side action replay and cancellation only.
+
 Rivet does not request `navigator.storage.persist()`. Browser quota and eviction behavior remain browser decisions; inspect the live estimate rather than assuming a fixed capacity. See [MDN's storage quota and eviction reference](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria).
 
 ## IndexedDB record model

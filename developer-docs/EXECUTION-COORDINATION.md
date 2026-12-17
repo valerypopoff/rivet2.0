@@ -90,9 +90,7 @@ content. Definition comparison runs on graph start, not each partial output.
 Legacy source views use the same compatibility guard as dependency views.
 Add new projection safeguards here rather than duplicating them in adapters.
 
-Implemented locally on 2026-10-24. This is an editor-only refactor: no graph
-scheduler, project/bundle/recording format, database, deployment or provider changes.
-Compare behavior with the frozen [baseline](./EXECUTION-ROUTING-BEHAVIOR-BASELINE.md).
+Use the [routing checklist](EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) for cross-host verification.
 
 ## Ownership and writer inventory
 
@@ -319,20 +317,6 @@ Node executor in single-host and replicated routing modes.
 The portable-bundle UI regression changes the child result on every repeated run,
 so an already-visible previous output cannot satisfy the next run's assertions.
 
-Local verification (2026-10-28): 221 execution/workspace tests pass without skips
-(`artifacts/bundle-history-adjacent-unit.log`). Six headless checks cover
-hosted/desktop runs, root playback and Remote Debugger completion/failure/abort
-(`artifacts/bundle-history-adjacent-ui.log`). Earlier, overlapping browser checks
-also cover partial-run preload and all five playback fixtures
-(`artifacts/bundle-history-final-ui.log`); four PostgreSQL/MinIO-backed UI checks
-include real Node execution in both routing modes (`artifacts/bundle-history-ui-node.log`).
-The pre-fix cancellation and subscriber failures remain in
-`artifacts/bundle-history-review-abort-red.log` and
-`artifacts/bundle-history-adjacent-terminal-red.log`.
-App typecheck, focused lint, CI shard registration, architecture/style and
-documentation checks pass. Saved project/bundle/recording formats are unchanged;
-these are local source checks, not native-desktop binary or production qualification.
-
 Remote Debugger retains its intentional differences: external caller roots may
 continue feeding open bundle dependencies after their source tab closes; source
 display remains fenced by transport admission. It checks runtime graph/node
@@ -478,99 +462,25 @@ metadata; policy-specific tests retain partial/evaluation distinctions.
    discovery automatically includes the new nested domain/state test files.
    The framework boundary includes React DOM entry points, not just `react` itself.
 
-Focused tests: the baseline's twelve files plus
-`src/domain/execution/executionCoordination.test.ts` and
-`src/state/projectExecutionStore.test.ts`. The latter cover store isolation,
-canonical view selection, token checks before ref effects and actual workspace
-write boundaries. The pure sequence harness runs all adapter lifecycle categories,
-Browser/desktop/hosted passive streams, concurrent fences and 5,000-root disposal.
-Sixteen deterministic seeds exercise 128 interleaved admission, conflict, renewal,
-workspace invalidation and settlement transitions each. Failure messages identify
-the seed, step and root, so the exact metadata-only sequence can be replayed.
-Existing real browser suites cover desktop bundle IO, hosted Node, Remote Debugger,
-recording replay, Run Activity, local recordings and evaluations.
+Start with `src/domain/execution/executionCoordination.test.ts` for adapter
+lifetimes and `src/state/projectExecutionStore.test.ts` for store isolation,
+canonical view selection and workspace writes. Replay an interleaving failure
+using its seed, step and root. Keep these cases in the corresponding fixtures.
 
-See the [shared editor verification guide](studio-server/feature-readiness-refactoring.md#verification)
-for the cross-host checks.
+- Settling an exact root consumes its terminal confirmation. Repeat success,
+  failure and cancellation with another root pending and retained outputs.
+- An inactive callback can replace the tab. Check the binding again before
+  allocating payloads or committing a snapshot. Preserve changes from a
+  callback that kept the same binding.
+- Detaching membership explains why delivery stopped. Replacing the binding,
+  even at the same path, clears that explanation and rejects old events.
+- A missing-terminal listener can throw or replace the snapshot. Preserve the
+  replacement and finish cleanup without turning an observer failure into a
+  graph error.
 
-### Post-consolidation review (2026-10-24)
-
-Two reproduced gaps were closed without adding another owner or event path:
-
-- Exact-root passive settlement now consumes its terminal-confirmation ID. The
-  real mounted bundle router regression repeats successful, failed and cancelled
-  roots, preserving another pending root and all retained outputs. Previously the
-  first repetition left the completed root in the FIFO indefinitely.
-- Inactive callback accounting now precedes the token-checked display write. The
-  store regression closes/replaces the tab inside the callback and asserts zero
-  payload allocation and no stale snapshot commit. A positive same-binding case
-  verifies both event delivery and preservation of state written by the callback.
-
-The old failure receipts are `artifacts/execution-review-terminal-red.log` and
-`artifacts/execution-review-callback-red.log`. The review's 157 focused checks pass
-in `artifacts/execution-review-final-unit.log`; the final typed callback fixture's
-seven checks also pass in `artifacts/execution-review-callback-green.log` (overlap,
-not seven additional scenarios). No test-only snapshot-map type remains exported
-by production routing code, and the shared writer reuses its existing option type.
-All 32 headless checks pass in `artifacts/execution-review-final-ui.log`: desktop
-bundle execution, Browser/Node recording outcomes, repeated child/nested/prompt
-playback and the complete remote bundle lifecycle/replay matrix. App typecheck,
-changed-file lint/formatting, the three boundary-policy checks, test-style, doc
-links and `git diff --check` pass. The previous live-Compose verification limits
-remain unchanged; this review did not access production or start cloud resources.
-
-### Adjacent lifetime/observer review (2026-10-24)
-
-The follow-up extends existing fixtures instead of adding another lifecycle harness:
-
-- Membership detach followed by same-path reload previously kept old blocked
-  provenance. Both same-path and different-path replacement now remove it, while
-  the initial detach still publishes its useful blocked explanation and no old
-  event acquires the new receiver token.
-- A missing-terminal diagnostic listener previously ran inside the terminal
-  snapshot transform. A listener that replaced the snapshot was overwritten;
-  a throwing listener could prevent cleanup. The mounted graph-event regression
-  covers both, preserves the replacement by identity, and verifies that a listener
-  failure is not surfaced as a graph execution error.
-
-Pre-fix failures: `artifacts/execution-adjacent-lifetime-red.log` and
-`artifacts/execution-adjacent-diagnostics-red.log`. All 216 focused tests pass in
-`artifacts/execution-adjacent-final-unit.log`, including workspace transitions,
-snapshot/ref parity, source accounting and the affected real hooks.
-`artifacts/execution-adjacent-reconcile-red.log` separately reproduces the missing
-sweep on the ownership-reconciliation entry point used by same-path reloads.
-All 18 headless checks pass in `artifacts/execution-adjacent-final-ui.log`
-(desktop bundle execution, repeated playback and remote lifecycle/replay). After
-consolidating reconciliation, the entire 12-check Remote Debugger matrix passes
-again in `artifacts/execution-adjacent-reconcile-ui.log`; these counts overlap.
-Final app typecheck, changed-file lint/formatting, boundary-policy regressions,
-test-style, local doc links and `git diff --check` pass. Earlier live-Compose and
-packaged/provider qualification limits still apply. These receipts cover local
-verification only; they do not authorize publication or production/cloud changes.
-
-### Bounded presentation performance follow-up (2026-10-25)
-
-The authoritative snapshot writer, journal and event-admission contracts above
-remain unchanged. A closed Run Activity drawer no longer mounts its detailed
-projection. The open presentation owns weak definition/invocation caches and
-reuses unchanged rows; closing it releases those caches and inspector/timer
-subscriptions without stopping event collection.
-Small drawer preferences (filters/search, follow-live and expanded keys) outlive
-the projection, but never retain execution payloads or derived rows.
-Deferred Run Activity fullscreen navigation belongs to the lightweight renderer,
-not its open-only projection: narrow-screen navigation intentionally closes the
-drawer before opening output. The pending frame is latest-intent-only and checks
-the existing workspace/binding lifetime, active project/graph/caller view, selected
-graph invocation and exact retained process page before opening. Cleared outputs,
-removed nodes, replaced bindings and stale tool-result ports cannot open another
-tab's same-ID output. Disposing the renderer cancels its pending action. This is a
-presentation fence, not a new execution owner, event store or retry mechanism.
-Identical scalar caller metadata
-does not replace the journal's existing executor descriptor merely because Core
-or a wire adapter allocated a new object. Actual metadata changes still propagate.
-
-Code editors and folding-code output load at their feature boundaries, retaining
-their existing model/search/worker owners. Explicit import recovery retries only
-the same pinned asset namespace and never replays an application command. See
-[the performance implementation and evidence](studio-server/editor-performance-results.md)
-for cache invalidation rules, local verification and measured limits.
+Keep deferred fullscreen navigation bound to the original workspace, view,
+invocation and process page. A narrow-screen action can close the drawer before
+opening output. Disposing the renderer cancels the pending action. See
+[Run Activity](RUN-ACTIVITY.md) for display ownership and
+[editor performance](studio-server/editor-performance-results.md) for cache
+lifetimes and measurements.

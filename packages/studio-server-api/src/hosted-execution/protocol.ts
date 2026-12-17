@@ -6,14 +6,14 @@ import type {
   NodeCreateProcessorOptions,
   RunRivetWebAppActionOptions,
   AgentResponseTrace,
-  UiGraphActionComponent,
 } from '@valerypopoff/rivet2-node';
+import type { WebAppHttpAction } from '../routes/workflows/web-app-http-result.js';
 import type { ExecutionSessionResult } from '../routes/workflows/execution-session.js';
 import type { ManagedCodeRunnerTelemetrySnapshot } from '../runtime-libraries/managed-code-runner.js';
 import type { EvaluationGraphExecution } from '@valerypopoff/rivet2-evaluations';
 import type { EncodedSubgraphProjectRun } from '../routes/workflows/subgraph-recordings.js';
 
-export const HOSTED_EXECUTION_PROTOCOL = 4;
+export const HOSTED_EXECUTION_PROTOCOL = 5;
 export type RootCaptureTurn = { turnId: string; characters: number };
 export type ChildRecordingTransfer = {
   turnId: string;
@@ -37,7 +37,7 @@ export type ExecutionRequest = {
     RunRivetWebAppActionOptions,
     'uiGraph' | 'componentId' | 'revisionKey' | 'requestRevisionKey' | 'state' | 'storage'
   > & { overrideInputs: boolean };
-  httpAction?: { action: UiGraphActionComponent['action']; browserStorage?: Record<string, unknown> };
+  httpAction?: WebAppHttpAction;
   evaluation?: NodeCreateProcessorOptions['evaluation'];
   definition: string;
   inputs: Record<string, LooseDataValue>;
@@ -242,7 +242,10 @@ function validateMessage(message: { type?: unknown }): void {
               typeof request.action.overrideInputs === 'boolean')) &&
           (request.httpAction === undefined ||
             (object(request.httpAction) &&
-              object(request.httpAction.action) &&
+              object(request.httpAction.component) &&
+              object(request.httpAction.component.action) &&
+              typeof request.httpAction.includeOutputs === 'boolean' &&
+              (request.httpAction.chatState === undefined || object(request.httpAction.chatState)) &&
               (request.httpAction.browserStorage === undefined || object(request.httpAction.browserStorage)))) &&
           (request.evaluation === undefined || object(request.evaluation)) &&
           text(request.definition) &&

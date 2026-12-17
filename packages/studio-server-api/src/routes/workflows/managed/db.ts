@@ -346,7 +346,6 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
         const row = await queryOne<
           CurrentDraftRevisionRow & {
             ui_graph_id: string;
-            allowed_emails: string[] | null;
             web_app_id: string;
           }
         >(
@@ -375,8 +374,7 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
               r.stats_web_app_count,
               r.created_at AS revision_created_at,
               app.app_id AS web_app_id,
-              app.ui_graph_id,
-              app.allowed_emails
+              app.ui_graph_id
             FROM workflow_web_apps app
             JOIN workflows w ON w.workflow_id = app.workflow_id
             JOIN workflow_revisions r ON r.revision_id = ${
@@ -397,7 +395,6 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
             relativePath: split.workflow.relative_path,
             revisionId: split.revision.revision_id,
             webAppUiGraphId: row.ui_graph_id,
-            webAppAllowedEmails: row.allowed_emails ?? [],
             webAppId: row.web_app_id,
           },
           revision: split.revision,
@@ -435,13 +432,14 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
     ): Promise<ManagedWebAppAccessPolicy | null> {
       const row = await queryOne<{
         app_id: string;
+        revision_id: string;
         relative_path: string;
         ui_graph_id: string;
         allowed_emails: string[] | null;
       }>(
         client,
         `
-          SELECT app.app_id, w.relative_path, app.ui_graph_id, app.allowed_emails
+          SELECT app.app_id, w.relative_path, app.ui_graph_id, app.allowed_emails, app.revision_id
           FROM workflow_web_apps app
           JOIN workflows w ON w.workflow_id = app.workflow_id
           WHERE app.slug_lookup_name = $1
@@ -452,6 +450,7 @@ export function createManagedWorkflowQueries(pool: Pool): ManagedWorkflowQueries
         ? null
         : {
             appId: row.app_id,
+            revisionId: row.revision_id,
             relativePath: row.relative_path,
             uiGraphId: row.ui_graph_id,
             allowedEmails: row.allowed_emails ?? [],

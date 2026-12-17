@@ -82,7 +82,6 @@ function createControllerFixture() {
 }
 
 function createExecutionServiceFixture(options: {
-  webAppAllowedEmails?: string[];
   resolveExecutionPointerFromDatabase?: (
     runKind: ManagedWorkflowRunKind,
     lookupName: string,
@@ -157,7 +156,7 @@ function createExecutionServiceFixture(options: {
         resolveCount += 1;
         return options.resolveExecutionPointerFromDatabase
           ? options.resolveExecutionPointerFromDatabase(runKind, lookupName, batchPublicLookup)
-          : lookup({ webAppAllowedEmails: options.webAppAllowedEmails });
+          : lookup();
       },
       resolveWebAppAccessPolicyFromDatabase: async (_client, lookupName) => {
         resolveWebAppAccessPolicyCount += 1;
@@ -168,6 +167,7 @@ function createExecutionServiceFixture(options: {
               uiGraphId: 'ui-graph-a',
               allowedEmails: ['user@example.com'],
               appId: 'web-app-a',
+              revisionId: revision.revision_id,
             };
       },
     },
@@ -670,7 +670,7 @@ for (const method of [
   'loadLatestWebAppExecutionProject',
 ] as const) {
   test(`${method} coalesces immutable IO, not per-execution mutable state`, async () => {
-    const fixture = createExecutionServiceFixture({ webAppAllowedEmails: ['reader@example.test'] });
+    const fixture = createExecutionServiceFixture({});
     await fixture.controller.initialize();
     const [first, second] = await Promise.all([
       fixture.service[method]('same-route'),
@@ -685,7 +685,6 @@ for (const method of [
     first.project.metadata.title = 'Mutated by the first execution';
     first.attachedData.test = { changed: true };
     first.debug.materializeMs = -1;
-    first.webAppAllowedEmails!.push('other@example.test');
     const datasetId = 'run-local-dataset' as DatasetId;
     await first.datasetProvider.putDatasetMetadata({
       id: datasetId,
@@ -697,14 +696,12 @@ for (const method of [
     assert.equal(second.attachedData.test, undefined);
     assert.equal(await second.datasetProvider.getDatasetMetadata(datasetId), undefined);
     assert.ok(second.debug.materializeMs >= 0);
-    assert.deepEqual(second.webAppAllowedEmails, ['reader@example.test']);
     assert.equal(fixture.resolveCount, 1, 'concurrent route resolution remains coalesced');
     assert.equal(fixture.readRevisionContentsCount, 1, 'concurrent object reads remain coalesced');
     const third = await fixture.service[method]('same-route');
     assert.equal(third?.project.metadata.title, 'Managed Cache');
     assert.equal(fixture.resolveCount, 1, 'warm pointer hit avoids another lookup');
     assert.equal(fixture.readRevisionContentsCount, 1, 'warm revision hit avoids another read');
-    assert.deepEqual(third?.webAppAllowedEmails, ['reader@example.test']);
     assert.equal(await third?.datasetProvider.getDatasetMetadata(datasetId), undefined);
   });
 
@@ -747,6 +744,7 @@ test('reads current web app access policy without loading an executable revision
     uiGraphId: 'ui-graph-a',
     allowedEmails: ['user@example.com'],
     appId: 'web-app-a',
+    revisionId: 'revision-a',
   });
   assert.equal(fixture.resolveWebAppAccessPolicyCount, 1);
   assert.equal(fixture.resolveCount, 0);

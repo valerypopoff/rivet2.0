@@ -236,6 +236,9 @@ export type WorkflowProjectReferencesResponse = {
 
 export const WORKFLOW_ENDPOINT_MAIN_GRAPH_REQUIRED_MESSAGE = 'Choose a Main Graph before publishing this endpoint.';
 
+// Stored alongside the retained email addresses. Only the published app can be public.
+export const WEB_APP_PUBLIC_ACCESS = '*@*';
+
 export type WorkflowProjectWebAppPublicationDraft = {
   uiGraphId: string;
   slug: string;

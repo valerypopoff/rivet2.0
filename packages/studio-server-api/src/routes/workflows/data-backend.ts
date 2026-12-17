@@ -83,6 +83,7 @@ export type WorkflowWebAppAccessPolicy = {
   uiGraphId: string;
   allowedEmails: string[];
   bindingId: string;
+  publishedRevisionKey: string;
 };
 
 export type HostedProjectSaveOptions = {
@@ -119,7 +120,6 @@ export type WorkflowExecutionDefinition = {
     subgraphProjectLoader: SubgraphProjectLoader;
   };
   webAppUiGraphId?: string;
-  webAppAllowedEmails?: string[];
   /** Immutable published binding identity, independent of the executable revision. */
   webAppBindingId?: string;
   /** Process-local invalidation key for the binding's owning workflow. */
@@ -131,7 +131,13 @@ export type WorkflowPublishedExecutionTarget = {
   endpointAccess?: WorkflowEndpointAccess;
   load(): Promise<WorkflowExecutionDefinition | null>;
 };
-export type WorkflowWebAppPolicy = { appId: string; relativePath: string; uiGraphId: string; allowedEmails: string[] };
+export type WorkflowWebAppPolicy = {
+  appId: string;
+  revisionId: string;
+  relativePath: string;
+  uiGraphId: string;
+  allowedEmails: string[];
+};
 export type PersistWorkflowExecutionRecordingOptions = {
   evidenceHandle?: RunEvidenceHandle;
   /** Logical run creation/start time; omitted by older producers. Never a storage key. */

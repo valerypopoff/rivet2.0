@@ -22,8 +22,8 @@ import { watchAuthorization } from '../../watch-authorization.js';
 import { readWebAppAuthSettingsSync, writeWebAppAuthSettings } from '../../web-app-auth-settings.js';
 import {
   createWebAppOAuthAuthorizationRedirect,
-  isWebAppOAuthSessionAllowed,
   readWebAppOAuthSession,
+  resolveWebAppOAuthAccess,
 } from '../../web-app-oauth.js';
 import { listenTestServer } from './http-server-harness.js';
 import { initializeMemoryAppSettings } from './memory-app-settings.js';
@@ -144,7 +144,7 @@ edge.get('/fixture/status', (req, res) => {
     uiEmail: ui?.email ?? null,
     uiAllowed: isServerUiAuthRequestAllowed(req),
     visitorEmail: visitor?.email ?? null,
-    visitorAllowed: isWebAppOAuthSessionAllowed(visitor, ['visitor@example.test']),
+    visitorAllowed: resolveWebAppOAuthAccess('published', visitor, ['visitor@example.test']) != null,
   });
 });
 edge.get('/fixture/ui', (req, res) => {
@@ -159,7 +159,7 @@ edge.get('/fixture/ui', (req, res) => {
 });
 edge.get('/fixture/app', (req, res) => {
   const session = readWebAppOAuthSession(req);
-  const allowed = isWebAppOAuthSessionAllowed(session, ['visitor@example.test']);
+  const allowed = resolveWebAppOAuthAccess('published', session, ['visitor@example.test']) != null;
   res.status(allowed ? 200 : 403);
   if (session) {
     res.send(`<h1>App ${allowed ? 'protected' : 'denied'}</h1>

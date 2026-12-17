@@ -1681,6 +1681,30 @@ void describe('Rivet web app WebSocket gateway', () => {
     ]);
   });
 
+  void it('keeps private execution failures in the host callback and out of live and replayed events', async () => {
+    const held = makeHeldAction();
+    const failure = createDeferred<unknown>();
+    const harness = await createHarness(held.project, undefined, {}, {
+      hideInternalErrors: true,
+      createProcessorOptions: {
+        externalFunctions: {
+          async holdAction() { throw new Error('private execution detail'); },
+        },
+      },
+      onRunFailed({ error }) { failure.resolve(error); },
+    });
+    for (const attempt of ['first', 'retry']) {
+      const socket = await harness.connect();
+      const messages = collectMessages(socket);
+      socket.send(JSON.stringify(makeStartMessage('private-failure')));
+      const event = await messages.next('action.failed');
+      assert.equal(event.error, 'Web app action failed.', attempt);
+      assert.equal(event.responseTrace, undefined);
+    }
+    // GraphProcessor wraps the underlying failure with the failing node identity.
+    assert.match(String(await failure.promise), /status-node/);
+  });
+
   void it('allows an existing idempotent action to reattach while draining but rejects new starts', async () => {
     let starts = 0;
     const harness = await createHarness(makeProject(120), () => {

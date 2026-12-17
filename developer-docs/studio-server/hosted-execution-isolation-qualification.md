@@ -22,12 +22,10 @@ a cross-project Subgraph and a burst starting with idle workers.
 
 ## Reference workload
 
-The November 2026 comparison used two CPUs and **8 GiB** per API container.
-Across 320,000 requests and 264,000 recordings, correctness checks passed.
-For recorded subgraphs the p99 upper bounds for added latency were 3.25 ms
-combined and 3.54 ms on fresh runs. Both exceeded the 3 ms target. The
-exception applied only to that image and workload. Repeat the measurements
-against [current sizing](resource-sizing.md) before drawing capacity conclusions.
+Repeat the comparison with [current sizing](resource-sizing.md). An earlier
+recorded-Subgraph exception used two CPUs and 8 GiB per API container and
+exceeded the 3 ms p99 target. It applied only to that image and workload.
+Do not carry the exception over to another configuration.
 
 ## Targeted child-recording commit
 

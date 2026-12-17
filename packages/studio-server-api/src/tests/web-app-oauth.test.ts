@@ -13,7 +13,7 @@ import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import {
   createWebAppOAuthAuthorizationRedirect,
   getWebAppAuthMode,
-  isWebAppOAuthSessionAllowed,
+  resolveWebAppOAuthAccess,
   readWebAppOAuthSession,
   WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT,
   webAppOAuthRouter,
@@ -466,6 +466,22 @@ test('web app dummy OAuth rejects a remote client even when Host is localhost', 
   );
 });
 
+test('public access permits anonymous visitors only on the published route and preserves draft email checks', async () => {
+  await withEnv({ RIVET_WEB_APPS_AUTH_MODE: 'oauth' }, () => {
+    const session = { email: 'user@example.com', expiresAt: Date.now() + 60_000, settingsVersion: 'v1' };
+    const emails = ['*@*', 'USER@example.com'];
+    assert.equal(resolveWebAppOAuthAccess('published', null, []), null);
+    assert.equal(resolveWebAppOAuthAccess('published', null, ['*@example.com']), null);
+    assert.equal(resolveWebAppOAuthAccess('published', null, emails), 'public');
+    assert.equal(resolveWebAppOAuthAccess('latest', null, emails), null);
+    assert.equal(resolveWebAppOAuthAccess('published', session, ['other@example.com']), null);
+    assert.equal(resolveWebAppOAuthAccess('published', session, ['*@*']), 'public');
+    assert.equal(resolveWebAppOAuthAccess('latest', session, ['*@*']), null);
+    assert.equal(resolveWebAppOAuthAccess('latest', session, emails), 'member');
+    assert.equal(resolveWebAppOAuthAccess('latest', { ...session, email: '*@*' }, emails), null);
+  });
+});
+
 test('web app OAuth callback exchanges code, sets session cookie, and supports allowlists', async () => {
   await withEnv(
     {
@@ -520,9 +536,7 @@ test('web app OAuth callback exchanges code, sets session cookie, and supports a
             }) as any,
           ) as WebAppOAuthSession | null;
           assert.deepEqual(session?.email, 'user@example.com');
-          assert.equal(isWebAppOAuthSessionAllowed(session, []), false);
-          assert.equal(isWebAppOAuthSessionAllowed(session, ['USER@example.com']), true);
-          assert.equal(isWebAppOAuthSessionAllowed(session, ['other@example.com']), false);
+          assert.equal(resolveWebAppOAuthAccess('published', session, ['USER@example.com']), 'member');
         });
       } finally {
         globalThis.fetch = originalFetch;

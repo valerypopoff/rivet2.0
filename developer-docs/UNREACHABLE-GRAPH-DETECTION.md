@@ -1,21 +1,11 @@
-# Unreachable Graph Detection Investigation
+# Graph reachability
 
-> Internal investigation notes for classifying graphs as definitely reachable,
-> dynamically reachable, or unreachable from a project's configured main graph, web-app action entry points, and valid Tool-delegation targets.
+The graph list distinguishes definite and possible execution paths from
+unreachable graphs. Finding a stored ID alone cannot establish reachability.
+Some nodes only carry references, and dynamic calls can select a graph at run
+time.
 
-## Summary
-
-This repo can no longer treat "unreachable graphs" as a simple "is this graph selected by a Subgraph node?" question.
-
-Current same-project execution reachability comes from a mix of:
-
-- direct graph executors with stored `GraphId` fields
-- dynamic graph dispatch through `Call Graph`
-- active, connected `Delegate Tool Call` handler/fallback graph IDs and auto-delegate Tool-name matches
-- bundled plugin nodes that store graph handlers (`openaiRunThread`)
-- declarative web-app Button and Chat actions with stored same-project `graphId` values
-
-The implementation is deliberately split into two seams:
+## Code owners
 
 - [`packages/app/src/utils/graphDependencyDiscovery.ts`](../packages/app/src/utils/graphDependencyDiscovery.ts)
   owns ordered connection indexes and the closed built-in dependency resolvers.
@@ -26,10 +16,9 @@ The implementation is deliberately split into two seams:
   is the shared runtime/analysis exact-then-contains name matcher. Its caller
   deliberately owns graph identity: runtime uses metadata IDs, while analysis
   uses serialized project-map keys.
-
-The template-duplication graph-ID remap surface was also centralized in:
-
-- [`packages/app/src/utils/templateProjectGraphIds.ts`](../packages/app/src/utils/templateProjectGraphIds.ts)
+- [`templateProjectGraphIds.ts`](../packages/app/src/utils/templateProjectGraphIds.ts)
+  remaps the Main Graph ID and supported references in node data and variants
+  when duplicating a template. Its inputs are project metadata and graphs.
 
 ## Root Set
 
@@ -37,13 +26,9 @@ Feature semantics are rooted at `project.metadata.mainGraphId` plus every valid
 same-project graph selected by a web-app Button or Chat action, and concrete
 targets of enabled Tool-to-`Delegate Tool Call` paths anywhere in the project.
 
-Why:
-
-- that matches the product request for "graphs that can be run when the main graph is running"
-- Button and Chat actions execute their selected same-project graph directly, so each valid stored target is another static entry point
-- Tool delegation can execute a handler graph by name without a stored `GraphId` on the Tool node, so the analysis scans its active Tool-to-delegate paths as an additional entry surface
-- the Project Info UI explicitly exposes `Main Graph`
-- app-side project-run flows already use `project.metadata.mainGraphId`
+Button and Chat actions can launch graphs directly. A Tool can reach a named
+handler without storing its graph ID, so the analysis also scans enabled
+Tool-to-delegate paths.
 
 An eligible LLM Chat `Tool Calls -> Delegate Tool Call` connection may be
 interpreted bidirectionally by auto-continuation at runtime, but it remains an
@@ -92,9 +77,9 @@ Important interpretation:
 | `RunThreadNode` on-message hook                          | Executor                  | `direct-static`            | Yes            | No                                                                        | No             | Bundled OpenAI plugin surface                                                                                                                                    |
 | Web-app `Button` / `Chat` action                         | Project entry point       | `direct-static`            | Yes            | No                                                                        | No             | Stored `action.graphId`; target and its supported dependencies are definitely reachable                                                                          |
 | `ReferencedGraphAliasNode`                               | Executor                  | `cross-project`            | Yes            | No                                                                        | Yes            | Must not mark current-project graphs as used                                                                                                                     |
-| `attachedData.evaluations.suites[].evaluators[].graphId` | Evaluation-only reference | excluded from reachability | Yes            | No                                                                        | No             | Relevant for evaluation-definition validation and template duplication, not main-graph reachability                                                              |
+| `attachedData.evaluations.suites[].evaluators[].graphId` | Evaluation-only reference | excluded from reachability | Yes            | No                                                                        | No             | Validated by the Evaluation definition owner                                                              |
 
-## `Call Graph` Findings
+## `Call Graph` resolution
 
 `Call Graph` is the main complexity multiplier.
 
@@ -136,56 +121,14 @@ Explicitly unsupported:
 - arbitrary third-party plugin nodes that may hide graph IDs in custom data shapes
 - value-flow proof beyond the immediate static `GraphReferenceNode -> Call Graph` case
 
-## Repo Mismatches Found
+## Graph list indicators
 
-### `useNewProjectFromTemplate.ts`
+`CronNode.process()` requires the stored `data.targetGraph` even when the editor
+exposes `useTargetGraphInput`. Treat this as a static edge with a warning.
 
-The old comment and logic were stale.
-
-Before this investigation, template duplication only remapped:
-
-- `SubGraphNode.data.graphId`
-- `LoopUntilNode.data.targetGraph`
-- `project.metadata.mainGraphId`
-
-That missed other persisted same-project graph references, including:
-
-- `GraphReferenceNode.data.graphId`
-- `CronNode.data.targetGraph`
-- `DelegateFunctionCallNode.handlers[]`
-- `DelegateFunctionCallNode.unknownHandler`
-- `RunThreadNode.toolCallHandlers[]`
-- `RunThreadNode.onMessageCreationSubgraphId`
-- evaluator graphs referenced by `attachedData.evaluations`
-- node variants containing any of the supported graph-ID fields
-
-The remap logic is now centralized in [`templateProjectGraphIds.ts`](../packages/app/src/utils/templateProjectGraphIds.ts).
-
-### User docs
-
-Current user docs still frame inter-graph execution mostly in terms of `Subgraph`.
-
-That is incomplete relative to the current codebase because same-project execution can also happen through:
-
-- `Call Graph`
-- `Loop Until`
-- `Cron`
-- `Delegate Tool Call`
-- `Run Thread` bundled plugin handlers
-
-### `CronNode`
-
-The editor exposes `useTargetGraphInput`, but the current `process()` path still throws when `data.targetGraph` is missing and always executes the stored `targetGraph`.
-
-For reachability, this is treated as a static stored edge plus a warning.
-
-## Current Implementation Recommendation
-
-When the graph-list feature is implemented, use:
-
-- `definitely reachable`: normal graph styling
-- `dynamically reachable`: ambiguous styling / badge / tooltip, not "unreachable"
-- `unreachable`: the only bucket that should be visually marked with the muted uniform-stroke single broken-thread icon, whose tooltip explains that the graph is not reachable from the Main Graph or a web app
+[`useGraphListPresentation.ts`](../packages/app/src/components/graphList/useGraphListPresentation.ts)
+shows the broken-thread icon only for the `unreachable` bucket. Dynamic
+dispatch alone cannot justify an unreachable warning.
 
 That preserves the three-bucket model without collapsing dynamic `Call Graph` dispatch into a false negative. `Delegate Tool
 Call` is handled from its connected Tool surface rather than by treating every graph name as callable: a manual delegate adds
