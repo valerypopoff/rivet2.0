@@ -29,6 +29,11 @@ on:
       - 'scripts/sync-desktop-version.mjs'
       - 'yarn.lock'
   workflow_dispatch:
+    inputs:
+      arm64_on_intel:
+        description: Build Apple Silicon on Intel during ARM runner shortages. ARM runtime tests cannot run.
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -47,6 +52,7 @@ jobs:
       branch_ref: refs/heads/main
       channel: official
       channel_label: Stable
+      arm64_on_intel: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel }}
       environment_name: github-pages
       preserve_metadata_file: developer-release.json
     secrets: inherit

@@ -812,15 +812,14 @@ not the build-time target-suffixed source filename.
 Verify the installed Node executor on the intended hardware as well as the finished DMG.
 
 - Keep separate `aarch64-apple-darwin` and `x86_64-apple-darwin` matrix builds
-  on matching native GitHub runners. Keep their Rust and `pkg` caches separated
-  by target.
+  and Rust and `pkg` caches per target. Use matching native runners by default.
 - Pass the same matrix target through the Tauri `--target` argument and
   `RIVET_DESKTOP_TARGET`. `prepare:tauri` rebuilds the executor inside Tauri's
   packaging path, so the sidecar build must receive the intended package
   target rather than guessing from a filename or stale artifact.
 - Keep macOS executor target selection explicit and fail closed. Adding a new
   target requires a real `pkg` target, build-plan coverage, a matching pnpm
-  binary, native-runner packaging, and finished-bundle verification.
+  binary, native runtime coverage, and finished-bundle verification.
 - Preserve the two-name contract: Tauri discovers
   `app-executor-<target-triple>` and `pnpm-<target-triple>` as build inputs,
   then installs them as `app-executor` and `pnpm` under
@@ -828,7 +827,8 @@ Verify the installed Node executor on the intended hardware as well as the finis
 - Treat architecture as binary metadata. Verify the app executable,
   `app-executor`, and `pnpm` with `lipo -archs`; then verify signatures, start
   the packaged executor, execute a graph over its WebSocket, and invoke the
-  packaged pnpm. File presence alone is insufficient.
+  packaged pnpm on native hosts. See [Intel fallback](#intel-fallback) for
+  the sole cross-build exception.
 - Keep the smoke graph synchronized with the actual Code-node DataValue
   contract. If that contract intentionally changes, update the graph and the
   assertion together and retain an end-to-end returned-value assertion.
@@ -1226,9 +1226,24 @@ before changing compiler, signing or packaging settings.
    publication succeed. An infrastructure retry is not proof of a working build.
 
 Keep the remote branch head unchanged during recovery if the run should
-publish. A new push can fail the freshness check. Preserve native verification
-and successful artifacts. Persistent capacity failures require a runner
-decision.
+publish. A new push can fail the freshness check.
+
+#### Intel fallback
+
+If GitHub still cannot assign an Apple Silicon runner, start a **new**
+Developer Desktop Release on `develop` or Stable Desktop Release on `main`
+with `arm64_on_intel` checked. Leave the benchmark off. This is a full release
+that can publish downloads. Re-running an existing job keeps its original
+inputs. Pushes always request native runners.
+
+Both jobs use `macos-15-intel`. Only the Apple Silicon job cross-compiles.
+It builds Rust tests with `--no-run` and reports the missing ARM runtime
+coverage. The packaged executor project tests, graph execution and pnpm
+startup require an Apple Silicon Mac. Architecture, signing, notarization,
+stapling and Gatekeeper checks still apply. Intel runs its full native suite.
+To check the downloaded ARM DMG on Apple Silicon, place it alone in a folder
+and run `bash .github/scripts/verify-macos-dmg.sh <folder> aarch64-apple-darwin`
+from the matching checkout with `RIVET_ARM64_ON_INTEL` unset.
 
 ## `release.yml`
 
@@ -1335,7 +1350,7 @@ and the source commit and uploads `rivet-desktop-web-<full SHA>`. Desktop Releas
 uses read-only Actions access to locate the exact same-repository, same-branch
 **push** Build run and download its exact artifact ID. It verifies the inventory
 without installing dependencies or recompiling, then hands that verified output
-to Windows and both native macOS consumers. No PR/fork artifact, branch-tip
+to Windows and both macOS targets. No PR/fork artifact, branch-tip
 substitute, other SHA or unverified fallback build is accepted. Studio Server's
 Node 24 build remains separate. Their explicit Tauri configuration
 override verifies the complete restored inventory before preparing the native
@@ -1346,7 +1361,7 @@ NSIS installers; the macOS matrix produces, signs, notarizes, staples, and
 verifies separate Apple Silicon and Intel DMGs. The verifier requires exactly
 one DMG before mounting it and exactly one app bundle inside it, requires the app
 executable and both bundled sidecars to be thin executables for the selected
-architecture with `lipo`, checks their signatures with `codesign`, starts the
+architecture with `lipo` and checks their signatures with `codesign`. On a native host it starts the
 packaged Node executor, opens its local WebSocket, runs a minimal
 Code-to-Graph-Output execution through its worker, and runs the packaged pnpm
 `--version` command. The smoke graph uses an `any` Graph Output because the

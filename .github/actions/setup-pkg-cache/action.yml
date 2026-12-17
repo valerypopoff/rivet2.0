@@ -1,6 +1,11 @@
 name: Setup pkg Cache
 description: Configure and restore the pkg base binary cache used by app-executor builds.
 
+inputs:
+  target:
+    description: Compiler target when a host can build multiple architectures.
+    required: false
+
 runs:
   using: composite
   steps:
@@ -23,6 +28,6 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pkg-cache
-        key: ${{ runner.os }}-${{ runner.arch }}-pkg-${{ hashFiles('yarn.lock', 'packages/app-executor/package.json', 'packages/app-executor/scripts/build-executor.cjs') }}
+        key: ${{ runner.os }}-${{ inputs.target || runner.arch }}-pkg-${{ hashFiles('yarn.lock', 'packages/app-executor/package.json', 'packages/app-executor/scripts/build-executor.cjs') }}
         restore-keys: |
-          ${{ runner.os }}-${{ runner.arch }}-pkg-
+          ${{ runner.os }}-${{ inputs.target || runner.arch }}-pkg-

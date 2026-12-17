@@ -202,6 +202,14 @@ async function runExecutorSmokeTest(socket, output) {
   assertSmokeResult(completed);
 }
 
+export function isIntelCrossBuild(flag, targetTriple, hostArch) {
+  if (flag === undefined || flag === 'false') return false;
+  assert.equal(flag, 'true', 'Invalid RIVET_ARM64_ON_INTEL value');
+  assert.equal(targetTriple, 'aarch64-apple-darwin', 'Intel fallback requires an Apple Silicon target');
+  assert.equal(hostArch, 'x64', 'Intel fallback requires an Intel host');
+  return true;
+}
+
 async function main(args = process.argv.slice(2)) {
   const [appPath, targetTriple] = args;
   const target = TARGETS[targetTriple];
@@ -222,6 +230,10 @@ async function main(args = process.argv.slice(2)) {
 
   for (const binaryPath of [appExecutablePath, executorPath, pnpmPath]) {
     verifyArchitecture(binaryPath, target);
+  }
+  if (isIntelCrossBuild(process.env.RIVET_ARM64_ON_INTEL, targetTriple, process.arch)) {
+    console.warn('::warning::Verified ARM64 binaries and signatures on Intel. ARM64 Rust, executor and pnpm tests were not run.');
+    return;
   }
   const pnpmVersion = execFileSync(pnpmPath, ['--version'], { encoding: 'utf8' }).trim();
   assert.equal(pnpmVersion, target.pnpmVersion, `Unexpected pnpm version in ${pnpmPath}`);
