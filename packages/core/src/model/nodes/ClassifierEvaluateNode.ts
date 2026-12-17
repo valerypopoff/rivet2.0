@@ -403,11 +403,9 @@ export class ClassifierEvaluateNodeImpl extends NodeImpl<ClassifierEvaluateNode>
       : new ClassifierValueBudget(checkPreparation, provider.maxRequestBytes);
     const state = legacyBudget ? normalizeClassifierState(stateInput, legacyBudget) : { state: '', stateInput };
     const modelValue = this.data.useModelInput
-      ? classifierInputDataValue(inputs, 'model')?.value
-      : getStaticModel(this.data.model, provider.defaultModel);
-    if (typeof modelValue !== 'string' || modelValue.trim() === '') {
-      throw new Error(`${provider.label} model is required.`);
-    }
+      ? modelName(classifierInputDataValue(inputs, 'model')?.value)
+      : modelName(this.data.model, provider.defaultModel);
+    if (!modelValue) throw new Error(`${provider.label} model is required.`);
     legacyBudget?.inspect(modelValue);
 
     const questions: ClassifierQuestionDefinition[] = [];
@@ -545,7 +543,7 @@ export class ClassifierEvaluateNodeImpl extends NodeImpl<ClassifierEvaluateNode>
     if (!values.length) throw new Error('Decision AI run requires at least one question.');
     const ids = new Set<string>();
     const questions = values.map((value) => {
-      const question = prepareClassifierQuestion(value, budget);
+      const { question } = prepareClassifierQuestion(value, budget);
       if (ids.has(question.questionId))
         throw new Error(`Question ID '${question.questionId}' is duplicated in this evaluation.`);
       ids.add(question.questionId);
@@ -631,8 +629,8 @@ function getProviderForDisplay(id: string | undefined) {
   }
 }
 
-function getStaticModel(model: string | undefined, defaultModel: string): string {
-  return typeof model === 'string' && model.trim() !== '' ? model.trim() : defaultModel;
+function modelName(model: unknown, fallback = ''): string {
+  return typeof model === 'string' ? model.trim() || fallback : fallback;
 }
 
 /** Shared presentation model for the app's Decision AI run card. */
@@ -650,7 +648,7 @@ export function getClassifierEvaluateBodySections(
               { label: 'Provider', value: provider.label },
               {
                 label: 'Model',
-                value: data.useModelInput ? 'input' : getStaticModel(data.model, provider.defaultModel),
+                value: data.useModelInput ? 'input' : modelName(data.model, provider.defaultModel),
               },
             ]),
       ],

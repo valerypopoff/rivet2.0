@@ -1053,7 +1053,7 @@ test('Decision AI model selectors preserve custom names and input ports across a
   await expect(modelMenu).toHaveCount(0);
   await evaluate.locator('button.edit-button').dispatchEvent('click');
   for (const [providerName, defaultModel, models] of [
-    ['Jev', 'jev-latest', ['jev-latest', 'jev-preview', 'jev-1.14.0', 'jev-1.13.0']],
+    ['Jev', 'jev-latest', ['jev-latest', 'jev-preview', 'jev-1.16.0', 'jev-1.14.0', 'jev-1.13.0']],
     ['Liquid AI', 'd1', ['d1', 'd1.1']],
     ['OpenAI', 'gpt-6-luna', ['gpt-6-luna']],
     ['OpenRouter', 'microsoft/microsoft-decision-1', ['Microsoft Decision-1 (9b)', 'Gemini Decision 2']],

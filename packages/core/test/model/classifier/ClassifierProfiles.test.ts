@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { noulReply } from './Classifier.testUtils.js';
+import { noulReply } from '../Classifier.testUtils.js';
 import { ClassifierEvaluateNodeImpl } from '../../../src/model/nodes/ClassifierEvaluateNode.js';
 import { ClassifierProfileNodeImpl } from '../../../src/model/nodes/ClassifierProfileNode.js';
 import { InMemoryRivetLLMProfileHealthStore } from '../../../src/model/chat-v2/llmProfileHealthStore.js';

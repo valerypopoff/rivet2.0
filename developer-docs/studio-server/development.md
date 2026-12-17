@@ -885,9 +885,9 @@ for supported models, question-local images and the shared State input.
 messages passed through Array, using actual browser graph execution and recorded
 outputs without paid provider calls. Empty typed image/message arrays fail early.
 The same fixture also selects Bounding Box, restores hidden Choice settings on
-type changes and executes a criteria-free Box definition. Box currently requires
-Jev 1.14 (including its verified aliases) and an image visible to that question;
-unsupported Profile candidates fail before HTTP. See
+type changes and executes a criteria-free Box definition. Jev 1.14 and 1.16
+require a shared or question-local image for Box. Liquid d1.3-ultra requires
+exactly one shared image. Unsupported Profile candidates fail before HTTP. See
 [Bounding Box contracts](../CLASSIFIER-NODES.md#bounding-box-questions).
 
 ## Canvas checks

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { crc32, deflateSync } from 'node:zlib';
-import { AssembleMessageNodeImpl, ClassifierEvaluateNodeImpl, ClassifierQuestionNodeImpl } from '../src/index.js';
+import {
+  AssembleMessageNodeImpl,
+  ClassifierEvaluateNodeImpl,
+  ClassifierProfileNodeImpl,
+  ClassifierQuestionNodeImpl,
+  type Inputs,
+} from '../src/index.js';
 import type { InternalProcessContext } from '../src/model/ProcessContext.js';
 
 // Explicit local simulation only: never load saved credentials or call Jev.
@@ -37,6 +43,30 @@ const states = [
   { name: 'native', value: { type: 'image' as const, value: nativeImage } },
   { name: 'assembled', value: assembled.message! },
 ];
+const context = (provider: string) =>
+  ({
+    executor: 'nodejs',
+    signal: AbortSignal.timeout(10_000),
+    settings: { classifierProviders: { [provider]: { apiKey: 'fixture' } } },
+  }) as InternalProcessContext;
+
+async function evaluate(configurationMode: 'inline' | 'profile', provider: string, model: string, inputs: Inputs) {
+  const ctx = context(provider);
+  const node = ClassifierEvaluateNodeImpl.create();
+  Object.assign(node.data, { configurationMode, outputRequestBody: true, outputResponseBody: true });
+  const config = { provider, model, apiKeySource: 'classifier-settings' as const };
+  if (configurationMode === 'profile') {
+    const source = ClassifierProfileNodeImpl.create();
+    Object.assign(source.data, config);
+    const { profile } = await new ClassifierProfileNodeImpl(source).process({}, { ...ctx, node: source });
+    inputs = { ...inputs, classifierProfile: profile };
+  } else Object.assign(node.data, config);
+  const output = await new ClassifierEvaluateNodeImpl(node).process(inputs, ctx);
+  assert.equal((output.requestBody!.value as any).model, model);
+  if (provider === 'jev') assert.deepEqual(output.cost, { type: 'number', value: 0.000042 });
+  return output;
+}
+
 const realFetch = globalThis.fetch;
 let requests = 0;
 globalThis.fetch = async (url, init) => {
@@ -48,34 +78,11 @@ globalThis.fetch = async (url, init) => {
 try {
   for (const configurationMode of ['inline', 'profile'] as const)
     for (const state of states) {
-      const node = ClassifierEvaluateNodeImpl.create();
-      Object.assign(node.data, { model: 'jev-1.14.0', configurationMode, outputRequestBody: true });
-      const output = await new ClassifierEvaluateNodeImpl(node).process(
-        {
-          state: state.value,
-          question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Is this black?' } },
-          ...(configurationMode === 'profile'
-            ? {
-                classifierProfile: {
-                  type: 'classifier-config' as const,
-                  value: {
-                    version: 1 as const,
-                    configuration: { provider: 'jev', model: 'jev-1.14.0' },
-                    credential: { value: 'fixture' },
-                  },
-                },
-              }
-            : {}),
-        },
-        {
-          executor: 'nodejs',
-          signal: AbortSignal.timeout(10_000),
-          settings: {
-            classifierProviders: { jev: { apiKey: 'fixture' } },
-          },
-        } as InternalProcessContext,
-      );
-      assert.deepEqual(output.cost, { type: 'number', value: 0.000042 });
+      const output = await evaluate(configurationMode, 'jev', 'jev-latest', {
+        state: state.value,
+        question1: { type: 'object', value: { questionId: 'q', type: 'noul', instructions: 'Is this black?' } },
+      });
+      assert.equal((output.responseBody!.value as any).model, 'jev-1.14.0');
       const body = output.requestBody!.value as Record<string, any>;
       assert.equal(Object.keys(body.assets).length, 1);
       const [reference] = Object.keys(body.assets);
@@ -99,38 +106,15 @@ try {
       for (const input of states) {
         const questionNode = ClassifierQuestionNodeImpl.create();
         Object.assign(questionNode.data, { questionId: 'q', questionType: 'noul', useInstructionsInput: true });
-        const context = {
-          executor: 'nodejs',
-          signal: AbortSignal.timeout(10_000),
-          settings: { classifierProviders: { [provider]: { apiKey: 'fixture' } } },
-        } as InternalProcessContext;
         const question = await new ClassifierQuestionNodeImpl(questionNode).process(
           { instructions: input.value },
-          context,
+          context(provider),
         );
-        const model = provider === 'jev' ? 'jev-1.14.0' : 'gpt-6-luna';
-        const node = ClassifierEvaluateNodeImpl.create();
-        Object.assign(node.data, { provider, model, configurationMode, outputRequestBody: true });
-        const result = await new ClassifierEvaluateNodeImpl(node).process(
-          {
-            question1: question.question,
-            ...(configurationMode === 'profile'
-              ? {
-                  classifierProfile: {
-                    type: 'classifier-config' as const,
-                    value: {
-                      version: 1 as const,
-                      configuration: { provider, model },
-                      credential: { value: 'fixture' },
-                    },
-                  },
-                }
-              : {}),
-          },
-          context,
-        );
+        const model = provider === 'jev' ? 'jev-preview' : 'gpt-6-luna';
+        const result = await evaluate(configurationMode, provider, model, { question1: question.question });
         const body = result.requestBody!.value as Record<string, any>;
         if (provider === 'jev') {
+          assert.equal((result.responseBody!.value as any).model, 'jev-1.16.0');
           assert.equal(body.state, '');
           const [reference] = Object.keys(body.assets);
           assert.equal(
@@ -155,11 +139,6 @@ try {
       }
   for (const configurationMode of ['inline', 'profile'] as const)
     for (const local of [false, true]) {
-      const context = {
-        executor: 'nodejs',
-        signal: AbortSignal.timeout(10_000),
-        settings: { classifierProviders: { jev: { apiKey: 'fixture' } } },
-      } as InternalProcessContext;
       const question = ClassifierQuestionNodeImpl.create();
       Object.assign(question.data, {
         questionId: 'q',
@@ -169,29 +148,13 @@ try {
       });
       const built = await new ClassifierQuestionNodeImpl(question).process(
         local ? { instructions: assembled.message } : {},
-        context,
+        context('jev'),
       );
-      const run = ClassifierEvaluateNodeImpl.create();
-      Object.assign(run.data, { model: 'jev-1.14.0', configurationMode, outputRequestBody: true });
-      const result = await new ClassifierEvaluateNodeImpl(run).process(
-        {
-          question1: built.question,
-          ...(!local ? { state: states[0]!.value } : {}),
-          ...(configurationMode === 'profile'
-            ? {
-                classifierProfile: {
-                  type: 'classifier-config' as const,
-                  value: {
-                    version: 1 as const,
-                    configuration: { provider: 'jev', model: 'jev-1.14.0' },
-                    credential: { value: 'fixture' },
-                  },
-                },
-              }
-            : {}),
-        },
-        context,
-      );
+      const result = await evaluate(configurationMode, 'jev', 'jev-1.16.0', {
+        question1: built.question,
+        state: local ? undefined : states[0]!.value,
+      });
+      assert.equal((result.responseBody!.value as any).model, 'jev-1.16.0');
       assert.deepEqual((result.answers!.value as any).q, {
         type: 'box',
         box: { top: 0.25, bottom: 0.82, left: 0.44, right: 0.84 },
@@ -200,7 +163,6 @@ try {
       const body = result.requestBody!.value as any;
       assert.equal(body.questions.q.type, 'box');
       assert.equal('criteria' in body.questions.q, false);
-      assert.equal(result.cost!.value, 0.000042);
     }
   assert.equal(requests, 16);
   console.log(

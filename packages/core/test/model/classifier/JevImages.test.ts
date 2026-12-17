@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { AssembleMessageNodeImpl, ClassifierEvaluateNodeImpl, ClassifierProfileNodeImpl } from '../../../src/index.js';
+import { AssembleMessageNodeImpl, ClassifierEvaluateNodeImpl } from '../../../src/index.js';
 import { getClassifierProvider } from '../../../src/model/classifier/providers.js';
 import { assertJevImageLimits } from '../../../src/model/classifier/jev.js';
 import type { InternalProcessContext } from '../../../src/model/ProcessContext.js';
 import type { DataValue } from '../../../src/model/DataValue.js';
+import { buildClassifierProfile, jevResponseModel } from '../Classifier.testUtils.js';
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 const question = { questionId: 'q', type: 'noul' as const, instructions: 'Check the images' };
-const reply = () =>
+const reply = (model = 'jev-1.14.0') =>
   Response.json({
-    model: 'jev-1.14.0',
+    model: jevResponseModel(model),
     answers: { q: { type: 'noul', noul: 0.8 } },
     usage: { input_tokens: 1000, output_tokens: 0 },
   });
@@ -91,9 +92,6 @@ void test('All image-capable providers accept the same State input forms in inli
             classifierProviders: { [providerId]: { apiKey: 'fixture' } },
           },
         } as InternalProcessContext;
-        const profileNode = ClassifierProfileNodeImpl.create();
-        Object.assign(profileNode.data, { provider: providerId, model });
-        const profile = await new ClassifierProfileNodeImpl(profileNode).process({}, { ...context, node: profileNode });
         let calls = 0;
         let body: any;
         let headers: Headers;
@@ -111,17 +109,22 @@ void test('All image-capable providers accept the same State input forms in inli
           });
         };
         const node = ClassifierEvaluateNodeImpl.create();
-        Object.assign(node.data, { provider: providerId, model, configurationMode });
+        node.data.configurationMode = configurationMode;
+        const configuration = { provider: providerId, model };
+        if (configurationMode === 'inline') Object.assign(node.data, configuration);
+        const classifierProfile =
+          configurationMode === 'profile' ? await buildClassifierProfile(context, configuration) : undefined;
         const output = await new ClassifierEvaluateNodeImpl(node).process(
           {
             state: fixture.input,
             question1: { type: 'object', value: question },
-            ...(configurationMode === 'profile' ? { classifierProfile: profile.profile! } : {}),
+            classifierProfile,
           },
           context,
         );
         const label = `${providerId}/${configurationMode}/${fixture.name}`;
         assert.equal(calls, 1, label);
+        assert.equal(body.model, model, label);
         assert.deepEqual({ ...(output.answers!.value as object) }, { q: { type: 'noul', noul: 0.8 } }, label);
         assert.equal(output.cost?.type, 'number', label);
         assert.equal(
@@ -186,8 +189,8 @@ void test('All image-capable providers accept the same State input forms in inli
       }
 });
 
-void test('Jev inline/profile images use stable native assets across retries, preserving order, bytes and Cost', async () => {
-  for (const model of ['jev-1.13.0', 'jev-1.14.0', 'jev-latest', 'jev-preview'])
+void test('Jev Model inputs select the same image model and preserve assets and Cost across retries', async () => {
+  for (const model of ['jev-1.16.0', 'jev-1.14.0', 'jev-1.13.0', 'jev-latest', 'jev-preview'])
     for (const configurationMode of ['inline', 'profile'] as const) {
       const bodies: any[] = [];
       globalThis.fetch = async (_url, init) => {
@@ -195,10 +198,21 @@ void test('Jev inline/profile images use stable native assets across retries, pr
         assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture');
         assert.equal(init?.redirect, 'error');
         bodies.push(JSON.parse(String(init?.body)));
-        return bodies.length === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '0' } }) : reply();
+        return bodies.length === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '0' } }) : reply(model);
       };
+      const context = {
+        executor: 'nodejs',
+        signal: new AbortController().signal,
+        settings: { classifierProviders: { jev: { apiKey: 'fixture' } } },
+      } as InternalProcessContext;
       const node = ClassifierEvaluateNodeImpl.create();
-      Object.assign(node.data, { configurationMode, model, outputUsage: true, outputRequestBody: true });
+      Object.assign(node.data, { configurationMode, outputUsage: true, outputRequestBody: true });
+      const modelInput = { type: 'string' as const, value: ` ${model}\n` };
+      node.data.useModelInput = configurationMode === 'inline';
+      const selection =
+        configurationMode === 'profile'
+          ? { classifierProfile: await buildClassifierProfile(context, { useModelInput: true }, { model: modelInput }) }
+          : { model: modelInput };
       const outputs = await new ClassifierEvaluateNodeImpl(node).process(
         {
           state: {
@@ -209,26 +223,9 @@ void test('Jev inline/profile images use stable native assets across retries, pr
             ],
           },
           question1: { type: 'object', value: question },
-          ...(configurationMode === 'profile'
-            ? {
-                classifierProfile: {
-                  type: 'classifier-config' as const,
-                  value: {
-                    version: 1 as const,
-                    configuration: { provider: 'jev', model },
-                    credential: { value: 'fixture' },
-                  },
-                },
-              }
-            : {}),
+          ...selection,
         },
-        {
-          executor: 'nodejs',
-          signal: new AbortController().signal,
-          settings: {
-            classifierProviders: { jev: { apiKey: 'fixture' } },
-          },
-        } as InternalProcessContext,
+        context,
       );
       assert.equal(bodies.length, 2);
       assert.deepEqual(bodies[0], bodies[1], 'Retries must reuse exactly the captured assets and references');

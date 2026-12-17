@@ -31,7 +31,7 @@ With automatic suspension enabled and supported by the host, each profile has a 
 
 **Provider**, **Model** and **API key source**, together with configured-key-name options, are inside the collapsible **Model** section. It is initially expanded, like LLM Chat; click its heading to fold or unfold it. Folding preserves your settings, and the editor remembers your section preference.
 
-- **Provider**: choose **Jev**, **Liquid AI**, **OpenAI**, **OpenRouter**, **Perplexity**, **SubQ**, **Baseten**, or **Google**. All use the same Choice, Score, and Noul question definitions. Bounding Box requires Jev 1.14 or Liquid d1.3-ultra. OpenRouter defaults to Microsoft Decision-1.
+- **Provider**: choose **Jev**, **Liquid AI**, **OpenAI**, **OpenRouter**, **Perplexity**, **SubQ**, **Baseten**, or **Google**. All use the same Choice, Score, and Noul question definitions. Bounding Box works with Jev 1.14, Jev 1.16 and Liquid d1.3-ultra. OpenRouter defaults to Microsoft Decision-1.
 - **Model**: defaults to `jev-latest` for Jev, `d1` for Liquid AI, `gpt-6-luna` for OpenAI, `microsoft/microsoft-decision-1` for OpenRouter, `pplx-decider-v1.1-27b` for Perplexity, `subq-snap-1.3` for SubQ, Elephant-1 for Baseten, and `gemini-decision-2` for Google. When no model is saved, the provider's default is selected automatically. An explicit saved model or Model input is preserved when you switch providers. Pin a version when downstream thresholds were calibrated against it, and recheck those thresholds when changing models.
 - **API key source**: **Automatic** checks the named programmatic key, then environment credentials, then the saved Decision AI key when using default names. Existing graphs retain this mode. **Decision AI settings** uses only Settings → Decision AI's key for the selected provider and fails if missing; it never falls back to a general OpenAI key or environment credentials. **Input port** uses only the API Key input. Jev defaults to `typesafeApiKey` / `TYPESAFE_API_KEY`; Liquid AI to `liquidApiKey` / `LIQUID_API_KEY`; OpenAI to `openAiApiKey` / `OPENAI_API_KEY` (with legacy `openAiKey` checked before environment credentials in Automatic). OpenRouter uses `openRouterApiKey` / `OPENROUTER_API_KEY`; Perplexity uses `perplexityApiKey` / `PERPLEXITY_API_KEY`; SubQ uses `subqApiKey` / `SUBQ_API_KEY`. Custom key names are provider-scoped and available in Automatic. Credentials are resolved on the executor, which may be remote.
 - **Timeouts**: configured only in [Decision AI Profile](./classifier-profile.mdx), not on this node. There is no overall node or fallback-chain time limit. Old saved overall-timeout values are ignored. Inline calls and profiles without active automatic suspension wait until completion, provider failure or cancellation.
@@ -46,8 +46,9 @@ Default option. Selecting a model pins that exact version or alias. Choose
 **Custom model…** to enter your own name. The text field initially keeps the
 current name, and unlisted saved names open in Custom mode automatically.
 Switching providers does not replace a saved name. The same selector is used in
-Decision AI Profile. The Model input-port toggle still overrides the static
-selection when enabled. Custom names do not bypass provider image/type limits,
+Decision AI Profile. Enabling the **Model** input overrides the saved selection
+and requires a nonblank name. Both nodes trim surrounding whitespace.
+Custom names do not bypass provider image/type limits,
 and their cost may be unknown.
 
 When a profile chain fails, its error lists the reasons for each failed request,
@@ -74,11 +75,11 @@ An empty batch, malformed definition, duplicate Question ID, or invalid criteria
 - **Response body** (`object`): available when **Output response body** is enabled, including HTTP rejection and invalid answers. JSON objects keep their native shape; non-JSON text or non-object JSON appears as `{ raw: value }`. Captured content is not redacted. Missing, interrupted or over-limit bodies are unavailable.
 - **Run failed** (`boolean`) and **Run error** (`string`): available only when **Catch all exceptions** is enabled, independently of **Throw exception on non-2XX status code**. On success, Run failed is `false` and Run error is excluded. On a caught failure, Run failed is `true`, Run error explains the failure, and Answers/Usage/Cost are excluded; enabled diagnostics remain available.
 
-Jev `jev-1.13.0` and `jev-1.14.0` are priced at **$0.042 per million input
-tokens**, with free output tokens. Their `jev-latest` and `jev-preview` aliases
-also have known pricing when the returned model is one of these verified versions.
-See [TypeSafe's model pricing](https://docs.typesafe.ai/models). Unrecognized future
-versions remain unpriced rather than being assumed free or assigned an older rate.
+Choose **Jev** and select `jev-1.16.0` to pin that version. Rivet shows
+[TypeSafe's standard rate](https://docs.typesafe.ai/models) of **$0.042 per million
+input tokens**, with free output. Cost estimates exclude temporary discounts.
+The same rates apply to `jev-1.14.0`, `jev-1.13.0` and the `jev-latest` and
+`jev-preview` aliases when the returned version has known pricing.
 
 When a chain fails, bodies describe its last prepared request, not a mixture of different profiles. Failed-node diagnostics are also retained in recordings. Enable body outputs only when needed: State, questions, images and provider error content may be sensitive. A missing API key before preparation produces no request body. No response body exists when a request never received one, such as a connection failure.
 
@@ -88,7 +89,7 @@ Rivet checks the response structure, required field types, and question/option/l
 
 Calculated `totalCost` is added only when Usage contains safe, non-negative integer token counts. Otherwise the provider's Usage is still returned unchanged, without calculated cost.
 
-Pricing must also be known for both the requested and returned models. Recognized Jev IDs are `jev-latest`, `jev-preview` and `jev-1.13.0`; Liquid pricing is known for paid `d1` and `d1.3-ultra`. Unknown models, including `d1:free`, do not inherit a paid default rate and are not assumed free. Their Answers and Usage remain available, but Cost is excluded and Usage.totalCost is omitted.
+Pricing must also be known for both the requested and returned models. Liquid pricing is known for paid `d1` and `d1.3-ultra`. Unknown models, including `d1:free`, do not inherit a paid default rate and are not assumed free. Their Answers and Usage remain available, but Cost is excluded and Usage.totalCost is omitted.
 
 ## Inspecting a run
 
@@ -287,7 +288,7 @@ OpenAI keeps these as separate messages, including each message's ordered text a
 
 OpenAI preserves ordered text/image parts in its native `input` messages. Liquid keeps images in its native `images` array and puts numbered `[Image N]` references in the shared text so captions stay associated with the right images. Perplexity keeps inline `image_url` parts in State alongside their captions. Jev uses native image assets with opaque references in the shared State. None turns image base64 into textual evidence. OpenRouter Microsoft Decision-1 and Liquid `d1:free` reject images.
 
-**Jev images are experimental.** `jev-1.14.0`, `jev-1.13.0`, `jev-latest` and
+**Jev images are experimental.** `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0`, `jev-latest` and
 `jev-preview` support still PNG/JPEG images. Connect them to **State**, directly or
 with text through Assemble Message. Use images sized **280–1568 pixels per side**,
 at most **16 MiB decoded per image**, within Rivet's **32 MiB request limit**.
@@ -297,7 +298,7 @@ upstream. Jev also rejects animated/damaged files and requests exceeding its
 processed-image or context limits. Input usage already includes image tokens,
 so no separate image charge is added. See [TypeSafe's image documentation](https://docs.typesafe.ai/images)
 for its experimental status and current limits. Images may also go in Question
-Instructions for Jev/OpenAI. Jev 1.14 and its current aliases support the
+Instructions for Jev/OpenAI. Jev 1.14, Jev 1.16 and their current aliases support the
 experimental [Bounding Box question](./classifier-question.mdx#bounding-box-answers).
 
 Use `data:image/png;base64,...` (or JPEG/GIF/WebP) when passing encoded images. Bare base64 is recognized only when decoded image headers identify a supported format; ordinary strings such as `test` remain text. Malformed explicitly marked images fail. Rivet never downloads image URLs or reads paths from State. System/developer/assistant/tool messages, document/audio parts, and explicit URL parts are not supported; use User messages containing text and inline images.

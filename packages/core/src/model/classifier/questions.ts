@@ -5,6 +5,7 @@ import {
   classifierArrayValues,
 } from './json.js';
 import type { ClassifierQuestionDefinition, ClassifierEntry, PreparedClassifierQuestion } from './types.js';
+import type { PreparedClassifierImage } from './images.js';
 import { CLASSIFIER_LIMITS, type ClassifierValueBudget } from './limits.js';
 import { inspectStateMessages, systemOneState } from './state.js';
 
@@ -27,8 +28,11 @@ export function createQuestionMap(
   return result;
 }
 
-/** Shared by node execution and direct provider calls, before taking the request snapshot. */
-export function prepareClassifierQuestion(value: unknown, budget: ClassifierValueBudget): PreparedClassifierQuestion {
+/** Keep inspected image metadata separate from the serializable question. */
+export function prepareClassifierQuestion(
+  value: unknown,
+  budget: ClassifierValueBudget,
+): { question: PreparedClassifierQuestion; images: PreparedClassifierImage[] } {
   if (value === null || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Question inputs must contain question definition objects.');
   if ('images' in value)
@@ -55,10 +59,11 @@ export function prepareClassifierQuestion(value: unknown, budget: ClassifierValu
     throw new Error(`Question '${question.questionId}' has an unsupported type.`);
   // The whole question has already passed recursive JSON/resource validation.
   // Check only entry kinds here; do not scan each structured entry again.
+  let images: PreparedClassifierImage[] = [];
   if (question.instructionsMessages !== undefined) {
     if (question.instructions !== '')
       throw new Error('Question instructions and instructionsMessages cannot be supplied together.');
-    inspectStateMessages(question.instructionsMessages, budget.check);
+    images = inspectStateMessages(question.instructionsMessages, budget.check);
     if (
       !question.instructionsMessages.some(({ parts }) =>
         parts.some((part) => part.type === 'image' || part.text.trim() !== ''),
@@ -103,5 +108,5 @@ export function prepareClassifierQuestion(value: unknown, budget: ClassifierValu
     assertClassifierEntryKind(entries.true, `Question '${question.questionId}' criteria.true`);
     assertClassifierEntryKind(entries.false, `Question '${question.questionId}' criteria.false`);
   }
-  return question as PreparedClassifierQuestion;
+  return { question: question as PreparedClassifierQuestion, images };
 }

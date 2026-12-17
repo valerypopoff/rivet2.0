@@ -35,7 +35,7 @@ function snapshotProfileEvidence(
   const prepared = prepareClassifierState(state, budget);
   const copiedQuestions: ClassifierQuestionDefinition[] = [];
   for (const question of classifierArrayValues(questions, 'Questions'))
-    copiedQuestions.push(prepareClassifierQuestion(question, budget));
+    copiedQuestions.push(prepareClassifierQuestion(question, budget).question);
   return {
     ...(prepared.kind === 'json' ? { state: prepared.value } : { state: '', stateMessages: prepared.messages }),
     questions: copiedQuestions,

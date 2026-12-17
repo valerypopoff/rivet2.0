@@ -442,7 +442,7 @@ export class ClassifierQuestionNodeImpl extends NodeImpl<ClassifierQuestionNode>
 
     const question = createQuestionDefinition(data, inputs, context, questionId, instructions, preparation);
     if (instructionInput.instructionsMessages) question.instructionsMessages = instructionInput.instructionsMessages;
-    const prepared = prepareClassifierQuestion(question, new ClassifierValueBudget(preparation.check));
+    const { question: prepared } = prepareClassifierQuestion(question, new ClassifierValueBudget(preparation.check));
     preparation.check();
     return { ['question' as PortId]: { type: 'object', value: prepared } };
   }
@@ -493,7 +493,9 @@ export function getClassifierQuestionBodySections(
     data.questionType === 'box'
       ? {
           id: 'capability',
-          fields: [{ label: 'Requires', value: 'Jev 1.14 with an image or Liquid d1.3-ultra with one State image' }],
+          fields: [
+            { label: 'Requires', value: 'Jev 1.14 or 1.16 with an image, or Liquid d1.3-ultra with one State image' },
+          ],
         }
       : {
           id: 'criteria',
