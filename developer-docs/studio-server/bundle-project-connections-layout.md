@@ -40,57 +40,20 @@ An advisory recovery response contains target IDs, so it retains existing
 name/path hints when a target is absent from the catalog. Such a card stays
 unavailable and incomplete; a current catalog entry still overrides old hints.
 
-## Layout study, 29 November 2026
+## Layout settings
 
-Compared crossing refinement, hierarchy sweeps, multiple fixed seeds, node-placement
-strategies, higher search effort, shared ports, edge merging, and high-degree-node
-treatment. Two read-only local catalog components and two synthetic graphs covered
-sparse references, shared dependencies, cycles and a dense layered mesh. No project
-bodies were loaded or changed for the catalog study.
+Set `elk.layered.nodePlacement.strategy=NETWORK_SIMPLEX` and
+`elk.layered.thoroughness=50` at both parent levels. Root options may leave
+cluster layouts unchanged. Run one layout in one worker. Keep routes separate
+so unrelated edges remain easy to trace on hover. The browser uses the
+renderer's monospace font to measure paths and wraps them in full before
+sending card sizes to ELK.
 
-The selected configuration uses `elk.layered.nodePlacement.strategy=NETWORK_SIMPLEX`
-and `elk.layered.thoroughness=50` on **both** parent levels. Root-only options do not
-necessarily change layout inside each cluster. The renderer still runs one layout
-in one worker; the exploratory candidate loop is not part of the application.
-
-The comparison used the original 66px fixed-height cards. External cards now grow
-to fit visible paths; these historical measurements explain the chosen algorithm
-and are not a claim about every subsequent set of card dimensions. The browser
-measures path glyphs using the same monospace font as rendering before submitting
-the card sizes to ELK. Paths wrap in full, without a hover tooltip or ellipsis.
-
-| Graph | Projects / edges | Proper crossings before / after | Route length before / after |
-| --- | --- | --- | --- |
-| Local dense bundle | 9 / 19 | 5 / 4 | 7,233 / 6,000 |
-| Local sparse component | 5 / 4 | 0 / 0 | 370 / 371 |
-| Synthetic shared-dependency bundle | 9 / 21 | 7 / 7 | 8,303 / 7,418 |
-| Synthetic dense mesh | 16 / 48 | 180 / 180 | 65,293 / 33,206 |
-
-These are geometric comparisons, not runtime or production latency measurements.
-A proper crossing is an intersection inside perpendicular line segments, excluding
-their endpoints and same-edge intersections. Route length is the sum of Manhattan
-segment lengths in layout coordinates. Collinear overlap and routes through cards
-were checked separately; the chosen results introduce neither. The selected option
-does not improve every metric on every graph: the sparse route grows by one unit,
-and some layouts use more bends. It reduces route length and one crossing in the
-actual dense component without adding crossings in these samples.
-
-## Alternatives deliberately omitted
-
-- Hierarchical greedy switching alone did not improve these samples. Sweep-direction
-  changes and fixed-seed changes sometimes increased crossings.
-- Search effort of 100 or 200 produced no improvement over 50 here.
-- `mergeEdges` reduced crossings substantially, but also produced long coincident
-  routes between unrelated edges. A lower crossing score would overstate readability;
-  the application retains separate routes and hover tracing instead.
-- Explicit shared input/output port experiments increased crossings in the local
-  dense component. High-degree-node treatment did not improve it.
-- Model-order cycle breaking is unsupported in the tested nested configuration;
-  the application retains supported cycle handling and all original arrow directions.
-
-Crossing minimization is heuristic. These results are not a guarantee of an optimal
-or crossing-free drawing for every bundle. Recheck graph preservation, card/route
-geometry and readability when updating ELK or changing layout parameters.
+When changing ELK or layout options, check sparse graphs, cycles, shared
+dependencies and dense meshes. Count crossings inside perpendicular segments
+separately from collinear overlap, routes through cards and bends. Exclude
+endpoints and self-intersections from crossing counts. Compare Manhattan
+length and check arrow direction. Fewer crossings can hide coincident edges.
 
 ## Removing detours and sizing cards
 
@@ -120,19 +83,6 @@ Cleanup has a shared budget of 100,000 geometry checks. On exhaustion, accepted
 safe shortcuts remain and all remaining ELK routes are retained. It never omits
 edges or starts a second layout search. The endpoint execution path is unchanged.
 
-A controlled comparison of the local nine-project/19-edge sample used estimated
-name widths without external path blocks, isolating routing from text rendering:
-
-| Configuration | Bends | Manhattan route length | Proper crossings | Card hits / wire overlaps |
-| --- | --- | --- | --- | --- |
-| Original fixed-width layout | 42 | 6,000 | 4 | 0 / 0 |
-| Measured-width policy and movable attachment points | 26 | 4,349 | 4 | 0 / 0 |
-| With guarded detour cleanup | 22 | 4,091 | 4 | 0 / 0 |
-
-The marked return loop changes from four bends to two. These are graph-specific
-geometric results, not a guarantee that every bundle becomes smaller or bend-free.
-Browser coverage separately checks real font measurement and wrapped paths.
-
 ## Regression ownership
 
 `tests/bundle-project-connections.test.ts` checks outgoing dependency membership,
@@ -156,32 +106,9 @@ It excludes shared-library consumers with incomplete metadata without requesting
 recovery, and keeps incoming-only recovery facts outside the map. Relevant
 incomplete-metadata warnings remain visible independently of layout success.
 
-The review on 29 November 2026 ran the maintained frontend test selection (299 TypeScript tests
-and 39 development/production-serving tests), its four scoped TypeScript checks,
-root `test:style`, `prettier:check`, and the Studio Server test-style guard. Local
-test concurrency was limited to four without changing the selection. The focused
-browser checks also cover the relationship switcher, current metadata/name refresh,
-same-bundle grouping, publication/app contribution states, context-menu geometry
-and bundle-submenu keyboard behavior. CI discovery includes 496 cases in 51 files;
-this records selection coverage, not a claim that the full browser suite ran locally.
-
-The dependency-scope fix was verified on 1 December 2026 with all 14 focused
-connection-map tests, 19 publication tests, the publication TypeScript check, a
-fresh production frontend build, and all three headless Project connections
-journeys against that build using the CI preview configuration and unchanged
-browser deadlines. The two shared
-modal-sizing journeys also passed. The wide-map case verifies expansion on a
-1920px viewport, clamping and scrolling at 1280px and 620px, and expansion again
-after resizing. Documentation-link and test-style checks also passed. The
-isolated preview exited normally after
-the browser checks.
-
-The subsequent 1 December UI review verified empty-space dragging in both axes,
-release outside the map, project opening after dragging and recovery replacing
-the map mid-drag. All three connection-map journeys passed, together with both
-modal-sizing journeys and both relationship/status journeys (seven headless
-checks). The 33 focused connection/publication tests and publication TypeScript
-check also passed. These are local UI checks, not hosted CI or rollout evidence.
+Test resizing from 1920px to 1280px and 620px and back. Check clamping and
+scrolling, dragging empty space in both axes, release outside the map, opening
+a project after dragging and a recovery response replacing the map mid-drag.
 
 ## Primary references
 

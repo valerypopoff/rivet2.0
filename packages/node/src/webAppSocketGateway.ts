@@ -54,6 +54,8 @@ export type RivetWebAppSocketAuthorizationStatus = 'authorized' | 'revoked' | 'p
 export type RivetWebAppSocketOperation = 'action-start' | 'action-cancel' | 'run-resume';
 
 export type RivetWebAppSocketSession = {
+  /** Keep unexpected execution errors in host callbacks, out of replayable client events. */
+  hideInternalErrors?: boolean;
   /** Optional synchronous cached-policy check before accepting each client frame. */
   isAuthorized?: () => boolean;
   /**
@@ -777,6 +779,16 @@ export function createRivetWebAppWebSocketGateway(
         ownerScope: session.ownerScope,
       };
       activeRuns.activate(runId, activeRun);
+      const publishFailure = (error: unknown) => {
+        const callbacks = journal.getCallbacks(runId);
+        if (callbacks) callbacks.error = error;
+        const clientError =
+          session.hideInternalErrors &&
+          !(error instanceof RivetWebAppActionHttpError || error instanceof RivetWebAppBrowserStorageRpcError)
+            ? new Error('Web app action failed.')
+            : error;
+        return appendAndBroadcast(runId, createRunErrorEvent(activeRun, message.requestId, runId, clientError));
+      };
       trackAcceptedRun(socket, runId);
       subscribe(socket, runId);
       const acceptedEvent = await appendAndBroadcast(runId, {
@@ -875,9 +887,7 @@ export function createRivetWebAppWebSocketGateway(
               try {
                 await browserStorageHost?.commit();
               } catch (error) {
-                const callbacks = journal.getCallbacks(runId);
-                if (callbacks) callbacks.error = error;
-                return await appendAndBroadcast(runId, createRunErrorEvent(activeRun, message.requestId, runId, error));
+                return await publishFailure(error);
               }
               const callbacks = journal.getCallbacks(runId);
               if (callbacks) callbacks.result = result;
@@ -904,11 +914,7 @@ export function createRivetWebAppWebSocketGateway(
               }
               return completedEvent;
             },
-            (error) => {
-              const callbacks = journal.getCallbacks(runId);
-              if (callbacks) callbacks.error = error;
-              return appendAndBroadcast(runId, createRunErrorEvent(activeRun, message.requestId, runId, error));
-            },
+            publishFailure,
           )
           .catch((error) => handleTerminalPersistenceError(runId, error));
         try {
@@ -924,9 +930,7 @@ export function createRivetWebAppWebSocketGateway(
         }
       } catch (error) {
         try {
-          const callbacks = journal.getCallbacks(runId);
-          if (callbacks) callbacks.error = error;
-          await appendAndBroadcast(runId, createRunErrorEvent(activeRun, message.requestId, runId, error));
+          await publishFailure(error);
         } catch (storeError) {
           handleTerminalPersistenceError(runId, storeError);
         }

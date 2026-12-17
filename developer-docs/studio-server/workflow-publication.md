@@ -1,54 +1,24 @@
-# Workflow Publication
+# Workflow publication
 
-The server uses PostgreSQL and S3-compatible object storage, including
-PostgreSQL and MinIO for local development. See [upgrading older installations](server-stack.md#upgrading-older-installations).
+A saved project has a draft revision. You can publish a workflow endpoint,
+one or more web apps, or both. Each binding selects its own revision.
+Saving a new draft does not redirect published traffic.
 
-Missing or invalid linked library definitions in reachable graphs are rejected
-before publishing endpoints or selected web-app actions. Captured endpoint
-history is validated using its original bindings. Preparation uses a bounded
-parser worker outside execution paths and releases metadata leases before object
-IO or parsing; the existing review and commit-time selection checks still apply.
+| Task | Start here |
+| --- | --- |
+| Review a change | [Stored settings](#stored-settings-model), [status](#status-model) and [publishing](#publish-flow) |
+| Publish a browser UI or change who can use it | [Web apps](#web-app-publish-flow) |
+| Diagnose a request | [Route resolution](#endpoint-resolution), [HTTP contract](#http-execution-contract) and [authentication](access-and-routing.md) |
+| Restore or compare a release | [Revision history](#published-endpoint-revision-history) and [frozen endpoint releases](#frozen-endpoint-releases) |
+| Move or remove projects | [Project lifecycle](#project-rename-move-and-delete-behavior) and [bundles](project-bundles.md) |
+| Find a run | [Recording browser](recording-browser.md), [search and statistics](recording-search-performance.md) and [durability](recording-durability.md) |
 
-This change does not enforce validity after later edits to live Saved latest
-dependencies. That broader work is preserved separately, without a schema change,
-activation command, resource increase or production rollout in this patch.
+## Reviewing a publication
 
-Graph/folder clipboard copies include only the library definitions they use.
-Conflicting destination IDs are remapped without overwriting the destination
-library. Standalone graph exports and cross-project node pastes contain concrete
-snapshots of linked nodes; their source projects retain their original links.
-Malformed standalone graph imports are rejected before changing the open project.
-Returning from Node Library to the same graph restores that graph's saved viewport;
-reselecting an already visible graph still centers it. The browser regression
-waits for the committed recovery checkpoint before reloading the page.
-
-Usage and deletion protection include saved variants. Undo/Redo captures the
-definitions needed by restored nodes, without replacing newer valid definitions.
-Ordinary managed saves reject newly broken local library references, while
-allowing incremental repair of the current target's existing damage. The server
-uses the stored draft as its baseline and preserves conflicts and receipt replay.
-Duplicate or unnamed variant identities retain issue counts: removing an existing
-broken variant is a repair, while creating another broken occurrence is rejected.
-This check runs during saving, outside database locks; endpoint execution and
-publication reachability rules are unchanged. Raw legacy reads/imports remain
-tolerant and are not claimed to pass this save policy automatically.
-
-Project Settings uses the same sidebar navigation pattern as Rivet Server
-settings. Endpoint, Web apps, profile suspension, history and Danger zone stay
-in a vertical tab list with their existing actions and busy locks. Separators
-group Endpoint/Web apps, the two profile-suspension tabs, Published version
-history, and Danger zone. These are visual dividers, not additional tab stops.
-Wide dialogs scroll the selected panel independently; narrow dialogs stack navigation above
-the panel and scroll the layout so controls remain reachable.
-Short windows constrain the layout's minimum height and scroll its sidebar as
-needed, keeping the close control in view.
-The regular editor CI suite covers this layout in `modal-sizing.spec.ts`,
-including narrow and 400-pixel-high windows.
-Published-version history timestamps use the English `10 Oct 2026, 14:30:00`
-format in the viewer's local timezone, keeping the time visible after the date.
-The exact stored timestamp remains available on hover.
-
-Workflows can be published as HTTP endpoints, and project-contained Rivet web apps can be published as browser pages. This document describes the current publication, execution, app-serving, and recording model.
+Project Settings separates the endpoint, web apps, model suspension,
+revision history and deletion controls. Check the [Node library transfer
+and save rules](development.md#node-library-transfer-and-publication-validation)
+when changing linked definitions.
 
 Project Settings keeps its reviewed snapshot, editable drafts and server draft
 baselines together in `dashboard/useProjectPublicationReview.ts`. The public
@@ -99,23 +69,9 @@ Project and saved-version downloads share the attachment-header encoder in
 apostrophes and parentheses are percent-encoded so Unicode names survive browser
 downloads even when they contain punctuation.
 
-In the current deployment model:
-
-- published execution belongs to the execution surface
-- latest execution belongs to the control surface
-- internal published-only execution also belongs to the execution surface
-
-In `RIVET_API_PROFILE=combined`, the same API process serves both surfaces. In split deployments, `RIVET_API_PROFILE=control` and `RIVET_API_PROFILE=execution` separate them.
-
-## Bundle comparison
-
-Bundle comparison does not publish, run, or change a project's saved revision.
-Older uses captured Saved latest revision IDs; visible Older Subgraphs still honor
-their authored Latest/Published selection via captured target pointers. Newer stays
-in its real editable tab with normal save revision/conflict handling. Comparison
-identity equivalence never rewrites authored target IDs or versions. It does not
-require executable bundle validation and remains usable with unavailable plugins
-or dependencies. See [Comparing bundles](project-bundles.md#comparing-bundles).
+See [server architecture](architecture.md#where-a-request-runs) for
+profile ownership. [Comparing bundles](project-bundles.md#comparing-bundles)
+changes neither the active publication nor its captured content.
 
 ## Endpoint responses and async completion
 
@@ -389,12 +345,11 @@ endpoint names to determine publication status independently of those counts.
 
 - `Published` and `Unpublished changes` show `Last published at ...` directly beside the status pill
 - `Unpublished` does not show that line and instead shows `Workflow is not published as endpoint.` in the same secondary status-text size and vertical alignment
-- during historical import, published projects without an explicit `lastPublishedAt` can use the settings sidecar's modification time
 - the `Endpoint` tab always shows one compact endpoint row with a non-editable base path prefix, editable endpoint slug, and no extra visible field label; `Publish` creates the first workflow endpoint, while `Update` republishes unpublished changes or applies an endpoint slug change
 - `Unpublish` sits next to the workflow endpoint row whenever the workflow is currently published or has unpublished changes
 - `Delete project` appears only in the `Danger zone` tab, with an irreversible-deletion disclaimer; it is enabled only when verified publication details confirm the workflow endpoint is unpublished and no web apps remain published. Failed or incoherent publication reads keep deletion disabled until an explicit successful review; stale tree metadata alone is not sufficient. When deletion is blocked by publication, the unpublish prerequisite message appears below the delete button. `Published endpoint revision history` is a separate tab, not an Endpoint footer button or nested modal.
 - endpoint validation in the dashboard mirrors the server: only `Published` and `Unpublished changes` projects reserve endpoint names; fully unpublished projects may keep a saved draft endpoint without blocking another project from publishing there
-- Project Settings has `Endpoint`, `Web apps`, `LLM profile suspension`, `Decision AI profile suspension`, `Published endpoint revision history`, and `Danger zone` tabs. The `Endpoint` tab owns normal endpoint publication. Its endpoint help always describes the currently saved publication until the user clicks `Publish` or `Update`. Endpoint and web-app slug validation errors render directly below their slug controls, before any publication URL/help text. The `Web apps` tab lists `Project.uiGraphs` when present, shows `No web apps in the project.` when there are none, shows `No web apps are published.` above the available list when none are published yet, and lets each web app publish, update, or unpublish its own compact prefixed slug row under `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}` without requiring or changing the workflow endpoint publication. Once a web app is published, the displayed `/apps/<slug>` path is a link that opens in a new browser tab using the current Rivet server origin; the `/apps-latest/<slug>` latest-draft link is shown only while that app row is in `Unpublished changes` and the UI graph still exists in the current draft. The app's `Update` button remains disabled until the slug draft changes or the row reports `Unpublished changes`. When web-app OAuth mode is enabled, each row also exposes an allowed-email list. Saving that access list is an access-control update only; it does not republish the app or change its publication status.
+- Project Settings has `Endpoint`, `Web apps`, `LLM profile suspension`, `Decision AI profile suspension`, `Published endpoint revision history`, and `Danger zone` tabs. The `Endpoint` tab owns normal endpoint publication. Its endpoint help always describes the currently saved publication until the user clicks `Publish` or `Update`. Endpoint and web-app slug validation errors render directly below their slug controls, before any publication URL/help text. The `Web apps` tab lists `Project.uiGraphs` when present, shows `No web apps in the project.` when there are none, shows `No web apps are published.` above the available list when none are published yet, and lets each web app publish, update, or unpublish its own compact prefixed slug row under `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}` without requiring or changing the workflow endpoint publication. Once a web app is published, the displayed `/apps/<slug>` path is a link that opens in a new browser tab using the current Rivet server origin; the `/apps-latest/<slug>` latest-draft link is shown only while that app row is in `Unpublished changes` and the UI graph still exists in the current draft. The app's `Update` button remains disabled until the slug draft changes or the row reports `Unpublished changes`. In OAuth mode each row also has its own access controls. **Save access** changes access without republishing the app.
 
 The Endpoint tab separates the access control from the route help with a thin divider. Internal-only access applies to both published and latest-draft routes: when the project has unpublished changes, the help shows the private latest-draft URL below the private published URL. Both URLs come from deployment configuration (`http://api/internal/...` in Docker Compose; separate control-plane and execution Service URLs in Kubernetes).
 
@@ -547,9 +502,15 @@ Rivet web apps are stored in project YAML under `Project.uiGraphs`. They are pub
 5. The server pins the selected web apps to the current saved project snapshot/revision and exposes each as `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/<slug>`.
 6. The same published app slug also opens `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/<slug>`, which serves the latest saved draft/current server-side project for that app's UI graph.
 
-Multiple web apps from the same project may be published at the same time as long as their slugs differ. Republish replaces only the selected UI graph publications; other web apps from that project keep serving their previous pinned snapshots. Unpublishing one web app removes only that `uiGraphId` publication and leaves any workflow endpoint publication plus other web apps intact. If a published UI graph is later removed from the draft project, the pinned app still serves from its old snapshot/revision; Project Settings lists it as missing from the current project so it can be explicitly unpublished, but it cannot be republished until the UI graph exists again.
+Multiple web apps from the same project can be published at once. Republish replaces only the selected UI graph publications. Other apps keep serving their pinned snapshots. Unpublishing one app leaves other apps and the workflow endpoint intact. If a UI graph is removed from the draft, its published snapshot stays live. Project Settings still lets you change its access or unpublish it. Restoring the graph is required to change its slug or republish.
 
-When `Settings` -> `Web apps` -> `Auth` is set to OAuth, Project Settings stores an allowed-email list on each published web app. OAuth web apps are fail-closed: an empty list denies all signed-in users, and a non-empty list is matched case-insensitively against the email returned by the OAuth user-info response. The access list is stored with the web-app publication entry in `workflow_web_apps.allowed_emails`. It is not written into `.rivet-project` YAML, and changing it through `PATCH /api/workflows/projects/web-apps/access` does not create a new published snapshot or revision.
+In OAuth mode, **Project Settings → Web apps → Allow public access** lets anyone with the published link open the app and run its actions without signing in. This includes actions that consume paid services. Review the published graph before enabling access. The checkbox hides **Allowed emails** and keeps the addresses. Choose **Save access** for an existing publication or **Publish** for a new app. Uncheck it and save to restore the email restrictions. An empty private list denies all OAuth users.
+
+The API stores the exact marker `*@*` alongside normalized addresses in `workflow_web_apps.allowed_emails`. Only the published route honors it. The latest draft still requires an allowed address under OAuth. The marker has no effect on the workflow endpoint, dashboard, other apps or server-wide Key and No gate modes. Email matching remains case-insensitive. The list stays out of `.rivet-project` YAML. `PATCH /api/workflows/projects/web-apps/access` changes the policy without creating a snapshot or revision.
+
+Before making an app public, review everything the graph sends to the browser. This includes UI text and defaults, output bindings (including bindings to all outputs), Chat responses and any enabled response inspection, progress messages and browser storage writes. Treat visitor inputs and browser storage as untrusted. Keep credentials and authorization decisions on the server.
+
+For public access under OAuth, HTML and `app.json` omit server-supplied literal button inputs. Both action transports use the saved graph to resolve inputs and validate bindings. The compatibility HTTP response keeps `outputs: {}` and returns the mapped state and storage changes. Other access modes keep the existing HTTP output contract.
 
 Each web app row has its own publication status, independent from the workflow endpoint status:
 
@@ -559,16 +520,32 @@ Each web app row has its own publication status, independent from the workflow e
 
 The comparison intentionally ignores the web-app slug and the workflow endpoint name. Renaming a web-app URL slug is an endpoint update, while `Unpublished changes` tracks whether `/apps/<slug>` and `/apps-latest/<slug>` would run against different saved project/dataset content. Publishing or unpublishing the workflow endpoint does not change web-app row statuses unless it is accompanied by an actual saved project/revision change.
 
-A published app exposes two browser routes:
+A published app serves its selected revision under `/apps/<slug>`. The
+corresponding `/apps-latest/<slug>` reads the latest saved draft. Unsaved
+editor changes stay in the editor. Route prefixes are configurable. See
+[web app requests](access-and-routing.md#published-rivet-web-app-contract)
+and [login and logout](access-and-routing.md#web-apps).
 
-- `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/<slug>` serves the frozen project snapshot captured when that web app was published.
-- `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/<slug>` serves the latest saved draft/current server-side project for that same app slug.
+### Action lifetime and revocation
 
-The latest web-app route cannot see unsaved in-browser editor state until the editor saves the project. It is "latest saved", matching the server-side latest workflow route model, not a live read from Rivet's in-memory editor tab.
+Access updates affect only the app bindings in the request. Omitted apps keep
+their lists and public flags. Test two apps on one project and check both the
+new HTTP requests and the sockets that were already open.
 
-Each `workflow_web_apps` row points to the immutable revision selected at
-publication. A matching `workflows.current_draft_revision_id` gives the app
-its `Published` status.
+An accepted action can finish on its pinned graph after publication access
+changes. Once a socket loses access, it stops receiving progress, replay and
+terminal results. New start, cancel and resume operations fail with
+`access_revoked`. Only the [browser storage exchange](web-app-browser-storage.md)
+for already accepted work can continue, provided the original credentials
+are still valid. An idle revoked socket closes immediately with code `1008`.
+Otherwise it closes after the last accepted action finishes.
+
+Check [socket authorization](access-and-routing.md#web-app-action-sockets)
+for revalidation and failure handling, and [the gateway](../HOSTED-WEB-APP-CONTRACTS.md#long-running-websocket-actions)
+for transport ownership. When testing a change, remove one user and retain
+another, then turn off public access with an anonymous page open. Verify
+revocation on a different execution replica from the one that received
+the policy update.
 
 ## Save flow after publish
 
@@ -680,7 +657,7 @@ In the current dashboard UI, the project-row context menu exposes `Rename projec
 Single-clicking a project row opens that project in the editor as a preview tab, so browsing through projects does not clutter the editor tab row. Opening another not-yet-open project by single click replaces the previous clean preview tab; when the old preview is active, it is replaced in place so the project selection does not blink back to a persistent project first. Preview tabs are marked through Rivet's transient tab UI state and render italic in the editor tab row. Clicking an already-open persistent project just activates that tab and leaves the current preview tab open until another project needs the preview slot. Double-clicking the row, editing the opened project, running it, saving it, activating Remote Debugger on the active preview project, or hitting an unsafe replacement condition promotes that tab to a normal persistent editor tab. Remote Debugger promotion observes Rivet's `external-debugger` session target only, so hosted internal Node executor reconnects do not persist preview tabs. The project details card keeps the visibly button-like `Settings` action before `Save`; it does not provide a separate edit/open button and shows `Save` only when the selected workflow is the active editor project and has unsaved changes. Clicking folders or blank tree space (including either side of a project row) preserves the selected project and its details, even when its folder is collapsed. Clicking another project selects that project instead; ordinary folder navigation does not reload the editor.
 
 - `Rename project` edits the project name inline in the tree; `Enter` closes the edit field and shows a preloader on the project name while the API saves, while `Esc` or focus leaving the edit field cancels without calling the API
-- `Compare opened project with this one` loads the right-clicked project's saved `.rivet-project` as Rivet's compare reference for the currently open editor project; compare mode is transient editor state and is not written into project YAML, settings sidecars, or published history. If the right-clicked project is in `Unpublished changes`, the dashboard asks whether to compare against its published snapshot or saved live file with unpublished changes. The wrapper labels the compare sides with the right-clicked project name, adding a version suffix when that choice was needed, and the open project name.
+- `Compare opened project with this one` loads the right-clicked project's saved `.rivet-project` as Rivet's compare reference for the currently open editor project; compare mode is transient editor state and is not written into project YAML, server settings, or published history. If the right-clicked project is in `Unpublished changes`, the dashboard asks whether to compare against its published snapshot or saved live file with unpublished changes. The wrapper labels the compare sides with the right-clicked project name, adding a version suffix when that choice was needed, and the open project name.
 - `Compare to the published version` appears only on the active/open project row when that project is in `Unpublished changes`; it resolves the current published history entry, loads that stored snapshot as the compare reference, labels the compare sides `Published` and `Unpublished`, and leaves the editor on the live unpublished project instead of opening a preview tab
 
 The shared editor renders deleted comparison nodes from that reference snapshot, with passive body previews, reference ports and an **Inspect deleted node** action (also double-click). The inspector exposes complete saved settings, including unavailable plugin nodes and reference library definitions, without modifying either project. Replacing/exiting a comparison or switching projects invalidates inspection. Reference rendering and measurement ownership are documented in [App architecture](../APP-ARCHITECTURE.md); hosted acceptance coverage is `project-compare-mode.spec.ts`.
@@ -697,7 +674,7 @@ The folder-row context menu exposes `Rename folder`, `New folder`, `New project`
 - opening Settings normally still starts on `Endpoint`, including after closing a settings modal opened by Delete. The initial tab is navigation intent only, not permission to delete; verified publication reads and the existing final confirmation remain required
 - the context-menu action remains enabled for all publication states because it only navigates to settings; it must not advertise `aria-disabled` while retaining an active handler. Actual removal stays disabled in `Danger zone` until publication guards pass. Browser regressions use normal clicks and keyboard activation, never forced clicks to bypass disabled semantics
 
-The API delete route rejects direct deletion while a workflow endpoint or web app publication still exists. After the project is fully unpublished, deletion cleans up the project file, sidecars, recording references, and stored publication/history artifacts.
+The API delete route rejects direct deletion while a workflow endpoint or web app publication still exists. After the project is fully unpublished, deletion cleans up the saved project, its attached data, recording references, and stored publication/history artifacts.
 
 ## Folder management
 
@@ -810,7 +787,7 @@ Download behavior is based on saved server-side state only:
 
 - unsaved editor changes are ignored
 - only the `.rivet-project` file is downloaded
-- dataset sidecars, settings sidecars, published datasets, and recordings are not included
+- dataset sidecars, server settings, published datasets, and recordings are not included
 
 Current download behavior by status:
 
@@ -850,7 +827,7 @@ This section covers endpoint publications only. Per-app captured history remains
 
 Project Settings exposes a `Published endpoint revision history` tab alongside Endpoint, Web apps, LLM profile suspension, and Danger zone. `WorkflowPublishedVersionHistoryPanel` lists publish events newest-first, marks the version that is currently serving the published endpoint as `Current`, lets the user star or unstar special versions, add a short comment label for each version, paginates the list after 10 versions, and lets the user download, preview, or restore any stored project snapshot. History is embedded in the settings tab; the obsolete standalone modal/controller state has been removed. History mutations lock tab navigation and modal dismissal until they settle. After restore, the settings publication snapshot is refreshed before the user can return to endpoint/web-app actions. Review first disarms the old publication preconditions, so a failed refresh leaves publication actions disabled until explicit fresh review succeeds.
 
-The Danger zone tab is the only place inside Project Settings that exposes Delete project. It explains irreversible removal of the project, dataset sidecars, publication history, and recordings, and warns about dependent projects/schedules. The existing fully-unpublished guard and final confirmation remain required; the other tabs do not render a delete footer. Settings tabs stay vertical and stack above the panel on narrow screens. Descriptive/help text across project settings, app settings, scheduled runs, recordings, statistics, published items, and history shares the 14px/1.5 tokens in `modal-sizing.css`.
+The Danger zone tab is the only place inside Project Settings that exposes Delete project. It explains irreversible removal of the project, datasets, publication history, and recordings, and warns about dependent projects/schedules. The existing fully-unpublished guard and final confirmation remain required; the other tabs do not render a delete footer. Settings tabs stay vertical and stack above the panel on narrow screens. Descriptive/help text across project settings, app settings, scheduled runs, recordings, statistics, published items, and history shares the 14px/1.5 tokens in `modal-sizing.css`.
 
 PostgreSQL stores stars and comments on `workflow_published_versions`.
 
@@ -1156,15 +1133,10 @@ rebuild current-format summaries with a damaged identity or missing or
 malformed call fields. Known extraction gaps remain visible. A completed
 backfill sends one catalog refresh hint and leaves execution caches warm.
 
-Schema 22 is the deployment rollback floor because older readers would ignore
-the release binding. For an installation below that floor, rehearse the
-21-to-22 migration and use the managed staged cutover. Verify the recent
-metadata-plus-object backup and replace all serving readers before reopening
-publication. An upgrade from schema 22 to schema 22 needs no migration for
-this feature.
-
-Plan any incompatible schema change as a maintenance release. Check the
-[rollback boundary](release.md#failure-and-recovery) before admitting writes.
+Migration 22 introduced release bindings. Readers predating the binding
+can silently serve the wrong dependency selection. Check
+[schema compatibility](release.md#schema-compatibility) and verify a recent
+metadata and object backup before changing readers.
 
 The object reference verifier includes captured
 artifacts during reconciliation and deletion, even after a dependency project
@@ -1175,7 +1147,7 @@ The history is keyed by the stable workflow/project ID, not the display name, so
 
 For projects that were already published before the history feature existed, the API exposes the current published snapshot/revision as a single legacy history entry when the stored published pointer still exists. If the user publishes again, the API first backfills that legacy entry where possible, then writes the new version entry, so the previous current publish is not lost from history. New publish events use explicit history metadata/version rows.
 
-Unpublishing clears the current published pointer but keeps history rows/snapshots. Deleting a project removes the project's history along with the live project, sidecars, and recording history.
+Unpublishing clears the current published pointer but keeps history rows/snapshots. Deleting a project removes the project's history along with the live project, datasets and recording history.
 
 ### Bundle project connections
 
@@ -1294,97 +1266,22 @@ modal theme/backdrop and unchanged arrowhead dimensions during highlighting.
 
 ## Endpoint resolution
 
-Four public endpoint families exist:
+| Default path | Selection |
+| --- | --- |
+| `POST /workflows/:endpointName` | Active published endpoint and its frozen release |
+| `POST /workflows-latest/:endpointName` | Current draft endpoint name while the workflow has active published lineage |
+| `/apps/:slug` | UI graph on the web app's pinned revision |
+| `/apps-latest/:slug` | Matching UI graph on the latest saved draft for that published slug |
 
-- **Published** (`${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH:-/workflows}/:endpointName`)
-  - serves the frozen published snapshot
-  - stable across live edits
-  - belongs to the execution surface
-- **Published Rivet web app** (`${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug`)
-  - serves one declarative `Project.uiGraphs` entry from the frozen snapshot/revision captured for that published app
-  - belongs to the execution surface
-- **Latest Rivet web app** (`${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug`)
-  - serves the same published app slug from the latest saved draft/current server-side project
-  - belongs to the control surface
-- **Latest** (`${RIVET_LATEST_WORKFLOWS_BASE_PATH:-/workflows-latest}/:endpointName`)
-  - serves the live draft project file for a workflow that still has active published lineage
-  - uses the current draft endpoint name rather than the frozen published endpoint name
-  - reflects unpublished changes immediately
-  - belongs to the control surface
+Names match case-insensitively. Unpublishing a workflow closes both workflow
+routes. Each web app stays live until separately unpublished. Read configured
+prefixes from `/api/config`. The [routing guide](access-and-routing.md#workflow-execution-contract)
+owns route exposure, access levels, internal calls and release probes.
 
-The published and latest workflow execution routes:
-
-- are `POST`-only
-- match endpoint names case-insensitively
-
-Published web app routes match app slugs case-insensitively, but preserve the stored slug casing. They have their own HTTP shape:
-
-- `GET ${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug`
-  - renders HTML for the published UI graph attached to that slug
-- `GET ${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/app.json`
-  - returns the published UI graph JSON
-- `POST ${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/actions/run`
-  - runs the clicked button's same-project graph action
-- `GET ${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug`
-  - renders HTML for the latest saved draft of the published UI graph attached to that slug
-- `GET ${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug/app.json`
-  - returns the latest saved draft UI graph JSON
-- `POST ${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug/actions/run`
-  - runs the clicked button's same-project graph action against the latest saved draft
-
-Top-level workflow and web-app route prefixes are wrapper app settings once saved. `Settings` -> `Endpoints` -> `Routes` stores the published/latest workflow slugs, and `Settings` -> `Web apps` -> `Routes` stores the published/latest app slugs. Both tabs update the same PostgreSQL App Settings row. The proxy polls the authenticated non-secret settings snapshot, regenerates its route include and validates it with `nginx -t` before reload. When initializing a missing row, the public-route domain can use `settings/web-app-routes.json` for legacy web-app prefixes. `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH`, `RIVET_LATEST_WORKFLOWS_BASE_PATH`, `RIVET_PUBLISHED_APPS_BASE_PATH`, and `RIVET_LATEST_APPS_BASE_PATH` are first-run/deployment defaults when no saved public-route settings value exists. The older `RIVET_WEB_APPS_BASE_PATH` and `RIVET_LATEST_WEB_APPS_BASE_PATH` names still work as aliases for the web-app defaults.
-
-Project Settings displays workflow and web-app endpoint prefixes from the runtime `/api/config` response instead of hardcoding bundled Vite env values. After changing workflow route slugs in `Settings` -> `Endpoints` -> `Routes` or web-app route slugs in `Settings` -> `Web apps` -> `Routes`, the settings modal waits until `/api/config` reflects the new paths before reporting success, so dashboard links and prefixed slug inputs update without a manual Docker/Compose/Kubernetes restart. In proxy-fronted deployments, the new public paths are served after the proxy's internal nginx reload completes; no image rebuild is required.
-
-Newly rendered app pages use the upstream resumable WebSocket action transport at `/apps/<slug>/actions/ws` or `/apps-latest/<slug>/actions/ws`. It starts each action idempotently, streams graph-authored `Report Progress` events, supports explicit cancellation, and reconnects/resumes from durable event sequence numbers without running the graph a second time. The existing `POST .../actions/run` routes remain available for an already-open page produced by an older Rivet renderer; the client never falls back from an interrupted socket action to HTTP because a retry could duplicate an external side effect.
-
-WebSocket authorization has two layers. Every frame checks the opening session's credentials, and the action-start, cancel, and resume commands additionally read the **current** app binding, its slug/UI graph ownership, and OAuth allowlist before they affect work. Removing a user's email, unpublishing an app, or rebinding its slug therefore prevents an old page from starting new work, even while its socket remains open. The same publication change does not disturb another socket whose user still satisfies the updated allowlist. A code-only republish of the same UI graph deliberately keeps the app binding: the socket remains on its pinned graph revision rather than being silently switched to new code. The binding is identified by `workflow_web_apps.app_id`. Policy invalidation runs after commit and through the PostgreSQL listener. A process owns one five-second recheck timer for all idle sockets, and the bounded lookup coordinator shares each app-binding read. A failed policy check closes only the affected socket with retryable code `1013`; an unexpected callback failure cannot stop the other sockets' checks. The recheck remains the fail-closed fallback for a missed notification.
-
-The policy check reads only the current `workflow_web_apps` row. Background checks for one app share one bounded lookup; action commands use a fresh lookup. If a targeted invalidation arrives while a command's lookup is in flight, the command retries once against the newer policy generation; another concurrent change fails closed instead of allowing a stale read or retrying indefinitely. The runtime admits at most 16 concurrent policy reads and gives each five seconds. It has no waiting queue: a saturated or slow policy source closes the affected socket with code `1013` so the browser can retry, rather than preserving stale access.
-
-If a policy changes after an action was accepted, the pinned graph revision is allowed to finish, but the revoked page is immediately detached from that action's progress and terminal-result delivery. Its existing browser-storage RPC frames remain available only so that accepted action can finish safely. A newly attempted start, cancel, or resume is rejected with `access_revoked`. Once that socket has no accepted action left, the server closes it with WebSocket code `1008`; an idle revoked socket closes immediately. Losing the credentials that opened the socket also closes it immediately. The gateway checks that delivery boundary again after every asynchronous durable read and remote-subscription step, and requires the same gateway connection to remain live. Remote subscriptions carry their own attachment identity, so a late callback from a superseded resume cannot remove a newer subscription for the same run. A failed remote attachment is disposed before its ordinary `1011` transport close; after policy revocation, the same failure is reported but cannot preempt an active accepted action's browser-storage exchange. Thus, a replay or catch-up that was already waiting when access changed cannot leak an old progress or terminal event, and a delayed read cannot recreate a subscription for a disconnected socket. This deliberately distinguishes execution consistency from current authorization: revocation never replaces a graph under a running action, and it never lets the revoked browser observe or control more work.
-
-The managed Kubernetes release gate verifies this boundary with real separate control-plane and replicated execution API processes sharing its disposable PostgreSQL instance. It enables a loopback-only dummy OAuth provider **only inside that isolated gate**, completes the normal dummy OAuth login flow for a removed user and a retained user, opens their sockets, changes the allowlist through the control-plane API, then requires the removed socket to close with `1008`, rejects that user's fresh HTTP action, and confirms the already-open retained socket can still run. The gate restores its normal unauthenticated disposable setting afterward. This is a release regression fixture, never a production auth configuration.
-
-The web-app access update endpoint is selective: it changes only the app bindings included in the request. It must preserve the allowlists of other published apps in the same project; treating an omitted app as an empty allowlist could silently revoke unrelated users and their sockets.
-
-Chat-owned browser state and graph Stored Values now use a dedicated IndexedDB database. Current WebSocket clients negotiate an on-demand, chunked storage RPC so large values are not attached to every action request; older clients keep the bounded snapshot/patch path. The database remains best-effort data in one browser profile, never a server backup or LLM-context policy. The record model, 30-day `localStorage` migration, compatibility boundary, resource limits, and operator metrics are documented in [web-app-browser-storage.md](web-app-browser-storage.md).
-
-Both transports use the same project resolver family, dataset provider, project-reference loader, `ManagedCodeRunner`, and request-header context injection as workflow execution. The wrapper attaches an `ExecutionRecorder` in the WebSocket gateway's `onProcessorPrepared` hook, before `processor.run()`. After upstream Rivet durably stores the matching terminal socket event, its terminal hook queues the recorder into the normal Run recordings store using the exact server-assigned run id. This keeps concurrent button actions correlated correctly without delaying the browser result. HTML embeds an opaque `revisionKey`; stale HTTP or socket action attempts are rejected with `code: "revision_mismatch"`, and the embedded upstream Rivet web-app client shows a blocking `This app was updated. Reload to continue.` modal rather than auto-refreshing or rerunning the action.
-
-Published web app action runs do not attach Remote Debugger. Latest web app action runs attach the same default-on `/ws/latest-debugger` remote debugger as latest workflow endpoint runs because they execute against the latest saved draft on the control-plane backend. Hardened deployments can explicitly disable that websocket with `RIVET_ENABLE_LATEST_REMOTE_DEBUGGER=false`. Published and latest web app action graph runs are persisted into the same Run recordings history as workflow endpoint runs. Their `endpointNameAtExecution` value is the route path that executed the action, such as `/apps/my-tool` or `/apps-latest/my-tool`, so the Run recordings modal can show whether a saved run came from a workflow endpoint or a web-app action.
-
-The generated Rivet web-app client also handles action failures returned before the wrapper API can format JSON, such as an outer nginx or ingress body-size rejection. It shows the HTTP status message (for example, `413 Request Entity Too Large`) instead of attempting to parse the HTML error page as JSON. This makes the failure understandable, but does not raise an external proxy's request-body limit; configure that proxy or ingress to allow at least the `Settings` -> `Web apps` -> `Button data` limit. Saving that setting hot-reloads wrapper nginx and the HTTP parser; restart/recreate the API process after active actions complete to apply the new WebSocket message ceiling.
-
-Published and latest web apps are browser surfaces, so their HTML, `app.json`, and action routes are gated by the persisted `Settings` -> `Web apps` -> `Auth` mode, not by the workflow endpoint bearer-token setting:
-
-- `Key` is the default. Visitors enter the Rivet key before opening web apps.
-- `oauth` shows unauthenticated HTML page requests a hosted `Sign in required` page; its `Sign in` button redirects to the configured OAuth provider and stores a signed HTTP-only web-app session cookie after the callback succeeds. Action and `app.json` requests without a valid session return JSON `401` with `code: "oauth_required"` instead of showing the key prompt.
-- `No gate` leaves web-app route auth open at the API layer. Use this only behind an external access-control layer.
-
-Successful UI-gate or OAuth login returns the browser to the original web-app URL, such as `/apps/my-tool/` or `/apps-latest/my-tool/`, instead of always redirecting to `/`. OAuth also signs that original path into the short-lived state cookie so provider-side errors that omit the OAuth `state` parameter, token exchange failures, or missing-email profile responses can still return to the app path with `auth_error=...`. App HTML requests with an OAuth `auth_error` render a sign-in failure page with a retry link instead of immediately starting another OAuth loop, even if a stale login trigger is also present. App HTML requests without a session and without an auth error render a sign-in page first, so users are not unexpectedly thrown to the provider. Web-app HTML and OAuth redirect responses use `Cache-Control: no-store` because they may include auth UI, sign-out links, revision keys, or short-lived state cookies. Hosts listed in `Settings` -> `General` -> `Trusted hosts` bypass web-app auth in every mode, so use that list only for trusted hostnames and keep `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=false` unless a trusted ingress strips and rewrites forwarded headers. Workflow endpoint routes remain bearer/trusted-host routes and do not accept either the UI session cookie or the OAuth web-app session cookie as a substitute for `Authorization`.
-
-Browser CORS is same-origin by default. If a separate browser application must call published workflow routes or other API routes directly, add that exact origin to `RIVET_CORS_ALLOWED_ORIGINS`; do not rely on CORS as an auth boundary and do not add broad public origins for OAuth-protected web apps.
-
-For OAuth provider integration, the `Settings` -> `OAuth` email-claim field accepts dot paths such as `data.email`. External OAuth provider URLs must use `https`; plain `http` is accepted only for localhost development endpoints so client secrets and access tokens are not sent over an unencrypted provider connection. If the provider's profile shape is unknown, enable profile debug logging only temporarily; the API logs the raw profile JSON after the user-info request so operators can choose the claim path, and the flag should be disabled again because the payload can contain profile data.
-
-For local OAuth testing, set the web-app auth mode to OAuth in `Settings` -> `Web apps` -> `Auth`, then choose `Local dummy` as the provider in `Settings` -> `OAuth`. The wrapper then sends the Sign in flow to the active published-app auth route, usually `/apps/auth/dummy`, where the tester can enter any email. Submitting the form still returns through the same callback/session-cookie path that real OAuth creates, so allowed-email lists are tested without a real provider. Dummy OAuth is localhost-only by default and should not be used for production deployments.
-
-OAuth-authenticated web app HTML gets a small wrapper-owned sign-out link so users can switch accounts without clearing browser cookies manually. Sign-out clears only the Rivet web-app OAuth session cookie; it cannot clear the identity provider's own browser session. After sign-out, the next sign-in request includes the standard `prompt=select_account` authorization parameter so providers that support account selection show a chooser instead of silently reusing the previous identity. If the signed-in email is not allowed for that specific published app, the HTML route shows `Web app access denied` with a sign-out-and-retry action instead of a raw `Forbidden` page. If the request fails the earlier same-origin browser check, the HTML route shows `Web app request blocked` with `code: "origin_forbidden"`, which usually means the proxy forwarded an unexpected origin/host combination. Non-HTML action and `app.json` requests keep machine-readable `403` JSON responses.
-
-Endpoint resolution is backend-specific:
-
-- in `managed` mode, the API resolves workflow endpoint ownership from `workflow_endpoints`, web-app ownership from `workflow_web_apps`, and selected revisions from Postgres, with project/dataset blobs stored in object storage; `/apps` reads the app's pinned revision while `/apps-latest` reads the workflow's current draft revision
-- in `managed` mode, the first request after startup or after an invalidating mutation can still be a cold shared-state miss, but warm requests reuse API-local derived caches instead of repeating remote Postgres/object-storage reads for the same revision
-- in `managed` mode, API replicas invalidate endpoint-pointer cache entries through same-process post-commit invalidation plus Postgres `LISTEN/NOTIFY`; immutable revision-payload cache entries remain valid by revision id
-
-Fully unpublished projects are not served by the workflow execution route families. Published web apps are independent and remain served until their own web-app publication is removed.
-
-There is also an internal published-only route:
-
-- `POST /internal/workflows/:endpointName`
-
-That route is mounted on the execution surface, is not exposed through nginx, and intentionally skips public bearer auth for trusted intra-stack callers.
+Both `/recordings/workflows` and its compatibility alias expose
+`Server-Timing: recording_catalog;dur=...` for backend selector work, and
+`x-duration-ms` for total route response-header preparation. These timings include
+backend initialization when needed, but exclude earlier auth/proxy/network wait.
 
 ## HTTP execution contract
 
@@ -1408,14 +1305,11 @@ Current request/response behavior for all execution routes:
 - if the final `output` port is typed as `any`, the response body is that raw output value
 - otherwise the response body is the full outputs object
 - every response sets `x-duration-ms`
-- when `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true`, execution responses also emit additive debug headers:
-  - `x-workflow-resolve-ms`
-    - in `managed` mode: endpoint pointer resolution
-  - `x-workflow-materialize-ms`
-    - in `managed` mode: immutable revision materialization
-  - `x-workflow-execute-ms`
-  - `x-workflow-cache`
-    - in `managed` mode: `hit` or `miss`
+- With `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true`, responses include
+  `x-workflow-resolve-ms` for pointer resolution, `x-workflow-materialize-ms`
+  for revision loading, `x-workflow-execute-ms` and `x-workflow-cache`
+  (`hit` or `miss`).
+
 - when both `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true` and
   `RIVET_CODE_RUNNER_TELEMETRY=true`, execution responses also emit additive
   ManagedCodeRunner headers:
@@ -1435,12 +1329,11 @@ Current request/response behavior for all execution routes:
 
 ### Durable LLM profile suspension
 
-When an LLM Profile configures automatic suspension, Rivet Studio Server
-activates that saved configuration by injecting its health store. Standalone
-Rivet intentionally does not enforce the policy. Every Studio Server profile
-attempt consults the backend selected for the workflow deployment:
+Studio Server injects the [profile health store](../LLM-PROFILE-CIRCUIT-BREAKER.md)
+when a saved LLM Profile enables suspension. Standalone execution leaves
+this policy inactive. Control and execution share PostgreSQL state.
+Hosted Evaluation trials consult it on control.
 
-- managed mode uses shared Postgres state across control, execution, and internal Evaluation-worker replicas
 - published and latest workflow endpoints receive the store through their processor options
 - HTTP compatibility and resumable WebSocket web-app actions receive the same store; reconnecting a web-app action does not create a browser-local health island
 
@@ -1534,44 +1427,27 @@ Do not replace this path with `runGraph(...)` unless upstream exposes an equival
 
 ## Workflow execution auth
 
-Public execution auth is separate from server UI auth:
-
-- `Settings` -> `Endpoints` -> `Access control` controls whether workflow endpoint routes require `Authorization: Bearer <RIVET_KEY>`; it is enabled by default and stored in app data
-- hosts allowlisted in `Settings` -> `General` -> `Trusted hosts` bypass public-route bearer auth because nginx forwards a trusted internal-host signal
-- if public auth is enabled but `RIVET_KEY` is empty, the public execution routes fail with `500`
-
-See [access-and-routing.md](access-and-routing.md) for the nginx-side details.
+See [workflow execution auth](access-and-routing.md#workflow-execution-auth)
+for the bearer token, verified clients, internal network boundary and editor
+credentials. A web-app visitor session does not authorize a workflow call.
 
 ## Execution recordings
 
-Every workflow endpoint execution and web-app action graph execution is eligible to persist a recording bundle that the hosted editor can later load and replay:
+Successful and failed runs of published, latest and internal endpoints and
+published or latest web-app actions are eligible for capture. A successful
+run whose final `output` is `control-flow-excluded` is marked `suspicious`.
 
-- published endpoint runs
-- latest endpoint runs
-- internal published-only runs
-- published web-app action runs
-- latest web-app action runs
+Attach the recorder before `processor.run()`. The foreground response determines
+`x-workflow-execute-ms`. Recording duration ends at processor settlement, which
+can include asynchronous work after the response. Neither duration includes
+queued serialization, compression or storage writes. See
+[async completion](#endpoint-responses-and-async-completion) for permit release.
 
-Recording capture is best effort. See [endpoint responses and async completion](#endpoint-responses-and-async-completion)
-for when an execution permit is released.
-
-- recording persistence is queued in the background after execution finishes
-- queued recording work is deferred past the current request turn, so recorder serialization, replay-project serialization, compression, and object/file writes should not inflate endpoint `durationMs` or `x-duration-ms`
-- `x-workflow-execute-ms` ends when the foreground response becomes ready; recording duration ends when the complete processor run settles. They match for a fully foreground run except for normal timing precision, while a managed async branch makes the recording duration longer. Neither includes queued recording persistence or the rest of the HTTP request lifetime.
-- both successful and failed runs are eligible for recording
-- successful runs whose final `output` is `control-flow-excluded` are marked as `suspicious`
-- when the [queue and handoff limits](#recording-defaults-and-retention) prevent admission, Rivet reports the rejected recording and continues serving requests
-
-Endpoint execution uses the wrapper `ManagedCodeRunner` for API-side
-Code/Expression nodes. That runner now avoids runtime-library sync for plain JS
-invocations that do not receive `require(...)`, prepares managed runtime
-libraries lazily at most once per workflow request when `require(...)` is
-enabled, reuses a request-scoped managed `require` resolver, invalidates stale
-managed package modules when a later request observes a new active
-runtime-library snapshot, and caches successful compiled functions without
-caching request values. This keeps recording behavior unchanged: recordings
-still attach before `processor.run()`, while CodeRunner telemetry is additive
-diagnostics only.
+Capture is best effort. If [queue or handoff limits](#recording-defaults-and-retention)
+prevent admission, Rivet reports the rejected recording and continues serving
+requests. See [recording durability](recording-durability.md) for recovery and
+[runtime libraries](runtime-libraries.md#resolution-behavior) for Code node
+dependency resolution.
 
 The PostgreSQL `workflow_recordings` row holds timestamps, endpoint, run kind,
 verdict, duration, encoding and byte counts. Its blob keys reference immutable
@@ -1651,11 +1527,6 @@ The API supports the following operations.
 
 The workflow summary and ordinary run pages are metadata-only reads. They do not read compressed recording/replay payloads, and the workflow summary omits project graph/node statistics and aggregate web-app publication status that the recordings modal does not display. Full recording or replay artifacts are loaded only when the user opens a run; input filtering reads recording artifacts incrementally because the predicate depends on captured input data. It fetches only a bounded newest-first metadata window, probes the newest artifact before concurrent older candidates, and continues through a cursor instead of loading a workflow's complete history into the API process.
 
-Managed execution checks reference hints against the requested workflow ID before
-loading a revision and verifies the embedded ID as well. Stale hints fall back
-to ID lookup. Storage failures and foreign revision content fail visibly.
-Invalidation retries repeat these checks.
-
 ### Workflow tree and recording catalog
 
 The tree reads folders, project revision summaries and web-app publications
@@ -1690,182 +1561,10 @@ The main recordings routes are:
 
 ## Recording browser
 
-### Loaded-recording presentation
-
-The editor action bar becomes a compact recording panel while the active tab owns
-a loaded recording. Its controls retain Play/Abort, Pause/Resume and the existing
-More menu. Standalone `recording://` tabs opened from Run recordings do not expose
-Unload: they have no ordinary project mode to return to. Close their project tab
-when finished. `canUnloadCurrentProjectRecordingState` is shared by the action bar
-and unload handler, so a stale or programmatic unload cannot detach their replay.
-Ordinary desktop/hosted projects with an overlaid recording still offer Unload,
-including pathless projects; it returns them to live mode. Unload uses a neutral
-background and hover state, not a warning color; Play retains its green action
-style. Primary controls align left; More stays
-at the right of the same row. The panel fits its contents, with a viewport-aware
-readable width cap for long text, and uses the evaluation panel's base typography,
-padding and outline. The details area has 64px of font-scaled right padding,
-roughly half the Play Recording button width. This padding applies only to the
-content; buttons keep their existing alignment and the panel retains its width
-cap. After a 12px gap below the controls, two simple rows show:
-the colored outcome tag followed by saved date/time; and Endpoint at execution.
-The headless playback regression checks both panel and details-area overflow at
-14px, default 15px and maximum 20px UI sizes in a narrower window, using the real
-font-token generator and including long unbroken failure text. Padding remains
-font-scaled without adding resize observers or
-measuring button widths in application code.
-Duration and LATEST / LOCAL EDITOR / PUBLISHED tags remain in the recording browser,
-not this compact editor summary. Only an actual recorded endpoint is shown;
-missing endpoints and synthetic Subgraph graph labels display an em dash instead
-of falling back to a graph name. Error/warning detail remains below these rows.
-Project/graph names, scheduled names, related-run keys and the inferred-metadata
-notice are intentionally omitted from this compact panel. The text
-is selectable; long details scroll inside the panel instead of covering the
-canvas. Other project tabs retain their ordinary live controls.
-
-An open recording tab shows the same `video-line.svg` recording icon as the server
-library UI, before its title. Its green/red/yellow color follows the original
-recorded outcome (including an unknown outcome's yellow warning), not playback
-completion or abort. Small, non-persistent tab indicators retain this decoration
-across tab switches and opening another recording; they retain no event payloads.
-Indicators are path-bound, follow path rebinding and clear on unload, replacement
-or close, including inactive-tab cleanup. Ordinary tabs have no recording icon.
-Recording tabs do not show the unsaved-changes dot. This includes detached
-`recording://` snapshots before activation. Marker suppression
-does not reset actual dirty flags, and ordinary editable projects
-without a loaded recording retain their marker. Closing a detached `recording://`
-snapshot skips the unsaved-changes dialog because its layout edits are disposable;
-this covers active and inactive tabs. Editable source-project
-files still require confirmation for unsaved changes, even with a recording loaded.
-The shared `isRecordingSnapshotPath` predicate owns this distinction; a recording
-icon or global playback selection is not sufficient reason to discard source edits.
-Saving a detached recording in place returns `false` with a read-only warning toast,
-before any persistence is attempted. It does not recommend Save As, which the
-hosted editor's menu policy does not expose. Repeated Save presses reuse one
-warning toast. Where available, explicit Save As retains its normal new-file flow, while
-genuine save failures still produce error toasts. The provider's read-only guard
-remains as defense in depth; the warning does not mark the snapshot clean or emit
-a successful-save acknowledgement.
-When a successful Save As changes the tab binding, the loaded recording and its
-tab indicator follow the new path so playback controls stay reachable. This is scoped
-to that exact project, including pathless desktop projects; another active
-recording must not move with it. Failed/canceled saves and newer path changes
-never rebind playback from stale save results.
-An ordinary in-place save does not reselect the recording or reset a pending
-playback reservation; only an actual, accepted path change moves ownership.
-
-Regression coverage uses the public workspace-save hook for read-only warning
-severity, persistence failures and Save As ownership (including pathless desktop
-tabs). The headless `recording-playback-history` observer moves replay nodes and
-closes active/inactive snapshots, checks warning toasts and verifies actual Run
-Activity rows through repeated playback. `project-tab-shortcuts` separately
-checks that ordinary editable tabs still require unsaved-close confirmation.
-Save As is tested through the save hook, not the hosted menu that hides it.
-The recording-browser regression also verifies that standalone tabs have no
-Unload action, closing them restores the neighboring ordinary project, and a
-recording loaded from a file onto that ordinary project can still be unloaded.
-
-The canvas border follows the **original recording**: succeeded is green, failed
-is red, suspicious/control-flow-excluded is yellow. Replaying or aborting playback
-does not overwrite that recorded outcome. Shared timestamp/status formatters keep
-the modal and editor consistent.
-
-`GET /api/workflows/recordings/:recordingId/summary` returns the same run summary
-using a PostgreSQL metadata lookup by ID. It
-uses the existing control-plane authentication and no-store policy, does not read
-recording/project blob bodies and returns 404 for a missing recording. There is
-no new schema or recording-file format. The bridge retains this display-only
-snapshot with the recording, including tab switches and virtual replay reopening.
-The optional request is bounded to five seconds and validates the recording ID
-and outcome before display. If an older server cannot provide it, playback still
-works with event-derived timing and outcome, without an extra fallback notice.
-
-Desktop/imported and evaluation recordings without server summaries infer root
-outcome and timing from their existing events. Handled child
-errors do not make an otherwise successful root red; late root failures do. A
-recording without terminal evidence stays yellow and says its outcome is
-unavailable rather than claiming success. Missing endpoint metadata is
-not invented.
-
-Fallback outcome inference uses the recorded entry's exact root/graph-run identity
-when present, not graph ID alone: a recursive invocation can reuse the entry graph
-ID without becoming its completion or failure. Child-only artifacts use their first
-graph entry even when that entry retains a parent-run ID. Legacy artifacts without
-execution identity retain graph-ID fallback. The compact presentation no longer
-derives unused project/graph names or duration, nor subscribes to project edits;
-it does not copy/reverse the entire event history to find the final root outcome.
-
-Verification: presentation unit tests, existing playback ownership/history
-regressions, real recording-summary HTTP tests, PostgreSQL repository
-tests, plus headless `recording-playback-history.spec.ts` cover saved success,
-failure and warning colors, metadata retention through repeated playback and
-ordinary controls in neighboring tabs. Browser playback assertions require actual
-Run Activity node rows, not just the graph name in its drawer header.
-
-Subgraph target display in a recording is snapshot-only, in both the node body
-and the node settings. It does not load the live catalog, preview a target or
-probe Published availability. A detached replay has a fresh project ID, which
-must never be passed as a live bundle caller or treated as bundle membership.
-The `recording://` path selects this presentation before recorder activation and
-keeps it until the tab closes; a local/desktop project uses it only while that exact tab
-owns a loaded recording. Switching to an ordinary tab restores its normal picker.
-Available cached/open-tab names are display hints only; targets without available
-names retain their IDs. No historical name is invented, no boundary is refreshed,
-and playback still uses the saved events and authored boundary. Bundle isolation
-and all live preview/execution authorization remain unchanged. Regression coverage
-uses a detached root replay with cross-project nodes and a preview endpoint that
-would return 403, asserting no live target reads before/during repeated playback,
-in settings, or after unloading the detached replay.
-
-### Browsing and opening runs
-
-Plain Tab toggles the sidebar belonging to the focused document: the server sidebar in the dashboard, or the graph sidebar inside the editor iframe. Text/code entry and open dashboard dialogs retain normal Tab navigation; Shift+Tab and modified Tab are unchanged. The editor also retains Ctrl+Q/Cmd+Q. Hosted modal focus retains keyboard navigation, trapping, and restoration without decorative focus outlines on dialogs or their controls; close buttons highlight on pointer hover only. Published-catalog browser coverage verifies the rendered close glyph, corner placement, content insets, and fixed header during list scrolling.
-
-The dashboard exposes `Run recordings` in the left-panel footer. Runtime-library administration lives separately under `Settings` -> `Runtime libraries`. The text-only `Published` action opens a live catalog derived from the authoritative workflow tree. It lists every currently published workflow endpoint and web app in separate modal-level `Endpoints (n)` and `Web apps (n)` tabs, where each counter is derived from that same live catalog. The title, description, tabs, and corner close control occupy the fixed modal header; only the selected tab's inset item list scrolls. Each endpoint row uses the currently published endpoint name, not a renamed but unpublished draft; an internal-only endpoint shows and copies its deployment-specific private URL, while public endpoints and web apps show their configured public routes. The copy control writes an absolute URL to the clipboard, reveals a copy icon immediately before that route on hover or keyboard focus, and provides a separate `Project: ...` reference: the `Project:` label is muted and the project name is bright. Activating that project reference closes the catalog and opens the project persistently in the editor through the normal project-opening path. Rows do not repeat their publication type. Their names and project references share a consistent left edge, with the labeled freshness badge below both: green means the item is published from the current draft, while amber means it remains published but the project has unpublished changes. The workflow tree carries freshness for each web-app publication independently, so a stale endpoint or sibling app cannot mislabel another app. Older tree responses without per-app freshness are displayed conservatively as published. Endpoint drafts whose endpoint publication status is `unpublished` are excluded even when the same project owns published web apps; the tree's `publishedWebApps` entries remain independently visible. The dashboard does not cache a second publication index or infer endpoint publication from the aggregate project status.
-
-The footer's **Run statistics** action opens **Endpoints**. Selecting a name combines retained runs from all projects that served that name, including a former project after unpublishing. Names match case-insensitively. Renaming an endpoint separates its histories by name. Switch to **Projects** to follow one project's endpoint runs across renames, or open **Run statistics** directly from that project's context menu. **Web apps** selects an action within its project.
-
-The modal defaults to the last seven days of successful published runs. Select 24 hours, 7, 30 or 90 days, or a custom period. Published, Latest and Both apply to the selected history. The catalog remains independent of those filters. Failed and warning (`suspicious`) runs can be included in the counts, timing and estimated cost. [Run statistics by endpoint and project](./recording-search-performance.md#run-statistics-by-endpoint-and-project) covers the metadata-only queries, retention limits and chart grouping.
-
-New recording rows snapshot an execution identity before they are persisted: endpoint graph identity, or web-app UI graph/component identity and labels. This keeps web-app action statistics grouped by the stable UI graph and component IDs even after a project, app, or button is renamed. Older rows without that identity are shown as a `Legacy action` when their recorded endpoint path begins with `/`; other identity-less historical rows are treated as workflow endpoint runs. Malformed historical rows that identify themselves as web-app actions but lack either stable UI graph or component ID are also shown as a `Legacy action`, regardless of the old route shape. Statistics are therefore an observability view over retained historical data, not a claim about the project currently published at a matching slug.
-
-Current browser behavior:
-
-- root cards omit the related run key, while called-project Subgraph cards retain it for debugging; correlation metadata still drives grouping. The selected-workflow summary shows endpoint and project path without a recording-scope explanation.
-- collapses called-project recordings under their primary run using the exact root correlation key. Expanding shows indented `Sub-run` cards with independent replay/delete actions; folding does not open a replay. Ordinary browse groups cover the current page and status-filtered results, with counts explicitly labeled `in current results`. Input searches instead unfold all linked children of a matched root through a separate metadata-only request; those children do not affect root match counts or progress. If the primary is absent from ordinary results, an explicit collapsible context group preserves child discoverability instead of inventing a primary. Multiple roots sharing a key are ambiguous and are not arbitrarily chosen as parents. All descendants stay at one level because this metadata does not encode immediate nesting. Counts refer to recordings, not visible groups.
-- lists currently published workflows and workflows that still have recording history from earlier publication
-- sorts workflows by most recent run
-- shows each workflow's neutral saved-recording count badge in the workflow dropdown
-- renders the Project picker and filters before the catalog or initial run page finishes. Any and an explicitly inspected project are available immediately; pending counts remain unknown rather than zero. Catalog completion does not reset an active filter. Fresh and retained-opening timings are documented in [recording-search-performance.md](recording-search-performance.md#immediate-modal-interaction-november-12-2026).
-- pages runs from the API instead of materializing the whole history at once
-- sorts runs by newest first with a recording-ID tie-breaker, so same-millisecond runs keep a stable order across pages and filters
-- shows each run's historical endpoint name from `endpointNameAtExecution`, so recordings remain understandable after endpoint renames or republishing under a new endpoint
-- supports `All` and `Bad only`, where `Bad only` includes both `failed` and `suspicious`
-- supports an optional input filter that selects only root recordings, never `subgraph_project` rows. Unfolding a matched root loads all linked sub-runs without applying input or status filters, including children outside the search batch. Child context does not change the root match count. The filter uses a JSON path where `$` is the root graph input value recorded under Rivet's `inputs.input.value`; for workflow endpoint runs that value is the HTTP request body, and for web-app action runs with an `input` graph port it is the UI state mapped to that port. If a recorded run has graph inputs but no `input` port, `$` falls back to an object of all captured graph input values keyed by port name. For example, request input `{ "foo": "bar" }` matches `$.foo == bar`. Filtered searches scan newest-first, check a newest run by itself before older candidates, append matches to the visible list as each cursor response returns, and keep searching automatically until the history is exhausted or the user clicks `Stop search`. The filter panel reports the server-reported analyzed candidate count and shows an accessible percentage bar once the available root count is known. Unknown totals remain indeterminate, including legacy responses without a final analyzed count. Root-only candidate counts come from metadata in the search response, with no separate browser count request or artifact read for progress; completed searches reconcile to the reported analyzed count, while stopped searches retain their last partial value. Clearing or hiding the filter uses the same stop path and aborts the in-flight request.
-- hides without resetting when the user opens a recording from the list or dismisses the modal with Escape/the backdrop. The retained search can finish while hidden. The left panel shows a compact `Found: N` indicator (a dash while the count is unknown), and reopening restores the same project, filter, page, and found list without new requests. Explicit close stops and discards the session; Refresh starts a new session for the same entrypoint.
-- lets the user delete individual stored runs
-- opens a run by `recordingId`, not by raw filesystem path
-- `useRunRecordingsController.ts` owns workflow loading, run paging/filtering, and delete flow
-- `RecordingWorkflowSelect.tsx` and `RecordingRunsTable.tsx` render the focused UI slices instead of leaving all of that state and rendering in `RunRecordingsModal.tsx`
-
-Input filtering does not change how recordings are created. When `inputPath` is present, the API reads existing recording artifacts after the workflow/status filter, newest first, extracts the recorded root graph input value from the `start` or `graphStart` event, restores Rivet string-table references only inside that input, and applies the JSON-path/operator/value predicate. It never reconstructs all recording events or assets merely to compare the request. The extractor keeps endpoint compatibility by preferring `inputs.input.value`; when a web-app action or other graph run records only named input ports, it searches an object of all captured input values instead. The API fetches at most a bounded metadata candidate window per cursor request and, for the initial cursor, reads the single newest artifact first. A short-lived process-local cache reuses valid extracted inputs for repeated searches. It keys entries by storage owner and immutable blob key. See [recording search performance](recording-search-performance.md) for cache budgets and expiry. Malformed artifacts are not cached. Cold artifact extraction is also capped process-wide, so parallel browser searches cannot fan out unbounded decompression or object-store reads. The API transfers object bytes into that bounded worker, where decompression, decoding, JSON parsing, and extraction happen off the API event loop. An unexpected object-store read error fails the request rather than being misreported as a non-match. The response may return before the full history has been exhausted, even when the current scan window has no matches; in that case `totalRunsExact` is `false`, `hasMore` is `true`, and `nextInputCursor` can be passed back as `inputCursor` to continue searching older recordings. The dashboard uses that cursor automatically, appending each newly found run to the same filtered list and showing a searching/completed/stopped status. This keeps old recordings readable, avoids adding wrapper-specific fields to the recording write path, and makes recent-request lookups responsive even when historical artifacts live in object storage. The browser request is abortable: the API waits only for the current small read batch, removes any of that search's cold reads still queued behind the process-wide cap, and stops when the user explicitly closes the modal, stops the search, clears or hides the filter, or navigates away. Temporary dismissal retains the search session. Supported operators are `==`, `!=`, `>`, `>=`, `<`, `<=`, `contains`, `exists`, and `not_exists`. When `contains` receives a filter value that parses as a string, including single-quoted text such as `'request_id'`, the resolved left operand is treated as a string too; objects and arrays are JSON-stringified, so `$ contains 'request_id'` searches the whole recorded input object. A missing JSON path matches `not_exists`, does not match `exists`, and resolves to actual `undefined` for the other operators; the filter value literal `undefined` also parses as `undefined`. Ordering comparisons with `undefined` do not match.
-
-Deleting a run removes its PostgreSQL metadata and schedules removal of
-its recording and replay objects. The workflow itself remains discoverable
-after its last recording is deleted.
-
-When a run is opened, the hosted editor:
-
-- fetches the serialized recorder payload
-- deserializes that payload with the runtime `ExecutionRecorder` export before setting Rivet's loaded-recording state
-- opens a virtual replay project path such as `recording://<recordingId>/replay.rivet-project`
-- loads the replay project and optional dataset through `HostedIOProvider`
-- switches the live selected executor to browser replay mode
-- serializes recording/project open commands in the editor iframe so overlapping async loads cannot mix a replay project from one run with a recorder payload from another
-- restores the recorder that belongs to the active virtual replay path when the user switches between open recording tabs
-- refetches and restores the serialized recorder from the virtual replay path after an iframe/page reload, so a replay tab does not fall back to running the graph with default inputs
-- clears any staged recorder cache if the replay project fails to open, so a later retry cannot inherit a stale recorder
-- treats the replay snapshot as read-only
+Use [Run recordings and playback](recording-browser.md) for grouping, filters,
+deletion, diagnostic fields, read-only tabs and replay recovery. See
+[Run statistics](recording-search-performance.md#run-statistics-by-endpoint-and-project)
+to follow an endpoint when its backing project changes.
 
 ## Project rename, move, and delete behavior
 
@@ -1899,65 +1598,12 @@ When a run is opened, the hosted editor:
   - removes the saved workflow, versions and associated recordings after the publication checks
   - queues unreferenced project, dataset, recording and replay blobs for cleanup
 
-## Dashboard wiring
+## Source owners
 
-The workflow-publication UI now follows the same controller-versus-view split as the backend:
-
-- `WorkflowLibraryPanel.tsx` renders the shell, while `useWorkflowLibraryController.ts` composes the tree and modal domains
-- `useWorkflowLibraryTree.ts` owns refresh, stale-request protection, folder expansion, and save-triggered reconciliation
-- `useWorkflowLibrarySelection.ts` owns selection, active-row scrolling, folder auto-expansion, and the single preview-open slot/debounce
-- `useWorkflowLibraryDragAndDrop.ts` owns drag state and move reconciliation; `useWorkflowLibraryMutations.ts` owns create/upload/rename/delete operations and inline mutation state
-- `useWorkflowProjectVersionActions.ts` owns duplicate/download/compare version choice and busy state; `useRunRecordingsModalState.ts` owns retained Run recordings modal state
-- `ProjectSettingsModal.tsx` is mostly presentational
-- `useProjectSettingsActions.ts` owns publish, unpublish, and guarded delete flows
-- `WorkflowPublishedVersionHistoryModal.tsx` owns the history tab panel and stars, downloads, previews, or restores a selected stored snapshot (the filename is retained for migration-ledger provenance)
-- `projectSettingsForm.ts` owns endpoint validation, last-published labels, and status labels
-- `workflowApi.ts` keeps endpoint-specific calls flat while `apiRequest.ts` owns shared JSON/text parsing and error extraction
-
-## Key files
-
-- `packages/studio-server-api/src/routes/workflows/endpoint-names.ts` - shared endpoint-name validation and case-insensitive lookup normalization
-- `packages/studio-server-api/src/routes/workflows/web-app-publication-drafts.ts` - web-app slug, selection, and allowed-email validation
-- `packages/studio-server-api/src/routes/workflows/publication-inspector.ts` - bounded publication preparation/parser lifetime, outside endpoint execution
-- `packages/studio-server-api/src/routes/workflows/publication-graph-walk.ts` - shared reachable-graph and dependency inspection
-- `packages/studio-server-api/src/routes/workflows/publication-command.ts` - exhaustive reviewed-state requirements for active-publication commands
-- `packages/studio-server-api/src/routes/workflows/local-editor-recordings.ts` - authenticated replay import/outcome resolution for health-correlated hosted editor runs
-- `packages/studio-server-api/src/routes/workflows/execution.ts` - public/latest/internal execution handlers and recording enqueue path
-- `packages/studio-server-api/src/routes/workflows/hosted-project-contents.ts` - hosted project parsing and title normalization
-- `packages/studio-server-api/src/routes/workflows/storage-backend.ts` - lifecycle, operational stores, health and reconciliation
-- `packages/studio-server-api/src/routes/workflows/managed/backend.ts` - shared context and repository construction
-- `packages/studio-server-api/src/routes/workflows/managed/context.ts` - managed initialization/disposal ordering and shared dependency container
-- `packages/studio-server-api/src/routes/workflows/managed/db.ts` - managed DB retry/query helpers
-- `packages/studio-server-api/src/routes/workflows/managed/transactions.ts` - managed transaction runner plus commit/rollback hook sequencing
-- `packages/studio-server-api/src/routes/workflows/managed/mappers.ts` - shared row mappers and SQL column constants
-- `packages/studio-server-api/src/routes/workflows/managed/revision-factory.ts` - revision/blob-key creation and rollback cleanup helpers
-- `packages/studio-server-api/src/routes/workflows/managed/endpoint-sync.ts` - endpoint ownership sync and conflict checks
-- `packages/studio-server-api/src/routes/workflows/managed/catalog.ts` - tree, folder creation, hosted file reads and project downloads
-- `packages/studio-server-api/src/routes/workflows/managed/revisions.ts` - managed save/import flows and revision persistence
-- `packages/studio-server-api/src/routes/workflows/managed/publication.ts` - managed publish/unpublish mutations plus published-version history star/list/download/preview/restore
-- `packages/studio-server-api/src/routes/workflows/managed/recordings.ts` - managed recording import, persistence, listing, artifact reads, and deletion
-- `packages/studio-server-api/src/routes/workflows/managed/execution-cache.ts` - managed endpoint-pointer and immutable revision-payload caches
-- `packages/studio-server-api/src/routes/workflows/managed/execution-invalidation.ts` - managed execution invalidation listener lifecycle and degraded-mode handling
-- `packages/studio-server-api/src/routes/workflows/managed/execution-service.ts` - managed published/latest execution loading and debug info production
-- `packages/studio-server-api/src/routes/workflows/recording-persistence.ts` - process-owned live recording queue and policy binding
-- `packages/studio-server-api/src/routes/workflows/recording-persistence-queue.ts` - shared bounded persistence sequencing
-- `packages/studio-server-api/src/routes/workflows/recordings-config.ts` - recording env/app-settings parsing and defaults
-- `packages/studio-server-api/src/routes/workflows/managed/project-creation.ts` - create, copy and upload individual projects
-- `packages/studio-server-api/src/routes/workflows/managed/namespace-mutations.ts` - identity-guarded rename, move and deletion
-- `packages/studio-server-api/src/routes/workflows/workflow-download.ts` - attachment header formatting for project and history downloads
-- `packages/studio-server-api/src/routes/workflows/managed-virtual-io.ts` - managed virtual-path helpers used by hosted native IO
-- `packages/studio-server-api/src/scripts/measure-workflow-execution.ts` - read-only endpoint measurement helper for route-timing diagnosis
-- `packages/studio-server-web/dashboard/useWorkflowLibraryController.ts` - workflow-tree controller
-- `packages/studio-server-web/dashboard/useWorkflowLibraryTree.ts` - workflow-tree loading and expansion state
-- `packages/studio-server-web/dashboard/useWorkflowLibrarySelection.ts` - project selection and preview-open lifecycle
-- `packages/studio-server-web/dashboard/useWorkflowLibraryDragAndDrop.ts` - tree drag/drop operations
-- `packages/studio-server-web/dashboard/useWorkflowLibraryMutations.ts` - folder/project create, upload, rename, and delete operations
-- `packages/studio-server-web/dashboard/useWorkflowProjectVersionActions.ts` - duplicate, download, and compare version actions
-- `packages/studio-server-web/dashboard/WorkflowInlineRenameInput.tsx` - shared inline rename input used by folder and project tree rows
-- `packages/studio-server-web/dashboard/useProjectSettingsActions.ts` - project-settings mutations
-- `packages/studio-server-web/dashboard/projectSettingsForm.ts` - project-settings validation and label helpers
-- `packages/studio-server-web/dashboard/useRunRecordingsController.ts` - run-recordings controller
-- `packages/studio-server-web/dashboard/RecordingWorkflowSelect.tsx` - workflow selector for run recordings
-- `packages/studio-server-web/dashboard/RecordingRunsTable.tsx` - paged runs table for run recordings
-- `packages/studio-server-shared/workflow-recording-types.ts` - shared recording types and virtual replay path helpers
-- `packages/studio-server-shared/workflow-types.ts` - shared workflow types plus managed and published-version preview virtual path helpers
+| Area | Entry point |
+| --- | --- |
+| Dashboard review and mutations | [Review](../../packages/studio-server-web/dashboard/useProjectPublicationReview.ts) and [actions](../../packages/studio-server-web/dashboard/useProjectSettingsActions.ts) |
+| HTTP routes and reviewed-state validation | [Publication routes](../../packages/studio-server-api/src/routes/workflows/publication-http.ts) and [policy](../../packages/studio-server-api/src/routes/workflows/publication-policy.ts) |
+| PostgreSQL changes | [Publication repository](../../packages/studio-server-api/src/routes/workflows/managed/publication.ts) |
+| Request processing | [Workflows](../../packages/studio-server-api/src/routes/workflows/execution.ts), [web apps](../../packages/studio-server-api/src/routes/workflows/web-app-http.ts) and [action sockets](../../packages/studio-server-api/src/web-app-action-websocket.ts) |
+| Shared data shapes | [Workflow types](../../packages/studio-server-shared/workflow-types.ts) and [recording types](../../packages/studio-server-shared/workflow-recording-types.ts) |

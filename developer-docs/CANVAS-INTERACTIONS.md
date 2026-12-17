@@ -51,6 +51,28 @@ Ordinary and paired tool wires use 1px, unpaired tool wires use 2px, and compari
 styles use 3px unless overridden by the paired style. Hit areas, bend handles and
 fixed-size directional markers keep their own sizes. Route geometry is unchanged.
 
+### Hover, panning and wire bends
+
+[`NodeCanvas`](../packages/app/src/components/NodeCanvas.tsx) keeps the parent
+node hovered while the pointer is on a port. Port-specific highlights and
+tooltips use `hoveringPort`. Keep `PortInfo` pointer-transparent so that a
+repositioned tooltip cannot take hover away from the port.
+
+[`WireLayer`](../packages/app/src/components/WireLayer.tsx) uses a transparent,
+non-scaling SVG hit stroke per rendered wire and one hovered connection key.
+Avoid scanning all graph curves on pointer movement. Hit paths remain pan
+surfaces. Accept SVG `Element` targets in the pan handler.
+
+- A small click on the ghost circle adds `NodeConnection.bendPoint` at the
+  canvas-space pointer. A drag pans the canvas without adding a bend.
+- Drag or double-click the bend handle to move or clear it through
+  `useSetConnectionBendPointCommand`. Read-only and historical views keep
+  the handle visible and pointer-transparent.
+- [Gesture thresholds](../packages/app/src/components/nodeCanvas/connectionBendInteraction.ts)
+  control ghost visibility and click versus drag. [Wire geometry](../packages/app/src/components/nodeCanvas/wireGeometry.ts)
+  splits the visual path. A bend leaves connection identity, execution,
+  comparison and port validity unchanged.
+
 ### Connection visibility during pan/zoom
 
 `getRenderableWireCandidates` tests cached, canvas-space route bounds, not the
@@ -85,17 +107,9 @@ test also proves camera-only renders reuse the endpoint snapshot and result-list
 identity, while measured ports, fallback node positions, bends and node removal
 invalidate the correct geometry.
 
-Root-cause verification (2026-10-25): the unchanged crossing, backwards-curve
-and bend browser fixtures were also run with the seven pre-fix rendering modules
-loaded read-only from `85615dc79` through a local Vite load override. All three
-reached the canvas and failed because zero paths were rendered (expected one,
-one and two respectively). With the current implementation all three pass their
-complete gestures. Initial cold-start/loading timeouts were excluded from this
-negative-control evidence. The override and artifacts are local diagnostics, not
-a product mode or CI dependency. Unit coverage also includes vertical crossing
-and a backwards curve returning into view from the right edge. This establishes
-regression coverage for both diagnosed filters, not a guarantee against every
-possible browser/GPU rendering defect.
+Include vertical crossings, curves that return from outside the right edge
+and authored bends. Assert visibility after each gesture, including paths
+whose endpoints are both off-screen.
 
 Established non-warning ports use a subtly stronger gray fill from
 `--node-port-connected-bg`, mixed from the neutral fill and border so it adapts to

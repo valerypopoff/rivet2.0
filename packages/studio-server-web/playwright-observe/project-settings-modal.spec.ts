@@ -872,8 +872,10 @@ test.describe('Project settings modal', () => {
     const edited = modal.locator('.project-settings-web-app-row', { hasText: 'Edited App' });
     const clean = modal.locator('.project-settings-web-app-row', { hasText: 'Clean App' });
     const initialReads = publicationReads;
-    await edited.locator('input').fill('my-edited-app');
+    await edited.getByRole('textbox', { name: /endpoint path/ }).fill('my-edited-app');
     await edited.locator('textarea').fill('mine@example.com');
+    await edited.getByRole('checkbox').check();
+    await clean.locator('textarea').fill('CLEAN@example.com, clean@example.com');
     expect(publicationReads).toBe(initialReads);
 
     project.webApps![1] = {
@@ -887,9 +889,11 @@ test.describe('Project settings modal', () => {
     await expect(modal.getByRole('button', { name: 'Review latest' })).toBeVisible();
     await modal.getByRole('button', { name: 'Review latest' }).click();
     await modal.getByRole('tab', { name: 'Web apps' }).click();
-    await expect(edited.locator('input')).toHaveValue('my-edited-app');
+    await expect(edited.getByRole('textbox', { name: /endpoint path/ })).toHaveValue('my-edited-app');
+    await expect(edited.getByRole('checkbox')).toBeChecked();
+    await edited.getByRole('checkbox').uncheck();
     await expect(edited.locator('textarea')).toHaveValue('mine@example.com');
-    await expect(clean.locator('input')).toHaveValue('colleague-app');
+    await expect(clean.getByRole('textbox', { name: /endpoint path/ })).toHaveValue('colleague-app');
     await expect(clean.locator('textarea')).toHaveValue('colleague@example.com');
     expect(publicationReads).toBe(initialReads + 1);
   });
@@ -1262,6 +1266,70 @@ test.describe('Project settings modal', () => {
     );
     await expect(modal.getByRole('button', { name: 'Update', exact: true })).toBeDisabled();
     expect(routeTrackers.endpointPublishRequests).toEqual([]);
+  });
+
+  test('Allow public access hides and preserves allowed emails across publishing and access changes', async ({ page }) => {
+    const project = createProjectSettingsFixture('codex-public-web-app');
+    project.webApps = [{
+      uiGraphId: 'reader',
+      name: 'Book reader',
+      publishedSlug: null,
+      publishedAt: null,
+      status: 'unpublished',
+      isMissingFromProject: false,
+      allowedEmails: [],
+    }];
+    const trackers = createProjectSettingsRouteTrackers();
+    await installProjectSettingsRoutes(page, project, trackers, { routeConfig: { webAppsAuthMode: 'oauth' } });
+    const updates: string[][] = [];
+    await page.route('**/api/workflows/projects/web-apps/access', async (route) => {
+      const { accessUpdates } = route.request().postDataJSON();
+      const emails = accessUpdates[0].allowedEmails;
+      updates.push(emails);
+      project.webApps![0]!.allowedEmails = emails;
+      project.settings.publishedWebApps![0]!.allowedEmails = emails;
+      project.settings.publicationVersion = String(Number(project.settings.publicationVersion) + 1);
+      await route.fulfill({ json: { project } });
+    });
+    const { modal } = await openProjectSettingsModal(page, project);
+    const tab = modal.getByRole('tab', { name: 'Web apps' });
+    await tab.click();
+    const checkbox = modal.getByRole('checkbox', { name: 'Allow public access' });
+    const list = modal.getByRole('textbox', { name: 'Allowed emails' });
+    const save = modal.getByRole('button', { name: 'Save access' });
+    const emails = ['one@example.com', 'two@example.com'];
+    await list.fill('*@*');
+    await expect(checkbox).toBeDisabled();
+    await expect(modal.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
+    await list.fill(emails.join('\n'));
+    await checkbox.check();
+    await expect(list).toHaveCount(0);
+    await expect(modal.getByText('Allowed emails', { exact: true })).toHaveCount(0);
+    await checkbox.uncheck();
+    await expect(list).toHaveValue(emails.join('\n'));
+    await checkbox.check();
+    await modal.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(save).toBeDisabled();
+    expect(trackers.webAppPublishRequests[0]?.publications[0]?.allowedEmails).toEqual([...emails, '*@*']);
+    await modal.getByRole('button', { name: 'Close project settings' }).click();
+    await expect(modal).toBeHidden();
+    // Removing the graph from the draft must not prevent revoking access to the live snapshot.
+    project.webApps![0]!.isMissingFromProject = true;
+    project.webApps![0]!.status = 'unpublished_changes';
+    await showProjectSettingsModal(page, project);
+    await tab.click();
+    await expect(modal.getByRole('textbox', { name: /endpoint path/ })).toBeDisabled();
+    await expect(modal.getByRole('button', { name: 'Update', exact: true })).toHaveCount(0);
+    await expect(checkbox).toBeChecked();
+    await expect(list).toHaveCount(0);
+    await checkbox.uncheck();
+    await expect(list).toHaveValue(emails.join('\n'));
+    await save.click();
+    await expect(save).toBeDisabled();
+    await checkbox.check();
+    await save.click();
+    await expect.poll(() => updates).toEqual([emails, [...emails, '*@*']]);
+    expect(trackers.webAppPublishRequests).toHaveLength(1);
   });
 
   test('publishes and unpublishes multiple web apps from project settings', async ({ page }) => {

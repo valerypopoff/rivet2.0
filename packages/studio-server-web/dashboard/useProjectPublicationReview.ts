@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'react-toastify';
 import { fetchWorkflowProjectWebApps } from './workflowApi';
-import { carryEditedWebAppDrafts } from './projectSettingsForm';
+import { carryEditedWebAppDrafts, parseWebAppAllowedEmailDraft, webAppAccessFields } from './projectSettingsForm';
 import {
   publicationSnapshotFromProject,
   publicationSnapshotFieldsAgree,
@@ -63,8 +63,15 @@ function createInitialWebAppSlugDrafts(webApps: WorkflowProjectWebAppSummary[]):
   return drafts;
 }
 
-function createInitialWebAppAllowedEmailDrafts(webApps: WorkflowProjectWebAppSummary[]): Record<string, string> {
-  return Object.fromEntries(webApps.map((webApp) => [webApp.uiGraphId, (webApp.allowedEmails ?? []).join('\n')]));
+function createWebAppAccessDrafts(webApps: WorkflowProjectWebAppSummary[]) {
+  const emails: Record<string, string> = Object.create(null);
+  const publicAccess: Record<string, boolean> = Object.create(null);
+  for (const { uiGraphId, allowedEmails } of webApps) {
+    const fields = webAppAccessFields(allowedEmails);
+    emails[uiGraphId] = fields.emails;
+    publicAccess[uiGraphId] = fields.publicAccess;
+  }
+  return { emails, publicAccess };
 }
 
 /** One modal's reviewed snapshots and the editable values reconciled against them. */
@@ -90,9 +97,9 @@ export function useProjectPublicationReview({
 
   const [webApps, setWebApps] = useState<WorkflowProjectWebAppSummary[]>([]);
   const [webAppSlugDrafts, setWebAppSlugDrafts] = useState<Record<string, string>>({});
-  const [webAppAllowedEmailDrafts, setWebAppAllowedEmailDrafts] = useState<Record<string, string>>({});
+  const [accessDrafts, setAccessDrafts] = useState(() => createWebAppAccessDrafts([]));
   const serverWebAppSlugs = useRef<Record<string, string>>({});
-  const serverWebAppAllowedEmails = useRef<Record<string, string>>({});
+  const serverWebAppAccess = useRef(accessDrafts);
   const [hasMainGraph, setHasMainGraph] = useState<boolean | null>(null);
   const [loadingWebApps, setLoadingWebApps] = useState(false);
   // Opening, explicit review and mutation follow-up reads share one owner.
@@ -183,14 +190,21 @@ export function useProjectPublicationReview({
           toast.error('Publication state is unavailable. Refresh the project before publishing.');
       }
       const slugs = createInitialWebAppSlugDrafts(response.webApps);
-      const emails = createInitialWebAppAllowedEmailDrafts(response.webApps);
+      const access = createWebAppAccessDrafts(response.webApps);
       const previousSlugs = serverWebAppSlugs.current;
-      const previousEmails = serverWebAppAllowedEmails.current;
+      const previousAccess = serverWebAppAccess.current;
       serverWebAppSlugs.current = slugs;
-      serverWebAppAllowedEmails.current = emails;
+      serverWebAppAccess.current = access;
       setWebAppSlugDrafts((drafts) => (preserveDrafts ? carryEditedWebAppDrafts(drafts, previousSlugs, slugs) : slugs));
-      setWebAppAllowedEmailDrafts((drafts) =>
-        preserveDrafts ? carryEditedWebAppDrafts(drafts, previousEmails, emails) : emails,
+      setAccessDrafts((drafts) =>
+        preserveDrafts
+          ? {
+              emails: carryEditedWebAppDrafts(drafts.emails, previousAccess.emails, access.emails, (value) =>
+                parseWebAppAllowedEmailDraft(value).join('\n'),
+              ),
+              publicAccess: carryEditedWebAppDrafts(drafts.publicAccess, previousAccess.publicAccess, access.publicAccess),
+            }
+          : access,
       );
     },
     [activeProject.relativePath, activeProject.projectMetadataId],
@@ -236,9 +250,10 @@ export function useProjectPublicationReview({
     setHasMainGraph(null);
     setSnapshotProject(null);
     setWebAppSlugDrafts({});
-    setWebAppAllowedEmailDrafts({});
+    const emptyAccess = createWebAppAccessDrafts([]);
+    setAccessDrafts(emptyAccess);
     serverWebAppSlugs.current = {};
-    serverWebAppAllowedEmails.current = {};
+    serverWebAppAccess.current = emptyAccess;
     setReviewedPublication(null);
     setPublicationConflict(null);
 
@@ -292,9 +307,17 @@ export function useProjectPublicationReview({
   };
 
   const handleWebAppAllowedEmailsDraftChange = (uiGraphId: string) => (event: ChangeEvent<HTMLTextAreaElement>) => {
-    setWebAppAllowedEmailDrafts((prev) => ({
+    const value = event.target.value;
+    setAccessDrafts((prev) => ({
       ...prev,
-      [uiGraphId]: event.target.value,
+      emails: { ...prev.emails, [uiGraphId]: value },
+    }));
+  };
+
+  const handleWebAppPublicAccessChange = (uiGraphId: string, checked: boolean) => {
+    setAccessDrafts((prev) => ({
+      ...prev,
+      publicAccess: { ...prev.publicAccess, [uiGraphId]: checked },
     }));
   };
 
@@ -362,12 +385,13 @@ export function useProjectPublicationReview({
     publicationConflict,
     webApps,
     webAppSlugDrafts,
-    webAppAllowedEmailDrafts,
+    accessDrafts,
     hasMainGraph,
     loadingWebApps,
     handleSettingsDraftChange,
     handleWebAppSlugDraftChange,
     handleWebAppAllowedEmailsDraftChange,
+    handleWebAppPublicAccessChange,
     reloadWebApps,
     acceptReturnedPublication,
     refreshUnconfirmedPublication,

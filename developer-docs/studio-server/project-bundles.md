@@ -957,36 +957,19 @@ $env:PLAYWRIGHT_BASE_URL = 'http://127.0.0.1:<isolated-port>'
 yarn studio-server:ui:observe managed-debugger-channels.spec.ts --workers=1
 ```
 
-This is local regression evidence, not GKE qualification or deployment approval.
-
 Only executed members have new flow data. Closed tabs are not opened automatically,
 and a newly opened member does not retroactively acquire an already-admitted run.
 `managed-bundles.test.ts` covers source changes during artifact preparation and
 failure of a later upload, asserting that no copied metadata becomes visible and
 only prepared copy artifacts are offered for reference-aware cleanup.
 
-### Plan and delivery boundaries
+### Container scope
 
-The first-class-container plan has the following acceptance surface. These are
-implementation boundaries, not a claim that a deployment has already been upgraded.
-
-| Planned behavior                                                                                                                      | Implemented owner / regression evidence                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Explicit folder identity, derived membership, no entry projects or nesting                                                            | Migration 16, managed tree projection, schema tests and PostgreSQL integration                                   |
-| Create, convert, rename/move and empty-container deletion without rewriting references                                                | Existing folder operations plus bundle routes; integration and browser checks                                    |
-| Duplicate all members and subfolders with fresh identities, internal rewiring, shared external references and selected saved versions | Shared remapper, managed duplication service, copy-execution integration                                         |
-| Unpublished copies, no copied routes/schedules/history, no silent saving or partial group exposure                                    | One-click saved-copy UI, concurrent automatic naming, rollback integration and preparation-failure tests         |
-| One debugger session from any opened member; no grouping by inferred references                                                       | Explicit membership helper, registry/routing tests and browser streaming matrix                                  |
-| Membership changes/deletion retain edits and reject late events                                                                       | Guarded editor binding reconciliation, registry lifetime fences and deletion-during-streaming browser regression |
-| Keep existing portable artifacts, desktop runtimes and storage compatibility paths working                                            | Existing import/Node contracts retained; unsupported backends advertise no new container actions                 |
-
-Coordinated publication and endpoint cutover remain outside this container plan.
-Merge-back between copies is implemented for
-managed saved drafts with only needed project/graph correspondences. Container-level download
-reuses the existing portable archive
-and job owner rather than introducing another transfer format or scheduler.
-Deployments apply migrations through the existing migration owner before serving
-the updated API; no manual project conversion or new Kubernetes component is needed.
+Containers group projects by folder identity. Duplicating a bundle creates
+unpublished copies, rewires internal references and keeps external references.
+Merge-back operates on saved drafts. Container downloads use the existing
+portable archive and export jobs. Publication, endpoint cutover and schedules
+remain separate operations.
 
 ### Folder move consistency (schema 17)
 
@@ -1007,10 +990,10 @@ invent folders or discard records. Bundle/workflow identities, revisions, datase
 blobs, publications and endpoints are preserved. Unrelated application tables in
 a shared database are not changed.
 
-This function change alters the verified schema fingerprint. Schema-16 images
-cannot verify/restart against schema 17, so the rollback floor is 17 and adoption
-requires the supported maintenance upgrade, not a widened compatibility window
-or a manual live SQL patch. See [recovery](release.md#failure-and-recovery).
+The folder move function is part of the verified schema fingerprint.
+Use the [migration and recovery procedure](release.md#schema-compatibility)
+for incompatible readers. Do not patch live SQL or widen compatibility
+bounds to bypass verification.
 
 `verify-managed-workflow-schema.mjs` runs the real schema-16 failure, transactional
 repair, invalid-input rollback, nested/root/ordinary-folder moves, wildcard names,
@@ -1046,9 +1029,10 @@ The same PostgreSQL gate checks moving an enclosing ordinary folder, empty bundl
 and two simultaneous moves of one source: one succeeds, the stale contender gets
 `P0002`, and the resulting parent topology remains canonical.
 
-### Namespace mutation contract (unreleased schema 17)
+### Namespace mutation contract
 
-The same unreleased migration gives every folder an immutable `namespace_id`.
+Each folder has an immutable `namespace_id`.
+
 `id` remains its path in existing tree/UI contracts; `namespaceId` is additional
 authoring metadata and is never written into project files or portable archives.
 Managed project entries advertise `namespaceProtocol: 1` and retain their existing
@@ -1379,19 +1363,13 @@ the web workspace's `dev` command on an unused local port, set
 yarn studio-server:ui:observe hosted-save-as.spec.ts
 ```
 
-These checks do not qualify a deployed provider or apply the schema upgrade to
-an existing installation. Schema-17 adoption still follows the documented
-maintenance and recovery procedure; no audit or repair runs automatically.
-
 Run `project-bundle.test.ts` and `project-bundle-import.test.ts` for the
 portable format. Use `test:async-managed` for the managed upload and export
 routes, receipt handling and rollback. The desktop `TauriIOProvider`,
 workspace-save and load-project suites cover local files.
 
-Local verification does not constitute a production audit, schema-17 adoption or
-provider qualification. Production adoption and any reviewed historical repair
-are separate authorized operations; the path-based hierarchy remains deliberate
-design debt.
+The local checks neither audit nor repair deployed data. Review historical
+repairs separately before applying them to an installation.
 
 ### Existing dataset-ownership audit and reviewed repair
 
@@ -1819,121 +1797,23 @@ each run, with separate latest/published artifact and dataset identities. Unsave
 edits in another open dependency tab must be saved before running the caller.
 Each run gets isolated dependency projects and datasets; mutations do not leak
 into another run or another version of the same project.
-Root runs project live dependency node/graph events into matching bundle tabs,
-including inactive tabs, in Browser, desktop Node and hosted Node editor mode.
-Shared binding, admission and canonical-store responsibilities are described
-in [Execution coordination](../EXECUTION-COORDINATION.md); existing command and
-recording ownership remains unchanged.
-The dated [functional baseline](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) is the
-pre-refactor comparison guide: stable behavior IDs, control ownership, lifecycle,
-playback/snapshot rules, mode-specific differences and test/evidence mapping.
-The display router uses the same explicit membership key as bundle Remote Debugger:
-server-qualified `hostedBundleKey` for Server tabs, or the portable manifest binding
-for desktop tabs. Explicit hosted detachment never falls back to a desktop hint.
-Both internal executor targets participate; this does not connect Remote Debugger
-or execute another root run. A dependency tab's own active run or loaded recording
-keeps its display instead of being overwritten by passive child events.
-For ordinary editor runs, each dependency canvas shows only the newest displayed
-root's executions. Starting A again clears B's previous A-run evidence even when
-the new run skips B. Multiple B invocations within one A run remain selectable;
-separate A runs do not accumulate in B's **Execution n/N** selector. The same
-rule applies with B active or inactive, using hosted or desktop bundle bindings.
-Other sources' displays and independent run/playback/debugger owners retain their
-existing protection. Superseded late events cannot restore cleared history.
-This is display-only: recording retention, source execution, cost accounting and
-the bounded historical Run Activity journal remain independent. An older run's
-cancellation still settles its retained activity as aborted without replacing the
-latest run's canvas. See
-[execution coordination](../EXECUTION-COORDINATION.md#latest-root-local-dependency-display)
-for ownership, cleanup and regression contracts.
-Root completion and source disposal retire admission before notifying display
-subscribers. A synchronous late child cannot acquire a dependency display during
-settlement, and cleanup cannot erase a fresh admission created by a callback.
-A conflicting receiver (own run, recording or Remote Debugger observation) stays
-excluded for that entire root run, even if its own execution ends, its recording
-is unloaded or its observer disconnects midway. The next independent run can
-be observed normally; late node completions never join a partial child history.
-Active and inactive projections use `updateOpenProjectExecutionSnapshot`, the same
-closed-tab/delta-restore boundary used by remote observation. Reference effects
-run once and unchanged display atoms are not redundantly restored.
-Synchronous subscriptions to display-ownership atoms also retain brief conflicts
-that start and finish between two child events, such as during a long provider wait.
-This includes conflicts before the first dependency event: initial receiver
-admission checks every eligible tab, and subscriptions protect those tabs even
-before the caller reaches them. A newly finished independent run or recording
-must not be replaced by a caller that was already in flight.
-These subscriptions only update transient admission metadata; they do not execute
-work, rewrite project state or acquire run controls.
-Each run captures its eligible opened tabs, file paths and explicit bundle key.
-Closing/reopening, rebinding or leaving/rejoining a bundle permanently excludes
-that tab from the old run, even when the change happens between events. A source
-binding change closes its old passive projection too; execution itself is unchanged.
-Newly opened members wait for the next run instead of acquiring partial history.
-Only the entry project's root start/graph-start can establish an observation,
-never a child start or a late node completion. Root graph-finish/error metadata
-releases the routing record: Browser `done`/`error` events omit execution identity
-and cannot do that cleanup themselves.
-An identified root terminal closes this passive projection; subsequent child
-events cannot resurrect it, including child starts arriving during error unwinding.
-Live routing records are not subject to an arbitrary 32-root eviction limit:
-concurrent or completed roots must not erase another root's existing display fences.
-The hosted Subgraph browser matrix opens the sibling before running the caller,
-switches to its outputs while the caller remains active, then returns to the caller.
-It repeats this through real single-host and HA-style hosted Node sessions. The
-desktop bundle matrix covers the same tab projection through Browser execution.
-Nested A → B → C routing, intra-project ancestry, active/inactive tabs, replay,
-independent run/playback ownership and explicit detachment are hook regressions.
-Local verification: `artifacts/bundle-local-tabs-unit.log` contains 117 passing
-focused regressions, and `bundle-local-tabs-final-ui.log` contains the three
-passing desktop Browser/single-host Node/replicated Node browser checks. App
-type-checking and API fixture compilation pass separately. The hosted browser
-fixture forwards only root `/api/` paths, never Vite filesystem module URLs that
-contain an `api` directory. This is local editor/protocol evidence, not a desktop
-binary release or a production deployment.
-Follow-up review: `bundle-routing-review-unit.log` records 129 passing focused
-regressions, including 12 initial/mid-run display-ownership conflicts across active
-and inactive tabs. `bundle-routing-review-ui.log` records 15 passing headless
-desktop, hosted and bundle Remote Debugger checks, including source reopen,
-membership changes, mixed versions and HA replay completion/failure/shared stop.
-Type-check and focused lint pass in `bundle-routing-review-types.log` and
-`bundle-routing-review-lint.log`. The failed pre-fix conflict regressions remain
-separate `bundle-routing-review-*-red.log` evidence.
-The lifetime follow-up adds seven reproduced regressions for receiver/source
-reopening, file rebinding, membership round-trips, newly opened receivers and
-completed Browser-root cleanup (`bundle-routing-lifetime-red.log`). The focused
-suite passes 136 checks in `bundle-routing-lifetime-unit.log`; type/lint and the
-API fixture compilation are recorded under the same artifact prefix. The hosted
-UI fixture holds a real child call open, closes/reopens its receiving tab, confirms
-old output is excluded and then confirms the next independent run displays normally.
-All five selected desktop/hosted/Remote Debugger UI checks pass in
-`bundle-routing-lifetime-ui.log`, including both single-host and replicated hosted
-close/reopen cases. No production services or paid provider rehearsal were used.
-The admission follow-up reproduces 17 failures before the fix, including initial
-conflicts that finish before the first child event, conflicts appearing and
-disappearing during that wait, concurrent-root eviction and late child starts
-after each identified root terminal (`bundle-routing-admission-red.log`). The
-focused suite now passes 149 checks in `bundle-routing-admission-unit.log`,
-including both blocked and eligible receivers under concurrent-root pressure.
-The hook fixtures explicitly send the real entry-root start before child events;
-child-only synthetic histories must not grant new display admission.
-The later test-only audit moves local policy cases into
-`packages/app/src/hooks/useBundleExecutionRouting.test.tsx`, retaining two real
-workspace tab-activation integrations in `useLoadProject.test.tsx`. Independent
-guard/positive-control cases replace assertions masked by an earlier conflict;
-paired blocked/eligible siblings strengthen pressure checks. See the functional
-baseline's test-consolidation section for coverage mapping and mutation receipts.
-All five selected desktop/hosted/Remote Debugger headless checks pass in
-`bundle-routing-admission-ui-final.log`. Type-checking and focused lint pass in
-`bundle-routing-admission-types.log` and `bundle-routing-admission-lint.log`.
-The initial UI attempts failed at local sandbox/browser or source-module access,
-not at a product assertion; the final run uses the same loopback fixtures outside
-the Windows sandbox. Disposable hosted fixture containers were verified absent.
-Core event metadata
-identifies the actual owning project. This is a display projection: run controls,
-cancellation, user-input prompts, recording and terminal errors remain entry-owned.
-Cross-project graph entries are rebased for the dependency's graph view; nested
-graphs within that project retain their parent identity. Replay events and unrelated
-open projects are excluded. Display observer errors cannot fail the processor.
+Browser, desktop Node and hosted Node project live results into eligible open
+bundle tabs. Server membership uses a server-qualified `hostedBundleKey`.
+Explicit detachment cannot fall back to a desktop manifest hint. Desktop
+membership uses the portable manifest binding.
+
+Only the entry root can admit recipients. It owns controls, prompts, recording,
+errors and cancellation. The newest root from that source replaces its previous
+canvas history, while repeated calls within a root remain selectable. An
+independent run, recording, debugger or binding change excludes a receiver for
+that root. Browser cleanup uses identified root graph finish/error events
+because `done` and `error` lack execution identity.
+
+See [execution coordination](../EXECUTION-COORDINATION.md#latest-root-local-dependency-display)
+for admission, cleanup and history, and the [routing checklist](../EXECUTION-ROUTING-BEHAVIOR-BASELINE.md)
+for active and inactive tab tests. Hold a child call open through a receiver
+close/reopen and verify that only a fresh run can populate the replacement.
+
 The desktop entry datasets are also captured at Run time and isolated per run
 (or per Evaluation trial). Switching tabs cannot redirect a pending/running
 bundle to the new tab's dataset provider. Dataset writes inside a bundle run
@@ -2174,39 +2054,17 @@ installed and registered by the caller; bundles never install or fetch code.
 Code-node npm dependencies and filesystem paths must also be configured locally.
 Dataset mutations remain in memory, not in the extracted archive.
 
-The server feature and public Core/Node exports must ship together. An older npm
-package without `loadProjectBundle` cannot run this workflow; publishing packages
-is a separate release action, not part of downloading or implementing bundles.
-Before promoting this feature as available to npm users, bump all four public
-packages through the lockstep release process, publish from `main`, and run a
-downloaded bundle against that installed registry release. A successful workspace
-or built-entry-point check is not proof of a published npm release.
-The local release smoke on 2026-10-05 also installed the built Core/Node artifacts
-into an isolated npm project (`--install-links --ignore-scripts`) and executed the
-cross-project fixture through both public entry formats, without PnP/source imports.
-That validates local package installation, not registry publication.
-
-## Completion and release gate
-
-The implementation covers dependency closure/version binding, all three storage
-adapters, background ZIP lifecycle and resumable authenticated download, the
-dashboard action, and the public Node loader. Regression coverage includes actual
-download/extraction/local execution, failed preparation and direct retry, cancellation,
-restart, capacity failures, legacy references, version/dataset isolation and corrupt
-manifests. The owned large-dataset probe measures packaging memory/disk cleanup.
-
-The final rollout step is still a coordinated lockstep public npm release, followed
-by running a relocated downloaded bundle against that registry-installed release.
-Local package builds or an unchanged published version do not satisfy that step.
-Do not describe the feature as available in npm until this release gate passes.
+For release verification, follow the [package publication guide](../BUILD-AND-CI.md#scriptspublish-npm-packagesmjs).
+Install the matching Core and Node versions from the registry in an isolated
+project. Move an extracted download to a different directory and run it through
+both supported entry formats. A workspace import can hide missing package
+exports or dependencies.
 
 ## Regression checks
 
-The 2026-11-25 export-dialog and output-header fixes passed the 325-test web suite
-and all 12 headless cases in the two selected specs below. Coverage includes
-rebuilt saved content, Published/Saved latest switching, malformed-response
-recovery, and ordinary copy/paging clicks beneath the sticky header. App, CLI
-and web builds also passed. These are local regression results.
+Exercise saved and published versions, malformed-response recovery, and copy
+and paging controls below the sticky header. Use the following checks for the
+affected hosts.
 
 ```powershell
 yarn workspace @valerypopoff/rivet2-node exec tsx --test test/projectBundle.test.ts
@@ -2317,25 +2175,17 @@ with a non-empty bucket prefix and no local project files. It also checks dispos
 export cleanup. Verify credentials, TLS certificates, quotas and disk mounts
 separately on the target installation.
 
-For an opt-in capacity measurement, not a slow CI regression:
+Run the optional capacity probe separately from routine CI.
 
 ```powershell
 yarn workspace @valerypopoff/rivet-studio-server-api exec node --expose-gc --max-old-space-size=256 --import tsx src/tests/helpers/project-bundle-capacity.ts
 ```
 
-The probe owns six random 16 MiB datasets, measures the real exporter and deletes
-all its fixtures. On the Windows checkout on 2026-10-06, the same 100,669,652-byte
-payload used 176,500,776 peak scratch bytes with staging, versus 75,824,760 with
-incremental writing (57% less). The latter produced a 75,824,601-byte ZIP in 2.89
-seconds versus 3.14 seconds before. Sampled peak heap was 140,601,248 bytes;
-RSS increased from 347,684,864 to 443,109,376 bytes, comparable to the old writer's
-101,527,552-byte RSS increase. Export scratch after disposal was zero. These are fixture/host
-measurements, not universal memory or latency guarantees; the loader intentionally
-materializes project/dataset snapshots when executing them.
+The probe creates and removes six random 16 MiB datasets. Compare peak scratch
+usage, ZIP size, elapsed time, heap and RSS on the same host, and verify that
+disposal leaves no export scratch. The loader materializes project and dataset
+snapshots at execution time.
 
-Native desktop bundle tests create each temporary fixture directory exclusively,
-using a process-local atomic sequence. Wall-clock nanoseconds do not guarantee
-distinct names: the December 2 Intel macOS run exposed parallel tests sharing
-and removing one another's fixtures. Keep their existing parallel execution,
-bundle-validation assertions and cleanup checks; do not mask the race by
-serializing tests or changing application bundle loading.
+Native desktop tests must create each fixture directory exclusively. Use the
+process-local atomic sequence to keep parallel tests from sharing a directory
+when timestamps collide.

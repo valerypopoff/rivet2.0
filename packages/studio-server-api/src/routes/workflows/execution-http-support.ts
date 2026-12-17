@@ -28,7 +28,12 @@ export function sendJsonWithDuration(
   res.status(statusCode).json(withWorkflowDuration(payload, durationMs));
 }
 
-export function sendWorkflowErrorWithDuration(res: Response, error: unknown, requestStartedAt: number): void {
+export function sendWorkflowErrorWithDuration(
+  res: Response,
+  error: unknown,
+  requestStartedAt: number,
+  options?: { hideInternalErrors: boolean },
+): void {
   const status =
     typeof error === 'object' && error != null && 'status' in error && typeof error.status === 'number'
       ? error.status
@@ -38,6 +43,9 @@ export function sendWorkflowErrorWithDuration(res: Response, error: unknown, req
     error instanceof PublishedExecutionAdmissionError || error instanceof HostedExecutionCapacityError;
   if (status >= 500 && !admissionError) {
     console.error('Workflow execution failed:', error);
+    if (options?.hideInternalErrors) {
+      return sendJsonWithDuration(res, status, { error: { name: 'Error', message: 'Internal server error' } }, requestStartedAt);
+    }
   }
   if (admissionError) {
     res.set('Retry-After', String(error.retryAfterSeconds));

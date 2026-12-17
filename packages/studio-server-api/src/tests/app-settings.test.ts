@@ -65,7 +65,7 @@ import {
   readWebAppAuthSettingsSync,
   writeWebAppAuthSettings,
 } from '../web-app-auth-settings.js';
-import { getWebAppAuthMode } from '../web-app-oauth.js';
+import { getWebAppAuthMode, resolveWebAppOAuthAccess } from '../web-app-oauth.js';
 import {
   readWorkflowEndpointAuthSettings,
   writeWorkflowEndpointAuthSettings,
@@ -1095,6 +1095,26 @@ test('Web app auth settings fail closed when the stored settings row is invalid'
     await replaceSettingsRow(backend, webAppAuthSettingsRepository, { version: 1, mode: 'surprise' });
     assert.equal((await readWebAppAuthSettings()).mode, 'oauth');
     assert.equal(getWebAppAuthMode(), 'oauth');
+    assert.equal(resolveWebAppOAuthAccess('published', null, ['*@*']), null);
+
+    const valid = {
+      version: 1,
+      mode: 'oauth',
+      provider: 'external',
+      authorizeUrl: 'https://oauth.example.test/authorize',
+      tokenUrl: 'https://oauth.example.test/token',
+      userUrl: 'https://oauth.example.test/profile',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+    };
+    for (const row of [{ ...valid, mode: 'surprise' }, { ...valid, provider: 'unknown' }, { version: 1, mode: 'oauth' }]) {
+      await replaceSettingsRow(backend, webAppAuthSettingsRepository, row);
+      await webAppAuthSettingsRepository.refresh();
+      assert.equal(resolveWebAppOAuthAccess('published', null, ['*@*']), null);
+    }
+    await replaceSettingsRow(backend, webAppAuthSettingsRepository, valid);
+    await webAppAuthSettingsRepository.refresh();
+    assert.equal(resolveWebAppOAuthAccess('published', null, ['*@*']), 'public');
   });
 });
 

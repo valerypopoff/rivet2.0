@@ -27,6 +27,7 @@ export async function createWebAppSocketHarness(
     RivetWebAppSocketSession,
     | 'acquireRunPermit'
     | 'authorizeOperation'
+    | 'hideInternalErrors'
     | 'isAuthorized'
     | 'createProcessorOptions'
     | 'knowledgeStores'

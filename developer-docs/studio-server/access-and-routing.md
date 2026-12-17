@@ -94,7 +94,9 @@ When only reader slots are occupied, up to `64` requests per process can wait fo
 
 The existing body-admission metrics now include `rivet_http_body_admission_queued_requests`, `rivet_http_body_admission_queue_limit`, and `rivet_http_body_admission_wait_seconds` (outcome: `admitted`, `capacity_exceeded`, `wait_expired`, `receive_timeout`, or `cancelled`). The rejection counter increases only when a request is actually rejected; an absorbed burst is not a rejection.
 
-Web-app actions complete all gate/session/origin, project lookup, and OAuth allowlist work before their JSON parser examines even a declared size. The resulting action snapshot also captures the JSON size limit, so a concurrent Settings update cannot authorize an action under one limit and parse it under another. A maximum of `16` such preflights may resolve concurrently; a saturated preflight boundary returns `503`, `Retry-After: 1`, and `code: "web_app_action_preflight_capacity_exhausted"`. The client receives the same status and retry guidance with `code: "web_app_action_preflight_timeout"` after `15 seconds`; the unresolved storage operation retains its preflight permit until it settles, deliberately failing closed instead of allowing repeated timeouts to create unbounded backend work.
+Web-app HTTP actions check origin, credentials, project and access policy before the JSON parser examines even the declared size. The request keeps the same body size limit through parsing. Under OAuth, the API rechecks the current auth settings, session, binding and access policy after upload, outside the request’s settings snapshot. Revoking public access while a request is uploading stops an anonymous action before execution.
+
+Both checks share a limit of 16 concurrent preflights. Saturation returns `503`, `Retry-After: 1` and `web_app_action_preflight_capacity_exhausted`. A 15-second timeout returns the same retry guidance with `web_app_action_preflight_timeout`. An unresolved storage operation keeps its slot until it settles so retries cannot create unbounded work.
 
 Declared identity-encoded bodies that exceed a route limit are rejected by the admitted parser before decoding. A route-size violation returns `413` with `code: "body_too_large"`; admission saturation returns `503` with `code: "body_capacity_exhausted"` and `Retry-After: 1`. JSON routes reject a body-bearing request with another media type using `415` and `code: "unsupported_media_type"`; unsupported content encodings use `415` and `code: "unsupported_body_encoding"`. Every pre-body rejection produces a terminal (`Connection: close`) response, so an unparsed rejected upload cannot be reused. Closing is response-owned and idempotent because both a route boundary and final error formatting can observe the same rejection. For a larger or chunked upload, the parser's error path waits for bounded discard to finish before forwarding the error: either the request ends or the existing `250 ms` grace period expires. This avoids resetting an in-flight upload before the client receives its error, and does not wait indefinitely for EOF. Admission rejection is still decided immediately when the byte budget or queue is full. Node flushes the terminal response and owns connection closure; the API never calls `socket.end()` directly from a response event. nginx's own body-size, buffering, and receive limits remain a separate perimeter control. This API behavior applies even when nginx is bypassed. These values bound input buffering, not the full JavaScript heap cost of parsing a complex JSON object.
 
@@ -146,10 +148,13 @@ after the TTL and across a configuration reload. Cold proxies remain unready unt
 an API address resolves; authoritative NXDOMAIN removes obsolete peers. This is not
 response caching or automatic replay of failed workflow requests. Container address
 changes must recover without a launcher call; a dead backend or an unknown address
-during DNS failure is not covered. Open-source Nginx `resolve` requires 1.27.3+;
-the proxy Dockerfile and dev Compose pin 1.27.5. Do not replace group destinations
-with request-time DNS URLs. The `/__rivet_auth/` prefix is explicitly rewritten to
-`/ui-auth/` before variable-based forwarding, with redirect handling retained.
+during DNS failure is not covered. Use the Nginx build pinned in the
+[proxy Dockerfile](../../deploy/studio-server/images/proxy/Dockerfile) and
+[development Compose file](../../deploy/studio-server/compose/docker-compose.dev.yml).
+Keep the DNS verification fixture on that same image. Use named groups with
+shared zones and `server ... resolve` for background refresh. Preserve the
+explicit `/__rivet_auth/` to `/ui-auth/` rewrite and redirect handling.
+
 The dev health check requires HTTP 200 through the normal UI auth route and from
 the web upstream, so a working login page cannot conceal an unavailable dashboard.
 See [proxy recovery verification](./development.md#proxy-dns-recovery-and-health)
@@ -190,7 +195,21 @@ recovered local execution before notifying its observers. The durable terminal
 event and physical settlement remain separate: signalling cancellation never
 releases the execution permit early.
 
-The wrapper authorizes an upgrade before resolving the project. It requires a same-origin `Origin` header even for `No gate` and trusted-client web apps, then applies the same UI-key or OAuth policy and per-app OAuth email allowlist as the HTML route. Its owner scope includes the route kind, app slug, pinned revision, and an HMAC-derived OAuth user key when OAuth is active. A socket can therefore resume or cancel only runs in its own authorization scope.
+WebSocket upgrades require a same-origin `Origin` header even for public apps, No gate and trusted clients. The API checks the binding and current access policy before accepting the socket. Run ownership includes the route kind, app slug and pinned revision. Signed-in visitors use an HMAC-derived OAuth user key.
+
+The gateway checks opening credentials on every frame. Start, cancel and
+resume also require a fresh read of the current app policy. Idle connections
+are rechecked every five seconds. Background checks may share an in-flight
+lookup for the same binding. A command that overlaps a local invalidation
+retries its lookup once and fails closed if the policy changes again.
+
+The policy reader allows 16 concurrent lookups with a five-second timeout
+and no wait queue. An unavailable check rejects the upgrade with HTTP 503
+or closes an existing socket with code `1013`. See
+[action lifetime and revocation](workflow-publication.md#action-lifetime-and-revocation)
+for already accepted work.
+
+For anonymous visitors under OAuth, the public HTML response sets a random `rivet_web_app_visitor` session cookie scoped to the published apps path. It is HttpOnly, SameSite=Lax and Secure on HTTPS. Its hash isolates retries, replay and cancellation between visitors. The cookie grants no access. Without it each connection gets a separate identity and cannot resume a previous connection’s runs. Removing public access revokes anonymous sockets through the same policy checks as email removal.
 
 If a public deployment puts another nginx, load balancer, or CDN in front of the wrapper proxy, that outer layer must preserve HTTP/1.1 WebSocket upgrades for the web-app route families. The outer proxy must also allow long-lived idle connections; Cloudflare deployments must have WebSockets enabled. When the wrapper works at `localhost` but web-app buttons reconnect forever through a public hostname, inspect this outer hop before changing API or web-app code.
 
@@ -243,15 +262,18 @@ The wrapper API currently exposes these groups behind `/api`:
     - returns one coherent project/settings and web-app publication snapshot, including `projectId`, `draftRevisionId`, and `publicationVersion`; current and still-published-missing web apps have per-row `Not published`, `Published`, or `Unpublished changes` status derived from the app's pinned `/apps` snapshot/revision versus the latest saved `/apps-latest` draft
   - `POST /api/workflows/projects/web-apps/publish`
   - `PATCH /api/workflows/projects/web-apps/access`
-    - updates wrapper-owned allowed-email access lists for already-published web apps without republishing or changing the app's pinned snapshot/revision
+    - updates the [public flag and allowed emails](workflow-publication.md#web-app-publish-flow) for selected publications without changing their snapshots
   - `POST /api/workflows/projects/web-apps/unpublish`
     - all publication/access writes (including endpoint publish/unpublish/access and published-version restore) require `preconditions: { expectedProjectId, expectedPublicationVersion }` from that GET; endpoint/web-app publish and restore also require `expectedDraftRevisionId`. Endpoint publish sends only its endpoint name in `settings`; an older client's duplicate `settings.expectedRevisionId` is accepted only if it matches the draft precondition. Missing tokens return 400; stale identity, draft, or publication state returns 409 without changing publication. Clients must fetch, let the user review, then issue a new command rather than automatically retrying.
   - `GET /api/workflows/recordings/workflows`
   - `GET /api/workflows/recordings/workflows/:workflowId/runs?page=1&pageSize=20&status=all|failed`
     - optional input filter query: `inputPath=$.foo&inputOperator=%3D%3D&inputValue=bar&inputCursor=0`; modern continuations additionally send the opaque `inputAfter` returned as `nextInputAfter`
     - `$` is the captured graph input root from Rivet's `inputs.input.value`; recordings whose graph inputs do not include an `input` port fall back to an object of all captured graph input values keyed by port name
-    - input-filtered responses scan newest-first through bounded metadata windows, probe the newest artifact by itself before concurrently checking older candidates, and may return `totalRunsExact: false`, `hasMore: true`, and an opaque `nextInputAfter` keyset continuation. That continuation is bound to the workflow, status, predicate, and final scanned `(created_at, recording_id)` pair, so it remains correct across concurrent history mutations and avoids deep `OFFSET` scans. When present, it takes precedence over the legacy numeric cursor, so a mixed old/new client request cannot skip a keyset page. `nextInputCursor` remains only for older dashboard clients. A non-exhaustive response may contain zero matches when the current scan window did not match. The filter extracts only the captured start input in a bounded worker pool, not the full recording, and may reuse the tiny extracted value from a short-lived process-local cache keyed by filesystem stat identity or managed-storage-owner-plus-immutable-blob identity; source artifacts remain authoritative and are never copied into a second store.
-    - if the client aborts the request, the API stops the input-filter artifact scan after the current small read batch and removes any of its cold reads still waiting behind the process-wide extraction cap. An artifact absent in a normal filesystem deletion race is skipped; unexpected filesystem or object-store read errors fail the request instead of silently reporting a false negative.
+    - Input filters scan bounded windows of retained runs. Follow
+      `nextInputAfter` while `hasMore` is true, even on a page with no matches.
+      An opaque keyset cursor takes precedence over the legacy numeric cursor.
+      See [input search](recording-search-performance.md) for ordering,
+      extraction limits, cancellation and error handling.
   - `GET /api/workflows/recordings/:recordingId/recording`
   - `GET /api/workflows/recordings/:recordingId/summary` (display-only saved run metadata; ID lookup, no blob reads)
   - `GET /api/workflows/recordings/:recordingId/replay-project`
@@ -460,11 +482,13 @@ The proxy no longer reads a web-app auth mode env var or serves the web-app key 
 
 Server Settings -> General -> Trusted clients allows only verified client IPs/networks to bypass built-in gates. Hostnames no longer grant access. See [Trusted clients](trusted-clients.md) for forwarding provenance, migration, and session revocation.
 
-OAuth mode is intentionally vendor-neutral. The `OAuth` tab stores the provider authorize, token, and profile URLs; client ID; write-only client secret; optional callback URL; scopes; email claim path such as `data.email`; session lifetime; token endpoint client-auth method; write-only session signing secret; provider choice; local dummy-login options; and temporary profile debug logging. The `Rivet Server UI access` tab stores the server UI admin emails because that allowlist belongs to the editor/dashboard gate, while the gate mode itself remains controlled by `RIVET_SERVER_UI_AUTH_MODE` in deployment env. The default token exchange sends `client_id` and `client_secret` in the form body; `HTTP Basic` sends them through the `Authorization` header instead. External OAuth provider URLs must use `https`; plain `http` is accepted only for localhost development endpoints. For local testing only, `Local dummy` replaces the external provider with a local page at `/apps/auth/dummy`; it lets the tester submit an email, then completes the normal callback/session-cookie flow. Dummy OAuth requires deployment opt-in and an allowed verified development client, including when using its session cookies; see [Trusted clients](trusted-clients.md). Enable profile debug logging only temporarily while discovering the correct claim path, then turn it back off because the payload can contain user profile data. Unauthenticated HTML app requests render a `Sign in required` page; its `Sign in` button starts the OAuth redirect. Web-app HTML and OAuth redirect responses are sent with `Cache-Control: no-store` because they can carry auth prompts, sign-out links, revision keys, or short-lived state cookies. The temporary OAuth state cookie carries the sanitized original web-app path and the saved OAuth settings version, so provider-side errors that return without echoing the OAuth `state` parameter, token exchange failures, or missing-email profile responses can still redirect the browser back to the app with an `auth_error` query, but callbacks from an older OAuth policy cannot mint a session after settings change. If OAuth settings are cleared, disabled, rotated, or otherwise changed while an old provider callback is in flight, stale signed state is treated as an invalid sign-in state and does not mint a fresh OAuth session. Existing web-app OAuth session cookies are also bound to the saved OAuth auth settings version, so changing provider, mode, client credentials, scopes, email claim, admin emails, or session policy invalidates old app sessions even when the session signing secret itself did not change. HTML app requests that already have an OAuth `auth_error` render a sign-in failure page with a retry link instead of immediately starting another OAuth loop, even if a stale login trigger is also present. After callback, the API stores only a signed HTTP-only web-app session cookie and uses the email claim for per-web-app allowlists. Each OAuth-protected web app must explicitly list allowed emails; an empty allowlist denies all signed-in users. Non-empty allowlists are exact email matches, case-insensitive.
+OAuth mode is intentionally vendor-neutral. The `OAuth` tab stores the provider authorize, token, and profile URLs; client ID; write-only client secret; optional callback URL; scopes; email claim path such as `data.email`; session lifetime; token endpoint client-auth method; write-only session signing secret; provider choice; local dummy-login options; and temporary profile debug logging. The `Rivet Server UI access` tab stores the server UI admin emails because that allowlist belongs to the editor/dashboard gate, while the gate mode itself remains controlled by `RIVET_SERVER_UI_AUTH_MODE` in deployment env. The default token exchange sends `client_id` and `client_secret` in the form body; `HTTP Basic` sends them through the `Authorization` header instead. External OAuth provider URLs must use `https`; plain `http` is accepted only for localhost development endpoints. For local testing only, `Local dummy` replaces the external provider with a local page at `/apps/auth/dummy`; it lets the tester submit an email, then completes the normal callback/session-cookie flow. Dummy OAuth requires deployment opt-in and an allowed verified development client, including when using its session cookies; see [Trusted clients](trusted-clients.md). Enable profile debug logging only temporarily while discovering the correct claim path, then turn it back off because the payload can contain user profile data. Unauthenticated HTML requests to private apps render a `Sign in required` page; its `Sign in` button starts the OAuth redirect. Web-app HTML and OAuth redirect responses are sent with `Cache-Control: no-store` because they can carry auth prompts, sign-out links, revision keys, or short-lived state cookies. The temporary OAuth state cookie carries the sanitized original web-app path and the saved OAuth settings version, so provider-side errors that return without echoing the OAuth `state` parameter, token exchange failures, or missing-email profile responses can still redirect the browser back to the app with an `auth_error` query, but callbacks from an older OAuth policy cannot mint a session after settings change. If OAuth settings are cleared, disabled, rotated, or otherwise changed while an old provider callback is in flight, stale signed state is treated as an invalid sign-in state and does not mint a fresh OAuth session. Existing web-app OAuth session cookies are also bound to the saved OAuth auth settings version, so changing provider, mode, client credentials, scopes, email claim, admin emails, or session policy invalidates old app sessions even when the session signing secret itself did not change. HTML app requests that already have an OAuth `auth_error` render a sign-in failure page with a retry link instead of immediately starting another OAuth loop, even if a stale login trigger is also present. After callback, the API stores only a signed HTTP-only web-app session cookie and uses the email claim for per-web-app allowlists. Each OAuth-protected web app must explicitly list allowed emails; an empty allowlist denies all signed-in users. Non-empty allowlists are exact email matches, case-insensitive.
 
 Because `ui-gate` and `oauth` modes use browser cookies, app JSON and action requests also enforce a same-origin browser request check before session lookup. This keeps the global API CORS policy from turning a user's web-app session into cross-site action credentials. HTML requests that fail this early origin check render a styled `Web app request blocked` page with `code: "origin_forbidden"` instead of raw browser boilerplate, which usually points to a proxy origin/host mismatch. By default, the Rivet proxy derives the browser-facing host from the request `Host` header, including its port, and passes that sanitized value to the API in `X-Forwarded-Host`; OAuth redirects, dummy-provider URLs, and `/api/config` browser URLs therefore stay on `localhost:8081` or whatever public host the user opened. The API only trusts `X-Forwarded-Host` and `X-Forwarded-Proto` from requests that carry the internal proxy-auth header, so directly exposed API ports cannot make spoofed forwarded headers look same-origin. Set `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=true` only when a trusted ingress sits immediately in front of the Rivet proxy and strips/replaces client-supplied `X-Forwarded-Host` and `X-Forwarded-Proto`. Hostnames and ports remain routing/origin information only. Trusted-client bypass uses verified client IPs, never hostnames.
 
-OAuth app HTML pages include a small wrapper-owned floating `Sign out` link after the generated Rivet renderer scripts. The wrapper inserts it at the document's final closing body tag, not at matching text inside packaged browser scripts. It calls `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/logout` and returns to the app path so users can switch accounts. That logout clears the Rivet web-app session cookie, not the upstream provider's own session. The returned app path carries an internal account-selection marker, and the next OAuth authorization request sends `prompt=select_account`; providers that support that standard prompt should show an account chooser instead of silently reusing the previous identity. If a signed-in user is not in a web app's allowed-email list, the HTML route returns a styled `Web app access denied` page with that same sign-out action; JSON and action routes continue to return `403` with `code: "oauth_forbidden"`.
+Signed-in visitors see a floating `Sign out` link. The wrapper inserts it at the document’s final closing body tag to avoid matching text inside bundled scripts. It calls `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/logout` and returns to the app. Logout clears the Rivet web-app OAuth cookie. The provider’s own session remains active. A marker on the return path tells the next OAuth authorization request to send `prompt=select_account` for providers that support an account chooser. If a private app denies the signed-in email, HTML displays `Web app access denied` with a sign-out action. JSON and action requests return `403` with `oauth_forbidden`.
+
+**Allow public access** in Project Settings applies only to a published web app with a valid, explicitly configured OAuth mode. The fallback used for malformed settings never grants public access. The API checks the current policy before loading a project for an anonymous visitor. New requests must match the published revision, project, UI graph and binding. Cached execution pointers carry no email list. The app HTML, `app.json`, HTTP actions and WebSocket actions accept anonymous access while the marker is present. Origin checks still apply. HTML and `app.json` use `Cache-Control: no-store` so each visit checks current access. The latest draft ignores the marker and checks the retained addresses. See [workflow publication](workflow-publication.md#web-app-publish-flow) for public data exposure, storage and save behavior.
 
 ### Diagnosing web-app OAuth connection failures
 
@@ -603,23 +627,16 @@ token and UI cookie together. Use the same browser origin for HTTP and socket
 upgrades. The socket checks that origin against the proxy's
 `X-Forwarded-Host` and `X-Forwarded-Proto`.
 
-Web-app action requests use the same `ManagedCodeRunner`, dataset provider, project path, project-reference loader, and browser request `context.headers` shape as published workflow execution, but the wrapper strips sensitive browser/session headers before graph execution. In particular, `cookie`, `authorization`, `proxy-authorization`, `x-forwarded-authorization`, `x-rivet-proxy-auth`, and `x-rivet-token-free-host` are not exposed to web-app action graphs or the Fetch-style action request. The wrapper does not pass `inputs` for web-app actions; Rivet maps the declarative UI state into graph inputs according to the clicked button's action definition.
+A web-app publication has its own slug and access rules. The
+[web-app auth settings](#web-apps) apply to HTML, `app.json`, HTTP actions
+and [action sockets](#web-app-action-sockets). A web-app cookie cannot
+replace a workflow bearer token. Only latest actions can attach the debugger.
 
-The wrapper's legacy HTTP action adapter also preserves upstream web-app stored-value semantics: it validates the browser's `storage` snapshot, supplies a per-action snapshot store to `createProcessor`, and returns the resulting `storagePatch`. WebSocket actions use the same behavior through upstream `prepareRivetWebAppAction`. This browser-scoped storage is separate from project datasets and is never treated as trusted server-side state.
-
-The slug segment resolves through published web-app state, not workflow endpoint state, so a project does not need to be published as a workflow endpoint before its web apps can be published. Saved project edits affect `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}` immediately, but do not affect `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}` until that web-app slug is republished. Unsaved in-browser editor edits are not visible to either server route until the project is saved. If the draft project later deletes a published UI graph, the old slug still serves the pinned snapshot/revision until the user explicitly unpublishes that app from Project Settings.
-
-The HTML embeds an opaque published `revisionKey`. Action requests include that key and are rejected with `409` plus `code: "revision_mismatch"` when that slug is republished between page load and button click. The embedded Rivet web-app client uses that coded response to show a blocking reload modal, so stale open pages recover without an automatic refresh or action rerun.
-
-Auth follows the persisted `Settings` -> `Web apps` -> `Auth` mode:
-
-- `ui-gate` is shown as `Key` in Settings and protects the HTML, `app.json`, and action routes with the same signed key cookie machinery as the server UI key gate.
-- `oauth` redirects page requests to the configured provider, returns to the originally requested web-app URL after callback, and enforces each app's allowed-email list after the project is resolved.
-- `none` leaves web-app route auth open at the API layer.
-- verified clients listed in `Settings` -> `General` -> `Trusted clients` bypass web-app auth for both web-app route families too
-- workflow endpoint routes remain bearer/trusted-client routes and do not accept UI or OAuth web-app session cookies as a substitute for `Authorization`
-- published web-app action routes do not attach the Remote Debugger; latest web-app action routes can attach it when latest debugging is enabled
-- The proxy derives browser-facing host/protocol values itself unless `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=true` is explicitly set for a trusted ingress that overwrites client-supplied forwarded headers. OAuth callback generation, web-app same-origin checks, client trust, UI-gate cookie security, and `/api/config` public URLs all use those effective browser-facing values.
+The browser sends the page's `revisionKey` on actions. A stale key returns
+`409` with `revision_mismatch`. Reload and let the visitor decide whether to
+try again. See [action lifetime](workflow-publication.md#action-lifetime-and-revocation)
+for policy changes, [public data visibility](workflow-publication.md#web-app-publish-flow)
+and [browser storage](web-app-browser-storage.md) for the compatibility path.
 
 ## Workflow execution contract
 
@@ -634,7 +651,11 @@ Workflow execution handlers accept only `POST` requests.
 Public route exposure rules:
 
 - Workflow endpoint access is `public` by default, including all pre-existing publications. Project Settings → Endpoint shows the access control whenever a published version exists, even with unpublished draft changes. Switching to `internal` updates publication metadata immediately, without republishing the draft: both browser-facing `/workflows/:publishedEndpointName` and `/workflows-latest/:draftEndpointName` return 404. The published snapshot remains executable on `/internal/workflows/:publishedEndpointName`; the latest draft remains executable on `/internal/workflows-latest/:draftEndpointName` inside the private server network. Both deployment-specific internal URLs remain visible in the settings help when draft changes exist. Docker Compose defaults both to the `http://api` service alias; Helm supplies separate execution and control-plane Service URLs through the authenticated `/api/config` response. Switching back restores both public routes. Web-app routes are separate and unaffected.
-- The internal routes have no bearer check because network isolation is their security boundary. The embedded proxy returns 404 for `/internal` and `/internal/*`; an external Kubernetes gateway must do the same. In Kubernetes, ClusterIP means cluster-internal, not restricted to a particular Pod or namespace; apply NetworkPolicy when other cluster workloads must not call these routes. The per-workflow access setting is enforced by both filesystem and managed execution lookups, not by a browser-only switch.
+- Internal routes rely on network isolation. The embedded proxy returns
+  `404` for `/internal` and its children. Enforce that boundary at external
+  gateways too. ClusterIP is reachable within the cluster. Apply NetworkPolicy
+  to restrict callers. The API enforces per-workflow access on lookup.
+
 - Managed public workflow requests re-read the endpoint pointer from PostgreSQL before admission and do not join an older in-flight pointer lookup, so an execution replica cannot keep serving a newly internal-only endpoint while its cross-replica cache notification is in flight. Private routes continue using the cached pointer; immutable revision payloads remain cached on both paths. Requests already admitted before the access update may finish.
 
 - `${RIVET_PUBLISHED_WORKFLOWS_BASE_PATH}/:endpointName` resolves only the actively published endpoint identity
@@ -646,46 +667,22 @@ Public route exposure rules:
 - web-app route families stay open until each web-app publication is explicitly unpublished
 - endpoint uniqueness follows those same active public identities; a fully unpublished saved draft endpoint does not block another workflow from publishing on that name
 
-Filesystem settings sidecars normalize missing `endpointAccess` to `public` for compatibility and reject unknown values; managed schema migration 12 adds a checked `workflows.endpoint_access` column with a `public` default. Republish and published-version restore preserve an existing access choice. Changing access invalidates execution pointers so the next request uses the new policy. No project-file or published-snapshot format changes are required.
+PostgreSQL stores the exposure choice in `workflows.endpoint_access`.
+It defaults to `public`. Republish and revision restore preserve the choice.
+Changing it invalidates the cached pointer. Published requests check current
+access before taking a slot or loading artifacts. Private or missing targets
+return `404`. Exhausted capacity returns `429` with retry guidance.
 
-Current request/response behavior:
-
-- the incoming JSON body becomes the workflow's `input` value
-- an empty request body is treated as `{}`
-- published, internal published, and latest execution routes inject the incoming request headers into `context.headers`
-  - header names follow the normalized lowercase keys exposed by Node/Express
-  - `context.headers` is always a plain JSON object with string values
-  - duplicate or multi-value headers are joined with `, `
-  - invalid header names, unsafe prototype keys, undefined values, and non-string internal values are omitted
-- if the workflow's final `output` port is typed as `any`, the HTTP response body is that raw value
-- otherwise the response body is the full outputs object
-- every execution response sets `x-duration-ms`
-- when `RIVET_WORKFLOW_EXECUTION_DEBUG_HEADERS=true`, execution responses also emit:
-  - `x-workflow-resolve-ms`
-    - in `filesystem` mode: endpoint-index freshness validation, possible lazy rebuild, and endpoint lookup
-    - in `managed` mode: endpoint pointer resolution
-  - `x-workflow-materialize-ms`
-    - in `filesystem` mode: materialization-cache validation, possible project/dataset reload plus one-time reparsing, and per-request dataset-provider reconstruction
-    - in `managed` mode: immutable revision materialization
-  - `x-workflow-execute-ms`
-  - `x-workflow-cache`
-    - `hit`, `miss`, or degraded `bypass` in `filesystem` mode
-    - `miss` or `hit` in `managed` mode
-- if the success payload is an object and does not already include `durationMs`, the API injects `durationMs` into the JSON body
-- failures return JSON shaped like `{ "error": { "name"?: string, "message": string }, "durationMs": number }`
-
-Published HTTP endpoints perform their current access lookup before acquiring the
-shared published execution permit. Revision/frozen-release loading and per-run
-project construction happen only after admission. Full replicas therefore skip
-that work for rejected requests, while authentication, private/not-found `404`s,
-capacity `429`s and retry guidance are preserved. Preparation and the complete
-background tail retain the permit and shutdown registration. Public managed
-lookups still make one fresh metadata query; this is not a database-admission
-limit.
+See the [HTTP contract](workflow-publication.md#http-execution-contract)
+for body and header mapping, output selection, errors and timing. The
+[serving architecture](architecture.md#workflow-repositories-and-serving-composition)
+describes how concurrent readers get a current pointer and when work can
+release its slot.
 
 ## Managed execution hot path
 
-When `Settings` -> `Storage` uses `Object storage`, workflow execution stays authoritative through Postgres plus object storage, but each API replica keeps local derived execution caches for the warm path:
+PostgreSQL and object storage are authoritative. Each API replica maintains
+derived caches for the execution path.
 
 - endpoint-pointer cache entries map `runKind + endpointName` to workflow identity, relative path, and revision id
 - revision-materialization cache entries store immutable raw project and dataset contents by revision id
@@ -718,7 +715,7 @@ cannot choose server-owned source/provenance or replace authentication.
 
 ## Workflow execution auth
 
-Hosted Subgraph project selection uses authenticated `GET /api/workflows/subgraph-projects/:projectId/preview?version=latest|published`; the response contains only graph names and the boundary IDs, types, and editor hints needed for the picker, never Graph Input defaults or other executable configuration. Execution uses the corresponding `/execution` route to obtain an exact saved artifact and dataset snapshot. The packaged Node editor executor alone may call `/execution` with its service credential; it cannot call the operator-only preview. Both endpoints reject a missing Published target and ambiguous filesystem project IDs. The control-plane route is not a public workflow endpoint. Editor child-run replays use `POST /api/workflows/local-editor-recordings/subgraph-run`; the executor's service credential is allowlisted only for this upload and the execution fetch. API-hosted endpoint and web-app child runs persist through the ordinary recording backend without an HTTP round trip. Cross-project Subgraph targets retain the caller's endpoint authentication boundary: choosing a project does not publish it as a separate public endpoint.
+Hosted Subgraph project selection uses authenticated `GET /api/workflows/subgraph-projects/:projectId/preview?version=latest|published`; the response contains only graph names and the boundary IDs, types, and editor hints needed for the picker, never Graph Input defaults or other executable configuration. Execution uses the corresponding `/execution` route to obtain an exact saved artifact and dataset snapshot. The packaged Node editor executor alone may call `/execution` with its service credential; it cannot call the operator-only preview. Both endpoints reject a missing Published target. The control-plane route is not a public workflow endpoint. Editor child-run replays use `POST /api/workflows/local-editor-recordings/subgraph-run`; the executor's service credential is allowlisted only for this upload and the execution fetch. API-hosted endpoint and web-app child runs persist through the ordinary recording backend without an HTTP round trip. Cross-project Subgraph targets retain the caller's endpoint authentication boundary: choosing a project does not publish it as a separate public endpoint.
 
 Workflow execution auth is separate from server UI auth:
 
@@ -727,11 +724,9 @@ Workflow execution auth is separate from server UI auth:
 - if bearer-token checks are enabled but `RIVET_KEY` is empty, public execution fails with `500`
 - verified client IPs/networks listed in `Settings` -> `General` -> `Trusted clients` bypass public workflow bearer auth; the API checks the authenticated `X-Rivet-Client-IP` handoff, never the retired hostname flag
 
-The internal published-only route:
-
-- `POST /internal/workflows/:endpointName`
-
-is mounted on the execution-plane API service, is not exposed through nginx, and intentionally skips bearer auth for trusted intra-stack callers.
+The execution API also mounts `POST /internal/workflows/:endpointName`
+for trusted callers inside the stack. This published-only route skips bearer
+authentication and must stay outside nginx's public routes.
 
 ## Execution-plane storage note
 

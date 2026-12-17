@@ -475,7 +475,6 @@ export class ManagedWorkflowExecutionService implements WorkflowExecutionSources
           revisionKey: `managed:${pointer.revisionId}`,
           endpointAccess: pointer.endpointAccess,
           webAppUiGraphId: pointer.webAppUiGraphId,
-          webAppAllowedEmails: pointer.webAppAllowedEmails,
           webAppBindingId: pointer.webAppId == null ? undefined : `managed:${pointer.webAppId}`,
           webAppPolicyInvalidationKey: pointer.webAppId == null ? undefined : `managed:${pointer.workflowId}`,
           debug: {

@@ -24,10 +24,11 @@ import { type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed
 import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
 import { createHttpError } from '../../utils/httpError.js';
 import {
+  getPublicWebAppVisitorOwnerKey,
   getWebAppAuthMode,
   getWebAppOAuthSessionOwnerKey,
-  isWebAppOAuthSessionAllowed,
   readWebAppOAuthSession,
+  resolveWebAppOAuthAccess,
 } from '../../web-app-oauth.js';
 import { getLatestWebAppsBasePath, getPublishedWebAppsBasePath } from '../../workflowEndpointPaths.js';
 import { normalizeStoredEndpointName } from './endpoint-names.js';
@@ -189,6 +190,22 @@ function encodeUrlPathSegment(value: string): string {
 
 export type WebAppRouteKind = 'published' | 'latest';
 
+export function matchesWebAppBinding(
+  policy: WebAppAccessPolicy | null,
+  project: Pick<WorkflowExecutionProject, 'projectVirtualPath' | 'revisionKey' | 'webAppUiGraphId' | 'webAppBindingId'>,
+  target: WebAppRouteKind | 'pinned',
+): policy is WebAppAccessPolicy {
+  // Republishing keeps the app ID. A new public grant must never expose a
+  // previous cached revision. Already-open sockets keep their pinned graph.
+  return (
+    policy != null &&
+    (target !== 'published' || policy.publishedRevisionKey === project.revisionKey) &&
+    policy.projectVirtualPath === project.projectVirtualPath &&
+    policy.uiGraphId === project.webAppUiGraphId &&
+    policy.bindingId === project.webAppBindingId
+  );
+}
+
 export function getWebAppBasePath(routeKind: WebAppRouteKind, slug: string): string {
   const basePath = routeKind === 'published' ? getPublishedWebAppsBasePath() : getLatestWebAppsBasePath();
 
@@ -290,7 +307,7 @@ export type WebAppSocketExecutionResolution =
       /** Reads only the current app binding and access list, never project contents. */
       readCurrentAccessPolicy(): Promise<WebAppAccessPolicy | null>;
       /** Combines the opening identity with a freshly read app policy. */
-      evaluateCurrentAccessPolicy(policy: WebAppAccessPolicy | null): WebAppSocketAuthorizationStatus;
+      evaluateCurrentAccessPolicy(policy: WebAppAccessPolicy | null, opening: boolean): WebAppSocketAuthorizationStatus;
       uiGraph: UiGraph;
     }
   | {
@@ -317,6 +334,7 @@ export async function resolveWebAppSocketExecution(
   req: IncomingMessage,
   routeKind: WebAppRouteKind,
   rawSlug: string,
+  readOpeningPolicy: typeof resolveWebAppAccessPolicy,
 ): Promise<WebAppSocketExecutionResolution> {
   if (!isWebAppSocketOriginAllowed(req)) {
     return { statusCode: 403, code: 'origin_forbidden', message: 'Cross-origin web app request denied' };
@@ -328,14 +346,25 @@ export async function resolveWebAppSocketExecution(
     return { statusCode: 401, code: 'ui_gate_required', message: 'Rivet access key required' };
   }
 
-  const oauthSession = !trustedClient && mode === 'oauth' ? readWebAppOAuthSession(req) : null;
-  if (!trustedClient && mode === 'oauth' && !oauthSession) {
-    return { statusCode: 401, code: 'oauth_required', message: 'OAuth login required' };
-  }
-
   const slug = normalizeStoredEndpointName(rawSlug);
   if (!slug) {
     return { statusCode: 400, code: 'invalid_slug', message: 'Web app slug is required' };
+  }
+
+  const oauthSession = !trustedClient && mode === 'oauth' ? readWebAppOAuthSession(req) : null;
+  const anonymous = !trustedClient && mode === 'oauth' && !oauthSession;
+  // Don't load a private project for an anonymous visitor. The upgrade and
+  // subsequent commands still check the current binding and access policy.
+  if (anonymous) {
+    let policy: WebAppAccessPolicy | null;
+    try {
+      policy = routeKind === 'published' ? await readOpeningPolicy(slug) : null;
+    } catch {
+      return { statusCode: 503, code: 'policy_unavailable', message: 'Service Unavailable' };
+    }
+    if (!resolveWebAppOAuthAccess(routeKind, null, policy?.allowedEmails)) {
+      return { statusCode: 401, code: 'oauth_required', message: 'OAuth login required' };
+    }
   }
 
   const executionProject = await resolveWebAppExecutionDefinition(routeKind, slug);
@@ -352,7 +381,8 @@ export async function resolveWebAppSocketExecution(
     return { statusCode: 404, code: 'not_found', message: 'Rivet web app not found' };
   }
 
-  let principal = trustedClient ? 'trusted-client' : mode;
+  let principal: string = trustedClient ? 'trusted-client' : mode;
+  if (anonymous) principal = `public:${getPublicWebAppVisitorOwnerKey(req)}`;
   if (oauthSession) {
     try {
       principal = `oauth:${getWebAppOAuthSessionOwnerKey(oauthSession)}`;
@@ -369,23 +399,19 @@ export async function resolveWebAppSocketExecution(
     const currentMode = getWebAppAuthMode();
     if (currentMode !== mode) return false;
     if (mode === 'ui-gate') return isServerUiAuthRequestAllowed(req);
-    if (mode === 'oauth') return readWebAppOAuthSession(req) != null;
+    if (mode === 'oauth') return anonymous || readWebAppOAuthSession(req) != null;
     return true;
   };
 
   const readCurrentAccessPolicy = () => resolveWebAppAccessPolicy(slug);
-  const evaluateCurrentAccessPolicy = (policy: WebAppAccessPolicy | null): WebAppSocketAuthorizationStatus => {
+  const evaluateCurrentAccessPolicy = (
+    policy: WebAppAccessPolicy | null,
+    opening: boolean,
+  ): WebAppSocketAuthorizationStatus => {
     if (!isBaseAuthorized()) return 'revoked';
-    if (
-      policy == null ||
-      policy.projectVirtualPath !== executionProject.projectVirtualPath ||
-      policy.uiGraphId !== executionProject.webAppUiGraphId ||
-      policy.bindingId !== executionProject.webAppBindingId
-    ) {
-      return 'policy-revoked';
-    }
+    if (!matchesWebAppBinding(policy, executionProject, opening ? routeKind : 'pinned')) return 'policy-revoked';
     if (trustedClient || mode !== 'oauth') return 'authorized';
-    return isWebAppOAuthSessionAllowed(readWebAppOAuthSession(req), policy.allowedEmails)
+    return resolveWebAppOAuthAccess(routeKind, oauthSession, policy.allowedEmails)
       ? 'authorized'
       : 'policy-revoked';
   };

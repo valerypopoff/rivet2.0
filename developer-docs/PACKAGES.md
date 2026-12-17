@@ -1,21 +1,18 @@
-# Package Reference
+# Package boundaries
 
-> Detailed package-by-package reference for the current monorepo.
+The [workspace manifests](../packages/) own versions, entrypoints and export
+conditions. See [versioning](BUILD-AND-CI.md#versioning-policy) for public npm,
+desktop, sidecar and Docs releases. The five private Studio Server workspaces
+share a [server version](studio-server/development.md#versioning).
 
-For publishing, see the [versioning policy](BUILD-AND-CI.md#versioning-policy).
-The five Studio Server workspaces use a [single private version](studio-server/development.md#versioning).
-
-When preparing versions, compare each release track with the commit that last
-changed its `version` field. A later edit to package scripts can leave the
-version unchanged. Check the runtime bundled into App Executor as well as
-its own code. For example, adding a Decision AI model in Core also gives
-the bundled executor a new capability. Changes under `packages/docs` affect
-the Docs site, while edits to this developer guide alone do not.
-
-Run `yarn sync:desktop-version` after changing the app manifest and align the
-CLI Dockerfile fallback with the public npm version. Verify the release tracks
-with `yarn verify:desktop-version`, `yarn check:npm-publish-versions`,
-`yarn studio-server:verify:repo-structure` and `yarn check:pnp:fresh`.
+| To change | Start with |
+| --- | --- |
+| Graph semantics, serialization or the registry | [Core](CORE-ENGINE.md) and [plugin system](PLUGIN-SYSTEM.md) |
+| A Node integration or CLI command | The Node, App Executor and CLI sections below |
+| Editor behavior in either host | [Editor](APP-ARCHITECTURE.md) and [host contracts](HOSTED-WEB-APP-CONTRACTS.md) |
+| Evaluation portability, scheduling or storage | [Evaluations](EVALUATIONS.md) |
+| Studio Server packages and deployment assets | [Server repository structure](studio-server/repo-structure.md) |
+| Publishing and dependency policy | [Build and CI](BUILD-AND-CI.md) and [dependency audits](DEPENDENCY-AUDIT.md) |
 
 ## Build Order
 
@@ -55,7 +52,6 @@ Shared runtime foundation for the entire repo.
 
 ### Package metadata
 
-- Version: `2.38.0`
 - Main: `dist/cjs/bundle.cjs`
 - Module: `dist/esm/index.js`
 - Types: `dist/types/index.d.ts`
@@ -95,7 +91,6 @@ Node runtime wrapper around core.
 
 ### Package metadata
 
-- Version: `2.38.0`
 - Main: `dist/cjs/bundle.cjs`
 - Module: `dist/esm/index.js`
 - Types: `dist/types/index.d.ts`
@@ -149,19 +144,13 @@ Stdio server `env` values are merged over the MCP SDK's safe inherited environme
 so configured secrets work without dropping essentials such as `PATH`. MCP server
 configuration and request payloads are never logged by this adapter.
 
-Workspace dependency policy is enforced by `yarn security:audit`. Direct runtime
-HTTP, MCP, WebSocket, YAML, JSONPath, Vite/Rollup, and cloud-provider dependencies
-stay on patched compatible releases; reviewed residual high findings require
-expiring entries in `security/dependency-audit-exceptions.json`, and unused
-entries fail the audit so they must be removed rather than carried forward. A runtime
-exception is permitted only when its exact, non-vulnerable API boundary is
-documented and no compatible upstream fix exists. Cargo dependencies are
-independently checked by RustSec; temporary advisory ignores must also match the
-expiring `security/rust-audit-exceptions.json` policy. The desktop Tauri feature list is method-scoped for file,
-dialog, HTTP, and window APIs; Tauri v1's all-or-nothing path and global-shortcut
-features remain because the app uses those APIs.
+### Serving web apps
 
-`createRivetWebAppHandler(...)` is the minimal HTTP web-app serving seam. It takes a loaded `Project`, selects one `Project.uiGraphs` entry, serves a small declarative renderer, and exposes a Fetch-style action endpoint that runs ordinary same-project graphs through `createProcessor(...)`. Wrappers can also use `renderRivetWebAppHtml(...)` and `runRivetWebAppAction(...)` directly when they need Express-owned timing, recording metadata, debug headers, or error envelopes. `prepareRivetWebAppAction(...)` is the shared one-shot preparation boundary used by long-running transports: it validates and maps the action, resolves processor options, and returns the actual processor plus `run()` so a host can attach progress/recording listeners without reimplementing action semantics. `createProcessorOptions` can be static for simple hosts or a request-scoped resolver that receives the `Request`, UI graph, Button or Chat component, current action-scoped UI state, mapped action input, and optional revision key; the selected component graph always overrides any supplied `graph` value. Resolver-provided `inputs` and `context` win, otherwise Rivet uses the component's UI mappings and `resolveContext(request)`. Raw UI state values are converted into Rivet Data Values consistently in desktop preview and Node-hosted actions. Chat maps the current turn to `string`, only preceding user/assistant turns to native `chat-message[]`, and optional explicitly mapped page data to additional graph inputs, so wrapper integrations do not need a separate chat protocol. Action lifecycle hooks are observability-only and are not an auth or route-policy seam.
+Use `createRivetWebAppHandler` for standalone HTTP serving and
+`createRivetWebAppWebSocketGateway` for resumable actions. The [host contract](HOSTED-WEB-APP-CONTRACTS.md)
+covers asset modes, status events, storage, cancellation, ownership and
+client compatibility. [Studio Server publication](studio-server/workflow-publication.md#web-app-publish-flow)
+adds access policy and published revision checks.
 
 Web-app graph actions set `returnWhenGraphOutputsReady` on their processors. If
 foreground scheduling has produced the graph outputs while managed Start Async
@@ -176,16 +165,6 @@ terminal lifecycle. Internal/remote Node execution forwards a distinct
 the run as finished; `graphFinish` and `done` remain terminal. Late async failures
 are observable processor errors but cannot replace an action response already sent.
 
-The reserved External Call function `setWebAppStatus` is installed by core on every
-`GraphProcessor`, including ordinary editor runs and nested graphs. Calling it with
-a graph value emits normal `GraphProgress`; the shared normalizer caps the visible
-message before it crosses an executor or web-app transport. Web-app action
-processors use that progress as the current action status, which is cleared at any
-terminal outcome. WebSocket-hosted pages can display it while the graph runs, while
-HTTP actions cannot stream an intermediate update. Web-app handlers reserve the
-name after applying host options, so hosts should not replace it for web-app actions;
-other external functions are preserved. No transport-specific run marker is needed.
-
 [`StoredValueStore.ts`](../packages/core/src/model/StoredValueStore.ts) owns the
 portable JSON contract, root-run read-through/write-through controller, same-key
 serialization, in-run Wait behavior, and snapshot backing-store adapter used by
@@ -194,102 +173,72 @@ fresh controller; subprocessors and delegated tool graphs inherit it. Ordinary
 editor and headless runs therefore behave like run-local globals unless the host
 passes `storedValueStore`.
 
-Web-app actions use the app-scoped browser snapshot as the backing store by default,
-while [`UiGraphBrowserRuntime.ts`](../packages/core/src/model/UiGraphBrowserRuntime.ts)
-owns the `localStorage` key derived from origin, normalized pathname, and UI graph
-ID. Successful HTTP responses or WebSocket completion events return a
-`storagePatch`; failed browser-backed actions return no patch. A host-backed store
-writes when a `Set Stored Value` node succeeds, so hosts that need action-wide
-transactions or rollback must provide that behavior themselves. Generated and React
-renderers suppress older late completions from overwriting newer same-key writes and
-merge disjoint keys. Detached preview keeps parent-window storage ownership.
-Because a browser snapshot patch travels with the foreground action result, a
-browser-backed Set Stored Value that runs only after early output publication is not
-included in that response. Persistent writes in an async branch therefore require a
-host callback-backed store; browser-backed persistence should remain on the
-foreground path.
-
-Core and Node run options, `runRivetWebAppAction(...)`, handler options, and
-WebSocket sessions accept `storedValueStore`. A request-scoped store from
-`createProcessorOptions(context)` wins over a static handler/session store; either
-wins over browser storage and produces an empty browser patch. Hosts own persistence
-tenancy and cross-request concurrency. The former `getWebAppStorage` and
-`setWebAppStorage` External Calls were removed intentionally.
-
-For long-running hosted actions, `renderRivetWebAppHtml(...)` accepts
-`actionTransport: { type: 'websocket', socketPath }`, and
-`createRivetWebAppWebSocketGateway(...)` owns the versioned
-start/accepted/progress/completed/failed/cancelled/interrupted protocol. Runtime
-validation rejects blank or malformed HTTP/WebSocket paths even for JavaScript
-callers. The browser waits for the post-handshake `server.ready`, reconnects with
-`runId` plus its last event sequence, and never falls back to HTTP where it could
-duplicate graph side effects. Repeated request IDs are idempotent per `ownerScope`,
-and replay-subscribe-catch-up attachment closes the terminal-event race.
-
-The session's awaited `onProcessorPrepared(...)` hook exposes the processor, action
-context, request ID, and run ID before execution so wrappers can attach
-`ExecutionRecorder` and other processor observers. Hook failures are private
-`onError` events and public `action_unavailable` failures.
-
-The bounded `createInMemoryRivetWebAppRunStore(...)` and
-`createInMemoryRivetWebAppRunCoordinator(...)` are local references. Production
-multi-replica wrappers should pair a database-backed `RivetWebAppRunStore` with a
-message-bus-backed `RivetWebAppRunCoordinator`. The coordinator forwards persisted
-events and cancellation to/from the live owner, so reconnects do not require sticky
-routing. Store-owned leases fence event writes, renew only active run IDs, and let any
-replacement worker atomically mark expired owners interrupted. `hostId` identifies
-the current routing destination and need not survive a Deployment pod replacement;
-the internal `leaseId` distinguishes process incarnations. Store lease expiry must
-use the database clock, avoiding cross-pod clock skew. HTTP remains supported. Auth,
-upgrade/origin policy, adapter implementation, durable retention, global quotas, and
-deployment draining remain wrapper-owned.
-
-Optional `revisionKey` is embedded in the served HTML and echoed by action calls so wrappers can detect stale page/action mismatches; Rivet treats it as an opaque consistency token, not as authorization. Revision mismatches fail as `409` with `code: "revision_mismatch"`, and the embedded client renders a blocking reload dialog instead of an inline action error so users explicitly refresh stale published/latest pages before continuing. Action requests are JSON-only and require object-shaped UI state; malformed JSON, non-object request bodies, non-object state, and revision mismatches fail with `RivetWebAppActionHttpError` statuses and optional codes so lower-level wrapper adapters can preserve clear HTTP responses. Action state patches use the shared UI graph mappers: ordered `inputMappings` send several web-app data keys to several Graph Input IDs, ordered `outputs` can save several graph outputs back to several web-app data keys, no `outputKey` stores the full graph output map, and `outputKey` stores `outputs[outputKey].value` so wrappers and desktop preview agree on how to display Graph Output node values. Legacy `inputs` plus `outputKey` / `outputStateKey` are still accepted for old saved web apps.
-
-Hosted HTML has two explicit asset modes. `inline` remains the self-contained default and combines the document reset, GitHub Markdown baseline, renderer CSS, Marked, DOMPurify, and the generated client into the page. `external` references the same payload through content-addressed filenames from [`webAppAssets.ts`](../packages/node/src/webAppAssets.ts). The reference handler reserves `/_rivet/assets` below its configured `basePath` and serves those files with immutable one-year caching, strong ETags, MIME types, `nosniff`, and Subresource Integrity metadata. Lower-level wrappers can call `getRivetWebAppAssetManifest()`, serve each manifest entry from a wrapper- or CDN-owned route with the supplied response metadata, and pass that route as `assetBasePath` to `renderRivetWebAppHtml(...)`. Cross-origin asset hosts must allow anonymous CORS because external tags use both SRI and `crossorigin="anonymous"`.
-
-The bootstrap config is serialized into a non-executable HTML data attribute, so external mode needs no inline bootstrap script and can run under a same-origin `script-src 'self'; style-src 'self'` policy. `renderRivetWebAppHtml(...)` accepts `cspNonce` for inline style/script tags, while `createRivetWebAppHandler(...)` accepts request-scoped `resolveCspNonce`. Rivet only attaches the nonce; the wrapper remains responsible for generating a cryptographically random per-response value and emitting the matching `Content-Security-Policy` header. A nonce is useful for self-contained inline pages or `strict-dynamic` policies; external same-origin assets generally need no nonce.
-
-Markdown components and Markdown output mode use the same `marked` engine version and GitHub Markdown CSS baseline as the app preview, but web apps configure the renderer to escape raw HTML tokens so project content cannot inject arbitrary HTML or scripts. Hosted HTML and the desktop preview share the same `.rivet-web-app-root` / `.rivet-web-app-surface` DOM shell; Node-hosted pages add only the exported document reset needed to remove browser body margins and fill the viewport. The shared renderer CSS owns web-app Markdown-body neutralization, including transparent Markdown backgrounds and inherited typography, and also owns the stale-revision reload modal surface so hosted pages do not depend on app-global `index.css` overrides or wrapper CSS. It also owns the web-app root font size, button radius, Markdown code/pre selectors, and preformatted output typography: hosted and preview surfaces use the same 15px and 6px defaults, wrappers can override them with `--rivet-web-app-host-font-size` / `--rivet-web-app-host-button-radius`, and output `<pre>` content uses an explicit monospace stack so it does not drift to browser defaults. Web-app input and textarea controls carry the app-global `inputarea` escape class in both renderers so Rivet's editor-wide form-control reset cannot affect preview-only controls. This keeps text, markdown, input, textarea, button, output card, and revision-stale modal styling synchronized without duplicating CSS in the app and node packages. The Node serving API deliberately does not own authentication, domains, tenancy, deployment routing, CSP headers, or wrapper-specific request adapters; wrappers should adapt its `{ handleRequest(request) }` shape or its lower-level helpers to Express, Fastify, custom HTTP servers, or VM routing.
-
-When the renderer is embedded in the desktop app, its Button styling inherits the app action-bar variables: 32px height, shared UI radius, squircle corners, success/hover colors, and matching scaled running indicator. Its Dropdown component uses the same Atlaskit Select implementation as Rivet settings and node editors, including its native search, menu placement, hover/focus, and keyboard behavior. The framework-free hosted client mirrors the shared form-control tokens and menu semantics for standalone pages. Standalone hosted pages use the renderer's documented fallback values unless the host supplies overrides.
-
-Core owns workflow-bound component consistency through `reconcileProjectUiGraphBindings(...)`, `validateUiGraphActionBindings(...)`, and `validateProjectUiGraphActionBindings(...)`. The app invokes reconciliation when a changed workflow boundary is committed into project state; mounting the builder does not rewrite mappings. Hosts can run project preflight before publishing without mutating their loaded revision. Node action execution rejects stale or ambiguous Button mappings with `invalid_button_bindings` and invalid Chat roles with `invalid_chat_bindings`.
-
-Chat pins retain both the pinned assistant-response index and, when available, the index of the preceding user message. Selecting a pin deliberately reveals that user message at the top of the Chat history, so long assistant responses cannot hide the question that supplied its context. Chat draft, messages, and pin indexes are browser-local state keyed by the app origin, normalized path, and UI graph id. `UiGraphBrowserRuntime.ts` validates that persisted subset through the existing Chat helpers, tolerates unavailable/corrupt storage, and deliberately excludes all ordinary page state and action data. Renderers write only when Chat-owned state references change, so action progress and unrelated input edits do not repeatedly serialize a large history. Reset restores the current Chat subset after resetting the ordinary app state; the always-visible **New chat** header control and the Chat options menu's equivalent **Flush chat history** action must share the same flush-state patch, clearing only messages and pins while retaining an unsent draft. A message's context menu uses the shared removal patch: it removes the selected user or assistant message, unpins a removed response, and shifts every later pinned-response index. Assistant-message menus also expose a transient reading view and, when the component explicitly enables response inspection, a metadata-only response inspector. Traces are stored separately, scoped by app/UI graph/Chat component, bounded to the newest 100, and never projected into conversation history. Both renderers pass reading-view content through the existing sanitized Markdown path, enhance JSON blocks through the shared browser helper, focus the close control, and keep the table-friendly dialog out of persisted Chat state. The overflow menu stays independent from the pins panel, while search and pins remain mutually exclusive history views; both renderers remove the pins panel in the same render when its last pin is removed. The pin control stays visible on pointer hover or keyboard focus; a mouse click does not retain a focus-only pin affordance after unpinning. The shared browser reveal helper remains centered by default for Chat search results. The hosted direct-DOM renderer replaces its root on presentation updates, so it records each Chat viewport's scroll position and restores it for pin/menu changes; it follows the end only when messages, action-running state, or the active search target changes.
-
-[`UiGraphRuntimeModel.ts`](../packages/core/src/model/UiGraphRuntimeModel.ts) is the shared semantic owner for web-app component labels, input values, output formatting, JSON download eligibility and filenames, image-source validation/normalization, action state patches, and validated Chat pin exchanges. Chat pins use a reserved session-state key containing assistant-message indexes; stale, duplicate, non-assistant, and out-of-range entries are ignored, and the action-state resolver never includes pins unless a host deliberately maps that private key. Pin-menu entries reuse the sanitized Markdown path but line-clamp it in the shared renderer CSS, so desktop and hosted views present compact two-column prompt/response excerpts with a full-width hover treatment and a separator only between entries. Image mode accepts intended URL forms plus recognized raster base64, rejects arbitrary URI schemes and non-image base64, and keeps the original state string as the Copy value. [`RivetWebAppRenderer.tsx`](../packages/app/src/components/rivetWebApps/RivetWebAppRenderer.tsx) consumes that model through React; the hosted path uses the direct-DOM adapter in [`webAppClientRenderer.ts`](../packages/node/src/webAppClientRenderer.ts), transports in [`webAppClientTransport.ts`](../packages/node/src/webAppClientTransport.ts), and focused DOM lifecycle helpers in [`webAppClientDom.ts`](../packages/node/src/webAppClientDom.ts). Its one approved `innerHTML` assignment receives only the escaped-Marked, DOMPurify-allowlisted result, so new raw HTML insertion points must not be added beside it. Browser clipboard fallback, downloads, and rendered-chat search highlighting/centered message reveal are shared through [`UiGraphBrowserRuntime.ts`](../packages/core/src/model/UiGraphBrowserRuntime.ts); the shared CSS keeps ordinary matches bright and the active match brighter, while an unfiltered Chat history explicitly occupies its fill-height grid row so short conversations remain bottom-anchored. Cross-package client code imports this contract through the narrow `@valerypopoff/rivet2-core/web-app-runtime` package entrypoint, not through `packages/core/src`; the package emits dedicated ESM and CommonJS artifacts for that subpath. [`build-web-app-client.cjs`](../packages/node/scripts/build-web-app-client.cjs) aliases the public entrypoint to [`webAppRuntime.ts`](../packages/core/src/webAppRuntime.ts) while generating, so the checked-in browser artifact is built from current source even before package output exists. The generator is a true CommonJS launcher so esbuild stays on Yarn PnP's synchronous CJS resolution path under Node 22 Linux. The 13-line `webAppClient.ts` bootstrap and its renderer/transport helpers are generated into one browser artifact and injected by [`webAppHandler.ts`](../packages/node/src/webAppHandler.ts); do not restore a handwritten `String.raw` browser program. The Node build and root style check both verify that the checked-in generated client is fresh. Hosted deployments remain responsible for `img-src` CSP policy when image outputs use remote, `data:`, or `blob:` sources.
-
-Node web-app gateway internals are split by lifecycle rather than by protocol message: the public facade stays in `webAppSocketGateway.ts`, ordered persistence and terminal callbacks live in `webAppRunJournal.ts`, active scope ownership in `webAppActiveRuns.ts`, lease recovery in `webAppLeaseManager.ts`, remote reconnect subscriptions in `webAppRemoteRunSubscriptions.ts`, handshake/dispatch in `webAppSocketSession.ts`, and the local bounded store in `webAppRunStore.ts`. Node web-app tests reuse typed project/action fixtures from `test/webAppFixtures.ts` and the real socket server/message harness from `test/webAppTestHarness.ts`; unusual coordinator, persistence, timing, and failure behavior remains explicit in each scenario. The same shared renderer stylesheet owns web-app scrollbars and Chat composer controls: it inherits Rivet's existing scrollbar tokens in the builder and uses matching dark fallbacks in detached/hosted contexts, so wrapper CSS must not restyle them. The hosted document shell gives `#app` a real height, ensuring the web-app root, not the browser page, owns overflow too.
-
-The runtime model exports `createUiGraphInteractionController(...)` as the shared mutable interaction owner for React preview and the generated hosted client. It wraps the lower-level `createUiGraphActionExecutionController(...)` and owns local state, per-component loading, progress and errors, abort controllers, graph replacement cleanup, and stale-patch protection. Renderers subscribe to the interaction controller and must not keep parallel pending-action maps or call the lower-level execution controller directly. Direct form edits supersede older action writes to the same key, while distinct Button or Chat components may run independently. The desktop editor preview passes `preserveActionsOnUnmount` because graph navigation only removes its React surface temporarily: its project/UI-graph session keeps the action and result until explicit cancellation, UI-graph deletion, project close, or page unload. Detached previews retain the default abort-on-unmount behavior. The direct-DOM hosted renderer preserves the focused text control, selection, and control scroll position across action/progress renders. Hosted HTTP actions abort outstanding fetches on page unload; hosted WebSocket actions detach so the server run can continue across navigation, while explicit Abort still requests cancellation. `runRivetWebAppAction(...)` uses `createProcessorOptions.abortSignal` when supplied, otherwise it forwards the provided Fetch `Request.signal` through an action-scoped signal to `createProcessor(...)`; its forwarding listener is removed when the action settles so long-lived host signals do not retain completed processors. Express adapters that synthesize a Fetch `Request` should connect that signal to the underlying response/request close event if they want abandoned HTTP actions to stop the underlying graph run.
-
-For an early async result, action settlement means the response is available, not
-that the processor lifecycle has ended. The HTTP processor promise remains owned
-internally until completion. The WebSocket gateway may publish
-`action.completed` at that foreground boundary, but it retains the active run and
-processor in local capacity until `waitForRunCompletion()` settles.
-
-Keep the stale-revision modal CSS fallback-safe inside `RIVET_WEB_APP_RENDERER_CSS`: hosted web-app pages may run outside the desktop shell and should still show an opaque blocking modal backdrop even when a browser lacks newer CSS color functions.
-
-Web-app Button actions keep their authored label while running and show the shared
-circular running indicator to its right. The disabled running Button and its **Abort**
-control use the same control styling and height in both React preview and the
-generated hosted renderer; the running Button keeps equal horizontal padding as
-its label grows to accommodate the spinner. Chat uses the same **Abort** wording
-for its cancellation control.
-
-Markdown safety is enforced after parsing as well as during raw-HTML handling.
-Core exports `RIVET_MARKDOWN_SANITIZER_POLICY`; the desktop renderer applies it
-with DOMPurify, and hosted HTML embeds the same DOMPurify browser build and policy.
-The allowlist keeps normal Markdown structure and safe links while removing active
-elements, event attributes, inline styles, SVG, and unsafe or unknown URL schemes.
-
-Keep hosted and desktop web-app output stringification aligned: a missing UI state key (`undefined`) renders as an empty output, while an explicit post-action `null` value can still render as `null` in JSON mode. This prevents initial Output components from showing `null` before any graph action has written to their data key.
-
 The Node CJS bundle maps `import.meta.url` to `__filename` in [`packages/core/bundle.esbuild.cjs`](../packages/core/bundle.esbuild.cjs). Keep that mapping while [`webAppAssets.ts`](../packages/node/src/webAppAssets.ts) resolves packaged browser-side assets such as `marked/marked.min.js`; ESM uses `import.meta.url`, and CJS needs the bundled filename as the equivalent resolver base.
 
-### Runtime-speed characterization
+### Processor lifetime and compatibility
+
+`createGraphRunner(...)` is the production-facing reuse path for Node
+integrations that load a stable project graph once and run it many times. It
+resolves graph selection, registry/plugin setup, Node defaults, settings,
+plugin env, tokenizer, code runner, and project-reference loading at creation.
+Each `runner.run(...)` converts loose `inputs` and `context` values separately,
+owns its own `abortSignal`, and uses a fresh run-scoped `GraphProcessor` so
+Global node values and mutable node state do not leak between backend requests.
+The runner does not expose an execution-mode selector; it stays on the standard
+TypeScript runtime.
+
+`createProcessor(...)` keeps the endpoint-style default policy for callers
+that create a fresh processor, run it once, and discard it.
+[`createProcessorRuntimePolicy.ts`](../packages/node/src/createProcessorRuntimePolicy.ts)
+owns this internal split. Omitted `runtimeProfile` enables a run-scoped runtime
+cache for root and subprocessor execution plans, the default cached Node
+CodeRunner when no custom `codeRunner` is supplied, and the internal
+`fast-acyclic` scheduler for eligible graphs. Unsupported graphs fall back
+inside `GraphProcessor` to compatible scheduling for that graph. Remote Debugger
+and trace-sensitive runs still force the compatible policy. The only documented
+rollback profile is `runtimeProfile: 'compatible'`, which forces the fully
+compatible path. Unknown profile strings from untyped JavaScript callers are
+also treated as compatible. The fast scheduler follows the compatible path's
+reverse-reachable start-node set with an iterative walk and ignores
+stale/invalid target-port connections when unlocking downstream nodes, so deep
+eligible graphs and stale graph-shape edge cases do not become observable just
+because a faster scheduler is active.
+
+Custom runners and project-reference loaders may have observable behavior.
+Preserve them when optimizing caches. `runGraph` chooses its internal policy
+even if an untyped caller supplies `runtimeProfile`. Compare observable events,
+aborts and serialized replay as well as outputs.
+
+The omitted-default `createProcessor(...)` policy uses a graph boundary cache
+for direct nested-graph callers. The core `GraphBoundaryCache` helper is used by
+Subgraph, Referenced Graph Alias, and Loop Until definition paths plus
+Subgraph/Referenced Graph Alias runtime input/output map construction. The cache
+is keyed by graph object and cleared with the rest of the processor runtime
+cache; it never stores final outputs. Processors with project references and
+disabled loaded-project caching reset the boundary cache at run start, because
+referenced project boundaries can be reloaded dynamically. Manually constructed
+internal contexts can omit the resolver and nested-graph nodes will fall back to
+uncached boundary derivation. Ordinary graphs without boundary-driven
+nested-graph nodes keep the direct definition-loading path so simple workflows
+do not pay a boundary-cache branch.
+
+`captureNodeTimings` is an optional execution-metadata flag shared with core. It
+adds `durationMs` and split-run `splitRunDurationMs` to `nodeFinish` / `nodeError` events without changing output
+DataValues or project files. Headless `runGraph(...)` and ordinary
+`createProcessor(...)` calls do not capture timings unless the caller passes the
+flag. When `remoteDebugger` is supplied to Node `createProcessor(...)` or
+`runGraph(...)`, the Node package defaults timing capture on so externally
+triggered debugger runs can carry duration metadata to the app; passing
+`captureNodeTimings: false` explicitly still wins. The app-executor overrides
+missing internal run messages back to `false` so the editor's Node executor only
+captures timings when the `Show node run durations` app setting asks for them.
+Debugger processor attachments must forward this metadata on both successful
+`nodeFinish` events and normalized `nodeError` payloads; do not rebuild error
+messages in the debugger layer in a way that drops `durationMs` or split-run `splitRunDurationMs`.
+
+Remote Debugger transport uses a display-safe serializer before writing websocket messages. The serializer prepares a structural-sharing display payload: JSON-safe branches are reused instead of cloned, while branches with explicit `undefined`, circular references, `BigInt`, functions, symbols, `NaN`, infinities, debugger sentinel-shaped user values, boxed primitive objects, throwing getters, or other unsafe values are replaced with display placeholders or cloned to preserve legacy display shape. Lifecycle events are still sent instead of being dropped. Runtime outputs, project YAML, and debugger wire message shape stay unchanged.
+
+### Runtime verification
 
 Runtime-speed work for programmatic Node execution is guarded from the Node
 package first. [`packages/node/test/runtimeSpeedEquivalence.test.ts`](../packages/node/test/runtimeSpeedEquivalence.test.ts)
@@ -301,6 +250,24 @@ missing-required-input exclusion, control-flow exclusion, Code, Expression,
 repeated and changing-input subgraphs, nested subgraphs, dynamic `Call Graph`
 dispatch, `Referenced Graph Alias` dispatch through a custom
 `projectReferenceLoader`, thrown Code errors, and abort signals.
+
+Omitted-default promotion is guarded by
+[`packages/node/test/defaultSafeCompatibility.test.ts`](../packages/node/test/defaultSafeCompatibility.test.ts).
+That suite compares omitted default and explicit compatible one-shot
+`createProcessor(...)` runs for final outputs, callback-visible events,
+recorder events after serialization, partial-output callbacks, user-input
+callbacks, global-set events, raised user events, Code/Expression errors,
+aborts, trace fallback, Remote Debugger fallback, custom CodeRunner ownership,
+custom `projectReferenceLoader` behavior, and concurrent runs over the same
+project object. Dynamic graph-dispatch fixtures such as `Call Graph` and
+`Referenced Graph Alias` also have output-equivalence guards that intentionally
+do not pin independent root-node event order. Recorder parity is checked
+against the serialized replay shape because JSON cannot preserve `undefined`
+object properties. Subgraph node `duration` outputs are treated as
+timing-dependent values, not exact compatibility values. Loaded-project
+reference caching is deliberately not part of the default policy when a custom
+`projectReferenceLoader` is present because it can reduce observable loader
+call counts inside one run.
 
 [`packages/node/bench/runtimeSpeed.bench.ts`](../packages/node/bench/runtimeSpeed.bench.ts)
 is the repeatable benchmark harness. Run it with `yarn bench:runtime-speed`, or
@@ -336,14 +303,6 @@ Keep that fixture local and ignored because it can contain production-shaped
 payload data. Use `RIVET_RUNTIME_BENCH_FILTER='local real workflow fixture'` to
 run only these rows.
 
-The default Subgraph runtime speed pass is closed. The final local
-real-workflow fixture run measured explicit compatible rollback
-`createProcessor(...)` at about 33.7 ms mean, default fresh
-`createProcessor(...)` at about 29.5 ms mean, and reused default
-`createProcessor(...)` at about 29.2 ms mean. The cleanup did not keep the
-experimental opt-in profiles or native prototype because the default TypeScript
-runtime met the target for the production-shaped fixture.
-
 [`packages/node/bench/runtimeAttribution.bench.ts`](../packages/node/bench/runtimeAttribution.bench.ts)
 is the diagnostic attribution harness for that local fixture. Run it with
 `yarn bench:runtime-attribution` and optionally set
@@ -353,205 +312,13 @@ for attribution only rather than clean before/after speed claims. It reports
 fixture load/run wall time, node-type duration totals, graph summaries, top
 nodes, fixture CodeRunner cache/compile/invocation/execution buckets, coarse
 `GraphProcessor` runtime phase buckets, `createProcessor(...)` construction
-time, and small synthetic CodeRunner scenarios. Runtime phase buckets are
-diagnostic and can be inclusive across nested graph/subgraph calls; use them to
-choose the next optimization target, not as standalone proof that the
-unprofiled runtime got faster. Its profiling runner follows the normal Node
-runner's lazy narrow interpolation-resolver contract, so JSONPath and special
-interpolation roots remain measurable without pulling in the full `Rivet` API.
-Like the speed benchmark, relative attribution
-output paths that start with `packages/` resolve from the repo root.
+time, and small synthetic CodeRunner scenarios. Nested phases can overlap.
+Use attribution to choose what to profile next.
 
-A later fixture-focused speed pass kept only one low-risk runtime optimization:
-default `CachedNodeCodeRunner` instances cache immutable invocation plans by
-permission shape plus graph-input/context argument presence, while still
-rebuilding the actual argument values for every invocation. The representative
-fixture benchmark used 3 sessions, 15 samples per session, 20 measured runs per
-sample, and 5 warmup runs per sample. The May 2026 comparison gave the following timings.
-
-| Fixture row                   | Baseline mean | After mean | Mean delta | Baseline p95 | After p95 | P95 delta |
-| ----------------------------- | ------------: | ---------: | ---------: | -----------: | --------: | --------: |
-| `loadProjectFromFile(...)`    |     20.034 ms |  19.686 ms |     -1.74% |    20.619 ms | 20.287 ms |    -1.61% |
-| `runGraphInFile(...)`         |     49.333 ms |  49.015 ms |     -0.64% |    52.186 ms | 53.051 ms |    +1.66% |
-| loaded `runGraph(...)`        |     28.066 ms |  27.468 ms |     -2.13% |    29.334 ms | 28.392 ms |    -3.21% |
-| fresh `createProcessor(...)`  |     27.636 ms |  26.921 ms |     -2.59% |    29.365 ms | 28.451 ms |    -3.11% |
-| reused `createProcessor(...)` |     27.776 ms |  26.971 ms |     -2.90% |    29.397 ms | 27.884 ms |    -5.15% |
-
-Treat this as a modest cleanup win, not a significant runtime breakthrough. The
-result is below the 10% threshold used for fixture-speed claims. Further large
-gains likely need a higher-cost compiled-code reuse strategy with strict
-invalidation and state-isolation rules, or workflow-level consolidation of many
-tiny helper nodes.
-
-The same fixture was also used to check how Node heap limits affect fresh
-`createProcessor(...).run()` latency. This was measured against the built Node
-package on Windows with Node `v22.22.3`; each heap cap used 15 samples, 20
-measured runs per sample, and 5 warmup runs per sample. The benchmark varied
-only `--max-old-space-size` and loaded the fixture once before measuring fresh
-processors:
-
-| Node heap cap |      Mean |    Median |       p95 | Takeaway                                      |
-| ------------: | --------: | --------: | --------: | --------------------------------------------- |
-|         64 MB | 59.812 ms | 59.809 ms | 63.841 ms | Too low; GC pressure roughly doubles runtime. |
-|         80 MB | 33.007 ms | 32.820 ms | 37.510 ms | Usable but still measurably slower.           |
-|         96 MB | 31.358 ms | 31.230 ms | 35.149 ms | Near the normal plateau.                      |
-|        128 MB | 30.751 ms | 30.253 ms | 35.815 ms | Safe practical floor for this fixture.        |
-|        256 MB | 30.875 ms | 30.769 ms | 34.042 ms | No material speedup over 128 MB.              |
-|        512 MB | 30.734 ms | 30.567 ms | 33.775 ms | No material speedup over 128 MB.              |
-|       1024 MB | 30.806 ms | 30.498 ms | 34.601 ms | No material speedup over 128 MB.              |
-|       2048 MB | 29.883 ms | 29.672 ms | 33.298 ms | Slight best run, within normal noise.         |
-|       4096 MB | 30.756 ms | 30.631 ms | 33.277 ms | Baseline large heap.                          |
-
-Treat Node heap size as a floor, not a latency tuning knob: this workload gets
-hurt by very tight heaps, but it does not get meaningfully faster once the
-process has roughly 96-128 MB of V8 heap. More physical RAM still matters when
-the host would otherwise page, when many workflow processes run concurrently,
-or when real workflows allocate much larger values than this fixture.
-
-The fixture was also measured under Docker CPU quotas to approximate slower or
-throttled compute. This run used `node:20-alpine`, fixed the Node heap at
-512 MB, and used 15 samples with 10 measured runs per sample. Docker Desktop on
-the measuring machine exposed only 3 CPUs to containers, so `--cpus=4` was not
-available and the `unlimited` row means "up to Docker's configured 3 CPU
-ceiling":
-
-| Docker CPU quota |       Mean |     Median |        p95 | Takeaway                                                |
-| ---------------: | ---------: | ---------: | ---------: | ------------------------------------------------------- |
-|         0.25 CPU | 226.911 ms | 210.018 ms | 358.600 ms | Too throttled; latency is about 5.7x the unlimited row. |
-|          0.5 CPU |  97.938 ms |  91.349 ms | 159.430 ms | Still heavily throttled; about 2.45x the unlimited row. |
-|            1 CPU |  48.234 ms |  46.360 ms |  79.378 ms | Usable but still about 21% slower than unlimited.       |
-|           2 CPUs |  44.555 ms |  43.570 ms |  52.182 ms | Near the local Docker ceiling, about 12% slower.        |
-|           3 CPUs |  39.616 ms |  38.714 ms |  47.663 ms | Equivalent to the Docker ceiling within noise.          |
-|        Unlimited |  39.922 ms |  38.680 ms |  49.116 ms | Baseline for this Docker setup.                         |
-
-Treat CPU quota as a real latency knob for backend/container sizing. Unlike the
-heap benchmark, the sub-1-CPU rows degrade sharply. Docker absolute timings are
-not directly comparable to host timings because they include container,
-filesystem, VM, and Node-version differences, but the relative shape is useful:
-very small CPU shares hurt this workflow much more than modest heap changes.
-
-`createGraphRunner(...)` is the production-facing reuse path for Node
-integrations that load a stable project graph once and run it many times. It
-resolves graph selection, registry/plugin setup, Node defaults, settings,
-plugin env, tokenizer, code runner, and project-reference loading at creation.
-Each `runner.run(...)` converts loose `inputs` and `context` values separately,
-owns its own `abortSignal`, and uses a fresh run-scoped `GraphProcessor` so
-Global node values and mutable node state do not leak between backend requests.
-The runner does not expose an execution-mode selector; it stays on the standard
-TypeScript runtime.
-
-`createProcessor(...)` keeps the endpoint-style default policy for callers
-that create a fresh processor, run it once, and discard it.
-[`createProcessorRuntimePolicy.ts`](../packages/node/src/createProcessorRuntimePolicy.ts)
-owns this internal split. Omitted `runtimeProfile` enables a run-scoped runtime
-cache for root and subprocessor execution plans, the default cached Node
-CodeRunner when no custom `codeRunner` is supplied, and the internal
-`fast-acyclic` scheduler for eligible graphs. Unsupported graphs fall back
-inside `GraphProcessor` to compatible scheduling for that graph. Remote Debugger
-and trace-sensitive runs still force the compatible policy. The only documented
-rollback profile is `runtimeProfile: 'compatible'`, which forces the fully
-compatible path. Unknown profile strings from untyped JavaScript callers are
-also treated as compatible. The fast scheduler follows the compatible path's
-reverse-reachable start-node set with an iterative walk and ignores
-stale/invalid target-port connections when unlocking downstream nodes, so deep
-eligible graphs and stale graph-shape edge cases do not become observable just
-because a faster scheduler is active.
-
-There are two intentional runtime-observability paths:
-
-| Path                                                                                                                       | Default policy                                                                                                                                                          | Why                                                                                                                                                                                                          |
-| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Ordinary headless endpoint-style execution (`createProcessor(...)` with no `runtimeProfile`, and eligible `runGraph(...)`) | Uses run-scoped execution-plan caching, the cached default CodeRunner when no custom runner is supplied, and the internal `fast-acyclic` scheduler for eligible graphs. | The public contract is final outputs, errors, callbacks, and normal processor events; this path has compatibility tests and fixture benchmarks.                                                              |
-| Remote Debugger, trace-sensitive runs, CLI `serve --stream` / `--stream-node`, and explicit `runtimeProfile: 'compatible'` | Forces the compatible scheduler/policy.                                                                                                                                 | The execution order itself is user-visible: node start/finish/excluded ordering, trace text/SSE payload order, live running state, nested graph lifecycle ordering, and debugger timing can all be observed. |
-
-Do not "simplify" this into one always-fast policy unless Remote Debugger,
-trace, and CLI streaming runs first get their own golden lifecycle tests,
-nested-subgraph coverage, abort/race coverage, manual debugger/manual SSE
-validation, and benchmark evidence. Custom
-`codeRunner` instances always win; the Node cached CodeRunner is only used when
-no custom runner was supplied. Recording remains supported because the default
-path still emits normal processor events. `runGraph(...)` intentionally ignores
-any untyped `runtimeProfile` property and uses only the default-safe internal
-policy selected by its own observable-run guards.
-
-The fixture speedup pass made that scheduler/cache policy the default omitted
-`createProcessor(...)` path only after compatibility characterization and
-repeated benchmark runs. Use the benchmark commands above for current results.
-
-The full `createProcessor(...)` benchmark used 3 sessions, 15 samples per
-session, 20 measured runs per sample, and 5 warmup runs per sample:
-
-| Fixture row                                      |      Mean |    Median |       p95 | Note                                                                               |
-| ------------------------------------------------ | --------: | --------: | --------: | ---------------------------------------------------------------------------------- |
-| Fresh compatible rollback `createProcessor(...)` | 33.728 ms | 33.817 ms | 35.962 ms | Explicit `runtimeProfile: 'compatible'`.                                           |
-| Fresh default `createProcessor(...)`             | 29.543 ms | 29.671 ms | 32.403 ms | Omitted profile; about 12.4% faster mean than compatible rollback.                 |
-| Reused default `createProcessor(...)`            | 29.321 ms | 29.383 ms | 32.433 ms | Reuse is faster for this run, but backend endpoints usually construct per request. |
-
-The default and compatible paths stayed equivalent in the compatibility
-characterization suite, including callbacks and recorder events for covered
-eligible graphs. Keep Remote Debugger and trace-sensitive runs on compatible
-policy unless their observable ordering has separate coverage.
-
-The omitted-default `createProcessor(...)` policy uses a graph boundary cache
-for direct nested-graph callers. The core `GraphBoundaryCache` helper is used by
-Subgraph, Referenced Graph Alias, and Loop Until definition paths plus
-Subgraph/Referenced Graph Alias runtime input/output map construction. The cache
-is keyed by graph object and cleared with the rest of the processor runtime
-cache; it never stores final outputs. Processors with project references and
-disabled loaded-project caching reset the boundary cache at run start, because
-referenced project boundaries can be reloaded dynamically. Manually constructed
-internal contexts can omit the resolver and nested-graph nodes will fall back to
-uncached boundary derivation. Ordinary graphs without boundary-driven
-nested-graph nodes keep the direct definition-loading path so simple workflows
-do not pay a boundary-cache branch.
-
-`captureNodeTimings` is an optional execution-metadata flag shared with core. It
-adds `durationMs` and split-run `splitRunDurationMs` to `nodeFinish` / `nodeError` events without changing output
-DataValues or project files. Headless `runGraph(...)` and ordinary
-`createProcessor(...)` calls do not capture timings unless the caller passes the
-flag. When `remoteDebugger` is supplied to Node `createProcessor(...)` or
-`runGraph(...)`, the Node package defaults timing capture on so externally
-triggered debugger runs can carry duration metadata to the app; passing
-`captureNodeTimings: false` explicitly still wins. The app-executor overrides
-missing internal run messages back to `false` so the editor's Node executor only
-captures timings when the `Show node run durations` app setting asks for them.
-Debugger processor attachments must forward this metadata on both successful
-`nodeFinish` events and normalized `nodeError` payloads; do not rebuild error
-messages in the debugger layer in a way that drops `durationMs` or split-run `splitRunDurationMs`.
-
-Remote Debugger transport uses a display-safe serializer before writing websocket messages. The serializer prepares a structural-sharing display payload: JSON-safe branches are reused instead of cloned, while branches with explicit `undefined`, circular references, `BigInt`, functions, symbols, `NaN`, infinities, debugger sentinel-shaped user values, boxed primitive objects, throwing getters, or other unsafe values are replaced with display placeholders or cloned to preserve legacy display shape. Lifecycle events are still sent instead of being dropped. Runtime outputs, project YAML, and debugger wire message shape stay unchanged.
-
-The transport benchmark lives at
-[`packages/node/bench/debuggerTransport.bench.ts`](../packages/node/bench/debuggerTransport.bench.ts)
-and runs with `yarn workspace @valerypopoff/rivet2-node run bench:debugger-transport`.
-It asserts the new serializer's parsed websocket payload matches the old sanitize-then-stringify shape before timing either path. On the local Windows/Node 22.22.3 run that introduced the structural-sharing path:
-
-| Case                            | Old ms/event | New ms/event | Speedup | Bytes/event |
-| ------------------------------- | -----------: | -----------: | ------: | ----------: |
-| nodeFinish nested object output |       0.1291 |       0.1308 |   0.99x |       31827 |
-| graphFinish subgraph outputs    |       0.0604 |       0.0599 |   1.01x |       15161 |
-| nodeStart fan-in inputs         |       0.1220 |       0.1139 |   1.07x |       27734 |
-| non-json-safe expression output |       0.0051 |       0.0058 |   0.88x |         856 |
-
-Large debugger outputs can still make Subgraph node `duration` exceed the sum of child node `durationMs`: the debugger must inspect and serialize values that it displays. The optimization trims clone allocation for common JSON-safe branches, but the measured serialization win is modest and it does not make Remote Debugger transport free.
-
-Omitted-default promotion is guarded by
-[`packages/node/test/defaultSafeCompatibility.test.ts`](../packages/node/test/defaultSafeCompatibility.test.ts).
-That suite compares omitted default and explicit compatible one-shot
-`createProcessor(...)` runs for final outputs, callback-visible events,
-recorder events after serialization, partial-output callbacks, user-input
-callbacks, global-set events, raised user events, Code/Expression errors,
-aborts, trace fallback, Remote Debugger fallback, custom CodeRunner ownership,
-custom `projectReferenceLoader` behavior, and concurrent runs over the same
-project object. Dynamic graph-dispatch fixtures such as `Call Graph` and
-`Referenced Graph Alias` also have output-equivalence guards that intentionally
-do not pin independent root-node event order. Recorder parity is checked
-against the serialized replay shape because JSON cannot preserve `undefined`
-object properties. Subgraph node `duration` outputs are treated as
-timing-dependent values, not exact compatibility values. Loaded-project
-reference caching is deliberately not part of the default policy when a custom
-`projectReferenceLoader` is present because it can reduce observable loader
-call counts inside one run.
+Use a consistent fixture, worker count, memory limit and CPU quota when
+comparing results. Record the environment with the benchmark output. Measure
+debugger payload parity and serialization separately with
+`yarn workspace @valerypopoff/rivet2-node run bench:debugger-transport`.
 
 ## `@valerypopoff/rivet-app` (`packages/app/`)
 
@@ -561,7 +328,6 @@ Desktop IDE frontend plus Tauri app packaging layer.
 
 ### Package metadata
 
-- Version: `2.44.0`
 - Private: yes
 
 ### Runtime shape
@@ -593,30 +359,19 @@ Desktop IDE frontend plus Tauri app packaging layer.
 - remembered editor-view persistence is handled app-side through `src/state/projectEditor.ts`, `src/hooks/useSyncCurrentProjectEditorState.ts`, and `src/hooks/useRestorePersistedWorkspace.ts` rather than through project-file serialization
 - platform-specific capabilities are split under `src/utils/platform/*`; the old `nativeApp.ts` barrel has been removed so desktop integrations import only the capability they actually use
 - because the app's Vite dev/build path resolves `@valerypopoff/rivet2-core` to core source, browser-reachable provider dependencies that are imported by core Chat v2 code may also need visibility in `packages/app/package.json`; `@ai-sdk/openai-compatible` is intentionally listed in both core and app for that PnP/Vite source-resolution boundary
-- the Tauri backend under `src-tauri/` also vendors the two small Tauri v1 plugin crates it depends on under `src-tauri/vendor/` to avoid current Cargo/git-workspace metadata breakage from the upstream plugins workspace template
+- [Tauri packaging](BUILD-AND-CI.md#tauri-build-and-packaging) owns native plugins, capabilities and updater compatibility.
 
 ### Branding assets
 
 - The source UI mark is [`packages/app/src-tauri/icons/rivet-2-logo-no-background.svg`](../packages/app/src-tauri/icons/rivet-2-logo-no-background.svg). It is the Rivet shape with no underlay, and consumers should color the paths for their background. The app's dark welcome screen imports a white copy at [`packages/app/src/rivet-2-logo-no-background.svg`](../packages/app/src/rivet-2-logo-no-background.svg), the plugin catalog uses a white copy at [`packages/app/src/assets/vendor_logos/rivet-logo.svg`](../packages/app/src/assets/vendor_logos/rivet-logo.svg), and the docs navbar uses a black copy at [`packages/docs/static/img/logo.svg`](../packages/docs/static/img/logo.svg).
 - The source icon mark is [`packages/app/src-tauri/icons/rivet-2-logo-background.svg`](../packages/app/src-tauri/icons/rivet-2-logo-background.svg). It includes the black square background and is the source for app icons, favicons, and other fixed icon surfaces.
-- Desktop app and installer icons are generated assets under [`packages/app/src-tauri/icons/`](../packages/app/src-tauri/icons/) and are referenced from `tauri.conf.json` through the `tauri.bundle.icon` list. Keep the existing filenames when replacing them, including the Windows `Square*Logo.png` and `StoreLogo.png` assets. Generate them from a 1024x1024 PNG rendered from `rivet-2-logo-background.svg` with `yarn workspace @valerypopoff/rivet-app exec tauri icon <source-png> -o src-tauri/icons`.
+- Desktop app and installer icons are generated assets under [`packages/app/src-tauri/icons/`](../packages/app/src-tauri/icons/) and are referenced from `tauri.conf.json` through the `bundle.icon` list. Keep the existing filenames when replacing them, including the Windows `Square*Logo.png` and `StoreLogo.png` assets. Generate them from a 1024x1024 PNG rendered from `rivet-2-logo-background.svg` with `yarn workspace @valerypopoff/rivet-app exec tauri icon <source-png> -o src-tauri/icons`.
 - The web app public icons mirror the generated desktop icon set: [`packages/app/public/favicon.png`](../packages/app/public/favicon.png), [`packages/app/public/favicon.ico`](../packages/app/public/favicon.ico), [`packages/app/public/Square284x284Logo.png`](../packages/app/public/Square284x284Logo.png), [`packages/app/public/Square310x310Logo.png`](../packages/app/public/Square310x310Logo.png), and [`packages/app/public/rivet-icon-macos.png`](../packages/app/public/rivet-icon-macos.png). `packages/app/index.html` and `packages/app/public/manifest.json` read these by their checked-in filenames.
 - The documentation site uses [`packages/docs/static/img/logo.svg`](../packages/docs/static/img/logo.svg), [`packages/docs/static/img/favicon.png`](../packages/docs/static/img/favicon.png), [`packages/docs/static/img/social-card.png`](../packages/docs/static/img/social-card.png), and [`packages/docs/static/img/logo-banner-wide.png`](../packages/docs/static/img/logo-banner-wide.png). Docusaurus reads these through `packages/docs/docusaurus.config.js`; the checked-in static images are the source of truth for social cards and banner images.
 - Documentation logo assets use the black no-background mark by default. [`packages/docs/src/css/custom.css`](../packages/docs/src/css/custom.css) inverts `img/logo.svg` in dark mode so the logo is white on dark backgrounds without adding an underlay. The docs social-card and wide-banner PNGs use the white no-background mark on a black background.
 - There is no single checked-in logo generator yet. When the Rivet 2 logo changes, update the colored SVG copies, regenerate the Tauri icon set from the background SVG, refresh the app public icons, and update the docs static images together so the desktop shell, installer, web app, and documentation site stay visually aligned.
 
-### Desktop version metadata
-
-The desktop app package version is the version developers should bump first.
-Tauri still reads `packages/app/src-tauri/tauri.conf.json` `package.version`
-when naming installer bundles, and the Rust package version is tracked in
-`packages/app/src-tauri/Cargo.toml` / `Cargo.lock`. Those secondary files are
-generated from `packages/app/package.json` by
-[`scripts/sync-desktop-version.mjs`](../scripts/sync-desktop-version.mjs).
-Run `yarn sync:desktop-version` after bumping the app package version if you
-want the generated metadata checked in. The release workflows and Tauri
-`prepare:tauri` path also run the sync automatically before building, so stale
-Tauri metadata cannot publish mis-versioned Windows filenames.
+See [desktop release checks](BUILD-AND-CI.md#tauri-build-and-packaging) for native metadata and packaged sidecars.
 
 ## `@valerypopoff/rivet-app-executor` (`packages/app-executor/`)
 
@@ -626,7 +381,6 @@ Node sidecar process used by the desktop app for Node-capable execution.
 
 ### Package metadata
 
-- Version: `2.27.0`
 - Bin: `./bin/executor-bundle.cjs`
 
 ### Main behavior
@@ -731,7 +485,6 @@ Operational CLI for running or serving Rivet graphs.
 
 ### Package metadata
 
-- Version: `2.38.0`
 - Source entry: `src/cli.ts`
 - Published bin mapping: `rivet -> bin/cli.js`
 - Types: `dist/types/cli.d.ts`
@@ -849,33 +602,9 @@ The CLI Docker image entrypoint runs the globally installed `rivet` binary as `r
 
 ## `@valerypopoff/rivet2-evaluations` (`packages/evaluations/`)
 
-### Role
-
-Portable, executor-agnostic evaluation engine shared by the app, CLI, and host integrations.
-
-### Package metadata
-
-- Version: `2.38.0`
-- Main: `dist/cjs/bundle.cjs`
-- Module: `dist/esm/index.js`
-- Types: `dist/types/index.d.ts`
-
-### What it contains
-
-- suite, typed-dataset, case, evaluator, assertion, threshold, run, baseline, recording, and store contracts
-- `runEvaluationSuite(...)`, `runEvaluationCases(...)`, and bounded scheduling helpers
-- strict portable-JSON, binding, assertion, evaluator-result, threshold, and run normalization
-- canonical execution provenance and compact baseline snapshots
-- versioned dataset JSON and suite-plus-dataset bundle transfer
-- executor-agnostic `EvaluationGraphRunner`, run-evidence `EvaluationRunStore`, and complete instance-persistence `EvaluationStore` interfaces
-
-### Runtime model
-
-The runner maps an evaluation dataset into a target graph, executes every enabled case for the configured trials, and then either applies pass/fail checks or combines evaluator-graph scores. Evaluators use explicit Graph Input bindings from target outputs, dataset fields, or evaluation-context objects; the five-input legacy context envelope remains a compatibility fallback. The graph-facing scoring contract is 0–100, while stored aggregates remain normalized internally.
-
-Execution, quality, and accounting are independent result dimensions. A benchmark runs only the target and deliberately reports quality as not evaluated. Hosts supply the actual graph runtime and persistence. `EvaluationRunStore` is the narrow evidence/history contract used by non-UI callers; `EvaluationStore` extends it with the reusable library of suites, datasets, compact baselines, and legacy-project migration markers so an app or hosted wrapper has one database ownership seam. `normalizeEvaluationLibrary()` is the shared recovery/de-duplication boundary for built-in and hosted stores; it also removes baselines whose suite is absent. Dataset-snapshot validation enforces a matching nonempty project scope, a valid creation timestamp, and a fingerprint derived from the canonical dataset content before historical evidence can be stored. The package owns validation, bounded scheduling, cancellation, stable ordering, aggregation, provenance, and portable result contracts.
-
-The Rivet app keeps evaluation resources and retained artifacts in its active `EvaluationStore`. Desktop and standalone browser installations use separate IndexedDB profiles. A wrapper can inject a tenant-backed store. The CLI consumes an exported suite-plus-dataset bundle with `rivet evaluations run --project <file> --suite-file <bundle>`.
+This package owns portable suites, datasets, assertions, evaluators, provenance
+and baselines. The host supplies an `EvaluationGraphRunner` and storage.
+See [Evaluations](EVALUATIONS.md) for scheduling, store contracts and upgrades.
 
 ## `packages/docs/`
 
@@ -887,7 +616,6 @@ a crawler, credentials, or a server-side search API.
 
 ### Package metadata
 
-- Version: `2.34.3`
 - Private: yes
 
 ### Script surface
@@ -973,43 +701,11 @@ describe the current Rivet 2 surface:
 When those implementation contracts change, update `packages/docs/docs/` and
 this developer-doc package reference together.
 
-## `scripts/publish-npm-packages.mjs`
+## Publishing
 
-Although not itself a package, this root script is part of the operational package story.
-
-Current behavior:
-
-- refuses to run on a dirty git tree unless `--skip-clean-check` is passed
-- verifies the public package names and lockstep package versions
-- verifies that the CLI Dockerfile fallback matches that lockstep version
-- rejects non-semver versions and versions outside major `2`
-- validates built outputs for `@valerypopoff/rivet2-core`, `@valerypopoff/rivet2-node`, `@valerypopoff/rivet2-evaluations`, and `@valerypopoff/rivet2-cli`
-- stages clean npm package directories from built artifacts
-- rewrites internal `workspace:^` dependencies to the same public `^2.x` package version
-- skips package versions that already exist on npm
-- publishes only core, node, Evaluations, and cli under the `@valerypopoff` scope
-
-The lockstep version check reads the package manifests directly. For a
-main-branch npm release, update all four public package versions together:
-`packages/core/package.json`, `packages/node/package.json`,
-`packages/evaluations/package.json`, and `packages/cli/package.json`. The desktop
-app version in `packages/app/package.json` is separate and drives Windows
-installer filenames, not npm package publishing.
-
-It does not publish the app, the app executor, or Docker images. The main-branch
-npm workflow is the canonical automation path for this script. That workflow
-verifies a clean checkout before installing dependencies, then verifies after
-the build that only Yarn install-state artifacts and generated publish artifacts
-changed. It then calls this script with `--skip-clean-check` because the workflow
-owns its own post-build clean-tree check. Publishing uses the configured
-`NPM_TOKEN` secret or npm trusted publishing. It intentionally does not preflight
-with `npm whoami`, because npm treats that as an account-identity operation that
-bypass-2FA granular publish tokens cannot perform. That check excludes
-`.yarn/install-state.gz`, `packages/core/dist`, `packages/node/dist`,
-`packages/evaluations/dist`, `packages/cli/dist`, `packages/cli/bin`, and
-`packages/cli/tsconfig.tsbuildinfo` outputs, but it does not exclude the tracked
-`.yarn/cache`, `.pnp.cjs`, or `.pnp.loader.mjs` inputs. Yarn-generated drift in
-those files should block publishing until it is committed.
+Use the [npm publish process](BUILD-AND-CI.md#scriptspublish-npm-packagesmjs)
+for registry packages. The local artifact script below stages compiled files
+for consumers of a particular checkout.
 
 ## `scripts/create-built-package-artifacts.mjs`
 
@@ -1043,18 +739,3 @@ record the configured source ref.
 The script intentionally does not build workspaces itself; callers should run
 the matching root build target first. This keeps Dockerfiles explicit about
 which build layers are expensive and cacheable.
-
-## Package-Level Refactor Guidance
-
-The five private Studio Server packages are documented in
-[Studio Server repository structure](./studio-server/repo-structure.md) and
-[architecture](./studio-server/architecture.md). They are part of this monorepo,
-but are not members of the public npm publication set. Their API, web, executor,
-shared, and bootstrap responsibilities must be included when changing a public
-Rivet host/runtime boundary.
-
-- Treat `core` as the compatibility center of gravity.
-- Treat `node` as the Node-default runtime adapter, not just a re-export package.
-- Treat `app-executor` as a runtime package, not a build artifact.
-- Treat `cli` as an operational wrapper around `rivet-node` rather than an independent execution engine.
-- Treat `evaluations` as both a test runner and a persistence format owner for test data.

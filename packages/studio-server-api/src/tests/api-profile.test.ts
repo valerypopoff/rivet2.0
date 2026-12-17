@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Pool } from 'pg';
+import type { UiComponentId, NodeId } from '@valerypopoff/rivet2-node';
 import { mutationRequestText } from '../../../studio-server-shared/workflow-mutation-contract.js';
 import type { WorkflowFolderItem } from '../../../studio-server-shared/workflow-types.js';
 import { getActiveHttpExecutionCount } from '../active-http-executions.js';
@@ -21,6 +24,7 @@ import { createProxySettingsSnapshot } from '../proxy-settings-snapshot.js';
 import { publicRouteSettingsRepository } from '../public-route-settings.js';
 import { createPublishedExecutionAdmission, getPublishedExecutionAdmission } from '../published-execution-admission.js';
 import { MAX_EVALUATION_RECORDING_BYTES } from '../routes/workflows/evaluation-runs.js';
+import { getWorkflowExecutionSources } from '../routes/workflows/execution-storage.js';
 import type { HostedProcessorInput } from '../routes/workflows/hosted-processor.js';
 import { MAX_LOCAL_EDITOR_RECORDING_REQUEST_BYTES } from '../routes/workflows/local-editor-recording-limits.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
@@ -29,7 +33,7 @@ import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-even
 import { disposeRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
 import { writeRuntimeLimitSettings } from '../runtime-limit-settings.js';
 import { createHttpError } from '../utils/httpError.js';
-import { isWebAppSocketRouteEnabled } from '../web-app-action-websocket.js';
+import { initializeWebAppActionWebSockets, isWebAppSocketRouteEnabled } from '../web-app-action-websocket.js';
 import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import { writeWorkflowEndpointAuthSettings } from '../workflow-endpoint-auth-settings.js';
 import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
@@ -47,7 +51,14 @@ import type { InMemoryAppSettingsBackend } from './helpers/memory-settings-backe
 import { withScopedEnv } from './helpers/runtime-library-harness.js';
 import { seedDeploymentStorageSettings } from './helpers/seed-deployment-storage.js';
 import {
+  closeWebSocket,
+  connectWebSocket,
+  expectWebSocketConnectionFailure,
+  waitForWebSocketMessages,
+} from './helpers/websocket-harness.js';
+import {
   createWebAppProject,
+  createWebAppProjectWithUiGraphs,
   extractWebAppRevisionKey,
   serializeWebAppProject,
   WEB_APP_TEST_ACTION_COMPONENT_ID,
@@ -69,6 +80,8 @@ test.after(async () => {
 const fixtureKey = 'routing-test-key';
 const relevantEnvKeys = [
   'RIVET_KEY',
+  'RIVET_ENABLE_DEVELOPMENT_AUTH',
+  'RIVET_DEVELOPMENT_AUTH_CLIENTS',
   ...apiRoutingEnvKeys,
   'RIVET_REFERENCE_RECOVERY_ENABLED',
   'RIVET_CORS_ALLOWED_ORIGINS',
@@ -1301,6 +1314,291 @@ test('enforced replies require worker custody or terminal handoff and never wait
       assert.deepEqual(recordingMemory.snapshot(), initial);
     } finally {
       await worker.close();
+    }
+  });
+});
+
+test('published web app requests fail closed without disclosing a policy lookup failure', async (t) => {
+  await withApiEnv({}, async () => {
+    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
+    const failure = new Error('private database detail');
+    const diagnostics = t.mock.method(console, 'error', (..._args: unknown[]) => {});
+    t.mock.method(await getWorkflowExecutionSources(), 'resolveWebAppAccessPolicy', async () => {
+      throw failure;
+    });
+    const server = await startServer('combined');
+    try {
+      for (const path of ['', '/app.json', '/actions/run']) {
+        const response = await fetch(server.baseUrl + '/apps/lookup-failure' + path, {
+          method: path === '/actions/run' ? 'POST' : 'GET',
+        });
+        assert.equal(response.status, 500, path);
+        const body = await response.text();
+        assert.doesNotMatch(body, /private database detail/);
+        assert.match(body, /Internal server error/);
+      }
+      assert.ok(diagnostics.mock.calls.some((call) => call.arguments.includes(failure)));
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+async function signInWebAppVisitor(baseUrl: string, email: string) {
+  const headers = { ...trustedProxyHeaders(), 'x-rivet-client-ip': '127.0.0.1' };
+  const login = await fetch(baseUrl + '/apps/private-app?auth_action=login', { headers, redirect: 'manual' });
+  assert.equal(login.status, 302);
+  const state = new URL(login.headers.get('location')!).searchParams.get('state');
+  assert.ok(state);
+  const provider = await fetch(baseUrl + '/apps/auth/dummy', {
+    method: 'POST',
+    headers,
+    body: new URLSearchParams({ state, email }),
+    redirect: 'manual',
+  });
+  assert.equal(provider.status, 303);
+  const callback = await fetch(baseUrl + provider.headers.get('location'), {
+    headers: { ...headers, cookie: login.headers.get('set-cookie')!.split(';')[0]! },
+    redirect: 'manual',
+  });
+  assert.equal(callback.status, 303);
+  const cookie = callback.headers.get('set-cookie')?.match(/rivet_web_app_oauth_session=[^;]+/)?.[0];
+  assert.ok(cookie);
+  return { headers: { ...headers, cookie } };
+}
+
+test('public access opens only the published web app, isolates visitors and revokes pending access on save', async () => {
+  const env = {
+    RIVET_SERVER_UI_AUTH_MODE: 'key',
+    RIVET_ENABLE_DEVELOPMENT_AUTH: 'true',
+    RIVET_DEVELOPMENT_AUTH_CLIENTS: '127.0.0.1',
+  };
+  await withApiEnv(env, async () => {
+    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
+    const { storage, rivetNode } = managedFixture;
+    await storage.initializeWorkflowStorage();
+    const item = await storage.createWorkflowProjectItem('', 'Public web app');
+    const loaded = await storage.loadHostedProject(item.absolutePath);
+    const project = createWebAppProjectWithUiGraphs(rivetNode, loaded.contents, [
+      [WEB_APP_TEST_UI_GRAPH_ID, 'Public'],
+      ['private-graph', 'Private'],
+    ]);
+    await storage.saveHostedProject({
+      projectPath: item.absolutePath,
+      contents: serializeWebAppProject(rivetNode, project),
+      datasetsContents: loaded.datasetsContents,
+    });
+    const allowedEmails = ['member@example.com'];
+    const published = await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'open-app', allowedEmails: ['*@*', ...allowedEmails] },
+      { uiGraphId: 'private-graph', slug: 'private-app', allowedEmails },
+    ]);
+    const server = await startServer('combined');
+    const { baseUrl } = server;
+    const url = baseUrl + '/apps/open-app';
+    const socketUrl = url.replace('http:', 'ws:') + '/actions/ws';
+    const headers = { origin: baseUrl };
+    let sockets: Awaited<ReturnType<typeof initializeWebAppActionWebSockets>> | undefined;
+    const connections: Awaited<ReturnType<typeof connectWebSocket>>[] = [];
+    let upload: http.ClientRequest | undefined;
+    try {
+      sockets = await initializeWebAppActionWebSockets(server.server);
+      const html = await fetch(url);
+      assert.equal(html.status, 200);
+      const visitor = html.headers.get('set-cookie');
+      assert.ok(visitor);
+      assert.match(visitor, /HttpOnly/i);
+      assert.match(visitor, /Path=\/apps;/);
+      const cookie = visitor.split(';')[0]!;
+      const action = {
+        componentId: WEB_APP_TEST_ACTION_COMPONENT_ID,
+        revisionKey: extractWebAppRevisionKey(await html.text()),
+        state: { prompt: 'public action' },
+        storage: {},
+      };
+      const appJson = await fetch(url + '/app.json');
+      assert.equal(appJson.status, 200);
+      assert.equal(appJson.headers.get('cache-control'), 'no-store');
+      assert.doesNotMatch(await appJson.text(), /member@example\.com/);
+      assert.equal((await fetch(baseUrl + '/apps/private-app', { headers: { cookie } })).status, 401);
+      assert.equal((await fetch(baseUrl + '/apps-latest/open-app')).status, 401);
+      const member = await signInWebAppVisitor(baseUrl, 'Member@example.com');
+      const outsider = await signInWebAppVisitor(baseUrl, 'outsider@example.com');
+      const draft = baseUrl + '/apps-latest/open-app/app.json';
+      assert.equal((await fetch(draft, member)).status, 200);
+      assert.equal((await fetch(draft, outsider)).status, 403);
+      assert.equal((await fetch(url + '/app.json', outsider)).status, 200);
+      const run = (origin: string) => fetch(url + '/actions/run', {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify(action),
+      });
+      assert.equal((await run('https://other.example')).status, 403);
+      const result = await run(baseUrl);
+      assert.equal(result.status, 200);
+      const payload = await result.json();
+      assert.deepEqual(payload.statePatch, { result: 'public action' });
+      assert.deepEqual(payload.outputs, {});
+      const management = await fetch(baseUrl + '/api/workflows/projects/web-apps/access', {
+        method: 'PATCH',
+        headers: { ...trustedProxyHeaders(), cookie, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(management.status, 403);
+      const latestSocket = socketUrl.replace('/apps/', '/apps-latest/');
+      assert.equal((await expectWebSocketConnectionFailure(latestSocket, { headers })).statusCode, 401);
+      const crossOrigin = await expectWebSocketConnectionFailure(socketUrl, { headers: { origin: 'https://other.example' } });
+      assert.equal(crossOrigin.statusCode, 403);
+
+      const requestId = randomUUID();
+      const start = async (visitorCookie: string, prompt: string) => {
+        const socket = await connectWebSocket(socketUrl, { headers: { ...headers, cookie: visitorCookie } });
+        connections.push(socket);
+        const ready = waitForWebSocketMessages(socket, ['server.ready']);
+        socket.send(JSON.stringify({ type: 'client.hello', protocolVersion: 1 }));
+        await ready;
+        const completed = waitForWebSocketMessages(socket, ['action.completed'], {
+          parser(raw) {
+            const frame = JSON.parse(raw.toString());
+            return { message: frame.type, data: frame.statePatch };
+          },
+        });
+        socket.send(JSON.stringify({ type: 'action.start', requestId, ...action, state: { prompt } }));
+        return (await completed).at(-1)?.data;
+      };
+      assert.deepEqual(await start(cookie, 'first'), { result: 'first' });
+      assert.deepEqual(await start(cookie, 'retry'), { result: 'first' });
+      const other = await fetch(url);
+      const otherCookie = other.headers.get('set-cookie')!.split(';')[0]!;
+      await other.text();
+      assert.deepEqual(await start(otherCookie, 'second'), { result: 'second' });
+      assert.deepEqual(await start('', 'no cookie'), { result: 'no cookie' });
+      assert.deepEqual(await start('', 'new connection'), { result: 'new connection' });
+
+      // Wait until the parser has admitted this body before removing public access.
+      const signal = AbortSignal.timeout(10_000);
+      const incoming = once(server.server, 'request', { signal });
+      upload = http.request(url + '/actions/run', {
+        method: 'POST',
+        headers: { ...headers, cookie, 'content-type': 'application/json' },
+        signal,
+      });
+      const uploadResponse = once(upload, 'response');
+      const body = JSON.stringify(action);
+      upload.write(body.slice(0, 1));
+      const [request] = await incoming;
+      if (!request.readableFlowing) await once(request, 'resume', { signal });
+      const revoked = Promise.all(connections.map((socket) => once(socket, 'close', { signal })));
+
+      const response = await fetch(baseUrl + '/api/workflows/projects/web-apps/access', {
+        method: 'PATCH',
+        headers: { ...operatorSessionHeaders(), 'content-type': 'application/json' },
+        body: JSON.stringify({
+          relativePath: item.relativePath,
+          preconditions: {
+            expectedProjectId: published.projectMetadataId,
+            expectedPublicationVersion: published.settings.publicationVersion,
+          },
+          accessUpdates: [{ uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, allowedEmails }],
+        }),
+      });
+      assert.equal(response.status, 200, await response.text());
+      upload.end(body.slice(1));
+      const [denied] = await uploadResponse;
+      denied.resume();
+      assert.equal(denied.statusCode, 401);
+      for (const [code] of await revoked) assert.equal(code, 1008);
+      assert.equal((await fetch(url + '/app.json', member)).status, 200);
+      assert.equal((await fetch(url + '/app.json', outsider)).status, 403);
+      assert.equal((await fetch(url, { headers: { cookie } })).status, 401);
+      assert.equal((await fetch(url + '/app.json')).status, 401);
+      assert.equal((await run(baseUrl)).status, 401);
+      assert.equal((await expectWebSocketConnectionFailure(socketUrl, { headers: { ...headers, cookie } })).statusCode, 401);
+    } finally {
+      upload?.destroy();
+      connections.forEach(closeWebSocket);
+      await sockets?.dispose();
+      await storage.flushWorkflowExecutionRecordingPersistence();
+      await server.close();
+    }
+  });
+});
+
+test('public HTTP actions in the execution worker expose only mapped results and handle Chat state', async () => {
+  await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
+    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
+    const { storage, rivetNode } = managedFixture;
+    await storage.initializeWorkflowStorage();
+    const item = await storage.createWorkflowProjectItem('', 'Public action boundaries');
+    const loaded = await storage.loadHostedProject(item.absolutePath);
+    const project = createWebAppProject(rivetNode, loaded.contents, 'Chat');
+    const graphId = project.metadata.mainGraphId!;
+    const graph = project.graphs[graphId]!;
+    graph.nodes.push({
+      ...graph.nodes[0]!,
+      id: 'history' as NodeId,
+      data: { id: 'history', dataType: 'chat-message[]' },
+    });
+    const chatId = 'chat' as UiComponentId;
+    const secret = 'internal-literal-for-test';
+    project.uiGraphs![WEB_APP_TEST_UI_GRAPH_ID]!.components.push(
+      {
+        id: 'unmapped' as UiComponentId,
+        type: 'button',
+        label: 'Run',
+        action: { type: 'runGraph', graphId, inputs: { input: { type: 'literal', value: secret } } },
+      },
+      {
+        id: chatId,
+        type: 'chat',
+        action: { type: 'runGraph', graphId, userInputId: 'input', historyInputId: 'history', responseOutputId: 'value' },
+      },
+    );
+    await storage.saveHostedProject({
+      projectPath: item.absolutePath,
+      contents: serializeWebAppProject(rivetNode, project),
+      datasetsContents: loaded.datasetsContents,
+    });
+    await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'chat-boundary', allowedEmails: ['*@*'] },
+    ]);
+    const executionRuntime = new HostedExecutionRuntime('execution', 1);
+    const server = await startServer('execution', { executionRuntime });
+    try {
+      await executionRuntime.prepare();
+      const url = server.baseUrl + '/apps/chat-boundary';
+      const html = await (await fetch(url)).text();
+      const revisionKey = extractWebAppRevisionKey(html);
+      assert.ok(!html.includes(secret));
+      assert.ok(!(await (await fetch(url + '/app.json')).text()).includes(secret));
+      const run = async (componentId: string, state: Record<string, unknown>) => {
+        const response = await fetch(url + '/actions/run', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: server.baseUrl },
+          body: JSON.stringify({ componentId, revisionKey, state }),
+        });
+        const result = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(result));
+        return result;
+      };
+      const button = await run('unmapped', {});
+      assert.deepEqual(button.outputs, {});
+      assert.deepEqual(button.statePatch, {});
+      const key = rivetNode.getUiGraphChatMessagesStateKey(chatId);
+      const prompt = { role: 'user', content: 'hello' };
+      const chat = await run(chatId, { [key]: [prompt] });
+      assert.deepEqual(chat.outputs, {});
+      assert.deepEqual(chat.statePatch, {
+        [key]: [prompt, { role: 'assistant', content: 'hello' }],
+      });
+      await writeWebAppAuthSettings({ mode: 'ui-gate' });
+      assert.equal((await fetch(url + '/app.json')).status, 401);
+      await writeWebAppAuthSettings({ mode: 'none' });
+      assert.equal((await run('unmapped', {})).outputs.value.value, secret);
+    } finally {
+      await server.close();
+      await executionRuntime.close();
+      await storage.flushWorkflowExecutionRecordingPersistence();
     }
   });
 });

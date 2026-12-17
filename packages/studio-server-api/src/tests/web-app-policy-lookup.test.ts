@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
 
+import { matchesWebAppBinding } from '../routes/workflows/web-app-execution.js';
 import {
   createWebAppSocketPolicyLookupCoordinator,
   createWebAppSocketPolicyRecheckScheduler,
@@ -15,6 +16,26 @@ function deferred<T>() {
   });
   return { promise, reject, resolve };
 }
+
+test('republishing cannot grant new visitors access to a previous revision cached under the same app ID', () => {
+  const policy = {
+    projectVirtualPath: '/reader',
+    uiGraphId: 'reader',
+    bindingId: 'app-1',
+    publishedRevisionKey: 'new',
+    allowedEmails: ['*@*'],
+  };
+  const cached = {
+    projectVirtualPath: policy.projectVirtualPath,
+    webAppBindingId: policy.bindingId,
+    webAppUiGraphId: policy.uiGraphId,
+    revisionKey: 'old',
+  };
+  assert.equal(matchesWebAppBinding(policy, cached, 'published'), false);
+  assert.equal(matchesWebAppBinding(policy, cached, 'pinned'), true);
+  assert.equal(matchesWebAppBinding(policy, cached, 'latest'), true);
+  assert.equal(matchesWebAppBinding({ ...policy, bindingId: 'app-2' }, cached, 'pinned'), false);
+});
 
 test('web-app socket policy lookups share background reads but never reuse them for fresh commands', async () => {
   const lookups = createWebAppSocketPolicyLookupCoordinator(1, 100);

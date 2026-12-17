@@ -10,7 +10,6 @@ export type ManagedEndpointPointerCacheEntry = {
   releaseId?: string;
   endpointAccess?: 'public' | 'internal';
   webAppUiGraphId?: string;
-  webAppAllowedEmails?: string[];
   webAppId?: string;
 };
 

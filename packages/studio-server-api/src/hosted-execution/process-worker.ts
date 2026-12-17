@@ -2,7 +2,6 @@ import {
   createProcessor,
   prepareRivetWebAppAction,
   createRivetStoredValueSnapshotStore,
-  resolveUiGraphActionOutputStatePatch,
   getRivetWebAppActionErrorResponseTrace,
   createDebuggerProcessorAttachments,
   stringifyDebuggerMessage,
@@ -12,6 +11,7 @@ import {
   type ExecutionRecorder,
 } from '@valerypopoff/rivet2-node';
 import { ExecutionSession } from '../routes/workflows/execution-session.js';
+import { webAppHttpResult } from '../routes/workflows/web-app-http-result.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
 import { encodeWorkflowResponse, withWorkflowDuration } from '../routes/workflows/workflow-response.js';
 import { getWorkflowRecordingCreatedAt } from '../../../studio-server-shared/workflow-recording-time.js';
@@ -276,11 +276,7 @@ async function run(
   if (profile) profile.setupMs = executionBegan - began;
   const snapshot = await session.run((outputs, graphSettled) => {
     if (request.httpAction) {
-      actionResult = {
-        outputs,
-        statePatch: resolveUiGraphActionOutputStatePatch(request.httpAction.action, outputs),
-        storagePatch: browserStorage?.getPatch() ?? {},
-      };
+      actionResult = webAppHttpResult(request.httpAction, outputs, browserStorage?.getPatch() ?? {});
       return;
     }
     const elapsed = process.hrtime.bigint() - request.requestStartedNs;

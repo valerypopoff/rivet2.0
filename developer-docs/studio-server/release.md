@@ -24,17 +24,35 @@
 
 ## Storage prerequisites
 
-Staging and production already use PostgreSQL and S3-compatible object storage.
+Staging and production use PostgreSQL and S3-compatible object storage.
 Keep the Helm schema migration hook enabled.
-[Endpoint statistics](recording-search-performance.md#run-statistics-by-endpoint-and-project)
-group retained runs by the endpoint name recorded at execution time. Moving
-the same name to another project requires no backfill.
 
 For a self-hosted server that still uses files or SQLite, complete the
 [offline transfer and verification](server-stack.md#upgrading-older-installations)
 with the documented older revision before installing current images.
 The [desktop Evaluations import](../EVALUATIONS.md#desktop-upgrades) runs in
 the desktop app and has no server deployment step.
+
+### Schema compatibility
+
+Read the candidate's [migration definitions](../../packages/studio-server-api/src/routes/workflows/managed/schema-migrations.ts)
+and [chart defaults](../../deploy/studio-server/helm/values.yaml) together.
+
+- `CURRENT_MANAGED_WORKFLOW_SCHEMA_VERSION` is the migration target. Both
+  ordinary `workflowSchema.compatibility` bounds must equal that target.
+  The migration Job always requires the exact target.
+- `MINIMUM_ROLLBACK_COMPATIBLE_MANAGED_WORKFLOW_SCHEMA_VERSION` is the
+  oldest predecessor reader that can safely serve data written by the
+  candidate. It does not select an image or authorize rollback by itself.
+  Check the actual predecessor and candidate digests, release manifest and
+  [supported transitions](../../deploy/studio-server/scripts/lib/schema-compatibility-probe.mjs).
+  Only a qualified expansion can widen the serving window.
+- If a reader is incompatible or unidentified, stop the rolling upgrade.
+  Plan a maintenance release. Drain accepted work, stop older readers and
+  maintenance processes, and verify a matching metadata and object backup.
+  Additive SQL can still change how readers interpret stored data or which
+  blobs cleanup must protect. See [recording handoffs](recording-durability.md#activation-and-rollback)
+  and [recovery](#failure-and-recovery).
 
 ## Pull request verification
 

@@ -1,17 +1,9 @@
-# Execution and Evaluation ownership refactor
+# Execution and Evaluation ownership
 
-This guide describes the existing execution/Evaluation ownership work. For the
-2026-10-24 pre-refactor contract covering current bundle editor routing, Remote
-Debugger and playback, use the
-[functional baseline](./EXECUTION-ROUTING-BEHAVIOR-BASELINE.md). The implemented
-coordination refactor is documented in [Execution coordination](./EXECUTION-COORDINATION.md),
-including the canonical store, shared lifetime policy and local evidence limits.
-
-This refactor changes ownership, not execution semantics or transport policy.
-Browser repaint yields, local recording playback, supported frozen outputs,
-external debugger observation, hosted recording ownership and Evaluation-owned
-persistence remain intentional differences. No second socket owner, Evaluation
-engine, generic repository, or cross-run compiled-plan cache is introduced.
+Use this matrix to choose the owner of capture, cancellation, persistence and
+cleanup. [Execution coordination](EXECUTION-COORDINATION.md) covers the canonical
+store and shared lifetime rules. The [routing checklist](EXECUTION-ROUTING-BEHAVIOR-BASELINE.md)
+covers cross-tab behavior, Remote Debugger and playback.
 
 ## Ownership matrix
 
@@ -52,30 +44,14 @@ The follow-up maintainability slices use the same owners:
 | User input                        | Replay remains observational; terminal clears only its invocation's prompt                                                | Existing modal/presentation and called-project prompt routing                            |
 | Clear / eviction                  | Release only obsolete refs after replacement state is computed; same configured payload limit and round-selection cleanup | Allocation scope and atom versus snapshot commit                                         |
 
-The child inheritance/reset matrix below is the child-policy baseline. Provider
-metadata versus protocol/credentials/settings/health owners are documented in
-`LLM-CHAT-V2-CONTRACT.md`; those owners are not merged by this refactor. Native
-provider options and inline/profile compatibility remain covered by their
-existing intercepted-provider and node contract tests, not paid requests.
+Use the [LLM Chat contract](LLM-CHAT-V2-CONTRACT.md) for provider metadata,
+credentials, settings, request protocols and profile compatibility. Use
+intercepted responses for local provider checks. Native packaging and live
+provider behavior require separate evidence.
 
-The local baseline uses Windows Node 22.22.3 and pinned Yarn 4.17.1. Use the same
-runtime, fixtures and idle-host conditions for repeats. There is no statistically
-established performance budget yet: report raw samples rather than inventing a
-percentage threshold or interpreting a single noisy timing pass as a regression.
-
-No new public API, serialized project field, storage format, session owner or
-compiled-plan cache is introduced. New planner/binding tests are discovered by
-the existing Core/App test runners; no source-text coverage substitutes for
-behavioral tests. Run the existing protected comparison against the recorded
-starting HEAD, plus the self-contained bundle/Evaluation browser checks. A
-native packaged Windows check and live paid-provider calls remain separate
-release/operational evidence, not claims implied by these tests.
-
-The metadata/display/child-mechanics baseline is commit
-`6c21b9539264ea76a9d0d27f117af2648deb9275`. Preserve raw verification and timing
-samples in ignored artifacts and repeat the same workload if a future change
-moves these ownership boundaries. Current acceptance evidence and limitations
-are summarized below rather than maintained as a chronological audit log.
+Record the baseline revision, Node and Yarn versions, fixtures and raw samples
+under ignored artifacts. Compare on an idle host with the same runtime.
+Verify the relevant browser journeys in addition to event-level assertions.
 
 Streaming-marker browser fixtures must explicitly enable
 `useAsGraphPartialOutput` on LLM Chat; its current default is off. Named Subgraph
@@ -203,25 +179,15 @@ Generated root, graph-run and process IDs are normalized by first observation;
 their equality relationships, parentage, executor identity and project scope
 remain part of the exact ordered-event comparison.
 
-It also compares the previous shallow editor preparation with detached authored
-capture for 100/1,000-node fixtures. Capture intentionally adds one project-sized
-copy: locally approximately 0.18/1.77 ms median and about 0.5 MB retained for the
-1,000-node snapshot, compared with approximately 0.006/0.043 ms for the shallow
-baseline. This is a correctness tradeoff, not a preparation-speed improvement;
-large static payloads can increase it. Avoid additional project-sized copies.
+Compare shallow editor preparation with detached capture on the 100- and
+1,000-node fixtures. Detached capture intentionally copies the authored
+project once. Large static payloads increase that cost.
 
-The generated report is `artifacts/bench/execution-ownership/report.json` and
-includes the baseline commit, Node version and raw timing samples. On the local
-Windows Node 22 comparison, the first isolated Core pass had medians of roughly
-1.7–3.1 ms. Later passes during other test activity varied materially; neither
-small differences nor noisy apparent speedups prove a production speedup or a
-leak. Repeat on an idle host when investigating a regression. Heap
-deltas can be negative due to GC and are not peak-memory measurements. The report
-also records OS process peak resident bytes (`resourceUsage().maxRSS`) separately
-for baseline and candidate child processes. This is a whole-workload high-water,
-not per-fixture attribution or a leak test. This
-benchmark protects Core overhead; it does not replace Browser preparation,
-concurrent Evaluation, streaming teardown or packaged desktop checks.
+`artifacts/bench/execution-ownership/report.json` records the baseline commit,
+runtime and raw samples. Retained heap deltas after GC can be negative.
+`resourceUsage().maxRSS` is a high-water mark for the whole child process.
+Neither metric establishes a leak by itself. Check Browser preparation,
+concurrent Evaluations, streaming teardown and packaged desktop separately.
 
 The workload now also compares committed and working inactive display event
 processing for 20/100 invocations, five streamed chunks per invocation, retained
@@ -245,9 +211,7 @@ samples. This verifies repaint opportunities during actual streaming, not pixel
 presentation/compositor timing or a before/after browser performance claim.
 No arbitrary timing threshold is used as a functional assertion.
 
-## Acceptance evidence and intentional fixes (2026-10-11)
-
-The following defects were fixed rather than preserved as adapter policy:
+## Lifetime checks
 
 - Called-project terminal events accept older inactive snapshots without
   `userInputQuestions` or round-selection state, without mutating caller nodes.
@@ -276,30 +240,7 @@ disabled/zero/one previous invocation, late events and complete clearing. Native
 Inline/Profile request equivalence covers all five providers and both Custom
 API contracts, including successful usage/results and authentication failures.
 
-Full-suite verification earlier in this change set covered 2,063 unique Core
-tests (bounded Windows batches including a final logger regression). Subsequent
-focused checks covered 334 Core, 125 App and 68 Node tests; the last diagnostic
-hardening additionally reran 257 adjacent Core tests and a final 49-test App
-subset. Core build, App type checks, relevant lint, formatting and
-architecture/documentation gates passed. Two temporary-workspace CJS tests
-needed filesystem access outside the sandbox and passed unchanged on rerun.
-Focused counts are not a claim of another full-suite run.
-
-Two development executor checks and the freshly rebuilt packaged Windows
-sidecar's real WebSocket bundle test passed. All 12 focused headless bundle and
-Watch browser scenarios passed, with the 11 streaming/history/replay scenarios
-rerun after diagnostic hardening. Broader earlier browser coverage included
-Evaluation history, tab shortcuts and credentials. One initial fullscreen-pager
-timeout coincided with preview module invalidation during a concurrent build;
-the isolated case and complete rerun passed without changing assertions. Keep
-browser checks separate from builds that reload the preview.
-
-The protected comparison matches outputs, ordered events/identity relationships,
-stored display history and reference counts. Timing remains mixed by fixture:
-exception-safe binding/cleanup adds bookkeeping, and detached authored capture
-costs one copy as documented above. This is a maintainability/reliability
-refactor, not a universal speed improvement. No new runtime cache, project-sized
-copy or resource owner was added by these follow-up fixes. Raw local samples,
-GC-sensitive retained heap and whole-process high-water do not establish
-production performance, a statistical regression budget or a leak. Installer
-and native WebView verification remain separate release obligations.
+Compare outputs, event ordering, identity relationships, stored history and
+reference counts. Keep browser checks separate from builds that reload the
+preview. Assess timing and memory independently of functional parity. Installer
+and native WebView checks remain separate release obligations.

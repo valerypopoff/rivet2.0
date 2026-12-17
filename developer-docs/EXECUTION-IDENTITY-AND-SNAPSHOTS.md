@@ -9,15 +9,10 @@ Managed lifecycle messages now use Core's scoped union and the typed lifecycle
 callback on the existing subscription, not a cast to ordinary graph-event types.
 The same original admission and canonical snapshots still own their effects.
 
-Canonical guide for execution lineage, event snapshots, and app-side run history.
+Use [Execution coordination](EXECUTION-COORDINATION.md) for writer ownership
+and the [routing checklist](EXECUTION-ROUTING-BEHAVIOR-BASELINE.md) for regression
+coverage across editor, debugger and playback modes.
 
-For bundle editor/debugger/playback behavior before the coordination refactor,
-use the dated
-[functional baseline](./EXECUTION-ROUTING-BEHAVIOR-BASELINE.md). It supplies stable
-comparison IDs, mode-specific differences, code/test owners and evidence limits.
-The shared binding registry/coordinator and canonical execution store are now
-implemented; see [Execution coordination](./EXECUTION-COORDINATION.md) for the
-writer inventory, extension rules and explicit baseline adjustments.
 Interactive graph/node/activity hooks and inactive projection now use the same
 snapshot transitions and commit boundary. Differences such as preload suppression,
 partial-run preservation and selection are explicit presentation policy. Legacy
@@ -98,8 +93,6 @@ repaint or displace a newer display, even if their first child arrives late.
 The canonical snapshot owns the reset data; no additional saved identity field
 is added. Bounded Run Activity history remains separate from this canvas policy.
 
-The frozen baseline's LOC-01–08 describe the preserved behavior. Its GAP-01–05
-record pre-refactor differences, not the current implementation backlog.
 [Execution coordination](./EXECUTION-COORDINATION.md) describes the implemented
 shared binding/admission and snapshot owners, original activity ancestry,
 transient-conflict fences and cleanup. Intentional adapter differences remain:
