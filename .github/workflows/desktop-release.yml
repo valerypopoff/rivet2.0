@@ -3,6 +3,9 @@ name: Reusable Desktop Release
 on:
   workflow_call:
     inputs:
+      arm64_on_intel:
+        type: boolean
+        default: false
       branch_ref:
         required: true
         type: string
@@ -162,18 +165,22 @@ jobs:
       matrix:
         include:
           - architecture: aarch64
-            label: Apple Silicon
-            runner: macos-15
+            label: ${{ inputs.arm64_on_intel && 'Apple Silicon on Intel' || 'Apple Silicon' }}
+            runner: ${{ inputs.arm64_on_intel && 'macos-15-intel' || 'macos-15' }}
+            cross: ${{ inputs.arm64_on_intel }}
             target: aarch64-apple-darwin
           - architecture: x86_64
             label: Intel
             runner: macos-15-intel
+            cross: false
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-yarn
       - uses: ./.github/actions/setup-pkg-cache
+        with:
+          target: ${{ matrix.target }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
@@ -211,9 +218,10 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      - name: Verify native desktop contracts
-        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state
+      - name: ${{ matrix.cross && 'Compile ARM64 desktop tests without execution' || 'Verify native desktop contracts' }}
+        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state ${{ matrix.cross && '--no-run' || '' }}
       - name: Verify packaged executor project bundles
+        if: ${{ !matrix.cross }}
         run: |
           yarn workspace @valerypopoff/rivet2-core run build
           yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts
@@ -227,6 +235,8 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
       - name: Verify macOS signing and notarization
         run: bash .github/scripts/verify-macos-dmg.sh packages/app/src-tauri/target/${{ matrix.target }}/release/bundle ${{ matrix.target }}
+        env:
+          RIVET_ARM64_ON_INTEL: ${{ matrix.cross }}
       - name: Upload macOS bundles
         uses: actions/upload-artifact@v7
         with:
