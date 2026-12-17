@@ -1837,3 +1837,4 @@ Useful local validation flags:
 | Hosted service | [Studio Server release](studio-server/release.md) |
 
 The isolated codex/macos-intel-trial branch dispatch builds its own frontend and runs only the macOS release matrix with read-only repository permissions. It has no publisher.
+The trial's native verification dispatch checks the cross-built DMG on Apple Silicon, including the packaged graph and project bundle tests.

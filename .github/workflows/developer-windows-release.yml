@@ -1,22 +1,40 @@
-name: Experimental macOS Intel fallback
+name: Verify cross-built DMG on Apple Silicon
 on:
   workflow_dispatch:
-    inputs:
-      arm64_on_intel:
-        default: true
-        type: boolean
 permissions:
   actions: read
   contents: read
 jobs:
-  trial:
-    if: github.ref == 'refs/heads/codex/macos-intel-trial' && inputs.arm64_on_intel
-    uses: ./.github/workflows/desktop-release.yml
-    with:
-      branch_ref: refs/heads/codex/macos-intel-trial
-      arm64_on_intel: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel }}
-      channel: trial
-      channel_label: Trial
-      environment_name: unused
-      preserve_metadata_file: unused
-    secrets: inherit
+  verify:
+    if: github.ref == 'refs/heads/codex/macos-intel-trial'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-yarn
+      - run: test "$(uname -m)" = arm64
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50165245449
+          name: rivet-trial-macos-aarch64-bundles
+          path: candidate
+      - name: Verify signatures, notarization, ARM architecture, packaged pnpm and executor graph
+        run: bash .github/scripts/verify-macos-dmg.sh candidate aarch64-apple-darwin
+      - run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
+      - name: Run the project bundle test against the signed executor from the DMG
+        shell: bash
+        run: |
+          set -eu
+          yarn workspace @valerypopoff/rivet2-core run build
+          mount="$(mktemp -d)"
+          dmg="$(find candidate -type f -name '*.dmg' -print)"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" -quiet
+          trap 'hdiutil detach "$mount" -quiet' EXIT
+          executors=("$mount"/*.app/Contents/MacOS/app-executor)
+          test "${#executors[@]}" -eq 1
+          test -x "${executors[0]}"
+          export RIVET_TEST_PACKAGED_EXECUTOR="${executors[0]}"
+          yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts
