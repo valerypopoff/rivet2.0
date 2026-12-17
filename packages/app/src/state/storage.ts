@@ -1,7 +1,7 @@
 export {
   createHybridStorage,
   initializeWorkspaceRecovery,
-  allInitializeStoreFns,
+  initializeStorageGroups,
   configureHybridStorageBackend,
   flushHybridStorageGroup,
   getWorkspaceRecoveryStorage,

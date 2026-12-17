@@ -134,23 +134,52 @@ fn get_environment_variable(name: &str) -> String {
 }
 
 #[tauri::command]
-fn allow_data_file_scope(
+async fn allow_data_file_scope(
     app_handle: AppHandle,
-    project_file_path: &str,
+    project_file_path: String,
 ) -> Result<(), InvokeError> {
     let scope = app_handle.fs_scope();
-
-    let folder_path = Path::new(project_file_path).parent().unwrap();
-    let file_name_no_extension = Path::new(project_file_path)
-        .file_stem()
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let data_file_path = folder_path.join(format!("{}.rivet-data", file_name_no_extension));
-
-    scope.allow_file(&data_file_path)?;
-
+    let project = PathBuf::from(project_file_path);
+    if !scope.is_allowed(&project) {
+        return Err(InvokeError::from(
+            "Project path is outside the permitted filesystem scope.",
+        ));
+    }
+    // Metadata and file identity checks can stall on a network volume.
+    let data = tauri::async_runtime::spawn_blocking(move || checked_data_file_path(&project))
+        .await
+        .map_err(|_| InvokeError::from("Could not check the project data file."))?
+        .map_err(InvokeError::from)?;
+    scope.allow_file(data)?;
     Ok(())
+}
+
+fn checked_data_file_path(project: &Path) -> Result<PathBuf, &'static str> {
+    if project.file_name().is_none()
+        || project
+            .extension()
+            .is_some_and(|ext| !ext.eq_ignore_ascii_case("rivet-project"))
+    {
+        return Err("Invalid project file path. Choose a .rivet-project file.");
+    }
+    let data = project.with_extension("rivet-data");
+    // A new Save As target may be absent. A directory, broken symlink or
+    // unreadable entry must not be mistaken for a new file.
+    let exists = |path: &Path| match path.symlink_metadata() {
+        Ok(_) if path.is_file() => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err("Could not access the project or its .rivet-data file."),
+    };
+    let project_exists = exists(project)?;
+    let data_exists = exists(&data)?;
+    if project_exists
+        && data_exists
+        && same_file::is_same_file(project, &data)
+            .map_err(|_| "Could not compare the project and its .rivet-data file.")?
+    {
+        return Err("The project and its .rivet-data file point to the same file.");
+    }
+    Ok(data)
 }
 
 #[tauri::command]
@@ -203,7 +232,10 @@ fn read_relative_project_file(
     let mut source_dir = PathBuf::from(relative_from);
     source_dir.pop();
 
-    if project_file_path.ends_with(".rivet-project") == false {
+    if !Path::new(project_file_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rivet-project"))
+    {
         return Err(InvokeError::from("Invalid project file path"));
     }
 
@@ -315,4 +347,35 @@ fn create_linux_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &help_menu,
         ])
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_data_file_path;
+    use std::{fs, path::Path};
+
+    #[test]
+    fn project_and_data_must_be_distinct_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Book.v2.RIVET-PROJECT");
+        let data = dir.path().join("Book.v2.rivet-data");
+        assert_eq!(checked_data_file_path(&project).unwrap(), data);
+        assert_eq!(
+            checked_data_file_path(&dir.path().join("Book")).unwrap(),
+            dir.path().join("Book.rivet-data")
+        );
+        assert!(checked_data_file_path(Path::new("")).is_err());
+        assert!(checked_data_file_path(&data).is_err());
+        fs::write(&project, "original").unwrap();
+        fs::create_dir(&data).unwrap();
+        assert!(checked_data_file_path(&project).is_err());
+        fs::remove_dir(&data).unwrap();
+        fs::hard_link(&project, &data).unwrap();
+        assert!(checked_data_file_path(&project)
+            .unwrap_err()
+            .contains("same file"));
+        fs::remove_file(&data).unwrap();
+        fs::write(&data, "separate").unwrap();
+        assert_eq!(checked_data_file_path(&project).unwrap(), data);
+    }
 }

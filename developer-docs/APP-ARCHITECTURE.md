@@ -641,9 +641,11 @@ stable across upgrades.
 
 - [`state/storage/indexedDB.ts`](../packages/app/src/state/storage/indexedDB.ts)
   owns `jotai-store` version 1 and its `state` object store. Missing values
-  remain `null`, and the memory fallback remains active when IndexedDB is not
-  available. Each storage backend caches one recoverable connection and awaits
-  transaction completion for writes. [`workspaceRecovery.ts`](../packages/app/src/state/storage/workspaceRecovery.ts)
+  remain `null`. Only an absent IndexedDB API selects memory storage. A blocked
+  getter can throw before React mounts, so access it on the first recoverable
+  read and let **Retry loading** reopen the same store. Each backend caches
+  one recoverable connection and waits for writes to commit.
+  [`workspaceRecovery.ts`](../packages/app/src/state/storage/workspaceRecovery.ts)
   wraps workspace groups in one versioned, read-back-verified, document-local
   checkpoint; selected missing/corrupt authorities are errors, not empty defaults.
 - [`providers/StaticDataStore.ts`](../packages/app/src/providers/StaticDataStore.ts)
@@ -668,6 +670,8 @@ stable across upgrades.
   public `getDatasetDatabase()` compatibility method.
 - [EvaluationRunStore.ts](../packages/app/src/providers/EvaluationRunStore.ts)
   implements the complete local `EvaluationStore`. Desktop requires IndexedDB.
+  The local library loads independently of workspace recovery. The editor can
+  open even when a [desktop import](EVALUATIONS.md#desktop-upgrades) stalls or fails.
   The standalone browser can fall back to local storage only before its first
   successful IndexedDB access.
 - [EvaluationDatabase.ts](../packages/app/src/providers/EvaluationDatabase.ts)
@@ -695,17 +699,15 @@ the existing multi-store import transaction without a separately reviewed data
 migration. Dataset methods intentionally update their in-memory cache before
 the persistence request, matching the existing failure behavior.
 
-The IndexedDB owners resolve their public methods when the individual request
-settles rather than awaiting transaction completion.
+Individual dataset edits retain their original request-completion timing.
+Workspace writes, evaluation writes and multi-store dataset imports await
+transaction completion before acknowledging persistence.
 [`utils/indexedDb.ts`](../packages/app/src/utils/indexedDb.ts) observes `idb`'s
 additional transaction promise to prevent a request failure from also becoming
-an unhandled rejection. The same utility owns their cached-connection recovery
-policy: open failures, browser termination, and blocking version changes clear
-the cached promise so a later operation can retry; blocking callbacks close the
-old handle first. It must not be replaced with `await tx.done` as an incidental
-cleanup. `fake-indexeddb` migration tests open the exact legacy schemas before
-exercising the current owners and verify that cached handles do not block future
-schema upgrades.
+an unhandled rejection. Open failures, browser termination and blocking version
+changes clear the cached connection so the next operation can retry. Blocking
+callbacks close the old handle first. The `fake-indexeddb` tests upgrade actual
+legacy schemas and verify that cached handles allow later upgrades.
 
 Per-project editor-view persistence now lives in [`packages/app/src/state/projectEditor.ts`](../packages/app/src/state/projectEditor.ts).
 
@@ -834,8 +836,9 @@ Persistence contract:
 
 - settings/theme/default-executor atoms share the legacy grouped `recoil-persist` storage namespace through `createHybridStorage(...)`; `selectedExecutorState` is intentionally transient, while the active tab's executor choice is persisted separately as opened-project editor metadata
 - that grouped settings namespace persists immediately rather than using the heavier debounced graph/project save path
-- storage-backed atoms based on that namespace must not mount before `allInitializeStoreFns` completes in `RivetAppLoader`, because `atomWithStorage(...)` reads synchronously on mount from the in-memory hybrid-storage snapshot
-- if a settings atom mounts before hybrid-storage initialization finishes, it can lock in defaults for that session even though the persisted IndexedDB snapshot exists
+- mount storage-backed atoms only after `initializeStorageGroups` completes. `atomWithStorage(...)` reads synchronously on mount and can otherwise retain defaults for the entire session.
+- local preference groups load concurrently with one five-second deadline. Unreadable or stalled groups use session defaults with a warning. Ignore late results and block automatic and explicit writes to those groups until successful initialization. The deadline excludes project, graph and graph-builder recovery and all hosted storage.
+- validate saved plugin entries before migration or mounting the plugin loader. A damaged list follows the same preference recovery path. Background chat model discovery logs environment or catalog failures and leaves the editor usable.
 
 ### Overlay and UI state
 
@@ -948,6 +951,18 @@ That abstraction is used so the same app code can work in:
 - fallback browser flows
 
 The app also keeps separate provider abstractions for datasets, audio, and related execution-time services through React providers.
+
+For standalone desktop projects, [datasets.ts](../packages/app/src/io/datasets.ts)
+replaces the final `.rivet-project` suffix case-insensitively or appends
+`.rivet-data` to an extensionless name. Other extensions are rejected.
+Bundles read the files declared in their manifest.
+
+Desktop Save and Save As prepare the project and dataset export before either
+write. The native scope check verifies file identity off the UI thread and
+rejects directories, broken links and two names for the same file. An empty
+export clears an existing sidecar without creating a new one. The writes are
+separate, so a disk error during the second write can leave the project ahead
+of its data. Report failure and keep the project dirty until both writes succeed.
 
 Browser file reads intentionally keep a standard hidden `<input type="file">` fallback through
 [`packages/app/src/io/browserFileInput.ts`](../packages/app/src/io/browserFileInput.ts). Embedded browsers can expose

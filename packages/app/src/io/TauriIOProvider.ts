@@ -14,7 +14,7 @@ import {
   type ProjectLoadOptions,
 } from './IOProvider.js';
 import { getDefaultPathPolicyProvider, isInTauri } from '../utils/tauri.js';
-import { saveDatasetsFile, readDatasetsFile } from './datasets.js';
+import { prepareDatasetsFile, readDatasetsFile } from './datasets.js';
 import { type AppDatasetProvider, type PathPolicyProvider } from '../providers/ProvidersContext.js';
 import { openDialog, saveDialog } from '../utils/platform/dialog.js';
 import { nativeReadBinaryFile, nativeReadTextFile, nativeWriteFile } from '../utils/platform/fs.js';
@@ -67,31 +67,16 @@ export class TauriIOProvider implements PathBasedIOProvider {
       defaultPath: `${project.metadata?.title ?? 'project'}.rivet-project`,
     });
 
-    const data = serializeProject(project) as string;
-
-    if (filePath) {
-      await nativeWriteFile({
-        contents: data,
-        path: filePath,
-      });
-
-      await saveDatasetsFile(filePath, project, this.#datasetProvider, this.#pathPolicy);
-
-      return filePath;
-    }
-
-    return undefined;
+    if (!filePath) return undefined;
+    await this.saveProjectDataNoPrompt(project, filePath);
+    return filePath;
   }
 
   async saveProjectDataNoPrompt(project: Project, path: string) {
-    const data = serializeProject(project) as string;
-
-    await nativeWriteFile({
-      contents: data,
-      path,
-    });
-
-    await saveDatasetsFile(path, project, this.#datasetProvider, this.#pathPolicy);
+    const contents = serializeProject(project) as string;
+    const sidecar = await prepareDatasetsFile(path, project, this.#datasetProvider, this.#pathPolicy);
+    await nativeWriteFile({ contents, path });
+    if (sidecar) await nativeWriteFile(sidecar);
   }
 
   async loadGraphData(callback: (graphData: NodeGraph) => void) {

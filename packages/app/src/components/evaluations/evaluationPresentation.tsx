@@ -54,6 +54,20 @@ export const styles = css`
   background: var(--grey-darker);
   color: var(--foreground);
 
+  .evaluation-loading {
+    grid-column: 1 / -1;
+    place-self: center;
+    max-width: 480px;
+    padding: 24px;
+    overflow-wrap: anywhere;
+
+    p {
+      margin: 12px 0 20px;
+    }
+    button + button {
+      margin-left: 8px;
+    }
+  }
   .evaluation-main {
     --evaluation-suite-status-width: clamp(350px, 20vw, 520px);
 

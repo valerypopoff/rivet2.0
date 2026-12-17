@@ -2,6 +2,8 @@
 //! opened on a clean install, and the webview cannot provide a path or SQL.
 use serde::Serialize;
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -9,6 +11,9 @@ use tauri::{Manager, ResourceId, Webview};
 
 const FILE: &str = "evaluations.sqlite3";
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
+const READ_ONLY: c_int = 1;
+const READ_WRITE: c_int = 2;
+const SQLITE_CANTOPEN: c_int = 14;
 
 #[derive(Serialize)]
 pub struct LegacyPage {
@@ -21,7 +26,7 @@ pub struct LegacyPage {
 type PageResult = Result<Option<LegacyPage>, String>;
 type Reply = tauri::async_runtime::Sender<PageResult>;
 
-// Only the request channel crosses threads. The read-only connection and its
+// Only the request channel crosses threads. The connection and its
 // live statement stay on their original worker until completion or timeout.
 struct ImportCursor(mpsc::SyncSender<Reply>);
 impl tauri::Resource for ImportCursor {}
@@ -92,17 +97,132 @@ fn source_version(directory: &Path) -> Result<Option<String>, String> {
     }
 }
 
+// Some system readers cannot open a WAL database read-only when they need
+// to create or rebuild its sidecars. Only a private copy may be opened for
+// writing. Never copy the transient shared-memory index or omit a live WAL.
+fn private_snapshot(directory: &Path) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    if directory.join(format!("{FILE}-journal")).try_exists()? {
+        return Err(io::Error::other(
+            "The legacy database needs journal recovery.",
+        ));
+    }
+    let copy = builder.prefix("rivet-evaluations-").tempdir()?;
+    for name in [FILE.to_owned(), format!("{FILE}-wal")] {
+        let path = directory.join(&name);
+        if name != FILE && !path.try_exists()? {
+            continue;
+        }
+        let mut source = File::open(path)?;
+        let mut target = File::create_new(copy.path().join(name))?;
+        io::copy(&mut source, &mut target)?;
+    }
+    Ok(copy)
+}
+
+// PRAGMA data_version on a copy cannot detect a writer reusing WAL space
+// on the original. Check the bytes before returning the page that activates
+// the import, even when file sizes and timestamps have not changed.
+fn verify_copy(directory: &Path, copy: &Path) -> io::Result<()> {
+    let changed = || io::Error::other("The old evaluation database changed during recovery.");
+    if directory.join(format!("{FILE}-journal")).try_exists()? {
+        return Err(changed());
+    }
+    let mut source_bytes = vec![0; 64 * 1024];
+    let mut copied_bytes = vec![0; source_bytes.len()];
+    for name in [FILE.to_owned(), format!("{FILE}-wal")] {
+        let path = directory.join(&name);
+        let target = copy.join(&name);
+        if name != FILE && !path.try_exists()? {
+            if target.try_exists()? && target.metadata()?.len() != 0 {
+                return Err(changed());
+            }
+            continue;
+        }
+        let mut source = File::open(path)?;
+        let mut snapshot = File::open(target)?;
+        if source.metadata()?.len() != snapshot.metadata()?.len() {
+            return Err(changed());
+        }
+        loop {
+            let n = source.read(&mut source_bytes)?;
+            if n == 0 {
+                break;
+            }
+            snapshot.read_exact(&mut copied_bytes[..n])?;
+            if source_bytes[..n] != copied_bytes[..n] {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_snapshot(
     directory: &Path,
     cursor: ResourceId,
     page_bytes: usize,
+    send: impl FnMut(LegacyPage) -> Result<(), String>,
+) -> PageResult {
+    read_snapshot_with(directory, cursor, page_bytes, send, Reader::open)
+}
+
+fn read_snapshot_with(
+    directory: &Path,
+    cursor: ResourceId,
+    page_bytes: usize,
     mut send: impl FnMut(LegacyPage) -> Result<(), String>,
+    open: impl Fn(&Path, c_int) -> Result<Reader, ReadError>,
 ) -> PageResult {
     let Some(version) = source_version(directory)? else {
         return Ok(None);
     };
-    const READ_ONLY: c_int = 1;
-    let reader = Reader::open(&directory.join(FILE), READ_ONLY)?;
+    let mut sent = false;
+    let result = open(&directory.join(FILE), READ_ONLY).and_then(|reader| {
+        scan(&reader, &version, cursor, page_bytes, |page| {
+            sent = true;
+            send(page)
+        })
+    });
+    // SQLite may first touch a sidecar on open, prepare or step. Never
+    // restart a cursor whose pages are already being staged by the WebView.
+    let snapshot = match result {
+        Err(ReadError::CannotOpen) if !sent => {
+            let copy = private_snapshot(directory)
+                .map_err(|e| format!("Could not copy legacy evaluations for recovery: {e}"))?;
+            if source_version(directory)?.as_ref() != Some(&version) {
+                return Err(
+                    "The old evaluation database changed during recovery. Retry the import.".into(),
+                );
+            }
+            let reader = open(&copy.path().join(FILE), READ_WRITE)?;
+            let page = scan(&reader, &version, cursor, page_bytes, send)?;
+            verify_copy(directory, copy.path())
+                .map_err(|e| format!("Could not verify legacy evaluations: {e}"))?;
+            page
+        }
+        other => other?,
+    };
+    if source_version(directory)?.as_ref() != Some(&version) {
+        return Err(
+            "The old evaluation database changed. Close other Rivet windows and retry.".into(),
+        );
+    }
+    Ok(snapshot)
+}
+
+fn scan(
+    reader: &Reader,
+    version: &str,
+    cursor: ResourceId,
+    page_bytes: usize,
+    mut send: impl FnMut(LegacyPage) -> Result<(), String>,
+) -> Result<Option<LegacyPage>, ReadError> {
     let initial = reader.data_version()?;
     // Keep this statement on its result row throughout the scan. Both SELECTs
     // then use the same implicit read transaction, including committed WAL rows.
@@ -132,7 +252,7 @@ fn read_snapshot(
                 count += 1;
                 if count < total && (bytes >= page_bytes || entries.len() >= 256) {
                     send(LegacyPage {
-                        version: version.clone(),
+                        version: version.to_owned(),
                         total,
                         entries,
                         next: Some(cursor),
@@ -145,7 +265,7 @@ fn read_snapshot(
                 return Err("Incomplete desktop evaluation snapshot.".into());
             }
             Some(LegacyPage {
-                version: version.clone(),
+                version: version.to_owned(),
                 total,
                 entries,
                 next: None,
@@ -160,9 +280,7 @@ fn read_snapshot(
         }
     };
     drop(metadata);
-    // Detect commits even if the writer reused WAL space without changing its
-    // file timestamp. Also catch file replacement outside the open connection.
-    if initial != reader.data_version()? || source_version(directory)?.as_ref() != Some(&version) {
+    if initial != reader.data_version()? {
         return Err(
             "The old evaluation database changed. Close other Rivet windows and retry.".into(),
         );
@@ -197,6 +315,45 @@ type Step = unsafe extern "C" fn(Handle) -> c_int;
 type ColumnText = unsafe extern "C" fn(Handle, c_int) -> *const u8;
 type ColumnBytes = unsafe extern "C" fn(Handle, c_int) -> c_int;
 
+#[derive(Debug)]
+enum ReadError {
+    CannotOpen,
+    Other(String),
+}
+
+impl ReadError {
+    fn sqlite(code: c_int, message: &str) -> Self {
+        if code == SQLITE_CANTOPEN {
+            Self::CannotOpen
+        } else {
+            Self::Other(format!("{message} ({code})."))
+        }
+    }
+}
+
+impl From<String> for ReadError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for ReadError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
+
+impl From<ReadError> for String {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::CannotOpen => {
+                "Cannot open the legacy evaluation database or its journal files (14).".into()
+            }
+            ReadError::Other(message) => message,
+        }
+    }
+}
+
 // Own the connection and all its function pointers together. Statements borrow
 // it, so neither the handle nor the system library can disappear during a read.
 struct Reader {
@@ -211,7 +368,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn open(path: &Path, flags: c_int) -> Result<Self, String> {
+    fn open(path: &Path, flags: c_int) -> Result<Self, ReadError> {
         let path = CString::new(path.to_str().ok_or("Invalid evaluation path.")?)
             .map_err(|e| e.to_string())?;
         let library = system_library()?;
@@ -239,23 +396,21 @@ impl Reader {
                 std::ptr::null(),
             );
             if rc != 0 {
-                return Err(format!(
-                    "Could not open legacy evaluations read-only ({rc})."
-                ));
+                return Err(ReadError::sqlite(rc, "Could not open legacy evaluations"));
             }
             Ok(reader)
         }
     }
 
-    fn data_version(&self) -> Result<String, String> {
+    fn data_version(&self) -> Result<String, ReadError> {
         let mut query = self.prepare("PRAGMA data_version")?;
         if !query.step()? {
             return Err("Cannot verify the evaluation snapshot.".into());
         }
-        query.text(0)
+        query.text(0).map_err(ReadError::Other)
     }
 
-    fn prepare(&self, sql: &str) -> Result<Statement<'_>, String> {
+    fn prepare(&self, sql: &str) -> Result<Statement<'_>, ReadError> {
         let sql = CString::new(sql).map_err(|e| e.to_string())?;
         let mut statement = Statement {
             reader: self,
@@ -272,7 +427,10 @@ impl Reader {
             )
         };
         if rc != 0 || statement.handle.is_null() {
-            return Err(format!("Cannot read legacy evaluation tables ({rc})."));
+            return Err(ReadError::sqlite(
+                rc,
+                "Cannot read legacy evaluation tables",
+            ));
         }
         Ok(statement)
     }
@@ -284,12 +442,15 @@ struct Statement<'a> {
 }
 
 impl Statement<'_> {
-    fn step(&mut self) -> Result<bool, String> {
+    fn step(&mut self) -> Result<bool, ReadError> {
         // SAFETY: the statement is live, and not shared across threads.
         match unsafe { (self.reader.step)(self.handle) } {
             100 => Ok(true),
             101 => Ok(false),
-            rc => Err(format!("Failed while reading legacy evaluations ({rc}).")),
+            rc => Err(ReadError::sqlite(
+                rc,
+                "Failed while reading legacy evaluations",
+            )),
         }
     }
 
@@ -331,41 +492,30 @@ impl Drop for Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
+    use std::fs;
+    use tempfile::{tempdir, TempDir};
 
-    struct Fixture(PathBuf);
-    impl Fixture {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("rivet-migration-{}-{name}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+    fn create_legacy_store(dir: &TempDir) -> Reader {
+        const READ_WRITE_CREATE: c_int = 2 | 4;
+        let db = Reader::open(&dir.path().join(FILE), READ_WRITE_CREATE).unwrap();
+        for sql in [
+            "PRAGMA journal_mode = WAL",
+            "CREATE TABLE evaluation_values (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+            "CREATE TABLE evaluation_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+        ] {
+            execute(&db, sql);
         }
-        fn create_legacy_store(&self) -> Reader {
-            const READ_WRITE_CREATE: c_int = 2 | 4;
-            let db = Reader::open(&self.0.join(FILE), READ_WRITE_CREATE).unwrap();
-            for sql in [
-                "PRAGMA journal_mode = WAL",
-                "CREATE TABLE evaluation_values (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
-                "CREATE TABLE evaluation_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
-            ] {
-                execute(&db, sql);
-            }
-            db
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+        db
     }
 
     fn execute(db: &Reader, sql: &str) {
         let mut statement = db.prepare(sql).unwrap();
         while statement.step().unwrap() {}
     }
-    fn read_single(dir: &Fixture) -> PageResult {
-        read_snapshot(&dir.0, 1, PAGE_BYTES, |_| panic!("unexpected continuation"))
+    fn read_single(dir: &TempDir) -> PageResult {
+        read_snapshot(dir.path(), 1, PAGE_BYTES, |_| {
+            panic!("unexpected continuation")
+        })
     }
 
     const COMPLETE: &str =
@@ -373,32 +523,32 @@ mod tests {
 
     #[test]
     fn clean_install_and_unfinished_browser_adoption_are_distinct_from_completed_empty_history() {
-        let dir = Fixture::new("empty");
+        let dir = tempdir().unwrap();
         assert!(read_single(&dir).unwrap().is_none());
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
-        let writer = dir.create_legacy_store();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        let writer = create_legacy_store(&dir);
         assert!(read_single(&dir).unwrap().is_none());
         execute(&writer, COMPLETE);
         drop(writer);
-        let bytes = fs::read(dir.0.join(FILE)).unwrap();
+        let bytes = fs::read(dir.path().join(FILE)).unwrap();
         let page = read_single(&dir).unwrap().unwrap();
         assert_eq!(page.total, 0);
         assert!(page.entries.is_empty() && page.next.is_none());
-        assert_eq!(fs::read(dir.0.join(FILE)).unwrap(), bytes);
+        assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), bytes);
     }
 
     #[test]
     fn pages_include_committed_wal_rows_and_preserve_exact_text() {
-        let dir = Fixture::new("paged");
-        let writer = dir.create_legacy_store();
+        let dir = tempdir().unwrap();
+        let writer = create_legacy_store(&dir);
         execute(&writer, COMPLETE);
         execute(&writer, "PRAGMA wal_checkpoint(TRUNCATE)");
         execute(&writer, "INSERT INTO evaluation_values VALUES ('first', 'α' || char(0) || 'β'), ('second', '📚''s')");
-        let wal = dir.0.join(format!("{FILE}-wal"));
+        let wal = dir.path().join(format!("{FILE}-wal"));
         let bytes = fs::read(&wal).unwrap();
         assert!(!bytes.is_empty());
         let mut pages = 0;
-        let second = read_snapshot(&dir.0, 7, 1, |first| {
+        let second = read_snapshot(dir.path(), 7, 1, |first| {
             pages += 1;
             assert_eq!(first.total, 2);
             assert_eq!(first.next, Some(7));
@@ -414,16 +564,77 @@ mod tests {
     }
 
     #[test]
+    fn private_recovery_rebuilds_the_wal_index_without_writing_the_source() {
+        let dir = tempdir().unwrap();
+        let writer = create_legacy_store(&dir);
+        execute(&writer, COMPLETE);
+        execute(&writer, "PRAGMA wal_checkpoint(TRUNCATE)");
+        execute(
+            &writer,
+            "INSERT INTO evaluation_values VALUES ('key','only in WAL')",
+        );
+        let original = source_version(dir.path()).unwrap();
+        // Reproduce the reported error on sqlite3_step, independent of the
+        // platform's policy for opening a WAL database without its index.
+        extern "C" fn cannot_open(_: Handle) -> c_int {
+            SQLITE_CANTOPEN
+        }
+        let page = read_snapshot_with(
+            dir.path(),
+            1,
+            PAGE_BYTES,
+            |_| panic!("unexpected page"),
+            |path, flags| {
+                if path == dir.path().join(FILE) {
+                    assert_eq!(flags, READ_ONLY);
+                    let mut reader = Reader::open(path, flags)?;
+                    reader.step = cannot_open;
+                    return Ok(reader);
+                }
+                assert_eq!(flags, READ_WRITE);
+                assert!(!path.with_extension("sqlite3-shm").exists());
+                Reader::open(path, flags)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(page.entries, [("key".to_owned(), "only in WAL".to_owned())]);
+        assert_eq!(source_version(dir.path()).unwrap(), original);
+        fs::write(dir.path().join(format!("{FILE}-journal")), b"pending").unwrap();
+        assert!(private_snapshot(dir.path()).is_err());
+    }
+
+    #[test]
+    fn private_recovery_detects_a_same_size_wal_change_with_unchanged_timestamps() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(FILE), b"unchanged").unwrap();
+        let wal = dir.path().join(format!("{FILE}-wal"));
+        fs::write(&wal, b"old").unwrap();
+        let time = wal.metadata().unwrap().modified().unwrap();
+        let original = source_version(dir.path()).unwrap();
+        let copy = private_snapshot(dir.path()).unwrap();
+        fs::write(&wal, b"new").unwrap();
+        File::options()
+            .write(true)
+            .open(&wal)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(source_version(dir.path()).unwrap(), original);
+        assert!(verify_copy(dir.path(), copy.path()).is_err());
+    }
+
+    #[test]
     fn a_commit_between_pages_prevents_publication_and_a_retry_reads_the_new_value() {
-        let dir = Fixture::new("changed");
-        let writer = dir.create_legacy_store();
+        let dir = tempdir().unwrap();
+        let writer = create_legacy_store(&dir);
         execute(&writer, COMPLETE);
         execute(
             &writer,
             "INSERT INTO evaluation_values VALUES ('a','one'),('b','two'),('c','three')",
         );
         let mut pages = 0;
-        let result = read_snapshot(&dir.0, 9, 1, |page| {
+        let result = read_snapshot(dir.path(), 9, 1, |page| {
             if pages == 0 {
                 execute(
                     &writer,
@@ -442,18 +653,18 @@ mod tests {
 
     #[test]
     fn unreadable_or_ambiguous_sources_never_count_as_fresh_installs() {
-        let dir = Fixture::new("invalid");
-        let writer = dir.create_legacy_store();
+        let dir = tempdir().unwrap();
+        let writer = create_legacy_store(&dir);
         execute(
             &writer,
             "INSERT INTO evaluation_values VALUES ('key', 'value')",
         );
         drop(writer);
         assert!(read_single(&dir).is_err());
-        fs::write(dir.0.join(FILE), b"broken").unwrap();
+        fs::write(dir.path().join(FILE), b"broken").unwrap();
         assert!(read_single(&dir).is_err());
-        fs::remove_file(dir.0.join(FILE)).unwrap();
-        fs::write(dir.0.join(format!("{FILE}-wal")), b"orphaned").unwrap();
+        fs::remove_file(dir.path().join(FILE)).unwrap();
+        fs::write(dir.path().join(format!("{FILE}-wal")), b"orphaned").unwrap();
         assert!(read_single(&dir).is_err());
     }
 }

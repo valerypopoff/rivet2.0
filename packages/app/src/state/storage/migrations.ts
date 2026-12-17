@@ -1,5 +1,6 @@
 import type { AsyncStorageBackend } from './indexedDB';
 import { handleError } from '../../utils/errorHandling.js';
+import { isRecord } from '../../utils/dataValuePayloads.js';
 import {
   WorkspaceRecoveryAccessError,
   WorkspaceRecoveryDataError,
@@ -22,13 +23,7 @@ export async function initializeHybridStorage(
     const storedData = await asyncStorage.getItem(mainKey);
     if (!isCurrent()) return;
     if (storedData !== null) {
-      const parsed: unknown = parseGroup(storedData, mainKey);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        throw new WorkspaceRecoveryDataError(
-          `Invalid persistent storage group: ${mainKey}`,
-          workspaceRecoveryGroups.has(mainKey),
-        );
-      memoryStorage.set(mainKey, parsed);
+      memoryStorage.set(mainKey, parseGroup(storedData, mainKey));
       return;
     }
 
@@ -44,12 +39,7 @@ export async function initializeHybridStorage(
     const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(mainKey);
     if (!isCurrent()) return;
     if (raw !== null) {
-      const localData: unknown = parseGroup(raw, mainKey);
-      if (!localData || typeof localData !== 'object' || Array.isArray(localData))
-        throw new WorkspaceRecoveryDataError(
-          `Invalid legacy storage group: ${mainKey}`,
-          workspaceRecoveryGroups.has(mainKey),
-        );
+      const localData = parseGroup(raw, mainKey);
       // All workspace groups must be loaded before committing an envelope.
       // Persisting a partial localStorage import here would lose later groups.
       if (!(asyncStorage instanceof WorkspaceRecoveryStorage && workspaceRecoveryGroups.has(mainKey))) {
@@ -76,13 +66,39 @@ export async function initializeHybridStorage(
   }
 }
 
-function parseGroup(raw: string, key: string): unknown {
+function isPluginSpec(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.id !== 'string') return false;
+  switch (value.type) {
+    case 'built-in':
+      return value.name === undefined || typeof value.name === 'string';
+    case 'uri':
+      return typeof value.uri === 'string';
+    case 'package':
+      return typeof value.package === 'string' && typeof value.tag === 'string';
+    default:
+      return false;
+  }
+}
+
+function parseGroup(raw: string, key: string) {
+  let data: unknown;
   try {
-    return JSON.parse(raw);
+    data = JSON.parse(raw);
   } catch {
+    data = undefined;
+  }
+  if (!isRecord(data) || Array.isArray(data)) {
     throw new WorkspaceRecoveryDataError(
       `Invalid persistent storage group: ${key}. The original record was retained.`,
       workspaceRecoveryGroups.has(key),
     );
   }
+  // Both the loader and the missing-plugins dialog iterate this list on mount.
+  // Reject it before migrating a damaged localStorage value into IndexedDB.
+  if (key === 'plugins' && 'appPluginSpecsState' in data) {
+    const specs = data.appPluginSpecsState;
+    if (!Array.isArray(specs) || !specs.every(isPluginSpec))
+      throw new WorkspaceRecoveryDataError('Invalid saved plugin list. The original record was retained.', false);
+  }
+  return data;
 }

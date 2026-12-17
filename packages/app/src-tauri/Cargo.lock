@@ -54,6 +54,7 @@ dependencies = [
  "fix-path-env",
  "flate2",
  "libloading 0.8.9",
+ "same-file",
  "serde",
  "serde_json",
  "tar",
@@ -68,6 +69,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
 ]
 
 [[package]]

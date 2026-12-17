@@ -141,7 +141,7 @@ test('Runs cache is scoped to its exact project and suite and resets with a proj
   );
   assert.equal(isEvaluationRunHistoryCached(initial, { projectId: scope.projectId, suiteId: 'suite-b' }), false);
 
-  const reset = resetEvaluationsForProjectLoad(initial, undefined, undefined, 'project-b' as ProjectId);
+  const reset = resetEvaluationsForProjectLoad(initial);
   assert.equal(reset.runHistoryScope, undefined);
   assert.deepEqual(reset.runScoreSortByScope, {});
   assert.equal(reset.runTrialExpansion, undefined);
@@ -151,14 +151,13 @@ test('Runs cache is scoped to its exact project and suite and resets with a proj
 
 test('opening a project without legacy evaluations preserves the hydrated library references', () => {
   const initial = {
-    ...createDefaultEvaluationsState(
-      { version: 1, suites: [suite('shared-suite', 'shared-dataset')], baselines: [] },
-      [dataset('shared-dataset')],
-    ),
+    ...createDefaultEvaluationsState({ version: 1, suites: [suite('shared-suite', 'shared-dataset')], baselines: [] }, [
+      dataset('shared-dataset'),
+    ]),
     migratedLegacyProjectIds: ['previous-project' as ProjectId],
   };
 
-  const reset = resetEvaluationsForProjectLoad(initial, undefined, undefined, 'unrelated-project' as ProjectId);
+  const reset = resetEvaluationsForProjectLoad(initial);
 
   // The host only persists a library when this identity changes. A normal
   // project switch must therefore remain a true no-op for shared storage.

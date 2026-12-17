@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { useSetAtom } from 'jotai';
+import { toast } from 'react-toastify';
 import useAsyncEffect from 'use-async-effect';
 import {
-  allInitializeStoreFns,
+  initializeStorageGroups,
   configureHybridStorageBackend,
   flushHybridStorageGroup,
   getWorkspaceRecoveryStorage,
@@ -10,7 +11,11 @@ import {
   type AsyncStorageBackend,
 } from '../state/storage.js';
 import { clearLegacyInvalidOpenAiApiKeyPlaceholder } from '../state/settings.js';
-import { evaluationLibraryState, evaluationLibrarySyncIssueState } from '../state/evaluations.js';
+import {
+  evaluationLibraryState,
+  evaluationLibrarySyncIssueState,
+  initializeEvaluationLibraryState,
+} from '../state/evaluations.js';
 import { useEvaluationStore } from '../providers/ProvidersContext.js';
 import { useRivetAppHostCallbacks } from '../providers/HostCallbacksContext.js';
 import { handleError } from '../utils/errorHandling.js';
@@ -43,6 +48,7 @@ export function useInitializeWorkspace(storage?: AsyncStorageBackend): {
     }
   });
   const setEvaluationLibrary = useSetAtom(evaluationLibraryState);
+  const initializeEvaluations = useSetAtom(initializeEvaluationLibraryState);
   const setEvaluationLibrarySyncIssue = useSetAtom(evaluationLibrarySyncIssueState);
 
   useAsyncEffect(
@@ -57,18 +63,17 @@ export function useInitializeWorkspace(storage?: AsyncStorageBackend): {
       try {
         configureHybridStorageBackend(storage);
         recovery = getWorkspaceRecoveryStorage();
+        const local = evaluationStore.localLibrary;
+        let unavailablePreferences: string[] = [];
 
         await retryWorkspaceInitialization(async () => {
-          for (const initializeFn of allInitializeStoreFns) {
-            await initializeFn(isCurrent);
-            if (!isCurrent()) return;
-          }
+          unavailablePreferences = await initializeStorageGroups(isCurrent, local && !storage);
+          if (!isCurrent()) return;
           await initializeWorkspaceRecovery(isCurrent);
           if (!isCurrent()) return;
 
-          if (clearLegacyInvalidOpenAiApiKeyPlaceholder()) await flushHybridStorageGroup('recoil-persist');
-          if (!isCurrent()) return;
-
+          // A managed host must hydrate its own tenant's library before mounting.
+          if (local) return;
           const initialization = await evaluationStore.initialize?.();
           if (!isCurrent()) return;
           if (initialization?.warning) console.warn(initialization.warning);
@@ -77,6 +82,18 @@ export function useInitializeWorkspace(storage?: AsyncStorageBackend): {
           setEvaluationLibrary(library);
         }, isCurrent);
         if (!isCurrent()) return;
+        if (unavailablePreferences.length) {
+          toast.warning(
+            `Rivet could not load some settings (${unavailablePreferences.join(', ')}). Changes to those settings will only last for this session. Restart Rivet to try again.`,
+            { toastId: 'session-only-preferences', autoClose: false },
+          );
+        }
+        if (clearLegacyInvalidOpenAiApiKeyPlaceholder()) {
+          // The obsolete value is already removed in memory. A failed save is
+          // reported by hybrid storage and must not restart workspace recovery.
+          void flushHybridStorageGroup('recoil-persist').catch(() => undefined);
+        }
+        initializeEvaluations(local ? evaluationStore : undefined, isCurrent);
         setInitializedSource({ evaluationStore, storage });
         setIsLoading(false);
       } catch (error) {
@@ -95,6 +112,7 @@ export function useInitializeWorkspace(storage?: AsyncStorageBackend): {
     },
     [
       evaluationStore,
+      initializeEvaluations,
       reportInitializationError,
       setEvaluationLibrary,
       setEvaluationLibrarySyncIssue,

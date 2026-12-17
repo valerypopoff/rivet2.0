@@ -6,7 +6,6 @@ import { handleError } from '../../utils/errorHandling.js';
 import { initializeHybridStorage, memoryStorage } from './migrations';
 import { WorkspaceRecoveryStorage, workspaceRecoveryGroups, validateRecoveryGroups } from './workspaceRecovery.js';
 
-export const allInitializeStoreFns = new Set<(isCurrent?: () => boolean) => Promise<void>>();
 const builtInAsyncStorage = createDefaultAsyncStorage();
 const recoveryBackends = new WeakMap<AsyncStorageBackend, WorkspaceRecoveryStorage>();
 function withWorkspaceRecovery(backend: AsyncStorageBackend): WorkspaceRecoveryStorage {
@@ -47,6 +46,7 @@ type HybridStorageOptions = {
 
 type GroupedStorageController = {
   asyncStorage: AsyncStorageBackend;
+  sessionOnly?: boolean;
   debounceMs: number;
   debouncedSave?: DebouncedFunc<(value: any) => Promise<void>>;
   pendingSave: Promise<void>;
@@ -55,13 +55,6 @@ type GroupedStorageController = {
 };
 
 const groupedStorageControllers = new Map<string, GroupedStorageController>();
-const groupedInitializeControllers = new Map<
-  string,
-  {
-    asyncStorage: AsyncStorageBackend;
-    initialize: (isCurrent?: () => boolean) => Promise<void>;
-  }
->();
 
 function createDebouncedSave(
   controller: GroupedStorageController,
@@ -83,6 +76,7 @@ function createDebouncedSave(
 }
 
 function persistGroupedSnapshot(controller: GroupedStorageController, value: any): void {
+  if (controller.sessionOnly) return;
   if (controller.debouncedSave) {
     controller.debouncedSave(value);
   } else {
@@ -97,6 +91,7 @@ function getOrCreateGroupedStorageController(
 ): GroupedStorageController {
   const existing = groupedStorageControllers.get(mainKey);
   if (existing) {
+    if (existing.asyncStorage !== asyncStorage) existing.sessionOnly = false;
     existing.asyncStorage = asyncStorage;
     if (existing.debounceMs !== debounceMs) {
       existing.debouncedSave?.cancel();
@@ -168,6 +163,7 @@ export async function flushHybridStorageGroup(mainKey: string): Promise<void> {
   }
 
   controller.debouncedSave?.cancel();
+  if (controller.sessionOnly) throw new Error(`Cannot save unreadable preferences: ${mainKey}`);
 
   const value = memoryStorage.get(mainKey);
   if (value === undefined) {
@@ -194,28 +190,54 @@ export async function initializeWorkspaceRecovery(isCurrent: () => boolean = () 
   if (!defaultAsyncStorage.hasSelectedCheckpoint && Object.keys(groups).length > 0) await flushWorkspaceRecovery();
 }
 
-function registerInitializeStoreFn(mainKey: string | undefined, asyncStorage: AsyncStorageBackend): void {
-  if (!mainKey) {
-    allInitializeStoreFns.add(async (isCurrent) => initializeHybridStorage(mainKey, asyncStorage, isCurrent));
-    return;
+export async function initializeStorageGroups(
+  isCurrent: () => boolean = () => true,
+  allowSessionDefaults = false,
+): Promise<string[]> {
+  const owner = defaultAsyncStorage;
+  const active = () => isCurrent() && defaultAsyncStorage === owner;
+  const pending = new Map<string, GroupedStorageController>();
+  for (const [key, controller] of groupedStorageControllers) {
+    if (!active()) return [];
+    if (allowSessionDefaults && !workspaceRecoveryGroups.has(key)) {
+      pending.set(key, controller);
+      continue;
+    }
+    const backend = controller.asyncStorage;
+    await initializeHybridStorage(key, backend, () => active() && controller.asyncStorage === backend);
+    if (active() && controller.asyncStorage === backend) controller.sessionOnly = false;
   }
+  if (!active() || !pending.size) return [];
 
-  const existing = groupedInitializeControllers.get(mainKey);
-  if (existing) {
-    existing.asyncStorage = asyncStorage;
-    return;
+  // All optional reads share one deadline. A late read must not replace
+  // session edits, nor may the defaults overwrite the unavailable record.
+  const reads = [...pending].map(async ([key, controller]) => {
+    const backend = controller.asyncStorage;
+    const current = () => active() && pending.has(key) && controller.asyncStorage === backend;
+    await initializeHybridStorage(key, backend, current);
+    if (!current()) return;
+    controller.sessionOnly = false;
+    pending.delete(key);
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // initializeHybridStorage logs rejected reads. Both rejected and stalled
+  // groups remain in pending, while successful reads remove themselves.
+  await Promise.race([
+    Promise.allSettled(reads),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5_000);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!active()) return [];
+  const unavailable = [...pending.keys()];
+  for (const [key, controller] of pending) {
+    controller.debouncedSave?.cancel();
+    controller.sessionOnly = true;
+    memoryStorage.delete(key);
   }
-
-  const controller = {
-    asyncStorage,
-    initialize: async (isCurrent: () => boolean = () => true) => {
-      const backend = controller.asyncStorage;
-      await initializeHybridStorage(mainKey, backend, () => isCurrent() && controller.asyncStorage === backend);
-    },
-  };
-
-  groupedInitializeControllers.set(mainKey, controller);
-  allInitializeStoreFns.add(controller.initialize);
+  pending.clear();
+  return unavailable;
 }
 
 export function configureHybridStorageBackend(asyncStorage: AsyncStorageBackend | undefined): AsyncStorageBackend {
@@ -232,10 +254,7 @@ export function configureHybridStorageBackend(asyncStorage: AsyncStorageBackend 
 
   for (const controller of groupedStorageControllers.values()) {
     controller.debouncedSave?.cancel();
-    controller.asyncStorage = nextAsyncStorage;
-  }
-
-  for (const controller of groupedInitializeControllers.values()) {
+    controller.sessionOnly = false;
     controller.asyncStorage = nextAsyncStorage;
   }
 
@@ -319,8 +338,6 @@ export const createHybridStorage = (
       persistGroupedSnapshot(groupedController!, mainObject);
     },
   };
-
-  registerInitializeStoreFn(mainKey, asyncStorage);
 
   return { storage };
 };

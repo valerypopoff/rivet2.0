@@ -30,10 +30,6 @@ const InitializedRivetApp = ({ children }: { children?: ReactNode }) => {
   const plugins = useDependsOnPlugins();
   const environmentProvider = useEnvironmentProvider();
   const evaluationStore = useEvaluationStore();
-  const evaluationLibrary = useAtomValue(evaluationLibraryState);
-  const setEvaluationLibrary = useSetAtom(evaluationLibraryState);
-  const evaluationLibrarySyncIssue = useAtomValue(evaluationLibrarySyncIssueState);
-  const setEvaluationLibrarySyncIssue = useSetAtom(evaluationLibrarySyncIssueState);
   const project = useAtomValue(projectState);
   const graph = useAtomValue(graphState);
   // Mount this storage-backed atom before the migration writes it. A setter
@@ -45,9 +41,6 @@ const InitializedRivetApp = ({ children }: { children?: ReactNode }) => {
   const setGraph = useSetAtom(graphState);
   const setOpenedProjectSnapshots = useSetAtom(openedProjectSnapshotsState);
   const [workspaceMigrationReady, setWorkspaceMigrationReady] = useState(false);
-  const pendingLibraryWrite = useRef(Promise.resolve());
-  const lastObservedLibrary = useRef(evaluationLibrary);
-  const evaluationLibrarySyncIssueId = useRef<string>();
 
   useEffect(() => {
     const migrated = migrateLegacyTypeSafeClassifierSettings(settings);
@@ -82,6 +75,44 @@ const InitializedRivetApp = ({ children }: { children?: ReactNode }) => {
     setWorkspaceMigrationReady(true);
   }, [graph, openedProjectSnapshots, project, setGraph, setOpenedProjectSnapshots, setProject]);
 
+  useAsyncEffect(
+    async (isCurrent) => {
+      try {
+        const resolvedSettings = await fillMissingSettingsFromEnvironmentVariables(settings, plugins, {
+          environmentProvider,
+        });
+        if (isCurrent()) await prefetchChatV2DiscoveredModelOptions({ settings: resolvedSettings, plugins });
+      } catch (error) {
+        if (isCurrent()) console.warn('Could not preload chat models', error);
+      }
+    },
+    [environmentProvider, plugins, settings],
+  );
+
+  if (!workspaceMigrationReady) {
+    return null;
+  }
+
+  return (
+    <>
+      <RivetApp />
+      <WorkspaceRecoveryStatus />
+      {!evaluationStore.localLibrary && <HostedEvaluationLibrarySync />}
+      {children}
+    </>
+  );
+};
+
+const HostedEvaluationLibrarySync = () => {
+  const evaluationStore = useEvaluationStore();
+  const evaluationLibrary = useAtomValue(evaluationLibraryState);
+  const setEvaluationLibrary = useSetAtom(evaluationLibraryState);
+  const evaluationLibrarySyncIssue = useAtomValue(evaluationLibrarySyncIssueState);
+  const setEvaluationLibrarySyncIssue = useSetAtom(evaluationLibrarySyncIssueState);
+  const pendingLibraryWrite = useRef(Promise.resolve());
+  const lastObservedLibrary = useRef(evaluationLibrary);
+  const evaluationLibrarySyncIssueId = useRef<string>();
+
   useEffect(() => {
     if (!evaluationStore.subscribeLibrarySyncIssue) {
       evaluationLibrarySyncIssueId.current = undefined;
@@ -104,8 +135,7 @@ const InitializedRivetApp = ({ children }: { children?: ReactNode }) => {
     const issueIdBeforeWrite = evaluationLibrarySyncIssueId.current;
     // Hosted stores capture resource deltas at the moment the atom changes so
     // a later acknowledgement cannot accidentally replay an older full
-    // library over another browser's unrelated edit. Local stores retain the
-    // existing serialized whole-library write path.
+    // library over another browser's unrelated edit.
     const write = evaluationStore.mutateLibrary
       ? evaluationStore.putLibrary(librarySnapshot)
       : (pendingLibraryWrite.current = pendingLibraryWrite.current
@@ -208,45 +238,26 @@ const InitializedRivetApp = ({ children }: { children?: ReactNode }) => {
     };
   }, [evaluationStore, setEvaluationLibrary]);
 
-  useAsyncEffect(async () => {
-    const resolvedSettings = await fillMissingSettingsFromEnvironmentVariables(settings, plugins, {
-      environmentProvider,
-    });
-    prefetchChatV2DiscoveredModelOptions({
-      settings: resolvedSettings,
-      plugins,
-    });
-  }, [environmentProvider, plugins, settings]);
-
-  if (!workspaceMigrationReady) {
-    return null;
-  }
-
   return (
-    <>
-      <RivetApp />
-      <WorkspaceRecoveryStatus />
-      <EvaluationLibrarySyncDialog
-        issue={evaluationLibrarySyncIssue}
-        onResolve={async (input) => {
-          if (!evaluationStore.resolveLibraryConflict) {
-            throw new Error('This evaluation store cannot resolve shared-library conflicts.');
-          }
-          const library = await evaluationStore.resolveLibraryConflict(input);
-          lastObservedLibrary.current = library;
-          setEvaluationLibrary(library);
-        }}
-        onRetry={async () => {
-          if (!evaluationStore.retryLibrarySync) {
-            throw new Error('This evaluation store cannot retry the pending shared-library save.');
-          }
-          const library = await evaluationStore.retryLibrarySync();
-          lastObservedLibrary.current = library;
-          setEvaluationLibrary(library);
-        }}
-      />
-      {children}
-    </>
+    <EvaluationLibrarySyncDialog
+      issue={evaluationLibrarySyncIssue}
+      onResolve={async (input) => {
+        if (!evaluationStore.resolveLibraryConflict) {
+          throw new Error('This evaluation store cannot resolve shared-library conflicts.');
+        }
+        const library = await evaluationStore.resolveLibraryConflict(input);
+        lastObservedLibrary.current = library;
+        setEvaluationLibrary(library);
+      }}
+      onRetry={async () => {
+        if (!evaluationStore.retryLibrarySync) {
+          throw new Error('This evaluation store cannot retry the pending shared-library save.');
+        }
+        const library = await evaluationStore.retryLibrarySync();
+        lastObservedLibrary.current = library;
+        setEvaluationLibrary(library);
+      }}
+    />
   );
 };
 

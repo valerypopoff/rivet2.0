@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  allInitializeStoreFns,
+  initializeStorageGroups,
   configureHybridStorageBackend,
   createHybridStorage,
   flushHybridStorageGroup,
@@ -23,6 +23,50 @@ function recordingBackend() {
 }
 
 describe('createHybridStorage', () => {
+  it('local preference failures isolate only the affected group and fence late reads and writes until a clean load', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const key = 'isolated-preferences';
+    const backend = new MemoryAsyncStorage();
+    const { storage } = createHybridStorage(key, backend, { debounceMs: 0 });
+    const second = 'other-preferences';
+    createHybridStorage(second, backend);
+    await backend.setItem(key, 'invalid JSON');
+    memoryStorage.set(key, { theme: 'old' });
+    try {
+      assert.deepEqual(await initializeStorageGroups(undefined, true), [key]);
+      assert.equal(storage.getItem('theme', 'default'), 'default');
+      storage.setItem('theme', 'unsaved');
+      await assert.rejects(flushHybridStorageGroup(key), /unreadable preferences/);
+      assert.equal(await backend.getItem(key), 'invalid JSON');
+
+      const finish: ((value: string) => void)[] = [];
+      const read = backend.getItem;
+      backend.getItem = () =>
+        new Promise((resolve) => {
+          finish.push(resolve);
+        });
+      const pending = initializeStorageGroups(undefined, true);
+      assert.equal(finish.length, 2);
+      t.mock.timers.tick(5_000);
+      assert.deepEqual(await pending, [key, second]);
+      storage.setItem('theme', 'session');
+      for (const resolve of finish) resolve('{"theme":"late"}');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(storage.getItem('theme', ''), 'session');
+
+      backend.getItem = read;
+      await backend.setItem(key, '{"theme":"restored"}');
+      assert.deepEqual(await initializeStorageGroups(undefined, true), []);
+      assert.equal(storage.getItem('theme', ''), 'restored');
+      storage.setItem('theme', 'saved');
+      await flushHybridStorageGroup(key);
+      assert.equal(await backend.getItem(key), '{"theme":"saved"}');
+    } finally {
+      memoryStorage.delete(key);
+      memoryStorage.delete(second);
+    }
+  });
+
   it('continuous workspace edits checkpoint periodically and retain the final trailing edit', async (t) => {
     const oldMemory = new Map(memoryStorage);
     memoryStorage.clear();
@@ -73,23 +117,25 @@ describe('createHybridStorage', () => {
   });
   it('a replaced backend cannot hydrate over its replacement after a delayed startup read', async () => {
     const key = 'grouped-stale-hydration';
-    const before = new Set(allInitializeStoreFns);
     createHybridStorage(key);
-    const initialize = [...allInitializeStoreFns].find((fn) => !before.has(fn))!;
-    let release!: (value: string) => void;
+    const release = Promise.withResolvers<string>();
     const first = new MemoryAsyncStorage();
-    first.getItem = () =>
-      new Promise<string>((resolve) => {
-        release = resolve;
-      });
+    const read = first.getItem.bind(first);
+    const reading = Promise.withResolvers<void>();
+    first.getItem = (name) => {
+      if (name !== key) return read(name);
+      reading.resolve();
+      return release.promise;
+    };
     const second = new MemoryAsyncStorage();
     await second.setItem(key, '{"selected":"second"}');
     const previous = configureHybridStorageBackend(first);
     try {
-      const pending = initialize();
+      const pending = initializeStorageGroups();
+      await reading.promise;
       configureHybridStorageBackend(second);
-      await initialize();
-      release('{"selected":"first"}');
+      await initializeStorageGroups();
+      release.resolve('{"selected":"first"}');
       await pending;
       assert.deepEqual(memoryStorage.get(key), { selected: 'second' });
     } finally {
@@ -117,6 +163,29 @@ describe('createHybridStorage', () => {
       assert.deepEqual(memoryStorage.get(key), { selected: 'current' });
     } finally {
       memoryStorage.delete(key);
+    }
+  });
+
+  it('validates plugin entries before replacing a usable list or migrating damaged preferences', async () => {
+    const backend = new MemoryAsyncStorage();
+    const specs = [
+      { id: 'built-in', type: 'built-in', name: 'Builtin' },
+      { id: 'custom', type: 'uri', uri: 'plugin.js' },
+      { id: 'package', type: 'package', package: 'plugin', tag: 'latest' },
+    ];
+    const valid = { appPluginSpecsState: specs };
+    try {
+      await backend.setItem('plugins', JSON.stringify(valid));
+      await initializeHybridStorage('plugins', backend);
+      for (const invalid of [{}, [null], [...specs, { id: 'broken', type: 'uri' }]]) {
+        const raw = JSON.stringify({ appPluginSpecsState: invalid });
+        await backend.setItem('plugins', raw);
+        await assert.rejects(initializeHybridStorage('plugins', backend), /Invalid saved plugin list/);
+        assert.deepEqual(memoryStorage.get('plugins'), valid);
+        assert.equal(await backend.getItem('plugins'), raw);
+      }
+    } finally {
+      memoryStorage.delete('plugins');
     }
   });
 
@@ -239,9 +308,7 @@ describe('createHybridStorage', () => {
     assert.equal(writes.length, 0, 'Grouped writes must wait for the last edit to finish debouncing.');
     t.mock.timers.tick(1);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(writes, [
-      { key: 'grouped', value: JSON.stringify({ alpha: { value: 1 }, beta: { value: 2 } }) },
-    ]);
+    assert.deepEqual(writes, [{ key: 'grouped', value: JSON.stringify({ alpha: { value: 1 }, beta: { value: 2 } }) }]);
   });
 
   it('flushes the latest grouped snapshot immediately and cancels stale debounced writes', async (t) => {
@@ -254,9 +321,7 @@ describe('createHybridStorage', () => {
     storage.setItem('beta', { value: 3 });
 
     await flushHybridStorageGroup('grouped-cancel');
-    const expected = [
-      { key: 'grouped-cancel', value: JSON.stringify({ alpha: { value: 2 }, beta: { value: 3 } }) },
-    ];
+    const expected = [{ key: 'grouped-cancel', value: JSON.stringify({ alpha: { value: 2 }, beta: { value: 3 } }) }];
     assert.deepEqual(writes, expected);
     // Advance past both the trailing debounce and its five-second max-wait.
     t.mock.timers.tick(6_000);
@@ -265,12 +330,17 @@ describe('createHybridStorage', () => {
   });
 
   it('reuses one initializer for repeated grouped keys and flushes both writers through the latest backend', async () => {
-    const initialSize = allInitializeStoreFns.size;
     const a = recordingBackend();
     const b = recordingBackend();
     const first = createHybridStorage('grouped-shared', a.backend);
     const second = createHybridStorage('grouped-shared', b.backend);
-    assert.equal(allInitializeStoreFns.size, initialSize + 1);
+    let reads = 0;
+    b.backend.getItem = async () => {
+      reads++;
+      return null;
+    };
+    await initializeStorageGroups();
+    assert.equal(reads, 1);
 
     first.storage.setItem('alpha', { value: 1 });
     second.storage.setItem('beta', { value: 2 });

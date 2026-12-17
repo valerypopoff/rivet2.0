@@ -4,6 +4,7 @@ import type {
   EvaluationDataset,
   EvaluationLibrary,
   EvaluationLibrarySyncIssue,
+  EvaluationStore,
   EvaluationProjectData,
   EvaluationRun,
   EvaluationRunSummary,
@@ -19,6 +20,8 @@ import {
   reconcileEvaluationRunSnapshots,
 } from '@valerypopoff/rivet2-evaluations';
 import { atom } from 'jotai';
+import { handleError } from '../utils/errorHandling.js';
+import { createHybridStorage } from './storage.js';
 export type { EvaluationLibrary } from '@valerypopoff/rivet2-evaluations';
 export { createEmptyEvaluationLibrary, normalizeEvaluationLibrary } from '@valerypopoff/rivet2-evaluations';
 
@@ -316,6 +319,7 @@ export function mergeLegacyEvaluationLibrary(
   legacyDatasets?: readonly EvaluationDataset[],
   sourceProjectId?: ProjectId,
 ): EvaluationLibrary {
+  if (sourceProjectId !== undefined && library.migratedLegacyProjectIds.includes(sourceProjectId)) return library;
   let data = createEmptyEvaluationProjectData();
   try {
     data = legacyData === undefined ? data : deserializeEvaluationProjectData(legacyData);
@@ -323,7 +327,7 @@ export function mergeLegacyEvaluationLibrary(
     // Invalid legacy attachments are ignored; they must never damage the
     // already durable local library.
   }
-  const validatedLegacyDatasets = (legacyDatasets ?? []).flatMap((dataset) => {
+  const validatedLegacyDatasets = (Array.isArray(legacyDatasets) ? legacyDatasets : []).flatMap((dataset) => {
     try {
       return [localizeEvaluationDataset(dataset)];
     } catch {
@@ -332,10 +336,7 @@ export function mergeLegacyEvaluationLibrary(
   });
 
   const hasLegacyResources = data.suites.length > 0 || data.baselines.length > 0 || validatedLegacyDatasets.length > 0;
-  if (
-    !hasLegacyResources ||
-    (sourceProjectId !== undefined && library.migratedLegacyProjectIds.includes(sourceProjectId))
-  ) {
+  if (!hasLegacyResources) {
     // A project switch normally has no legacy resources. Returning the exact
     // already-hydrated library prevents a workspace reset from looking like a
     // library edit to hosted persistence.
@@ -468,6 +469,145 @@ export function applyEvaluationRunEvent(state: EvaluationsState, event: Evaluati
 
 /** Hydrated and persisted by the active EvaluationStore provider. */
 export const evaluationLibraryState = atom<EvaluationLibrary>(createEmptyEvaluationLibrary());
+
+type LegacyProjectEvaluations = {
+  evaluationData?: EvaluationProjectData;
+  evaluationDatasets?: readonly EvaluationDataset[];
+};
+
+// Restoring a tab does not necessarily reread its file. Keep uncommitted
+// attachments with the local workspace until IndexedDB acknowledges them.
+const { storage: recovery } = createHybridStorage('project');
+const pendingKey = 'pendingEvaluationImports';
+type LocalSession = {
+  pending: Map<ProjectId, LegacyProjectEvaluations>;
+  store: EvaluationStore;
+  isCurrent: () => boolean;
+  writing?: Promise<void>;
+};
+const localSessionState = atom<LocalSession | undefined>(undefined);
+
+export const evaluationLibraryLoadState = atom<
+  | {
+      failure?: { message: string; retry: () => void };
+    }
+  | undefined
+>(undefined);
+
+function checkpointImports(pending: Map<ProjectId, LegacyProjectEvaluations>) {
+  if (pending.size) recovery.setItem(pendingKey, [...pending]);
+  else recovery.removeItem(pendingKey);
+}
+
+function restoreImports() {
+  const pending = new Map<ProjectId, LegacyProjectEvaluations>();
+  const restored: unknown = recovery.getItem(pendingKey, []);
+  if (!Array.isArray(restored)) return pending;
+  for (const entry of restored) {
+    if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[1] && typeof entry[1] === 'object') {
+      pending.set(entry[0] as ProjectId, entry[1]);
+    }
+  }
+  return pending;
+}
+
+async function saveLocalLibrary(session: LocalSession, library: EvaluationLibrary) {
+  if (!session.isCurrent()) return;
+  const { pending } = session;
+  const write = session.store.putLibrary(structuredClone(library));
+  session.writing = write;
+  try {
+    await write;
+    if (!session.isCurrent() || !pending.size) return;
+    const before = pending.size;
+    for (const id of library.migratedLegacyProjectIds) pending.delete(id);
+    if (pending.size !== before) checkpointImports(pending);
+  } finally {
+    if (session.writing === write) session.writing = undefined;
+  }
+}
+
+// Commit local edits at the write boundary, including the very first edit
+// after hydration. A React observer can miss edits made before it mounts.
+const editLibraryState = atom(null, (get, set, library: EvaluationLibrary) => {
+  if (get(evaluationLibraryLoadState) || library === get(evaluationLibraryState)) return;
+  set(evaluationLibraryState, library);
+  const session = get(localSessionState);
+  if (session)
+    void saveLocalLibrary(session, library).catch((error) =>
+      handleError(error, 'Failed to save the evaluation library'),
+    );
+});
+
+export const importProjectEvaluationsState = atom(
+  null,
+  (get, set, projectId: ProjectId, { evaluationData, evaluationDatasets }: LegacyProjectEvaluations) => {
+    if (!evaluationData?.suites?.length && !evaluationData?.baselines?.length && !evaluationDatasets?.length) return;
+    const library = get(evaluationLibraryState);
+    const merged = get(evaluationLibraryLoadState)
+      ? undefined
+      : mergeLegacyEvaluationLibrary(library, evaluationData, evaluationDatasets, projectId);
+    if (merged === library) return;
+    const pending = get(localSessionState)?.pending;
+    if (pending && !pending.has(projectId)) {
+      pending.set(projectId, { evaluationData, evaluationDatasets });
+      checkpointImports(pending);
+    }
+    if (merged) set(editLibraryState, merged);
+  },
+);
+
+export const flushProjectEvaluationsState = atom(null, async (get, _set, projectId: ProjectId) => {
+  const session = get(localSessionState);
+  if (!session?.pending.has(projectId)) return;
+  if (get(evaluationLibraryLoadState)) {
+    throw new Error('Open Evaluations and finish importing this project’s evaluations before saving it.');
+  }
+  await (session.writing ?? saveLocalLibrary(session, get(evaluationLibraryState)));
+  if (session.pending.has(projectId)) throw new Error('The project’s evaluations have not been saved yet.');
+});
+
+export const initializeEvaluationLibraryState = atom(
+  null,
+  (get, set, store: EvaluationStore | undefined, isCurrent: () => boolean) => {
+    set(localSessionState, undefined);
+    set(evaluationLibraryLoadState, undefined);
+    set(evaluationWorkspaceState, evaluationWorkspaceState.init);
+    if (!store) return;
+    const pending = restoreImports();
+    set(localSessionState, { store, pending, isCurrent });
+    set(evaluationLibraryState, createEmptyEvaluationLibrary());
+    const load = async () => {
+      if (!isCurrent()) return;
+      set(evaluationLibraryLoadState, {});
+      try {
+        const library = await store.getLibrary();
+        if (!isCurrent()) return;
+        const before = pending.size;
+        let merged = library;
+        for (const [id, source] of pending) {
+          const next = mergeLegacyEvaluationLibrary(merged, source.evaluationData, source.evaluationDatasets, id);
+          if (next === merged) pending.delete(id);
+          merged = next;
+        }
+        if (before !== pending.size) checkpointImports(pending);
+        set(evaluationLibraryState, library);
+        set(evaluationLibraryLoadState, undefined);
+        set(editLibraryState, merged);
+      } catch (error) {
+        if (!isCurrent()) return;
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn('Failed to load local evaluations', error);
+        const retry = () => {
+          if (get(evaluationLibraryLoadState)?.failure?.retry === retry) void load();
+        };
+        set(evaluationLibraryLoadState, { failure: { message, retry } });
+      }
+    };
+    void load();
+  },
+);
+
 /** A hosted-library save requiring explicit conflict resolution or a retry. */
 export const evaluationLibrarySyncIssueState = atom<EvaluationLibrarySyncIssue | undefined>(undefined);
 const evaluationWorkspaceState = atom<EvaluationWorkspaceState>({
@@ -507,7 +647,7 @@ export const evaluationsState = atom(
         datasets: next.datasets,
         migratedLegacyProjectIds: next.migratedLegacyProjectIds,
       };
-      set(evaluationLibraryState, normalizeEvaluationLibrary(library));
+      set(editLibraryState, normalizeEvaluationLibrary(library));
     }
     const {
       data: _data,
@@ -520,34 +660,16 @@ export const evaluationsState = atom(
 );
 
 /** Clears only active-project run/navigation state while retaining the local library. */
-export function resetEvaluationsForProjectLoad(
-  state: EvaluationsState,
-  legacyData?: EvaluationProjectData,
-  legacyDatasets?: readonly EvaluationDataset[],
-  sourceProjectId?: ProjectId,
-): EvaluationsState {
-  const library = mergeLegacyEvaluationLibrary(
-    {
-      version: 1,
-      data: state.data,
-      datasets: state.datasets,
-      migratedLegacyProjectIds: state.migratedLegacyProjectIds,
-    },
-    legacyData,
-    legacyDatasets,
-    sourceProjectId,
-  );
+export function resetEvaluationsForProjectLoad(state: EvaluationsState): EvaluationsState {
   return {
-    ...createDefaultEvaluationsState(library.data, library.datasets),
-    migratedLegacyProjectIds: library.migratedLegacyProjectIds,
-    selectedSuiteId:
-      state.selectedSuiteId && library.data.suites.some((suite) => suite.id === state.selectedSuiteId)
-        ? state.selectedSuiteId
-        : undefined,
-    selectedDatasetId:
-      state.selectedDatasetId && library.datasets.some((dataset) => dataset.id === state.selectedDatasetId)
-        ? state.selectedDatasetId
-        : undefined,
+    ...createDefaultEvaluationsState(state.data, state.datasets),
+    migratedLegacyProjectIds: state.migratedLegacyProjectIds,
+    selectedSuiteId: state.data.suites.some((suite) => suite.id === state.selectedSuiteId)
+      ? state.selectedSuiteId
+      : undefined,
+    selectedDatasetId: state.datasets.some((dataset) => dataset.id === state.selectedDatasetId)
+      ? state.selectedDatasetId
+      : undefined,
   };
 }
 

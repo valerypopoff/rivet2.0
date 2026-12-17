@@ -134,16 +134,22 @@ explicitly enable managed mutations when required and remove only the
 records owned by the fixture. Never point those checks at an existing
 installation.
 
-### Desktop bundle browser harness
+### Desktop browser harnesses
 
 Most hosted regressions should use a fixed production preview to avoid HMR
-changing ownership during a test. `desktop-project-bundle.spec.ts` is an exception:
-its test-owned desktop host imports `/@fs/` modules and Vite's source shims, so it
-requires the web package's `dev` server, not `preview`. Use a separate loopback
+changing ownership during a test. `desktop-project-bundle.spec.ts` and
+`desktop-evaluation-startup.spec.ts` mount desktop hosts that import `/@fs/`
+modules and Vite's source shims. They require the web package's `dev` server. Use a separate loopback
 port and set `PLAYWRIGHT_BASE_URL` to it. Let initial dependency optimization
 settle before the qualification run; an optimization reload can split React
 module identities in this custom host. Do not edit source while it runs.
 Run observe suites sequentially: their report and trace directories are shared.
+
+The startup spec combines unavailable evaluation history with invalid preferences
+and a failed environment lookup. On reload it blocks the IndexedDB getter,
+restores access and uses **Retry loading** to verify that the first edit survived.
+The bundle spec covers the desktop project adapter. For filesystem identity and
+hard-link checks, also run `cargo test --manifest-path packages/app/src-tauri/Cargo.toml --locked`.
 
 ### Browser fixture API isolation
 

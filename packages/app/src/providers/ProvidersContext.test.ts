@@ -24,6 +24,8 @@ import {
 test('a hosted wrapper can replace the complete evaluation persistence boundary', () => {
   const evaluationStore = new InMemoryEvaluationRunStore();
   assert.equal(resolveEvaluationStoreProvider({ evaluationStore }), evaluationStore);
+  assert.equal(resolveEvaluationStoreProvider({ evaluationStore }).localLibrary, undefined);
+  assert.ok(resolveEvaluationStoreProvider({ evaluationRunStore: evaluationStore }).localLibrary);
 });
 
 const projectId = 'project-1' as ProjectId;
@@ -160,9 +162,7 @@ test('an explicit evaluation store remains stable across wrapper rerenders and c
     return null;
   };
   const render = (evaluationStore: InMemoryEvaluationRunStore) =>
-    root.render(
-      React.createElement(ProvidersProvider, { providers: { evaluationStore } }, React.createElement(Probe)),
-    );
+    root.render(React.createElement(ProvidersProvider, { providers: { evaluationStore } }, React.createElement(Probe)));
 
   try {
     await act(async () => render(firstStore));

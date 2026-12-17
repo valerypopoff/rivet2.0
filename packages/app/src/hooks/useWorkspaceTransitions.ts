@@ -1,7 +1,7 @@
-import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+import { useAtom, useSetAtom, useStore } from 'jotai';
 import { isEqual } from 'lodash-es';
 import { createElement } from 'react';
-import type { OpenCreatedProject } from '../io/IOProvider.js';
+import type { EvaluationProjectFileData, OpenCreatedProject } from '../io/IOProvider.js';
 import { getProjectActivationRevision } from '../utils/projectActivationCoordinator.js';
 import {
   type DataId,
@@ -41,7 +41,12 @@ import {
   savedProjectContentDigestsState,
 } from '../state/savedGraphs.js';
 import { renewProjectBindingState, projectBindingRegistryState } from '../state/projectBindings.js';
-import { evaluationsState, resetEvaluationsForProjectLoad } from '../state/evaluations.js';
+import {
+  flushProjectEvaluationsState,
+  evaluationsState,
+  importProjectEvaluationsState,
+  resetEvaluationsForProjectLoad,
+} from '../state/evaluations.js';
 import { useCenterViewOnGraph } from './useCenterViewOnGraph.js';
 import { useSaveCurrentGraph } from './useSaveCurrentGraph.js';
 import type { GraphViewContext } from '../domain/graphEditing/navigationActions.js';
@@ -86,7 +91,6 @@ export function useWorkspaceTransitions() {
   const [project, setProject] = useAtom(projectState);
   const [loadedProject, setLoadedProject] = useAtom(loadedProjectState);
   const setProjectData = useSetAtom(projectDataState);
-  const setEvaluationsState = useSetAtom(evaluationsState);
   const setNavigationStack = useSetAtom(graphNavigationStackState);
   const setIsReadOnlyGraph = useSetAtom(isReadOnlyGraphState);
   const setHistoricalGraph = useSetAtom(historicalGraphState);
@@ -101,7 +105,6 @@ export function useWorkspaceTransitions() {
   const centerViewOnGraph = useCenterViewOnGraph();
   const saveCurrentGraph = useSaveCurrentGraph();
   const applyProjectExecutorMode = useApplyProjectExecutorMode();
-  const evaluations = useAtomValue(evaluationsState);
   const { persistOpenedProjectSnapshot, persistCurrentProjectEditorSnapshot } = useCurrentProjectEditorSnapshot();
 
   const persistCurrentGraphWorkspace = () => {
@@ -157,8 +160,8 @@ export function useWorkspaceTransitions() {
       data?: Project['data'];
       fsPath?: string | null;
       openedGraph?: GraphId;
-      evaluationData?: typeof evaluations.data;
-      evaluationDatasets?: typeof evaluations.datasets;
+      evaluationData?: EvaluationProjectFileData['evaluationData'];
+      evaluationDatasets?: EvaluationProjectFileData['evaluationDatasets'];
       graphToLoad?: typeof currentGraph;
       graphView?: GraphViewContext;
       markClean?: boolean;
@@ -301,14 +304,8 @@ export function useWorkspaceTransitions() {
         // Hydration yields to events such as a remote move; a delayed path
         // assignment would overwrite that newer path with the old load input.
         setLoadedProject(transition.loadedProject);
-        setEvaluationsState((current) =>
-          resetEvaluationsForProjectLoad(
-            current,
-            projectInfo.evaluationData,
-            projectInfo.evaluationDatasets,
-            targetProjectId,
-          ),
-        );
+        store.set(importProjectEvaluationsState, targetProjectId, projectInfo);
+        store.set(evaluationsState, resetEvaluationsForProjectLoad);
         if (!targetProjectHasOpenTab) {
           clearUiGraphPreviewSessions(targetProjectId);
         }
@@ -495,10 +492,8 @@ export function useWorkspaceTransitions() {
           persistCurrentProjectEditorSnapshot({
             project: projectToPersist,
           });
-          // Legacy evaluation resources may be about to disappear from the
-          // project file/sidecar. Commit their one-way migration before any
-          // project save can replace those legacy files.
-          await flushHybridStorageGroup('evaluation-library');
+          // Saving replaces the old project and sidecar without their attachments.
+          await store.set(flushProjectEvaluationsState, projectId);
 
           if (shouldUseSaveAs) {
             const filePath = await ioProvider.saveProjectData(projectFileToPersist);
