@@ -258,6 +258,10 @@ later checkpoint fails, and unsaved edits can be checkpointed without being save
 to their project. Download-only browser providers cannot confirm a durable file
 write and do not mark a project clean merely because a download was initiated.
 
+When the browser omits `indexedDB` or exposes it as `undefined`, the editor
+starts with memory-only storage. If the getter throws, keep the persistent
+backend so recovery can retry access to existing workspaces.
+
 [`WorkspaceRecoveryStatus.tsx`](../packages/app/src/components/WorkspaceRecoveryStatus.tsx)
 renders nothing for healthy or pending checkpoints. Live failures retry the latest
 in-memory state automatically (250 ms, 1 s, 2.5 s, then 30 s), with earlier retries
