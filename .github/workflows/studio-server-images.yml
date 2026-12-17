@@ -16,7 +16,8 @@ concurrency:
 jobs:
   images:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    # Compile the Alpine security backport natively when arm64 packages lag.
+    runs-on: ${{ contains(matrix.platforms, 'linux/arm64') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
