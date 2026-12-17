@@ -1835,3 +1835,5 @@ Useful local validation flags:
 | Installer and documentation channels | [Desktop Release and Pages](#desktop-release-and-pages-workflows) |
 | Tagged updater artifacts | [Release workflow](#releaseyml) |
 | Hosted service | [Studio Server release](studio-server/release.md) |
+
+The isolated codex/macos-intel-trial branch dispatch builds its own frontend and runs only the macOS release matrix with read-only repository permissions. It has no publisher.

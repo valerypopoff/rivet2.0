@@ -1,73 +1,22 @@
-name: Developer Desktop Release
-
+name: Experimental macOS Intel fallback
 on:
-  push:
-    branches:
-      - develop
-    paths:
-      - '.github/actions/**'
-      - '.github/desktop-prebuilt.conf.json'
-      - '.github/scripts/**'
-      - '.github/workflows/desktop-release.yml'
-      - '.github/workflows/developer-windows-release.yml'
-      - '.pnp.cjs'
-      - '.pnp.loader.mjs'
-      - '.yarn/**'
-      - '.yarnrc.yml'
-      - 'package.json'
-      - 'packages/app/**'
-      - 'packages/app-executor/**'
-      - 'packages/core/**'
-      - 'packages/docs/**'
-      - 'packages/evaluations/**'
-      - 'packages/node/**'
-      - 'scripts/build-wrapper-target.mjs'
-      - 'scripts/ci/desktop-web-artifact.mjs'
-      - 'scripts/ci/desktop-build-evidence.mjs'
-      - 'scripts/ci/desktop-release-plan.mjs'
-      - 'scripts/checks/check-graph-builder*'
-      - 'scripts/sync-desktop-version.mjs'
-      - 'security/dependency-audit-exceptions.json'
-      - 'yarn.lock'
   workflow_dispatch:
     inputs:
       arm64_on_intel:
-        description: Build Apple Silicon on Intel during ARM runner shortages. ARM runtime tests cannot run.
+        default: true
         type: boolean
-        default: false
-      benchmark_macos_intel:
-        description: Compare signed Intel builds on Intel and Apple Silicon without publishing a release.
-        type: boolean
-        default: false
-
 permissions:
   actions: read
-  contents: write
-  pages: write
-  id-token: write
-
-concurrency:
-  group: developer-desktop-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
-
+  contents: read
 jobs:
-  release:
-    if: ${{ !inputs.benchmark_macos_intel }}
+  trial:
+    if: github.ref == 'refs/heads/codex/macos-intel-trial' && inputs.arm64_on_intel
     uses: ./.github/workflows/desktop-release.yml
     with:
-      branch_ref: refs/heads/develop
-      channel: developer
-      channel_label: Developer
+      branch_ref: refs/heads/codex/macos-intel-trial
       arm64_on_intel: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel }}
-      environment_name: developer-windows-pages
-      preserve_metadata_file: official-release.json
-      allow_docs_only: true
-    secrets: inherit
-
-  benchmark-macos-intel:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.benchmark_macos_intel
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/desktop-macos-benchmark.yml
+      channel: trial
+      channel_label: Trial
+      environment_name: unused
+      preserve_metadata_file: unused
     secrets: inherit
