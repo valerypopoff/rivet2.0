@@ -63,11 +63,15 @@ versions and scan every platform in the image matrix.
 
 The proxy and web jobs run on ARM64 so that a missing Alpine 3.24 ARM64
 security update can be compiled natively. If the repository lacks BusyBox
-`1.37.0-r34`, the [build helper](../../deploy/studio-server/images/lib/build-busybox.sh)
+`1.37.0-r35`, the [build helper](../../deploy/studio-server/images/lib/build-busybox.sh)
 checks a pinned Alpine aports archive and uses Alpine's recipe to verify and
 build the patched sources. The runtime verifies those three local packages
 offline with the build's temporary public key. The normal package floors
 and vulnerability scans still apply. No build key is installed in the image.
+When raising the minimum, use the source commit from the patched package's
+`c:` field in Alpine's matching stable `APKINDEX`. Verify the recipe's
+`pkgver`, `pkgrel` and security fixes. Update the helper's commit, archive
+SHA-256 and APK names together with the proxy and web install checks.
 Once the signed ARM64 index provides the fix, remove the helper and its two
 build stages and return the image jobs to the default runner.
 

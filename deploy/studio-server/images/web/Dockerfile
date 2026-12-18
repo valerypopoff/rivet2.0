@@ -111,7 +111,7 @@ RUN --mount=type=bind,source=deploy/studio-server/images/lib/build-busybox.sh,ta
 
 FROM --platform=$TARGETPLATFORM ${NODE_IMAGE}
 RUN --mount=from=busybox,source=/patched,target=/patched \
-    if [ -f /patched/busybox-1.37.0-r34.apk ]; then \
+    if [ -f /patched/busybox-1.37.0-r35.apk ]; then \
         apk add --no-cache utmps-libs && \
         apk add --no-network --repositories-file /dev/null --keys-dir /patched/keys /patched/*.apk; \
     fi
@@ -136,7 +136,7 @@ ENV no_proxy=$no_proxy
 
 # The static server never installs packages at runtime. Do not ship the base
 # image's unused package managers and their separate vulnerable dependency trees.
-RUN apk add --no-cache 'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
+RUN apk add --no-cache 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2' && \
     rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* && \
     rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
     addgroup -g 10001 -S rivet && \
