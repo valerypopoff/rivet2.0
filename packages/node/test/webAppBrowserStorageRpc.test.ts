@@ -9,13 +9,14 @@ import {
   createRivetWebAppBrowserStorageRpcAdmission,
   RivetWebAppBrowserStorageRpcHost,
 } from '../src/webAppBrowserStorageRpcHost.js';
-import { encodeRivetWebAppStorageBinaryFrame } from '@valerypopoff/rivet2-core/web-app-runtime';
+import { decodeRivetWebAppStorageBinaryFrame } from '@valerypopoff/rivet2-core/web-app-runtime';
 import { WebAppClientStorageRpc } from '../src/webAppClientStorageRpc.js';
 
 void describe('web app browser-storage RPC v2', () => {
   void it('fetches only requested keys, preserves read-after-write, and atomically commits the final patch', async () => {
     const values: RivetStoredValueRecord = { existing: { count: 1 }, untouched: 'not fetched' };
     const fetched: string[] = [];
+    const reading = Promise.withResolvers<void>();
     let committed: RivetStoredValueRecord | undefined;
     let host!: RivetWebAppBrowserStorageRpcHost;
     let client!: WebAppClientStorageRpc;
@@ -29,7 +30,7 @@ void describe('web app browser-storage RPC v2', () => {
       runId,
       signal: controller.signal,
       sendBinary(frame) {
-        queueMicrotask(() => void client.handleBinary(frame));
+        queueMicrotask(() => void client.handleBinary(decodeRivetWebAppStorageBinaryFrame(frame)));
         return true;
       },
       sendJson(message) {
@@ -45,6 +46,7 @@ void describe('web app browser-storage RPC v2', () => {
         },
         async get(key) {
           fetched.push(key);
+          reading.resolve();
           return values[key];
         },
         async loadSnapshot() {
@@ -55,9 +57,9 @@ void describe('web app browser-storage RPC v2', () => {
         assert.fail(error.message);
       },
       requestId,
-      runId: () => runId,
+      runId,
       sendBinary(frame) {
-        queueMicrotask(() => host.handleBinary(frame));
+        queueMicrotask(() => host.handleBinary(decodeRivetWebAppStorageBinaryFrame(frame)));
         return true;
       },
       sendJson(message) {
@@ -66,11 +68,15 @@ void describe('web app browser-storage RPC v2', () => {
       },
     });
 
-    assert.deepEqual(await host.store.get('existing'), { count: 1 });
+    const originalRead = host.store.get('existing');
+    await reading.promise;
     await host.store.set('existing', { count: 2 });
+    assert.deepEqual(await originalRead, { count: 1 });
     await host.store.set('created', ['large', 'value']);
     assert.deepEqual(await host.store.get('existing'), { count: 2 });
-    await host.commit();
+    const committing = host.commit();
+    assert.throws(() => host.store.set('late', 1), /storage connection is unavailable/i);
+    await committing;
 
     assert.deepEqual(fetched, ['existing']);
     assert.deepEqual(committed, { existing: { count: 2 }, created: ['large', 'value'] });
@@ -138,7 +144,7 @@ void describe('web app browser-storage RPC v2', () => {
     await host.commit();
   });
 
-  void it('discards a pending patch and rejects later writes after the browser disconnects', async () => {
+  void it('fails a lost write and rejects later writes after the browser disconnects', async () => {
     const host = new RivetWebAppBrowserStorageRpcHost({
       admission: createRivetWebAppBrowserStorageRpcAdmission(),
       requestId: 'request-disposed-write',
@@ -150,7 +156,7 @@ void describe('web app browser-storage RPC v2', () => {
 
     host.store.set('before-disconnect', 'value');
     host.dispose(new Error('Browser storage connection closed.'));
-    await host.commit();
+    await assert.rejects(host.commit(), { code: 'storage_unavailable' });
     assert.throws(() => host.store.set('after-disconnect', 'value'), /connection is unavailable/i);
   });
 
@@ -185,6 +191,15 @@ void describe('web app browser-storage RPC v2', () => {
       found: true,
     } satisfies RivetWebAppBrowserStorageClientMessage);
 
+    assert.equal(
+      host.handleBinary({
+        storageSessionId: getMessage!.storageSessionId,
+        transferId: 'capacity-transfer',
+        chunkIndex: 0,
+        bytes: new Uint8Array(4),
+      }),
+      true,
+    );
     await assert.rejects(read, (error: unknown) => {
       assert.equal((error as { code?: string }).code, 'storage_capacity');
       assert.equal((error as { retryable?: boolean }).retryable, true);
@@ -225,16 +240,9 @@ void describe('web app browser-storage RPC v2', () => {
       found: true,
     });
 
-    assert.equal(
-      host.handleBinary(
-        encodeRivetWebAppStorageBinaryFrame('11111111-1111-4111-8111-111111111111', transferId, 0, valueBytes),
-      ),
-      false,
-    );
-    assert.equal(
-      host.handleBinary(encodeRivetWebAppStorageBinaryFrame(get.storageSessionId, transferId, 0, valueBytes)),
-      true,
-    );
+    const frame = { transferId, chunkIndex: 0, bytes: valueBytes };
+    assert.equal(host.handleBinary({ ...frame, storageSessionId: crypto.randomUUID() }), false);
+    assert.equal(host.handleBinary({ ...frame, storageSessionId: get.storageSessionId }), true);
     assert.equal(await read, 'value');
     host.dispose();
   });

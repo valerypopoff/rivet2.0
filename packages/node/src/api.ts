@@ -562,6 +562,7 @@ function createNodeProcessContext(
   void ignoredExecutionEnvironment;
 
   return {
+    allowUserInput: runtimeOptions.allowUserInput,
     nativeApi: runtimeOptions.nativeApi ?? new NodeNativeApi(),
     datasetProvider: runtimeOptions.datasetProvider,
     mcpProvider: runtimeOptions.mcpProvider ?? new NodeMCPProvider(),

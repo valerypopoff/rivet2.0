@@ -39,6 +39,7 @@ export interface RivetDebuggerServer {
   off: Emittery<DebuggerEvents>['off'];
 
   webSocketServer: WebSocketServer;
+  hasUserInputClient?(processor?: DebuggerProcessor): boolean;
 
   broadcast(processor: DebuggerProcessor, message: string, data: unknown, requestId?: RemoteRunRequestId): void;
 
@@ -405,6 +406,12 @@ export function startDebuggerServer(
     off: emitter.off.bind(emitter),
 
     webSocketServer: server,
+    hasUserInputClient(processor) {
+      const clients = [...server.clients];
+      const targets =
+        processor && options.getClientsForProcessor ? options.getClientsForProcessor(processor, clients) : clients;
+      return targets.some((client) => client.readyState === client.OPEN);
+    },
 
     /** Given an event on a processor, sends that processor's events to the correct debugger clients (allows routing debugger). */
     broadcast: broadcastDebuggerMessage,

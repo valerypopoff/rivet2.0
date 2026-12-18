@@ -197,6 +197,13 @@ releases the execution permit early.
 
 WebSocket upgrades require a same-origin `Origin` header even for public apps, No gate and trusted clients. The API checks the binding and current access policy before accepting the socket. Run ownership includes the route kind, app slug and pinned revision. Signed-in visitors use an HMAC-derived OAuth user key.
 
+For isolated runs, `RunServices` exposes `parent.call` only when the accepted
+action has an [iframe parent connection](../HOSTED-WEB-APP-CONTRACTS.md#parent-calls-from-an-iframe).
+The worker exchanges arguments and results with the gateway. The gateway
+owns the socket and pending calls, checks credentials before sending and
+closes the bridge on revocation. A replacement socket can resume journal
+events only. It cannot answer calls made on the original connection.
+
 The gateway checks opening credentials on every frame. Start, cancel and
 resume also require a fresh read of the current app policy. Idle connections
 are rechecked every five seconds. Background checks may share an in-flight
@@ -806,6 +813,15 @@ transport scoped envelopes. Controls use `latest-control` with `commandId`,
 or outcome-unknown status. Commands are never automatically replayed. Remote
 commands require a v2-capable exact owner; this is not an arbitrary failover path.
 Replay remains globally bounded to 32 MiB/8,192 events, not that amount per channel.
+
+For interactive `/apps-latest` actions, a v2 owner advertises
+`webAppViewerPresence: true` in `latest-peer`. Authenticated peers reply with
+`latest-web-app-viewer` and a boolean `present` for their local default-channel
+viewers, and update it on connection changes. This signal expires on disconnect,
+is never replayed or forwarded, and grants no control rights. Named viewers,
+peer sockets themselves and older peers cannot establish viewer availability.
+During a rolling upgrade, a viewer behind an older peer may therefore be
+invisible to a new owner.
 
 Full managed HA transport requires authenticated `x-rivet-latest-protocol: 2`
 peers. An authenticated predecessor omitting that header is admitted only through

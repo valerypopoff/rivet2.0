@@ -1,3 +1,5 @@
+import { UiGraphBrowserPersistence } from '@valerypopoff/rivet2-core/web-app-runtime';
+import { runWithPreviewStorage } from './rivetWebApps/RivetWebAppRenderer.js';
 import { css } from '@emotion/react';
 import { type CSSProperties, type FC, useMemo } from 'react';
 import { useAtomValue, useStore } from 'jotai';
@@ -6,11 +8,6 @@ import BrowserIcon from 'majesticons/line/browser-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { toast } from 'react-toastify';
 import type { UiGraphComponent } from '@valerypopoff/rivet2-core';
-import {
-  applyUiGraphWebAppStorageActionPatch,
-  applyUiGraphWebAppStoragePatch,
-  loadUiGraphWebAppStorage,
-} from '@valerypopoff/rivet2-core/web-app-runtime';
 import { projectState } from '../state/savedGraphs.js';
 import { sidebarOpenState } from '../state/graphBuilder.js';
 import { leftSidebarLiveWidthState } from '../state/ui.js';
@@ -575,10 +572,10 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
 
     const token = crypto.randomUUID();
     const previewProjectId = project.metadata.id;
-    writeRivetWebAppPreviewPayload(token, { storage: loadUiGraphWebAppStorage(uiGraph), uiGraph });
+    writeRivetWebAppPreviewPayload(token, { uiGraph });
     const channel = new BroadcastChannel(`${RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX}${token}`);
+    const persistence = new UiGraphBrowserPersistence(uiGraph);
     const actionAbortControllers = new Map<string, AbortController>();
-    const storageActionState = { appliedActionByKey: new Map<string, number>(), nextAction: 0 };
     let previewWindow: Awaited<ReturnType<typeof createWebviewWindowHandle>> | undefined;
     let unlistenClose: (() => unknown) | undefined;
     let cleaned = false;
@@ -593,6 +590,7 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
         abortController.abort();
       }
       actionAbortControllers.clear();
+      persistence.dispose();
       channel.removeEventListener('message', handleMessage);
       channel.close();
       clearRivetWebAppPreviewPayload(token);
@@ -608,7 +606,7 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
     const handlePreviewAction = async (event: MessageEvent<PreviewActionRequest>) => {
       if (event.data.type === 'requestPayload') {
         channel.postMessage({
-          payload: { storage: loadUiGraphWebAppStorage(uiGraph), uiGraph },
+          payload: { uiGraph },
           requestId: event.data.requestId,
           type: 'previewPayload',
         } satisfies PreviewActionResponse);
@@ -620,52 +618,45 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
         return;
       }
 
-      const storageActionNumber = ++storageActionState.nextAction;
       const abortController = new AbortController();
       actionAbortControllers.set(event.data.requestId, abortController);
       try {
-        const activeProject = store.get(projectState);
-        if (activeProject.metadata.id !== previewProjectId) {
-          throw new Error(
-            'This web app preview belongs to another project tab. Select that project before running actions.',
-          );
-        }
-        if (!activeProject.uiGraphs?.[uiGraph.id]) {
-          throw new Error('This web app was deleted from the project. Open a new preview window.');
-        }
+        const { componentId, state } = event.data;
+        const result = await runWithPreviewStorage(persistence, abortController.signal, (storage) => {
+          const activeProject = store.get(projectState);
+          if (activeProject.metadata.id !== previewProjectId) {
+            throw new Error(
+              'This web app preview belongs to another project tab. Select that project before running actions.',
+            );
+          }
+          if (!activeProject.uiGraphs?.[uiGraph.id]) {
+            throw new Error('This web app was deleted from the project. Open a new preview window.');
+          }
 
-        const result = await runUiGraphAction(
-          uiGraph,
-          event.data.componentId,
-          event.data.state,
-          abortController.signal,
-          (progress) => {
-            if (!cleaned) {
-              channel.postMessage({
-                progress,
-                requestId: event.data.requestId,
-                type: 'actionProgress',
-              } satisfies PreviewActionResponse);
-            }
-          },
-          loadUiGraphWebAppStorage(uiGraph),
-        );
+          return runUiGraphAction(
+            uiGraph,
+            componentId,
+            state,
+            abortController.signal,
+            (progress) => {
+              if (!cleaned) {
+                channel.postMessage({
+                  progress,
+                  requestId: event.data.requestId,
+                  type: 'actionProgress',
+                } satisfies PreviewActionResponse);
+              }
+            },
+            storage,
+          );
+        });
         if (cleaned) {
           return;
         }
 
-        const applicableStoragePatch = result.storagePatch
-          ? applyUiGraphWebAppStorageActionPatch(
-              result.storagePatch,
-              storageActionNumber,
-              storageActionState.appliedActionByKey,
-              (patch) => applyUiGraphWebAppStoragePatch(uiGraph, loadUiGraphWebAppStorage(uiGraph), patch),
-            )
-          : undefined;
-
         channel.postMessage({
           requestId: event.data.requestId,
-          result: { ...result, storagePatch: applicableStoragePatch },
+          result,
           type: 'actionResult',
         } satisfies PreviewActionResponse);
       } catch (error) {

@@ -209,6 +209,15 @@ export function splitRivetWebAppStorageTransfer(bytes: Uint8Array): Uint8Array[]
   return chunks;
 }
 
+/** Browser RPC also runs on HTTP origins, where randomUUID is unavailable. */
+export function createRivetWebAppStorageTransferId(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  return bytesToUuid(bytes);
+}
+
 export function encodeRivetWebAppStorageBinaryFrame(
   storageSessionId: string,
   transferId: string,

@@ -11,32 +11,33 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-When Rivet is running from a host application running `@valerypopoff/rivet2-core` or `@valerypopoff/rivet2-node`, then you can attach "External Functions" when running graphs or creating a GraphProcessor. The following external function `sum` will sum all of its arguments:
+**External Call** invokes a named function and waits for its result. Set **Function Name**
+to the exact name registered by the host. Connect one value to **Arguments** for a
+single argument or an array for multiple arguments. Rivet provides `setWebAppStatus`
+for progress and `callParent` for requests from an embedded web app to its parent page.
+
+### Register a host function
+
+Pass `externalFunctions` when running the graph or creating a processor. Rivet passes
+the execution context first, followed by the arguments from the node. For example,
+set **Function Name** to `sum` and pass `[2, 3]` to receive `5` on **Result**.
 
 ```ts
 import { runGraphInFile } from '@valerypopoff/rivet2-node';
 
-await runGraphInFile({
-  ...etc,
+await runGraphInFile('./myProject.rivet', {
   externalFunctions: {
-    sum: (...args) => {
-      return {
-        type: 'number',
-        value: args.reduce((acc, curr) => acc + curr, 0);
+    sum: async (_context, ...args) => {
+      let total = 0;
+      for (const value of args) {
+        if (typeof value !== 'number') throw new Error('Expected numbers');
+        total += value;
       }
-    }
-  }
-})
+      return { type: 'number', value: total };
+    },
+  },
+});
 ```
-
-You can then call these external functions from within a graph using the `External Call` node. The function to call is configured in the editor for the External Call node, and must match the name of the function you passed to `externalFunctions` when running the graph.
-
-External functions are useful for many use-cases, they can do things like:
-
-- Get data from your database
-- Call web APIs
-- Get user information about who is running the graph
-- Anything else you can think of!
 
 ### Web app status messages
 
@@ -54,6 +55,20 @@ functions continue to work normally, but a host-provided function with this name
 will be replaced for web-app runs. In ordinary runs it reports normal graph
 progress and does not require a host-provided external function.
 
+### Request data from an embedding page
+
+Set **Function Name** to `callParent` in an iframe running a web app with
+WebSocket actions. The built-in function takes a required method name and
+an optional JSON value. Connect an [Object node](./object.mdx) with the
+JSON template `["getData", {"chapter": 5}]` to **Arguments**. To omit the
+second argument, pass `["getData"]`. The parent then receives `params: null`.
+
+Rivet sends `{ method, params }` to the immediate parent with `window.parent.postMessage`.
+The parent replies with `event.ports[0].postMessage(value)` on a dedicated
+`MessageChannel`. The first reply becomes **Result**. Enable **Use Error Output**
+to handle the 30-second timeout. See the
+[workflow setup and parent page script](../user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
+
 ### Stored values
 
 Web-app and host-persisted key/value state now uses the dedicated [Set Stored
@@ -62,14 +77,6 @@ nodes. The former `setWebAppStorage` and `getWebAppStorage` External Calls are n
 installed automatically. This keeps storage behavior consistent in Browser, Node,
 headless, nested-graph, detached-preview, and published web-app runs while allowing
 API hosts to provide persistence callbacks.
-
-External functions are extremely powerful. They can only be used when running Rivet
-from a host application, and ordinary custom external functions are not available
-when running Rivet in the Rivet application. `setWebAppStatus` is the exception for
-ordinary editor runs: Rivet provides it locally for graph progress. Stored Value
-nodes are also built in and do not require an external function. Use
-[Remote Debugging](../user-guide/remote-debugging.md)
-to run other External Call nodes in the Rivet application.
 
 <Tabs
   defaultValue="inputs"
@@ -114,9 +121,9 @@ to run other External Call nodes in the Rivet application.
 
 </Tabs>
 
-## Example 1: Make a database call from a graph
+## Look up a user from a graph
 
-In this example, we'll create a graph that makes a database call to get metadata about a single user. First, we'll define the external function that will make the database call:
+The following example uses a mock database. Replace `db.getUser` with your own lookup.
 
 ```ts
 import { runGraphInFile } from '@valerypopoff/rivet2-node';
@@ -124,15 +131,16 @@ import { runGraphInFile } from '@valerypopoff/rivet2-node';
 const db = {
   async getUser(id: string) {
     return {
+      id,
       name: 'test user',
     };
   },
 };
 
-await runGraphInFile({
-  ...etc,
+await runGraphInFile('./myProject.rivet', {
   externalFunctions: {
-    getUser: async (userId: string) => {
+    getUser: async (_context, userId) => {
+      if (typeof userId !== 'string') throw new Error('Expected a user ID');
       const user = await db.getUser(userId);
       return {
         type: 'object',
@@ -143,21 +151,26 @@ await runGraphInFile({
 });
 ```
 
-Then, in your graph, create an External Call Node, and set the `Function Name` to `getUser`. Create a [Text Node](./text.mdx) and set the text to the user's ID. Connect the Text Node to the External Call Node. The graph should look like this:
+Set **Function Name** to `getUser`. Connect a [Text Node](./text.mdx) containing
+the user's ID to **Arguments**.
 
 ![External Call Node Example 1](./assets/external-call-node-example-01.png)
 
-Run your application, and connect the [Remote Debugger](../user-guide/remote-debugging.md) to it. Then, run the graph. You should see the object returned from the database call in the External Call node.
+Save the graph as the main graph in `myProject.rivet` and run the example.
+The **Result** output contains the user's ID and name.
 
 ## Error Handling
 
-If the external function errors, then the External Call node will error. If you want to handle errors in the graph, then you can enable the `Use Error Output` setting. This will cause the External Call node to not error, but instead pass the error message to the `Error` output port. If the `Error` port is populated, then the `Result` port will not be ran. You can use an [If Node](./if.mdx) to check if the `Error` port is populated, and handle the error accordingly.
+By default, a thrown error or rejected promise fails the node. Enable **Use Error Output**
+to receive the message on **Error** and skip **Result** for that call. A parent page
+that replies with a JSON object containing an `error` field still produces a **Result**.
 
 ## FAQ
 
 **Q: Can I use external functions when running Rivet in the Rivet application?**
 
-No, external functions are only available when running Rivet from a host application. Connect the [Remote Debugger](../user-guide/remote-debugging.md) to your host application to run external functions in the Rivet application.
+The editor provides `setWebAppStatus` locally. Connect the [Remote Debugger](../user-guide/remote-debugging.md)
+to run custom functions on your host. Test `callParent` in the embedded web app.
 
 **Q: What do I return from an external function?**
 
@@ -176,7 +189,8 @@ Yes, you can return a Promise from an external function. The External Call node 
 
 **Q: How are external functions different from raising events?**
 
-External functions are synchronous, and can return data. Raising events are asynchronous, and cannot return data. The Raise Event node will not wait for the event to be handled before continuing, while the External Call node will wait for the external function to return before continuing.
+External Call waits for a result, including an asynchronous one. Raise Event continues
+without waiting for a listener or receiving a return value.
 
 ## See Also
 

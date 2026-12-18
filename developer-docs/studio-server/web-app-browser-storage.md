@@ -4,16 +4,17 @@ Published and latest Rivet web apps persist Chat-owned state and Stored Values i
 
 ## Scope and privacy boundary
 
-The storage scope preserves Rivet's existing boundary: browser origin, normalized pathname, UI graph id, and the component or Stored Value key where applicable. Consequently:
+Rivet groups browser data by the app's origin, normalized pathname and UI graph ID. Published and latest-draft paths stay independent. **Omitting `storageScope` or passing an empty value preserves the original keys** in IndexedDB and legacy `localStorage`. Existing data requires no conversion.
 
-- data is local to one browser profile and origin;
-- a published app and its latest-draft app have independent pathname scopes;
-- two devices or browser profiles do not synchronize;
-- clearing site data, private-browsing teardown, browser eviction, or profile loss can remove the data;
-- the server never writes browser Stored Value payloads to PostgreSQL, object storage, recordings, logs, or shared Kubernetes volumes;
-- host-provided storage callbacks remain authoritative and bypass this browser database.
+For a separate conversation per story, load the iframe with a URL such as `/apps/chat-with-a-book?storageScope=story-42`. The renderer reads the first URL-decoded, case-sensitive value once at mount. The parent URL, unrelated query parameters and fragments have no effect. Navigate the iframe to switch scopes.
 
-Signing out or changing **Allow public access** leaves this browser data in place. People sharing a browser profile can see the same saved Chat and Stored Values when they open the same app. Use separate browser profiles for separate users on a shared device. The anonymous visitor cookie scopes server-side action replay and cancellation only.
+The [embedding guide](../../packages/docs/docs/user-guide/rivet-web-apps.md#keeping-separate-chats-per-page) includes static and dynamic iframe examples. Keep both renderers on the shared `UiGraphBrowserPersistence` adapter. It captures the scope once so queued writes and legacy imports still target the original story during navigation.
+
+Each nonempty value adds a separately encoded key segment for Chat messages, drafts, pins, response traces and browser Stored Values. New scopes start empty. Stored Value snapshots, focus checks and legacy migration cleanup query only the current scope's IndexedDB key range.
+
+Keep the ID stable and non-secret. Anyone who can change the URL can select another scope in the same browser profile. Access checks and host-provided storage remain independent of this parameter. Rivet does not add it to graph inputs.
+
+Browser data stays local to the profile. It does not synchronize across devices. Clearing site data, closing a private session or browser eviction can remove it. Signing out or changing **Allow public access** leaves it in place. Use separate browser profiles for separate users on a shared device. The anonymous visitor cookie scopes server-side action replay and cancellation only.
 
 Rivet does not request `navigator.storage.persist()`. Browser quota and eviction behavior remain browser decisions; inspect the live estimate rather than assuming a fixed capacity. See [MDN's storage quota and eviction reference](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria).
 
@@ -28,11 +29,17 @@ Each write creates a new generation:
 3. atomically switch the active record metadata to that generation;
 4. remove superseded chunks after the commit.
 
-Writes are serialized per scoped key. A stale asynchronous write cannot replace a newer committed generation. `BroadcastChannel` publishes only record revisions, never contents or user-defined key names. Other tabs reload the record after their own pending write finishes; a tab with an unsaved memory-only value keeps that live value rather than letting a remote revision erase it. Focus-time revision checks use the same rule for browsers where `BroadcastChannel` is unavailable. This is last-committed-generation behavior, not collaborative merging.
+Each renderer queues changes in its original scope. Reads wait for previously accepted saves. A synchronous error while queuing writes aborts the entire batch so a reload cannot expose a partial patch. Unmounting detaches UI listeners immediately and closes the database after queued writes. Only a completed transaction guarantees durability if the browser terminates the page.
+
+`BroadcastChannel` sends the scope, record identifiers and revision without the record contents. Tabs in the same scope reload the record after their own pending writes finish. Both renderers discard a refresh superseded by a newer Chat edit. A tab with an unsaved memory-only value keeps that live value. Focus-time revision checks use the same rule when `BroadcastChannel` is unavailable.
 
 Only portable JSON is accepted. Cycles, functions, sparse arrays, non-finite numbers, and unsupported object or binary instances fail before the active generation changes.
 
-If IndexedDB cannot open, or a durable write fails, the page keeps the current live value in memory and renders a persistent non-blocking warning. That memory copy is not reported as durable and disappears on reload. Quota exhaustion has its own warning. Warnings and diagnostics never include Chat contents, Stored Value payloads, or user-controlled key names.
+## Recovery
+
+Opening an existing database requires no schema write. A full disk or failed staging cleanup leaves readable data available. A failed Chat save keeps the live value in memory and warns that changes may disappear on reload. A failed durable workflow patch leaves the previous values visible. Quota exhaustion has its own warning. Warnings and diagnostics exclude Chat contents, Stored Value payloads and user-controlled key names.
+
+If Chat history cannot be read, the app opens with a warning and keeps new messages and drafts in memory until reload. It leaves the saved history and associated traces untouched. A failed refresh also preserves the live conversation. Stored Values continue to work independently. Failure to save optional response details never discards a successful reply.
 
 ## Legacy `localStorage` migration
 
@@ -40,11 +47,11 @@ Runtime initialization enumerates only exact Rivet-owned legacy keys produced by
 
 After a verified import, IndexedDB becomes authoritative immediately. The original `localStorage` value is retained, frozen and not dual-written, for 30 days so an older published renderer can be rolled back safely. A later initialization removes only successfully imported Rivet-owned keys whose cleanup deadline has passed. Unrelated host-site keys and invalid legacy values are never removed.
 
-Migration state is versioned and idempotent. Reloading cannot overwrite a newer IndexedDB generation with an older legacy value, and interrupted imports resume safely. One corrupt legacy record does not block valid records in the same web app; the corrupt source remains untouched and produces a privacy-safe diagnostic. If a later retry imports it successfully, the warning clears immediately.
+An unreadable or corrupt legacy record leaves its source untouched and raises a warning. Other records can still migrate, and the app can open and save to IndexedDB. After a successful migration check, ordinary edits skip the scan. A failed check retries on the next save.
 
-While one exact Chat or Stored Value legacy record remains unconfirmed, Rivet reads IndexedDB first. Only a missing IndexedDB record may fall back to that exact, still-unmigrated legacy key; the read immediately retries its import. The migration ledger is recorded only after the imported records are durable; a memory-only write leaves the legacy source eligible for a later retry. As soon as the ledger is recorded, a missing IndexedDB record remains missing—Rivet never resurrects a deliberately deleted value from the frozen rollback copy.
+Only a missing IndexedDB record may fall back to an unmigrated legacy value. The importer checks again inside the transaction that switches active records. An edit from another tab or a deletion marker always takes precedence. Clearing Chat therefore survives a late write from an older app. Rivet marks migration complete only after durable storage is confirmed. A memory-only write leaves the source eligible for retry.
 
-When IndexedDB is available, new Chat saves and Set Stored Value writes always target IndexedDB, even after an interrupted migration. Rivet does not dual-write them to localStorage. If IndexedDB is unavailable before the first successful migration, the page continues to read and write the existing legacy storage for that page session.
+When IndexedDB is available, new Chat saves and Set Stored Value writes always target IndexedDB, even after an interrupted migration. If IndexedDB cannot open, the page uses legacy storage for that session. It reads, merges and writes each Stored Value patch synchronously so concurrent actions in one renderer preserve disjoint keys. If the existing snapshot cannot be read safely, the patch fails and leaves it untouched.
 
 ## Chat state versus Stored Values
 
@@ -55,7 +62,7 @@ Chat persistence includes the existing bounded subset:
 - pin indexes;
 - retained response-inspection traces in their separate bounded scope.
 
-Response-trace insertions and pruning are serialized as one bounded read-modify-write path, so near-simultaneous trace updates cannot drop an earlier trace.
+Response-trace insertions and pruning use the same write queue. Pruning skips unchanged records.
 
 The renderer hydrates this state before presenting an empty conversation. It writes only when Chat-owned state changes, so unrelated graph/UI updates do not repeatedly serialize the history.
 
@@ -63,18 +70,55 @@ Stored Values are graph-visible portable JSON used by `Get Stored Value` and `Se
 
 ## Browser-storage RPC v2
 
-Current published web apps negotiate `browser-storage-rpc-v2` on the existing resumable action WebSocket. Old browsers and servers continue to use the legacy full `storageSnapshot`/`storagePatch` protocol.
+The browser negotiates `browser-storage-rpc-v2` on the action WebSocket.
+`Get Stored Value` checks pending writes and the action cache before asking
+the browser for a single key. `Set Stored Value` makes a write visible to
+later reads in the same action. The browser commits all changed keys in one
+durable transaction after foreground success and reports any save failure.
 
-With RPC v2:
+JSON control frames identify the action and transfer. Binary frames carry
+ordered UTF-8 chunks. Reject missing, duplicate, out-of-order, oversized,
+cross-session and cross-action chunks.
 
-- `Get Stored Value` checks the action-local write overlay, then the action cache, then requests only the dynamic key actually read;
-- `Set Stored Value` updates the overlay, so a later read in the same action observes it;
-- a returned action patch is accepted only after one browser-side atomic, durable commit; otherwise the app reports the save failure rather than claiming that the Stored Value survived reload;
-- graph failure, cancellation, timeout, disconnect, invalid framing, or capacity rejection disposes the action cache and incomplete transfer without committing it; storage-free actions can still finish and be resumed after a disconnect, while a later Stored Value read, write, or pending storage commit fails explicitly;
-- JSON control frames identify the action and transfer while binary frames carry ordered raw UTF-8 chunks;
-- duplicate, missing, out-of-order, oversized, cross-session, and cross-action chunks are rejected.
+Route binary frames by storage session and verify the initiating socket. Both
+peers remember up to 64 recently abandoned session IDs per connection so late
+replies after cancellation or timeout cannot disconnect unrelated actions.
+Unknown sessions, frames from another socket and malformed framing still fail
+validation. When aggregate capacity is exhausted, validate and drain the
+rejected transfer without retaining its chunks.
 
-HTTP and old WebSocket clients retain the legacy protocol up to the 4 MiB safe fallback size. A new browser prefers RPC v2 whenever it is negotiated. If the legacy snapshot is larger than 4 MiB, execution fails before the graph starts with an update/transport message; Rivet never silently truncates state.
+An in-flight read may return the old value to its caller. A newer write to the
+same key takes precedence for subsequent reads and the final patch. Transfer
+IDs use UUIDs even on HTTP origins where only `crypto.getRandomValues` is
+available. Exercise both binary writes and readback when testing the browser.
+
+RPC, snapshot and editor preview patches share per-key ordering within a
+browser scope. Serialize selection, persistence and ordering updates. A failed
+durable commit leaves both the previous value and its ordering intact, even
+in the memory cache. Separate tabs do not share action counters.
+
+Check cancellation after waiting in the write queue and again immediately
+before replacing active metadata. Cancellation, disconnect or RPC timeout
+during staging discards the new chunks and leaves every previous value intact.
+Once the metadata writes start, the atomic transaction can finish even if
+the browser loses the acknowledgement.
+
+On disconnect, discard the storage exchange and ignore late IndexedDB
+results. The host remembers unsaved writes even if the connection failed
+before the first commit frame. In that case the resumed action reports
+`storage_unavailable`. Subsequent storage operations fail at the node.
+A run with no unsaved writes or further storage needs can finish normally.
+
+### Snapshot fallback
+
+HTTP and older WebSocket peers send a full `storage` snapshot and receive
+changed keys in `storagePatch`. Wait for `server.ready` before loading a
+WebSocket snapshot so RPC runs skip that read entirely. Discard a read after
+cancellation or socket replacement, including any changes to storage warnings.
+Reject snapshots over 4 MiB before execution. The server's full request limit
+can be lower.
+
+### RPC limits
 
 The default limits are:
 
@@ -90,8 +134,6 @@ Keep the value limit less than or equal to the action limit. Size the active cei
 ## Deployment and observability
 
 The API action host alone receives the RPC limit settings. The browser receives the effective value, action, and transfer-timeout limits during capability negotiation and enforces them too. A browser-side timer fails a stalled inbound commit instead of waiting indefinitely for the action socket to close. Compose and Helm proxy paths for published and latest app action WebSockets must preserve upgrades, binary frames, long-lived reads, disabled buffering, and timeouts longer than the configured transfer timeout.
-
-If a browser disconnects, incomplete transfers and their action-local values are discarded immediately. A graph that has not used browser storage may finish and later be reattached through its normal run-resume path; any later `Get Stored Value` or `Set Stored Value` fails at that node, and a pending storage commit cannot be reported as durable.
 
 The API exposes privacy-safe metrics when metrics are enabled:
 
@@ -119,15 +161,17 @@ Editor-originated graph actions do not use the published-web-app RPC bridge. The
 
 ## Verification
 
+For compatibility checks, save a draft, a pinned reply and a Stored Value without a scope. Open two distinct scopes in the same browser profile and confirm that each starts empty and restores its own edits. Reopen the original link with `?storageScope=` and verify all three original values. Test with the same app path and UI graph ID throughout.
+
 Relevant local gates include:
 
 ```text
-yarn workspace @valerypopoff/rivet2-core exec tsx --test test/model/WebAppBrowserStorage.test.ts test/model/WebAppBrowserStorageRpc.test.ts test/model/UiGraphActionProtocol.test.ts
+yarn workspace @valerypopoff/rivet2-core run test:files test/model/WebAppBrowserStorage.test.ts test/model/UiGraphRuntimeModel.test.ts test/model/WebAppBrowserStorageRpc.test.ts test/model/UiGraphActionProtocol.test.ts
 yarn workspace @valerypopoff/rivet2-node exec tsx --test test/webAppBrowserStorageRpc.test.ts test/webAppClientStorageRpc.test.ts test/webAppClientTransport.test.ts test/webAppSocketGateway.test.ts test/webAppHandler.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/browser-storage-deployment-contract.test.ts src/tests/metrics.test.ts
-yarn studio-server:verify:kubernetes
+yarn workspace @valerypopoff/rivet-app run test:files src/components/rivetWebApps/RivetWebAppRenderer.test.tsx
 ```
 
 The JSDOM web-app handler suite waits for the asynchronously hydrated surface to remain stable before interacting with it; browser persistence initialization must never silently restore a synchronous-mount test assumption. The harness supplies standard text codecs that browsers provide but JSDOM omits.
 
-UI changes also require the headless `yarn studio-server:ui:observe` gate. A release touching the public WebSocket/proxy path should complete the managed Kubernetes rehearsal before promotion, not only the static Helm contract tests.
+After changing the browser runtime, regenerate the hosted client with `yarn workspace @valerypopoff/rivet2-node build:web-app-client`. Run `yarn studio-server:ui:observe rivet-web-app.spec.ts` with `PLAYWRIGHT_HEADLESS=1` and `PLAYWRIGHT_SLOW_MO=0` to check iframe scope switching, parent calls, overlapping writes, migration and cross-tab synchronization. A release touching the public WebSocket/proxy path should complete the managed Kubernetes rehearsal before promotion.

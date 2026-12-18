@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { UiGraph } from '../../core/src/model/UiGraph';
 import { getUiGraphChatMessagesStateKey } from '../../core/src/model/UiGraph';
+import {
+  decodeRivetWebAppStorageBinaryFrame,
+  encodeRivetWebAppStorageBinaryFrame,
+  serializeRivetWebAppStoredValuePatch,
+} from '../../core/src/model/WebAppBrowserStorageRpc';
 import {
   getUiGraphChatStorageKey,
   getUiGraphResponseTraceStorageKey,
@@ -155,6 +160,24 @@ function getLegacyChatState(): Record<string, unknown> {
     ],
     [`__rivet_chat_${CHAT_COMPONENT_ID}_pins`]: [1],
   };
+}
+
+async function mockChatReplies(context: BrowserContext) {
+  const messagesKey = getUiGraphChatMessagesStateKey(CHAT_UI_GRAPH.components[0]!.id);
+  const snapshots: unknown[] = [];
+  await context.route('http://example.test/actions/chat', (route) => {
+    const { state, storage } = route.request().postDataJSON();
+    snapshots.push(storage);
+    const messages = state[messagesKey];
+    const question = messages.at(-1).content;
+    return route.fulfill({
+      json: {
+        statePatch: { [messagesKey]: [...messages, { role: 'assistant', content: `Reply to ${question}` }] },
+        storagePatch: { question },
+      },
+    });
+  });
+  return snapshots;
 }
 
 function createLogoutControlHtml(): string {
@@ -542,12 +565,16 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
       value: JSON.stringify(getLegacyChatState()),
     },
   );
-  await context.route(appUrl, async (route) => {
+  await context.route(`${appUrl}**`, async (route) => {
     await route.fulfill({ body: createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS), contentType: 'text/html', status: 200 });
   });
 
-  await page.goto(appUrl);
   const firstComposer = page.locator('.rivet-web-app-chat-composer textarea');
+  await page.goto(`${appUrl}?storageScope=first-story`);
+  await expect(firstComposer).toHaveValue('');
+  await expect(page.locator('.rivet-web-app-chat-message')).toHaveCount(0);
+
+  await page.goto(appUrl);
   await expect(firstComposer).toHaveValue('Migrated draft');
   await expect(page.getByText('Migrated question', { exact: true })).toBeVisible();
   await expect(page.getByText('Migrated answer', { exact: true })).toBeVisible();
@@ -566,7 +593,7 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
   await expect(pinnedResponsesButton).toBeVisible();
 
   const secondPage = await context.newPage();
-  await secondPage.goto(appUrl);
+  await secondPage.goto(`${appUrl}?view=other&storageScope=`);
   const secondComposer = secondPage.locator('.rivet-web-app-chat-composer textarea');
   await expect(secondComposer).toHaveValue('Migrated draft');
 
@@ -583,6 +610,309 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
   await expect(secondComposer).toHaveValue('Updated in the first tab');
   await secondPage.close();
 });
+
+test('embedded Chat restores each story by iframe storageScope, including its Stored Values', async ({ page }) => {
+  const host = 'http://constructor.example.test/story';
+  const app = 'http://example.test/apps/chat';
+  const html = createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS);
+  await page.route(`${host}/*`, (route) => {
+    const story = route.request().url().split('/').pop();
+    const src = `${app}?storageScope=${story}`;
+    return route.fulfill({
+      contentType: 'text/html',
+      body: `<iframe id="chat" src="${src}"></iframe><iframe id="mirror" src="${src}&amp;view=other"></iframe>`,
+    });
+  });
+  await page.route(`${app}**`, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+  const snapshots = await mockChatReplies(page.context());
+
+  const chat = page.frameLocator('#chat');
+  const mirror = page.frameLocator('#mirror');
+  const ask = async (question: string) => {
+    await expect(mirror.getByLabel('Message', { exact: true })).toBeVisible();
+    await chat.getByLabel('Message', { exact: true }).fill(question);
+    await chat.getByRole('button', { name: 'Send message' }).click();
+    // The second frame sees a reply only once the first frame has committed it.
+    await expect(mirror.getByText(`Reply to ${question}`, { exact: true })).toBeVisible();
+  };
+  await page.goto(`${host}/one`);
+  await ask('First');
+  await page.goto(`${host}/two`);
+  await expect(chat.getByLabel('Message', { exact: true })).toBeVisible();
+  await expect(chat.locator('.rivet-web-app-chat-message')).toHaveCount(0);
+  await ask('Second');
+  await page.goto(`${host}/one`);
+  await expect(chat.getByText('Reply to First', { exact: true })).toBeVisible();
+  await expect(chat.getByText('Reply to Second', { exact: true })).toHaveCount(0);
+  await ask('Follow up');
+  expect(snapshots).toEqual([{}, {}, { question: 'First' }]);
+});
+
+test('an unreadable chat opens in memory without replacing saved history or blocking Stored Values', async ({
+  context,
+  page,
+}) => {
+  const app = new URL('http://example.test/apps/chat?storageScope=story');
+  const html = createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS);
+  await context.route(app.href, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), {
+    key: getUiGraphChatStorageKey(CHAT_UI_GRAPH, app)!,
+    value: JSON.stringify(getLegacyChatState()),
+  });
+  await page.goto(app.href);
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Migrated draft');
+
+  const affected = await context.newPage();
+  await affected.addInitScript(() => {
+    // Simulate missing chunks for just this tab, leaving the real saved record available for verification.
+    const getAll = IDBIndex.prototype.getAll;
+    IDBIndex.prototype.getAll = function (range, count) {
+      const chat = range instanceof IDBKeyRange && String(range.lower[0]).includes('\u0000chat-state\u0000');
+      return getAll.call(this, chat ? 'missing' : range, count);
+    };
+  });
+  const snapshots = await mockChatReplies(context);
+  await affected.goto(app.href);
+  await expect(affected.getByRole('alert')).toContainText('Saved chat could not be read');
+  await affected.getByLabel('Message', { exact: true }).fill('Temporary question');
+  await affected.getByRole('button', { name: 'Send message' }).click();
+  await expect(affected.getByText('Reply to Temporary question', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Migrated draft');
+  await expect(page.getByText('Migrated answer', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Reply to Migrated draft', { exact: true })).toBeVisible();
+  expect(snapshots).toEqual([{}, { question: 'Temporary question' }]);
+});
+
+test('overlapping storage RPC commits keep the newer value and merge independent keys', async ({ page }) => {
+  const url = 'http://example.test/ordered';
+  const socketPath = 'ws://example.test/ordered/ws';
+  const uiGraph = {
+    id: 'ordered',
+    components: ['First', 'Second'].map((label) => ({
+      id: label,
+      type: 'button',
+      label,
+      action: { type: 'runGraph', graphId: 'main' },
+    })),
+  };
+  const body = createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '', {
+    uiGraph,
+    actionTransport: { type: 'websocket', socketPath },
+  });
+  await page.route(url, (route) => route.fulfill({ contentType: 'text/html', body }));
+  const starts: string[] = [];
+  const acknowledgements: string[] = [];
+  const stored: unknown[] = [];
+  await page.routeWebSocket(socketPath, (socket) => {
+    const readSessionId = crypto.randomUUID();
+    let readTransferId: string | undefined;
+    const complete = (id: string) =>
+      socket.send(JSON.stringify({ type: 'action.completed', requestId: id, runId: id, sequence: 2, statePatch: {} }));
+    const read = (key: string) => {
+      const requestId = starts[2];
+      socket.send(
+        JSON.stringify({
+          type: 'storage.get',
+          requestId,
+          runId: requestId,
+          storageSessionId: readSessionId,
+          storageRequestId: key,
+          key,
+        }),
+      );
+    };
+    socket.onMessage((raw) => {
+      if (typeof raw !== 'string') {
+        const frame = decodeRivetWebAppStorageBinaryFrame(raw);
+        expect(frame?.storageSessionId).toBe(readSessionId);
+        expect(frame?.transferId).toBe(readTransferId);
+        stored.push(JSON.parse(new TextDecoder().decode(frame!.bytes)));
+        if (stored.length === 1) read('separate');
+        else complete(starts[2]!);
+        return;
+      }
+      const message = JSON.parse(String(raw));
+      if (message.type === 'client.hello') {
+        socket.send(
+          JSON.stringify({ type: 'server.ready', protocolVersion: 1, capabilities: ['browser-storage-rpc-v2'] }),
+        );
+      } else if (message.type === 'action.start') {
+        const { requestId } = message;
+        starts.push(requestId);
+        socket.send(JSON.stringify({ type: 'action.accepted', requestId, runId: requestId, sequence: 1 }));
+        if (starts.length === 3) return read('shared');
+        if (starts.length !== 2) return;
+        for (const id of [...starts].reverse()) {
+          const patch: Record<string, string | boolean> =
+            id === starts[0] ? { shared: 'old', separate: true } : { shared: 'new' };
+          const bytes = serializeRivetWebAppStoredValuePatch(patch);
+          const storageSessionId = crypto.randomUUID();
+          const transferId = crypto.randomUUID();
+          socket.send(
+            JSON.stringify({
+              type: 'storage.commit.start',
+              storageSessionId,
+              transferId,
+              runId: id,
+              requestId: id,
+              byteLength: bytes.length,
+              chunkCount: 1,
+            }),
+          );
+          socket.send(Buffer.from(encodeRivetWebAppStorageBinaryFrame(storageSessionId, transferId, 0, bytes)));
+        }
+      } else if (message.type === 'storage.transfer.start') {
+        readTransferId = message.transferId;
+      } else if (message.type === 'storage.error') {
+        stored.push(message.code);
+      } else if (message.type === 'storage.commit.ack') {
+        acknowledgements.push(message.requestId);
+        complete(message.requestId);
+      }
+    });
+  });
+  await page.goto(url);
+  await page.getByRole('button', { name: 'First' }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  await page.getByRole('button', { name: 'Second' }).click();
+  await expect.poll(() => acknowledgements.length).toBe(2);
+  // Read through RPC on a non-localhost HTTP origin, where crypto.randomUUID is unavailable.
+  await page.reload();
+  await page.getByRole('button', { name: 'First' }).click();
+  await expect.poll(() => stored).toEqual(['new', true]);
+});
+
+test('callParent uses one reply port per request in a cross-origin iframe', async ({ page }) => {
+  await page.route('http://reader.test/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<iframe src="http://example.test/assistant"></iframe>
+      <script>
+        const calls = [];
+        window.addEventListener('message', event => {
+          if (event.origin !== 'http://example.test' || event.source !== document.querySelector('iframe').contentWindow) return;
+          if (event.data.method !== 'getData') return;
+          if (event.data.params.chapter === 3) {
+            const shared = { text: 'x'.repeat(1024) };
+            event.ports[0].postMessage(Array(512).fill(shared));
+            return;
+          }
+          calls.push(event);
+          if (calls.length === 2) {
+            for (const call of calls.reverse()) {
+              call.ports[0].postMessage({ text: 'chapter ' + call.data.params.chapter });
+              call.ports[0].postMessage('duplicate');
+            }
+          }
+        });
+      </script>`,
+    }),
+  );
+  await page.route('http://example.test/assistant', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '', {
+        actionTransport: { socketPath: 'http://example.test/actions/ws', type: 'websocket' },
+      }),
+    }),
+  );
+  const replies: unknown[] = [];
+  await page.routeWebSocket('ws://example.test/actions/ws', (socket) => {
+    socket.onMessage((raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.type === 'client.hello')
+        socket.send(JSON.stringify({ type: 'server.ready', protocolVersion: 1, capabilities: ['parent-call-v1'] }));
+      if (message.type === 'action.start' && message.parentCalls) {
+        socket.send(
+          JSON.stringify({ type: 'action.accepted', requestId: message.requestId, runId: 'run', sequence: 1 }),
+        );
+        for (const chapter of [1, 2, 3]) {
+          socket.send(
+            JSON.stringify({
+              type: 'parent.request',
+              runId: 'run',
+              callId: String(chapter),
+              method: 'getData',
+              params: { chapter },
+            }),
+          );
+        }
+      }
+      if (message.type === 'parent.response') replies.push(message);
+    });
+  });
+  await page.goto('http://reader.test/');
+  await page.frameLocator('iframe').getByRole('button', { name: 'Run' }).click();
+  await expect.poll(() => replies.length).toBe(3);
+  expect(replies).toContainEqual({ type: 'parent.response', ok: false, runId: 'run', callId: '3' });
+  expect(replies).toEqual(
+    expect.arrayContaining(
+      [1, 2].map((chapter) => ({
+        type: 'parent.response',
+        ok: true,
+        runId: 'run',
+        callId: String(chapter),
+        result: { text: 'chapter ' + chapter },
+      })),
+    ),
+  );
+});
+
+test('live callParent workflow uses each reply across sites and ports', async ({ page, baseURL }) => {
+  const port = process.env.PLAYWRIGHT_CALL_PARENT_PORT;
+  test.skip(!port, 'Requires the local examples/call-parent website and published demo app');
+  expect(port, 'PLAYWRIGHT_CALL_PARENT_PORT must be a port number').toMatch(/^[1-9]\d{0,4}$/);
+  expect(Number(port)).toBeLessThanOrEqual(65535);
+  const rivet = new URL(baseURL!);
+  expect(rivet.protocol).toBe('http:');
+  expect(['127.0.0.1', 'localhost']).toContain(rivet.hostname);
+  const cases = [
+    [rivet.hostname, rivet.hostname, 'same-site'],
+    ['reader.localhost', 'rivet.localhost', 'cross-site'],
+    // Chromium omits Fetch Metadata on ordinary HTTP test domains.
+    ['reader.test', 'rivet.example', null],
+  ] as const;
+  for (const [parentHost, appHost, site] of cases) {
+    await test.step(`${parentHost} embeds ${appHost}`, async () => {
+      const parent = new URL(`http://${parentHost}:${port}/`);
+      parent.searchParams.set('rivetPort', rivet.port || '80');
+      const app = new URL('/apps/call-parent-demo', rivet.origin);
+      app.hostname = appHost;
+      expect(parent.origin).not.toBe(app.origin);
+
+      const [request] = await Promise.all([page.waitForRequest(app.href, { timeout: 10_000 }), page.goto(parent.href)]);
+      expect(request.isNavigationRequest()).toBe(true);
+      expect(request.frame().url()).toBe(app.href);
+      if (site) expect(await request.headerValue('sec-fetch-site')).toBe(site);
+      await checkParentReplies(page);
+    });
+  }
+});
+
+async function checkParentReplies(page: Page) {
+  const app = page.frameLocator('#assistant');
+  const receipts = new Set<string>();
+  for (const turn of [1, 2]) {
+    const question = `Reader asks "Where is the map?" · ${turn}`;
+    const text = `Chapter 5 — ${crypto.randomUUID()}`;
+    await page.getByLabel('Reply to the next request').fill(text);
+    await app.getByRole('textbox').fill(question);
+    await app.getByRole('button', { name: 'Ask parent' }).click();
+
+    await expect(page.locator('#reply')).toContainText(text);
+    expect(JSON.parse(await page.locator('#request').innerText())).toEqual({
+      method: 'getData',
+      params: { chapter: 5, question },
+    });
+    const reply = JSON.parse(await page.locator('#reply').innerText());
+    expect(reply).toEqual({ text, receipt: expect.any(String) });
+    receipts.add(reply.receipt);
+    await expect(app.getByText(`${text} Receipt ${reply.receipt}`, { exact: true })).toBeVisible();
+  }
+  expect(receipts.size).toBe(2);
+}
 
 test('Rivet web app warns when IndexedDB is unavailable', async ({ browser }) => {
   const context = await browser.newContext();

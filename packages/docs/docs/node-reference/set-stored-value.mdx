@@ -10,6 +10,12 @@ Set Stored Value saves a portable JSON value under a key. All graphs, subgraphs,
 
 Ordinary editor and headless graph runs use fresh in-memory storage. Reusing a processor does not preserve values between top-level runs unless a host store is configured.
 
+For an embedded web app, add [`storageScope`](../user-guide/rivet-web-apps.md#keeping-separate-chats-per-page)
+to the iframe URL to keep browser-backed values separate for each page.
+For example, each story can save its own `lastChapter` under the same key.
+**New chat** leaves Stored Values in place. If the host provides its own
+store, the host controls how values are separated.
+
 ## Inputs
 
 | Title | Data Type  | Description                                                                                             |

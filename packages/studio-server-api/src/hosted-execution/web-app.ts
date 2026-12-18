@@ -65,6 +65,7 @@ export async function prepareIsolatedWebAppAction(input: {
     const policy = input.readRecording();
     const services: HostedRunServices = {
       ...runtime,
+      callParent: options.callParent,
       storedValueStore: runtime.storedValueStore ?? options.storedValueStore,
       knowledgeStores: runtime.knowledgeStores ?? options.knowledgeStores,
       llmProfileHealthStore: runtime.llmProfileHealthStore ?? options.llmProfileHealthStore,

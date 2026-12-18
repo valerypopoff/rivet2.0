@@ -39,21 +39,18 @@ import {
   createUiGraphChatSubmissionStatePatch,
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagesStateKey,
-  getUiGraphChatPinsStateKey,
   getUiGraphComponentRenderModel,
   getUiGraphProgressiveJsonOutputChunks,
   normalizeUiGraph,
 } from '@valerypopoff/rivet2-core';
 import {
   clearUiGraphChatSearchMatches,
-  applyUiGraphWebAppStorageActionPatchAsync,
   copyUiGraphText,
   downloadUiGraphJsonOutput,
   enhanceUiGraphChatJsonCodeBlocks,
   getUiGraphChatPersistentState,
   hasUiGraphChatPersistentStateChanged,
   getUiGraphChatMessagePresentations,
-  getUiGraphWebAppStorageKey,
   highlightUiGraphChatSearchMatches,
   observeUiGraphOutputResizeBounds,
   revealUiGraphChatElement,
@@ -82,47 +79,34 @@ const ChatSendIcon: FC = () => (
   </svg>
 );
 
-type WebAppStorageActionState = {
-  appliedActionByKey: Map<string, number>;
-  nextAction: number;
-};
-
-// An editor preview can unmount while its action keeps running. Keep ordering
-// metadata by browser storage key, rather than by the temporary React tree.
-const storageActionStatesByStorageKey = new Map<string, WebAppStorageActionState>();
-
-function getWebAppStorageActionState(uiGraph: UiGraph): WebAppStorageActionState {
-  const storageKey = getUiGraphWebAppStorageKey(uiGraph);
-  if (!storageKey) {
-    return { appliedActionByKey: new Map(), nextAction: 0 };
-  }
-
-  let actionState = storageActionStatesByStorageKey.get(storageKey);
-  if (!actionState) {
-    actionState = { appliedActionByKey: new Map(), nextAction: 0 };
-    storageActionStatesByStorageKey.set(storageKey, actionState);
-  }
-  return actionState;
-}
-
 export type RivetWebAppActionResult = {
-  outputs: Record<string, DataValue>;
+  outputs?: Record<string, DataValue>;
   statePatch?: Record<string, unknown>;
   storagePatch?: Record<string, unknown>;
   responseTrace?: AgentResponseTrace;
 };
 
-/**
- * Lets a host provide an action-scoped storage view without exposing its
- * persistence mechanism to UI components. Detached desktop previews use this
- * because their Tauri webview can have isolated browser storage.
- */
-export type RivetWebAppStorageAdapter = {
-  applyPatch(patch: Record<string, unknown>): Promise<void> | void;
-  load(): Promise<Record<string, unknown>> | Record<string, unknown>;
-};
+// The editor owns Stored Values. The rendering window owns optional Chat traces.
+// Hold each store through its final write, including when the preview unmounts.
+export function runWithPreviewStorage(
+  persistence: UiGraphBrowserPersistence,
+  signal: AbortSignal,
+  run: (storage: Record<string, unknown>) => Promise<RivetWebAppActionResult>,
+  renderer?: { componentId: string; parentOwnsStorage: boolean },
+): Promise<Pick<RivetWebAppActionResult, 'statePatch' | 'responseTrace'>> {
+  return persistence.runStorageAction(signal, async (commit) => {
+    const storage = renderer?.parentOwnsStorage ? {} : await persistence.loadStoredValues();
+    signal.throwIfAborted();
+    const { storagePatch, statePatch, responseTrace } = await run(storage);
+    signal.throwIfAborted();
+    if (storagePatch && !renderer?.parentOwnsStorage) await commit(storagePatch);
+    if (renderer && responseTrace) await persistence.saveResponseTrace(renderer.componentId, responseTrace);
+    return { statePatch, responseTrace };
+  });
+}
 
 export type RivetWebAppRendererProps = {
+  parentOwnsStorage?: boolean;
   interactionController?: UiGraphInteractionController;
   interactionUiGraph?: UiGraph;
   renderComponentFrame?(props: RivetWebAppComponentFrameProps): ReactNode;
@@ -143,7 +127,6 @@ export type RivetWebAppRendererProps = {
   preserveActionsOnUnmount?: boolean;
   rootRef?: RefObject<HTMLDivElement>;
   selectedComponentIds?: ReadonlySet<UiComponentId>;
-  storageAdapter?: RivetWebAppStorageAdapter;
   uiGraph: UiGraph;
 };
 
@@ -180,9 +163,9 @@ function useUiGraphChatBrowserPersistence(
     void (async () => {
       await persistence.initialize();
       if (!active) return;
-      setWarning(persistence.warning);
       const storedState = await persistence.loadChatState();
       if (!active) return;
+      setWarning(persistence.warning);
       const currentState = interactionController.getSnapshot().state;
       const currentPersistentState = getUiGraphChatPersistentState(uiGraph, currentState);
       if (Object.keys(currentPersistentState).length === 0 && Object.keys(storedState).length > 0) {
@@ -199,28 +182,14 @@ function useUiGraphChatBrowserPersistence(
         }
         previousState = nextState;
       });
-      disposeCrossTabSubscription = persistence.subscribe((change) => {
-        if (change.namespace !== 'chat-state') return;
-        void persistence
-          .loadChatState()
-          .then((nextChatState) => {
-            if (!active) return;
-            const patch: Record<string, unknown> = {};
-            for (const component of uiGraph.components) {
-              if (component.type !== 'chat') continue;
-              const draftKey = getUiGraphChatDraftStateKey(component.id);
-              const messagesKey = getUiGraphChatMessagesStateKey(component.id);
-              const pinsKey = getUiGraphChatPinsStateKey(component.id);
-              patch[draftKey] = nextChatState[draftKey] ?? '';
-              patch[messagesKey] = nextChatState[messagesKey] ?? [];
-              patch[pinsKey] = nextChatState[pinsKey] ?? [];
-            }
-            isRestoringRef.current = true;
-            interactionController.updateStatePatch(patch);
-            previousState = interactionController.getSnapshot().state;
-            isRestoringRef.current = false;
-          })
-          .catch(() => undefined);
+      disposeCrossTabSubscription = persistence.subscribeChatState((patch) => {
+        isRestoringRef.current = true;
+        try {
+          interactionController.updateStatePatch(patch);
+          previousState = interactionController.getSnapshot().state;
+        } finally {
+          isRestoringRef.current = false;
+        }
       });
       setHydrated(true);
     })().catch(() => {
@@ -260,10 +229,10 @@ export const RivetWebAppRenderer: FC<RivetWebAppRendererProps> = ({
   onComponentSelectionChange,
   onRootPointerDownCapture,
   onRunAction,
+  parentOwnsStorage = false,
   preserveActionsOnUnmount = false,
   rootRef,
   selectedComponentIds,
-  storageAdapter,
   uiGraph,
 }) => {
   const normalizedUiGraph = useMemo(() => normalizeUiGraph(uiGraph), [uiGraph]);
@@ -301,29 +270,15 @@ export const RivetWebAppRenderer: FC<RivetWebAppRendererProps> = ({
 
   const runAction = useCallback(
     (component: UiGraphActionComponent) =>
-      interactionController.runAction(component, async ({ componentId, reportProgress, signal, state }) => {
-        const storageActionState = getWebAppStorageActionState(normalizedInteractionUiGraph);
-        const actionNumber = ++storageActionState.nextAction;
-        const storageSnapshot = storageAdapter ? await storageAdapter.load() : await persistence.loadStoredValues();
-        const result = await onRunAction(componentId, state, signal, reportProgress, storageSnapshot);
-        signal.throwIfAborted();
-        if (result.storagePatch && Object.keys(result.storagePatch).length > 0) {
-          await applyUiGraphWebAppStorageActionPatchAsync(
-            result.storagePatch,
-            actionNumber,
-            storageActionState.appliedActionByKey,
-            async (applicablePatch) =>
-              void (storageAdapter
-                ? await storageAdapter.applyPatch(applicablePatch)
-                : await persistence.applyStoredValuePatch(applicablePatch)),
-          );
-        }
-        if (component.type === 'chat' && component.allowResponseInspection && result.responseTrace) {
-          await persistence.saveResponseTrace(String(component.id), result.responseTrace);
-        }
-        return { statePatch: result.statePatch, responseTrace: result.responseTrace };
-      }),
-    [interactionController, normalizedInteractionUiGraph, onRunAction, persistence, storageAdapter],
+      interactionController.runAction(component, ({ componentId, reportProgress, signal, state }) =>
+        runWithPreviewStorage(
+          persistence,
+          signal,
+          (storage) => onRunAction(componentId, state, signal, reportProgress, storage),
+          { componentId, parentOwnsStorage },
+        ),
+      ),
+    [interactionController, onRunAction, persistence, parentOwnsStorage],
   );
 
   if (!hydrated) {
@@ -888,8 +843,8 @@ const RivetWebAppChat: FC<{
       messages[messageIndex]?.role === 'assistant' ? (component.allowResponseInspection ? 108 : 76) : 44;
     setMessageContextMenu({
       messageIndex,
-      x: Math.min(event.clientX, Math.max(margin, globalThis.innerWidth - menuWidth - margin)),
-      y: Math.min(event.clientY, Math.max(margin, globalThis.innerHeight - menuHeight - margin)),
+      x: Math.min(event.clientX, Math.max(margin, window.innerWidth - menuWidth - margin)),
+      y: Math.min(event.clientY, Math.max(margin, window.innerHeight - menuHeight - margin)),
     });
   };
 

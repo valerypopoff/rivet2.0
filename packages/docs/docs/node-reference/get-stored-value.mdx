@@ -10,6 +10,11 @@ Get Stored Value loads a value from the root run's shared cache and optional per
 
 The search field lists static keys from enabled Set Stored Value nodes in the project. Manual and dynamic keys remain valid because a value can come from an earlier run or an external backend, so Rivet does not warn when no setter is present in the project.
 
+In a web app using browser storage, the same key can have a different value
+for each [`storageScope`](../user-guide/rivet-web-apps.md#keeping-separate-chats-per-page).
+For example, `lastChapter` can be present for one story and missing for another.
+Use **Found** to handle the first visit to each story.
+
 ## Inputs
 
 | Title | Data Type | Description                                      |

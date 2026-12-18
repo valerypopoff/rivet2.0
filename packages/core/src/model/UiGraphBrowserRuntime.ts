@@ -9,9 +9,12 @@ import {
 } from './UiGraph.js';
 import { getUiGraphJsonOutputFilename } from './UiGraphRuntimeModel.js';
 import { isAgentResponseTrace, type AgentResponseTrace } from './AgentResponseTrace.js';
+import { serializeWebAppBrowserStorageScope, type WebAppBrowserStorageScope } from './WebAppBrowserStorage.js';
 
 type UiGraphBrowserStorage = Pick<Storage, 'getItem' | 'removeItem' | 'setItem'>;
-type UiGraphStorageLocation = Pick<Location, 'origin' | 'pathname'>;
+export type UiGraphStorageLocation = Pick<WebAppBrowserStorageScope, 'origin' | 'pathname' | 'storageScope'> & {
+  search?: string;
+};
 
 const OUTPUT_MAX_HEIGHT_PX = 800;
 const OUTPUT_MAX_VIEWPORT_HEIGHT_RATIO = 0.8;
@@ -163,56 +166,42 @@ const parseUiGraphChatTimestamp = (value: unknown): Date | undefined => {
   return Number.isNaN(timestamp.getTime()) ? undefined : timestamp;
 };
 
-/** Returns the browser-local key for one app URL and one persisted UI graph. */
-export function getUiGraphChatStorageKey(
+export function getUiGraphStorageScope(
   uiGraph: UiGraph,
   location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
-): string | undefined {
-  if (!location?.origin) {
-    return undefined;
-  }
+): WebAppBrowserStorageScope {
+  // Keep an unavailable origin explicit. Passing undefined to legacy helpers would read the live page URL again.
+  const { origin = '', pathname = '', search, storageScope } = location ?? {};
+  return {
+    origin,
+    pathname,
+    uiGraphId: String(uiGraph.id),
+    storageScope: search ? new URLSearchParams(search).get('storageScope') ?? undefined : storageScope,
+  };
+}
 
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_CHAT_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-  ].join(':');
+function getUiGraphStorageKey(prefix: string, uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  const scope = getUiGraphStorageScope(uiGraph, location);
+  return scope.origin ? `${prefix}:${serializeWebAppBrowserStorageScope(scope)}` : undefined;
+}
+
+/** Returns the browser-local key for one app URL and one persisted UI graph. */
+export function getUiGraphChatStorageKey(uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  return getUiGraphStorageKey(UI_GRAPH_CHAT_STORAGE_PREFIX, uiGraph, location);
 }
 
 /** Returns the browser-local key for graph-managed storage owned by one web app. */
-export function getUiGraphWebAppStorageKey(
-  uiGraph: UiGraph,
-  location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
-): string | undefined {
-  if (!location?.origin) {
-    return undefined;
-  }
-
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_APP_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-  ].join(':');
+export function getUiGraphWebAppStorageKey(uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  return getUiGraphStorageKey(UI_GRAPH_APP_STORAGE_PREFIX, uiGraph, location);
 }
 
 export function getUiGraphResponseTraceStorageKey(
   uiGraph: UiGraph,
   componentId: string,
-  location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
+  location?: UiGraphStorageLocation,
 ): string | undefined {
-  if (!location?.origin) return undefined;
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_RESPONSE_TRACE_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-    encodeURIComponent(componentId),
-  ].join(':');
+  const key = getUiGraphStorageKey(UI_GRAPH_RESPONSE_TRACE_STORAGE_PREFIX, uiGraph, location);
+  return key && `${key}:${encodeURIComponent(componentId)}`;
 }
 
 const isUiGraphResponseInspectionEnabled = (uiGraph: UiGraph, componentId: string): boolean =>
@@ -398,6 +387,25 @@ export function applyUiGraphWebAppStoragePatch(
   return nextStorage;
 }
 
+function selectActionPatch(
+  patch: Readonly<Record<string, unknown>>,
+  actionNumber: number,
+  appliedActionByKey: Map<string, number>,
+) {
+  const applicable = Object.fromEntries(
+    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
+  );
+  const keys = Object.keys(applicable);
+  return {
+    applicable,
+    empty: keys.length === 0,
+    committed() {
+      for (const key of keys) appliedActionByKey.set(key, actionNumber);
+      return applicable;
+    },
+  };
+}
+
 /**
  * Applies the keys from one completed action that have not already been superseded.
  * Ordering metadata is committed only after persistence succeeds, so a failed newer
@@ -409,16 +417,12 @@ export function applyUiGraphWebAppStorageActionPatch(
   appliedActionByKey: Map<string, number>,
   persist: (applicablePatch: Record<string, unknown>) => void,
 ): Record<string, unknown> {
-  const applicablePatch = Object.fromEntries(
-    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
-  );
-  const applicableKeys = Object.keys(applicablePatch);
-  if (applicableKeys.length === 0) return applicablePatch;
-
-  persist(applicablePatch);
-  for (const key of applicableKeys) appliedActionByKey.set(key, actionNumber);
-  return applicablePatch;
+  const selected = selectActionPatch(patch, actionNumber, appliedActionByKey);
+  if (!selected.empty) persist(selected.applicable);
+  return selected.committed();
 }
+
+const storageWrites = new WeakMap<Map<string, number>, Promise<void>>();
 
 /**
  * Async equivalent used by IndexedDB-backed clients. Ordering metadata is
@@ -430,15 +434,21 @@ export async function applyUiGraphWebAppStorageActionPatchAsync(
   appliedActionByKey: Map<string, number>,
   persist: (applicablePatch: Record<string, unknown>) => Promise<void>,
 ): Promise<Record<string, unknown>> {
-  const applicablePatch = Object.fromEntries(
-    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
+  // Serialize the ordering check with persistence, including when a newer write fails.
+  const previous = storageWrites.get(appliedActionByKey) ?? Promise.resolve();
+  const write = previous.then(async () => {
+    const selected = selectActionPatch(patch, actionNumber, appliedActionByKey);
+    if (!selected.empty) await persist(selected.applicable);
+    return selected.committed();
+  });
+  storageWrites.set(
+    appliedActionByKey,
+    write.then(
+      () => {},
+      () => {},
+    ),
   );
-  const applicableKeys = Object.keys(applicablePatch);
-  if (applicableKeys.length === 0) return applicablePatch;
-
-  await persist(applicablePatch);
-  for (const key of applicableKeys) appliedActionByKey.set(key, actionNumber);
-  return applicablePatch;
+  return write;
 }
 
 /** Selects and validates the private browser-persisted state of Chat components only. */

@@ -5,7 +5,7 @@ import {
   RIVET_WEB_APP_BROWSER_STORAGE_DEFAULT_TRANSFER_TIMEOUT_MS,
   RIVET_WEB_APP_BROWSER_STORAGE_TRANSFER_CHUNK_BYTES,
   cloneRivetStoredValue,
-  decodeRivetWebAppStorageBinaryFrame,
+  type decodeRivetWebAppStorageBinaryFrame,
   deserializeRivetWebAppStoredValue,
   encodeRivetWebAppStorageBinaryFrame,
   normalizeRivetStoredValueKey,
@@ -79,7 +79,8 @@ type PendingRead = {
   chunks: Uint8Array[];
   declaredBytes: number;
   expectedChunkIndex: number;
-  found: boolean;
+  receivedBytes: number;
+  rejection?: RivetWebAppBrowserStorageRpcError;
   reject(error: unknown): void;
   releaseReservation?: () => void;
   resolve(value: RivetStoredValue | undefined): void;
@@ -101,10 +102,10 @@ type PendingCommit = {
 
 export class RivetWebAppBrowserStorageRpcHost {
   readonly #cache = new Map<string, RivetStoredValue | undefined>();
-  readonly #patch: RivetStoredValueRecord = {};
+  #patch: RivetStoredValueRecord = {};
   readonly #requestId: string;
   readonly #runId: string;
-  readonly #storageSessionId = crypto.randomUUID();
+  readonly storageSessionId = crypto.randomUUID();
   readonly #signal: AbortSignal;
   readonly #limits: RivetWebAppBrowserStorageRpcLimits;
   readonly #admission: RivetWebAppBrowserStorageRpcAdmission;
@@ -116,7 +117,8 @@ export class RivetWebAppBrowserStorageRpcHost {
   #pendingRead: PendingRead | undefined;
   #pendingCommit: PendingCommit | undefined;
   #transferredBytes = 0;
-  #disposed = false;
+  #phase: 'open' | 'committing' | 'disposed' = 'open';
+  #discardedWrite = false;
 
   readonly store: RivetStoredValueStore = {
     get: (key) => this.#enqueue(() => this.#get(normalizeRivetStoredValueKey(key))),
@@ -166,10 +168,14 @@ export class RivetWebAppBrowserStorageRpcHost {
   }
 
   async commit(): Promise<void> {
+    // The browser detaches on action.completed. Async branches cannot add
+    // writes to the outgoing patch or ask that browser for another value.
+    if (this.#phase === 'open') this.#phase = 'committing';
     await this.#enqueue(async () => {
       const keys = Object.keys(this.#patch);
-      if (keys.length === 0) return;
-      this.#assertUsable();
+      // A storage-free run may finish after disconnect. Losing a staged write is a failure.
+      if (keys.length === 0 && !this.#discardedWrite) return;
+      this.#assertUsable('committing');
       for (const key of keys) {
         const valueBytes = serializeRivetWebAppStoredValue(this.#patch[key]!);
         if (valueBytes.byteLength > this.#limits.maxValueBytes) {
@@ -217,14 +223,14 @@ export class RivetWebAppBrowserStorageRpcHost {
             type: 'storage.commit.start',
             requestId: this.#requestId,
             runId: this.#runId,
-            storageSessionId: this.#storageSessionId,
+            storageSessionId: this.storageSessionId,
             transferId,
             byteLength: bytes.byteLength,
             chunkCount: chunks.length,
           }) ||
           chunks.some(
             (chunk, index) =>
-              !this.#sendBinary(encodeRivetWebAppStorageBinaryFrame(this.#storageSessionId, transferId, index, chunk)),
+              !this.#sendBinary(encodeRivetWebAppStorageBinaryFrame(this.storageSessionId, transferId, index, chunk)),
           )
         ) {
           this.#finishCommit(
@@ -236,8 +242,8 @@ export class RivetWebAppBrowserStorageRpcHost {
   }
 
   handleMessage(message: RivetWebAppBrowserStorageClientMessage): void {
-    if (message.requestId !== this.#requestId || message.runId !== this.#runId || this.#disposed) return;
-    if (message.storageSessionId !== this.#storageSessionId) {
+    if (message.requestId !== this.#requestId || message.runId !== this.#runId || this.#phase === 'disposed') return;
+    if (message.storageSessionId !== this.storageSessionId) {
       this.dispose(this.#error('Browser storage action session mismatch.', 'storage_invalid', false));
       return;
     }
@@ -262,18 +268,11 @@ export class RivetWebAppBrowserStorageRpcHost {
     }
   }
 
-  handleBinary(frame: ArrayBuffer | ArrayBufferView): boolean {
-    if (this.#disposed) return false;
-    const decoded = decodeRivetWebAppStorageBinaryFrame(frame);
+  handleBinary(decoded: ReturnType<typeof decodeRivetWebAppStorageBinaryFrame>): boolean {
+    if (!decoded || decoded.storageSessionId !== this.storageSessionId) return false;
+    if (this.#phase === 'disposed') return true; // The cancelled run may still be settling.
     const pending = this.#pendingRead;
-    if (
-      !decoded ||
-      decoded.storageSessionId !== this.#storageSessionId ||
-      !pending?.transferId ||
-      decoded.transferId !== pending.transferId
-    ) {
-      return false;
-    }
+    if (!pending?.transferId || decoded.transferId !== pending.transferId) return false;
     if (
       decoded.chunkIndex !== pending.expectedChunkIndex ||
       decoded.bytes.byteLength > RIVET_WEB_APP_BROWSER_STORAGE_TRANSFER_CHUNK_BYTES
@@ -283,20 +282,23 @@ export class RivetWebAppBrowserStorageRpcHost {
       );
       return true;
     }
-    const receivedBefore = pending.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-    if (receivedBefore + decoded.bytes.byteLength > pending.declaredBytes) {
+    pending.receivedBytes += decoded.bytes.byteLength;
+    if (pending.receivedBytes > pending.declaredBytes) {
       this.#finishRead(this.#error('Browser storage transfer exceeded its declared size.', 'storage_invalid', false));
       return true;
     }
-    pending.chunks.push(decoded.bytes);
+    if (!pending.rejection) pending.chunks.push(decoded.bytes);
     pending.expectedChunkIndex += 1;
-    const received = receivedBefore + decoded.bytes.byteLength;
     const expectedChunks = expectedChunkCount(pending.declaredBytes);
     if (pending.expectedChunkIndex === expectedChunks) {
-      if (received !== pending.declaredBytes) {
+      if (pending.receivedBytes !== pending.declaredBytes) {
         this.#finishRead(
           this.#error('Browser storage transfer size did not match its declaration.', 'storage_invalid', false),
         );
+        return true;
+      }
+      if (pending.rejection) {
+        this.#finishRead(pending.rejection);
         return true;
       }
       try {
@@ -306,7 +308,7 @@ export class RivetWebAppBrowserStorageRpcHost {
           type: 'storage.transfer.ack',
           requestId: this.#requestId,
           runId: this.#runId,
-          storageSessionId: this.#storageSessionId,
+          storageSessionId: this.storageSessionId,
           storageRequestId: pending.storageRequestId,
           transferId: pending.transferId,
         });
@@ -319,13 +321,14 @@ export class RivetWebAppBrowserStorageRpcHost {
   }
 
   dispose(error: unknown = new Error('Browser storage RPC was disposed.')): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
+    if (this.#phase === 'disposed') return;
+    this.#phase = 'disposed';
     this.#signal.removeEventListener('abort', this.#abortListener);
     this.#finishRead(error);
     this.#finishCommit(error);
     this.#cache.clear();
-    for (const key of Object.keys(this.#patch)) delete this.#patch[key];
+    this.#discardedWrite = Object.keys(this.#patch).length > 0;
+    this.#patch = {};
   }
 
   async #get(key: string): Promise<RivetStoredValue | undefined> {
@@ -340,7 +343,7 @@ export class RivetWebAppBrowserStorageRpcHost {
         chunks: [],
         declaredBytes: 0,
         expectedChunkIndex: 0,
-        found: false,
+        receivedBytes: 0,
         reject,
         resolve,
         storageRequestId,
@@ -352,7 +355,7 @@ export class RivetWebAppBrowserStorageRpcHost {
           type: 'storage.get',
           requestId: this.#requestId,
           runId: this.#runId,
-          storageSessionId: this.#storageSessionId,
+          storageSessionId: this.storageSessionId,
           storageRequestId,
           key,
         })
@@ -360,7 +363,8 @@ export class RivetWebAppBrowserStorageRpcHost {
         this.#finishRead(this.#error('Browser storage connection is unavailable.', 'storage_unavailable', true));
       }
     });
-    this.#cache.set(key, value);
+    // A synchronous set may have superseded this read while the browser was replying.
+    if (this.#phase !== 'disposed' && !this.#cache.has(key)) this.#cache.set(key, value);
     return cloneOptionalValue(value);
   }
 
@@ -383,7 +387,7 @@ export class RivetWebAppBrowserStorageRpcHost {
         type: 'storage.transfer.ack',
         requestId: this.#requestId,
         runId: this.#runId,
-        storageSessionId: this.#storageSessionId,
+        storageSessionId: this.storageSessionId,
         storageRequestId: pending.storageRequestId,
         transferId: message.transferId,
       });
@@ -403,15 +407,17 @@ export class RivetWebAppBrowserStorageRpcHost {
     try {
       const rollbackActionBytes = this.#reserveActionBytes(message.byteLength);
       const releaseReservation = this.#admission.reserve(message.byteLength);
-      if (!releaseReservation) rollbackActionBytes();
       if (!releaseReservation) {
-        this.#finishRead(
-          this.#error('Browser storage transfer capacity is temporarily full.', 'storage_capacity', true),
+        // The browser sends chunks immediately. Drain only this transfer, under
+        // the existing read deadline, without buffering it or breaking sibling actions.
+        rollbackActionBytes();
+        pending.rejection = this.#error(
+          'Browser storage transfer capacity is temporarily full.',
+          'storage_capacity',
+          true,
         );
-        return;
       }
       pending.declaredBytes = message.byteLength;
-      pending.found = true;
       pending.releaseReservation = releaseReservation;
       pending.transferId = message.transferId;
     } catch (error) {
@@ -461,7 +467,7 @@ export class RivetWebAppBrowserStorageRpcHost {
   }
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.#operationQueue.catch(() => undefined).then(operation);
+    const result = this.#operationQueue.then(operation);
     this.#operationQueue = result.then(
       () => undefined,
       () => undefined,
@@ -469,9 +475,10 @@ export class RivetWebAppBrowserStorageRpcHost {
     return result;
   }
 
-  #assertUsable(): void {
+  #assertUsable(expected: 'open' | 'committing' = 'open'): void {
     this.#signal.throwIfAborted();
-    if (this.#disposed) throw this.#error('Browser storage connection is unavailable.', 'storage_unavailable', true);
+    if (this.#phase !== expected)
+      throw this.#error('Browser storage connection is unavailable.', 'storage_unavailable', true);
   }
 
   #emitTransfer(direction: 'commit' | 'read', byteLength: number, startedAtMs: number, error?: unknown): void {

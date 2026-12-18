@@ -156,38 +156,28 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  build-macos:
-    name: ${{ inputs.channel_label }} macOS ${{ matrix.label }} desktop bundle
+  build-macos-intel:
+    name: ${{ inputs.channel_label }} macOS Intel desktop bundle
     if: github.ref == inputs.branch_ref
     needs: build-desktop-web
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - architecture: aarch64
-            label: ${{ inputs.arm64_on_intel && 'Apple Silicon on Intel' || 'Apple Silicon' }}
-            runner: ${{ inputs.arm64_on_intel && 'macos-15-intel' || 'macos-15' }}
-            cross: ${{ inputs.arm64_on_intel }}
-            target: aarch64-apple-darwin
-          - architecture: x86_64
-            label: Intel
-            runner: macos-15-intel
-            cross: false
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    steps:
+    runs-on: macos-15-intel
+    env:
+      MACOS_ARCH: x86_64
+      MACOS_TARGET: x86_64-apple-darwin
+      RIVET_ARM64_ON_INTEL: 'false'
+    steps: &macos-steps
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-yarn
       - uses: ./.github/actions/setup-pkg-cache
         with:
-          target: ${{ matrix.target }}
+          target: ${{ env.MACOS_TARGET }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin,aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/app/src-tauri -> target
-          key: ${{ matrix.target }}
+          key: ${{ env.MACOS_TARGET }}
       - name: Install dependencies
         run: node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
       - name: Sync desktop version metadata
@@ -209,42 +199,96 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
       - name: Build Tauri macOS bundle
-        run: node .github/scripts/build-macos-dmg.mjs ${{ matrix.target }} --prebuilt-web
+        run: node .github/scripts/build-macos-dmg.mjs ${{ env.MACOS_TARGET }} --prebuilt-web
         env:
           NODE_OPTIONS: --max-old-space-size=6000
-          RIVET_DESKTOP_TARGET: ${{ matrix.target }}
+          RIVET_DESKTOP_TARGET: ${{ env.MACOS_TARGET }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      - name: ${{ matrix.cross && 'Compile ARM64 desktop tests without execution' || 'Verify native desktop contracts' }}
-        run: cargo test --locked --release --target ${{ matrix.target }} --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state ${{ matrix.cross && '--no-run' || '' }}
+      - name: ${{ env.RIVET_ARM64_ON_INTEL == 'true' && 'Compile ARM64 desktop tests without execution' || 'Verify native desktop contracts' }}
+        run: cargo test --locked --release --target ${{ env.MACOS_TARGET }} --manifest-path packages/app/src-tauri/Cargo.toml -p app -p tauri-plugin-window-state ${{ env.RIVET_ARM64_ON_INTEL == 'true' && '--no-run' || '' }}
       - name: Verify packaged executor project bundles
-        if: ${{ !matrix.cross }}
+        if: ${{ env.RIVET_ARM64_ON_INTEL == 'false' }}
         run: |
           yarn workspace @valerypopoff/rivet2-core run build
           yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts
         env:
-          RIVET_TEST_PACKAGED_EXECUTOR: ${{ github.workspace }}/packages/app-executor/dist/app-executor-${{ matrix.target }}
+          RIVET_TEST_PACKAGED_EXECUTOR: ${{ github.workspace }}/packages/app-executor/dist/app-executor-${{ env.MACOS_TARGET }}
       - name: Notarize macOS DMG
-        run: bash .github/scripts/notarize-macos-dmg.sh packages/app/src-tauri/target/${{ matrix.target }}/release/bundle
+        run: bash .github/scripts/notarize-macos-dmg.sh packages/app/src-tauri/target/${{ env.MACOS_TARGET }}/release/bundle
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
       - name: Verify macOS signing and notarization
-        run: bash .github/scripts/verify-macos-dmg.sh packages/app/src-tauri/target/${{ matrix.target }}/release/bundle ${{ matrix.target }}
-        env:
-          RIVET_ARM64_ON_INTEL: ${{ matrix.cross }}
+        run: bash .github/scripts/verify-macos-dmg.sh packages/app/src-tauri/target/${{ env.MACOS_TARGET }}/release/bundle ${{ env.MACOS_TARGET }}
       - name: Upload macOS bundles
+        id: bundle
         uses: actions/upload-artifact@v7
         with:
-          name: rivet-${{ inputs.channel }}-macos-${{ matrix.architecture }}-bundles
-          path: packages/app/src-tauri/target/${{ matrix.target }}/release/bundle
+          name: rivet-${{ inputs.channel }}-macos-${{ env.MACOS_ARCH }}-bundles
+          path: packages/app/src-tauri/target/${{ env.MACOS_TARGET }}/release/bundle
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+
+  build-macos-arm64:
+    name: ${{ inputs.channel_label }} macOS Apple Silicon desktop bundle
+    if: github.ref == inputs.branch_ref && !inputs.arm64_on_intel
+    needs: build-desktop-web
+    runs-on: macos-15
+    # A failed job may continue only to the allocation check. Publication
+    # requires a verified upload from this job or its Intel replacement.
+    continue-on-error: true
+    outputs: &arm64-output
+      artifact_id: ${{ steps.bundle.outcome == 'success' && steps.bundle.outputs.artifact-id || '' }}
+    env:
+      MACOS_ARCH: aarch64
+      MACOS_TARGET: aarch64-apple-darwin
+      RIVET_ARM64_ON_INTEL: 'false'
+    steps: *macos-steps
+
+  confirm-arm64-shortage:
+    name: Confirm Apple Silicon runner shortage
+    needs: [build-desktop-web, build-macos-arm64]
+    if: >-
+      ${{ !cancelled() && github.ref == inputs.branch_ref && !inputs.arm64_on_intel &&
+          needs.build-desktop-web.result == 'success' &&
+          (needs.build-macos-arm64.result != 'success' || !needs.build-macos-arm64.outputs.artifact_id) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check the native job and GitHub runner annotations
+        run: node .github/scripts/confirm-arm64-shortage.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHANNEL_LABEL: ${{ inputs.channel_label }}
+
+  build-arm64-on-intel:
+    name: ${{ inputs.channel_label }} macOS Apple Silicon on Intel desktop bundle
+    needs: [build-desktop-web, build-macos-arm64, confirm-arm64-shortage]
+    if: >-
+      ${{ !cancelled() && github.ref == inputs.branch_ref && needs.build-desktop-web.result == 'success' &&
+          (needs.confirm-arm64-shortage.result == 'success' ||
+           (github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel && needs.build-macos-arm64.result == 'skipped')) }}
+    runs-on: macos-15-intel
+    outputs: *arm64-output
+    env:
+      MACOS_ARCH: aarch64
+      MACOS_TARGET: aarch64-apple-darwin
+      RIVET_ARM64_ON_INTEL: 'true'
+    steps: *macos-steps
 
   build-docs:
     name: ${{ inputs.channel_label }} documentation site
@@ -277,17 +321,24 @@ jobs:
           ((needs.release-plan.outputs.native == 'true' &&
             needs.build-desktop-web.result == 'success' &&
             needs.verify-ai-graph-builder-assets.result == 'success' &&
-            needs.build-windows.result == 'success' && needs.build-macos.result == 'success') ||
+            needs.build-windows.result == 'success' && needs.build-macos-intel.result == 'success' &&
+            ((needs.build-macos-arm64.result == 'success' && needs.build-macos-arm64.outputs.artifact_id &&
+              needs.build-arm64-on-intel.result == 'skipped') ||
+             (needs.build-arm64-on-intel.result == 'success' && needs.build-arm64-on-intel.outputs.artifact_id &&
+              !needs.build-macos-arm64.outputs.artifact_id))) ||
            (needs.release-plan.outputs.native == 'false' &&
             needs.build-desktop-web.result == 'skipped' &&
             needs.verify-ai-graph-builder-assets.result == 'skipped' &&
-            needs.build-windows.result == 'skipped' && needs.build-macos.result == 'skipped')) }}
+            needs.build-windows.result == 'skipped' && needs.build-macos-intel.result == 'skipped' &&
+            needs.build-macos-arm64.result == 'skipped' && needs.build-arm64-on-intel.result == 'skipped')) }}
     needs:
       - release-plan
       - build-desktop-web
       - verify-ai-graph-builder-assets
       - build-windows
-      - build-macos
+      - build-macos-intel
+      - build-macos-arm64
+      - build-arm64-on-intel
       - build-docs
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -341,7 +392,7 @@ jobs:
         if: steps.freshness.outputs.current == 'true' && needs.release-plan.outputs.native == 'true'
         uses: actions/download-artifact@v7
         with:
-          name: rivet-${{ inputs.channel }}-macos-aarch64-bundles
+          artifact-ids: ${{ needs.build-macos-arm64.outputs.artifact_id || needs.build-arm64-on-intel.outputs.artifact_id }}
           path: release-bundles/macos/aarch64
       - name: Download Intel macOS bundles
         if: steps.freshness.outputs.current == 'true' && needs.release-plan.outputs.native == 'true'

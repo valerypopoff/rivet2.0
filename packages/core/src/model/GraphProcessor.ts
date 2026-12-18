@@ -546,6 +546,8 @@ export type GraphProcessorRuntimeProfiler = {
   addDuration: (bucket: GraphProcessorRuntimeProfileBucket, durationMs: number) => void;
 };
 
+class UserInputUnavailableError extends Error {}
+
 const DEFAULT_NODE_CONCURRENCY = 8;
 export const DEFAULT_SPLIT_RUN_CONCURRENCY = 4;
 const DEFAULT_ISOMORPHIC_CODE_RUNNER = new IsomorphicCodeRunner();
@@ -2064,6 +2066,7 @@ export class GraphProcessor {
       .join('\n')}`;
 
     if (errors.length === 1) {
+      if (errors[0]!.error instanceof UserInputUnavailableError) return errors[0]!.error;
       return new Error(message, { cause: errors[0]!.error });
     }
 
@@ -5253,46 +5256,60 @@ export class GraphProcessor {
     if (signal.aborted) {
       throw createGraphAbortErrorFromSignal(signal);
     }
+    const allowed = this.#run.context.allowUserInput;
+    const unavailable = () =>
+      new UserInputUnavailableError(
+        'User Input requires an interactive handler. Use a graph input for a web app form or chat message.',
+      );
+    if (allowed === false) throw unavailable();
     return await new Promise<StringArrayDataValue>((resolve, reject) => {
       let settled = false;
-      const cleanup = () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return false;
+        settled = true;
+        clearTimeout(timer);
         signal.removeEventListener('abort', abortListener);
-        if (this.#run.pendingUserInputs[node.id] === pending) {
-          delete this.#run.pendingUserInputs[node.id];
-        }
+        if (this.#run.pendingUserInputs[node.id] === pending) delete this.#run.pendingUserInputs[node.id];
+        return true;
       };
       const abortListener = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createGraphAbortErrorFromSignal(signal));
+        if (finish()) reject(createGraphAbortErrorFromSignal(signal));
       };
       const respond = (results: StringArrayDataValue) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(results);
+        if (finish()) resolve(results);
       };
       const pending = { resolve: respond };
-      this.#run.pendingUserInputs[node.id] = pending;
-      signal.addEventListener('abort', abortListener, { once: true });
-      if (signal.aborted) {
-        abortListener();
-        return;
-      }
+      const prompt = () => {
+        this.#run.pendingUserInputs[node.id] = pending;
+        emitDetached(
+          this.#emitter,
+          'userInput',
+          this.#withExecution({ node, inputStrings, inputs: inputValues, renderingType, callback: respond, processId }),
+        );
+      };
 
-      emitDetached(
-        this.#emitter,
-        'userInput',
-        this.#withExecution({
-          node,
-          inputStrings,
-          inputs: inputValues,
-          renderingType,
-          callback: respond,
-          processId,
-        }),
-      );
+      // Install cancellation before asking the owner process, which can be slow or disconnected.
+      signal.addEventListener('abort', abortListener, { once: true });
+      if (signal.aborted) return abortListener();
+      if (typeof allowed !== 'function') return prompt();
+      const check = async (initial = false) => {
+        let available = false;
+        try {
+          available = await allowed(this);
+        } catch {
+          // An unavailable debugger cannot answer the prompt.
+        }
+        if (settled) return;
+        if (!available) {
+          finish();
+          reject(unavailable());
+          return;
+        }
+        timer = setTimeout(() => void check(), 1_000);
+        if (initial) prompt();
+      };
+      void check(true);
     });
   }
 

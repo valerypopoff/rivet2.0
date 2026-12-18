@@ -1,234 +1,508 @@
 ---
 title: 'Rivet Web Apps'
+description: 'Publish a form or chat assistant on Rivet Studio Server, separate iframe conversations with storageScope, and request data from the parent page with callParent.'
 ---
 
-Rivet web apps are small project-contained user interfaces that can call graphs in the same project. They are useful when you want a simple form, chat, button, and result view for a workflow without building and hosting a separate frontend.
+A Rivet web app gives people a way to run your graphs from a browser. You can
+build a form that returns a result, a chat assistant that remembers a conversation,
+or a page with several tools. Each **Button** or **Chat** runs a graph in the
+same project.
 
-On Rivet Studio Server, save the project and use **Project settings → Web apps** to publish a web app at its own URL. The published app stays on the saved version you reviewed, while its latest-draft URL follows later saves. Access lists and stale-publish conflicts are explained in the [Studio Server publishing guide](../studio-server.mdx#publish-a-web-app).
-
-The app's own project revision is retained, but its cross-project dependencies
-remain live: Saved latest references follow later saves, and Published references
-follow later publication changes. An app in a bundle has the same behavior.
-Review dependency changes before deploying them; captured endpoint releases and
-**Published endpoint revision history** do not freeze or restore web apps.
-
-Web apps are saved in the `.rivet-project` file, but they are not workflow graphs. They cannot be selected as the Main Graph, they do not have nodes or connections, and they are not run by the normal graph executor. A graph directly selected by a Button or Chat action is treated as a reachable project entry point in the graph tree, alongside the Main Graph.
-
-Rivet validates every saved web-app component and workflow-bound action when the project opens. Older projects with missing or duplicate component IDs are repaired automatically. If a project file was edited manually and contains an unknown component or is missing a required field, Rivet rejects it with a message that identifies the web app, component index, and invalid field instead of opening a broken renderer.
+- To build your first app, start with a [form](#build-your-first-form-app) or a [chat assistant](#building-a-chat-app).
+- To share it, [publish it on Rivet Studio Server](#publishing-on-rivet-studio-server) or [serve it locally](#serving-locally).
+- To put the same assistant on several pages, [embed it in an iframe with `storageScope`](#keeping-separate-chats-per-page).
+- To ask the website for data during a run, [use `callParent`](#request-data-from-the-parent-website).
+- To understand what survives a reload or **New chat**, see [what the browser remembers](#what-the-browser-remembers).
 
 ## Before You Build
 
-Build the workflow first. A web app is the UI around an ordinary graph; it does not replace graph nodes, connections, or execution logic.
+Start with the workflow. Use [Graph Input](../node-reference/graph-input.mdx)
+nodes for values the app sends and [Graph Output](../node-reference/graph-output.mdx)
+nodes for results it receives. Give each one an ID you can recognize in the app
+editor. Run the graph on the canvas once to check its inputs and outputs.
 
-Use **Graph Input** nodes for values the app should send into the graph, and **Graph Output** nodes for values the app should receive back. A graph can have no inputs or outputs when that is appropriate, but a Button or Chat can only exchange values that are exposed through those graph-boundary nodes.
-
-For a simple question-and-answer app, a good starting graph has:
-
-1. a Graph Input node with ID `question`
-2. the workflow that processes that question
-3. a Graph Output node with ID `answer`
-
-Run that graph from the canvas once before wiring it into a web app. This makes it much easier to distinguish workflow problems from UI mapping problems.
+Rivet saves the app's layout and mappings in your `.rivet-project` file.
+The app opens in a visual builder and cannot be the Main Graph. The graph tree
+treats graphs called by Buttons and Chat as entry points, even if the Main Graph
+never calls them.
 
 ## Creating a Web App
 
-Open the left graph panel and use **New web app** in the **Web Apps** section. Right-click an existing web app to duplicate it or delete it. Delete asks for confirmation before removing the web app from the project.
+In the left graph panel, find **Web Apps** and choose **New web app**. Give
+the app a **Name** and an optional **Description**. The builder shows settings
+on the left and a live preview on the right.
 
-A web app contains declarative components:
+Rivet starts you with a Markdown introduction, a Textarea, a Button, and an
+Output. The Button uses the project's Main Graph when available. Edit these
+components or remove the ones you don't need. To add another, click it in
+**Components** or drag it into position in the preview.
 
-- text
-- markdown text
-- gap
-- input
-- textarea
-- dropdown
-- button
-- chat
-- output
+| Component | What it does |
+| --- | --- |
+| **Text** and **Markdown** | Show a heading, instructions, links, or formatted examples. Markdown escapes raw HTML. |
+| **Gap** | Add small, medium, or large vertical spacing. |
+| **Input** and **Textarea** | Collect a single line or several lines of text under a **Data key**. |
+| **Dropdown** | Let someone pick a **Label** and save its corresponding string **Value**. |
+| **Button** | Run a graph with the current form values and save one or more results. |
+| **Chat** | Send a message and prior conversation to a graph and display its reply. |
+| **Output** | Display a value as text, JSON, Markdown, or an image. |
 
-The web app editor shows the component settings on the left and a live preview on the right.
-
-Use the bordered **Components** panel to add blocks. It groups choices into Layout, Input, Action, and Other; hover an add control to reveal its right-facing arrow, then click to append that component. You can also drag a component from the palette into a specific position in the preview. Rivet shows the same highlighted component-sized placeholder that it uses while reordering existing components, then inserts the component when you drop it. In the live preview, drag the large handle to the right of a component to change the order shown in the web app. Hold **Shift** while clicking preview components to select or deselect several at once. You can also hold **Shift** and drag a rectangle across blank preview space to add components to the selection. Press **Delete** to remove the selection, or **Backspace** on macOS; Rivet asks for confirmation before deleting one or more components.
-
-A **Gap** adds empty vertical space between components. Choose **Small**, **Medium**, or **Large** in its settings. It has no visible card surface in the rendered web app, but it remains selectable and draggable in the editor preview.
-
-When a block is focused in the settings panel, Rivet highlights and scrolls the matching component into view in the live preview. Focusing or clicking a component in the preview does the same for the matching settings block. Text input, textarea, and Dropdown components save user-entered values into their **Data key**. For a Dropdown, add or remove items and give each item a visible **Label** plus the string **Value** stored in that data key. Rivet warns on later components if that key is already used by an earlier value source.
+Click a component to find its settings, or focus a settings block to locate it
+in the preview. Drag the handle on the right to reorder components. Hold
+**Shift** and click components or drag a rectangle from blank space to select
+several. Press **Delete** (**Backspace** on macOS) and confirm to remove them.
+Right-click the app in **Web Apps** to duplicate or delete the entire app.
 
 ## Build Your First Form App
 
-With a graph that has `question` and `answer` boundary IDs, build the corresponding app in five small steps:
+Suppose your graph takes a `question` input and returns an `answer` output.
+Give the form fields different names so you can see how the mappings work.
 
-1. Add a **Textarea** and set its label, placeholder, and **Data key** to `question`.
-2. Add a **Button** and choose the workflow under **Graph to run**.
-3. In the Button's input rows, confirm that Graph input ID `question` sends the `question` data key.
-4. In the Button's output rows, save Graph output ID `answer` to an app data key such as `answer`.
-5. Add an **Output** component, set its **Data key** to `answer`, and choose how it should render the result.
-
-Click the Button in the live preview. The Textarea value is sent to the graph, the graph result is saved into `answer`, and the Output component renders it. This same configuration is used by the detached desktop preview and by a served web app.
+1. Select the starter **Textarea**. Set **Label** to `Your question` and **Data key** to `prompt`.
+2. Select the **Button**, label it `Ask`, and choose the graph under **Graph to run**.
+3. For **Graph input ID** `question`, choose `prompt` under **Data key to send**.
+4. For **Graph output ID** `answer`, enter `result` under **Data key to save to**.
+5. Select the **Output**. Choose `result` as its **Data key** and **Markdown** under **Render as**.
+6. Type a question in the preview and click **Ask**. The output starts blank and displays the answer when the graph finishes.
 
 ## Understanding Data Keys
 
-Data keys are app-local names for values held while a user is using a web app. They are not Graph Input or Graph Output IDs. Inputs, Textareas, Dropdowns, and Button output mappings write data keys. Buttons, Chat additional inputs, and Output components read them.
+A data key names a value on the current page. A Graph Input or Graph Output ID
+names a connection to the workflow. In the form above, the Button sends the
+value of `prompt` to `question` and saves the value of `answer` to `result`.
+A second Button could send `result` to a different graph.
 
-Map a data key to a Graph Input ID when a graph needs that value. Map a Graph Output ID to a data key when the app should keep the graph's result. The Button and Chat settings show graph-boundary IDs as read-only fields so the IDs come from the selected graph rather than being typed manually.
+Inputs, Textareas, Dropdowns, and Button outputs can write keys. When two
+components write the same key, the last write wins. Rivet warns about duplicate
+keys and marks missing selections in red so you can repair a mapping. To keep a
+value between visits, use [Stored Values](#what-the-browser-remembers).
 
-If a consumer refers to a key that no current component produces, Rivet keeps the saved selection visible but marks the field red so you can repair it without losing the mapping. If more than one producer writes the same key, the later write replaces the earlier value. That can be intentional, but use distinct keys when two values must coexist.
+### Display results
 
-Text and Markdown components render without a surrounding card surface, but remain selectable and draggable in the editor preview. Markdown renders in the editor preview and hosted web app instead of showing raw Markdown source. Output components can also render stored state as Markdown by setting **Render as** to **Markdown**. Rivet uses the same Markdown engine in the editor preview and in server-hosted web apps, so headings, lists, emphasis, and code blocks should render consistently in both places. Raw HTML inside Markdown is escaped in web apps.
+Use **Render as** to match the data your graph returns.
 
-Set an Output component's **Render as** option to **Image** when its data key contains an image URL, a complete base64 image data URL, or raw PNG, JPEG, or GIF base64. HTTP(S), relative, and `blob:` image URLs are supported; unsupported values show a clear placeholder instead of being inserted as arbitrary markup. Output components start blank until the selected data key receives a value. Once populated, the Output header keeps its label and collapse control visible. If an Output is collapsed when its data key receives a renderable new value, Rivet unfolds it automatically. Copy and, for JSON, Download overlay the top-right of the expanded content area while the value scrolls inside it. Large output cards can be resized vertically between one line and the rendered value's full height; short outputs stay naturally sized without a resize handle. Collapsing an output returns it to a compact header. The download button saves the displayed JSON as a `.json` file named from the web app and the current date/time. Collapsing an output hides only its value for the current app session; it is not saved into the project.
+- **Text** works well for short answers. **Markdown** renders headings, lists, links, and code.
+- **JSON** lets visitors copy the displayed value or download it as a `.json` file named for the app and the current date and time.
+- **Image** accepts HTTP(S), relative, and `blob:` URLs, complete base64 image data URLs, and raw PNG, JPEG, or GIF base64. Unsupported values show a placeholder.
+
+You can resize a large result vertically, scroll within it, or collapse the
+card. A new displayable result expands a collapsed card. Collapsing a result
+keeps its data available to other components.
 
 ## Binding a Button to a Graph
 
-Button components can run ordinary graphs from the same project.
+Choose **Graph to run** to see the graph's current inputs and outputs. The
+graph supplies the read-only IDs. For each input, choose an existing data key.
+Give each output row a distinct data key, even if you only display one result.
+A graph can also perform work without returning a visible result.
 
-For each button, choose:
-
-- **Graph to run**: the graph to run
-- **Graph input ID** / **Data key to send** rows, one for each Graph Input in the selected graph
-- **Graph output ID** / **Data key to save to** rows, one for each Graph Output in the selected graph
-- **Label**: the button text shown in the web app
-
-The **Graph input ID** and **Graph output ID** fields are dimmed, non-editable fields from the selected graph's current Graph Input and Graph Output nodes, so you do not need to type the IDs by hand. For graph inputs and output display components, choose an existing web-app **Data key** from the dropdown. Existing keys come from input, textarea, and Dropdown components, plus values saved by button outputs. For graph outputs, type the **Data key** where the value should be saved; Rivet warns on later rows if that key is already used by an earlier value source. If a Graph Input or Graph Output is renamed, Rivet keeps its data-key mapping. A newly added or unrelated replacement port receives a new default mapping instead of borrowing a mapping from the same row position.
-
-For example, a textarea can write to data key `input`, a button can send that value to graph input `input`, and an output component can render the resulting `result` data key.
-
-When a button sends raw web-app data to a graph, Rivet converts it into normal graph Data Values. Text, numbers, and booleans keep their matching scalar types. Objects become `object` values. Homogeneous arrays become typed arrays such as `string[]`, `number[]`, `boolean[]`, or `object[]`; mixed, empty, null-containing, or nested arrays are sent as `any[]`.
-
-For each Graph Output row, Rivet reads that graph output and stores the inner Rivet value. For example, if the graph has a Graph Output node with ID `graphOutput` and the run returns `{ graphOutput: { type: 'string', value: 'Hello' } }`, the `graphOutput` row stores `Hello` in the chosen web app data key. If the target graph does not return that ID, the action shows an error instead of silently storing an empty value.
+- Rivet preserves mappings when you rename an input or output on the same graph node. Check the mappings after replacing a node or selecting a different graph.
+- Strings, numbers, booleans, and objects keep their corresponding Rivet types. Uniform arrays become typed arrays. Mixed, empty, nested, or null-containing arrays become `any[]`.
+- A mapped output saves its inner value. For example, `{ type: 'string', value: 'Hello' }` displays as `Hello`. If the graph omits a mapped output, the action reports an error.
 
 ## Building a Chat App
 
-Add a **Chat** component when you want a conversational UI over a graph. The Chat block is self-contained, so it can be the only component in an app, but you can place Text, Markdown, Gap, Output, or other components before and after it.
+A **Chat** can be the only component on a page. For a book assistant, remove
+the starter form, add **Chat**, and select a graph with two inputs and one
+output under **Graph to run**. Check the three suggested mappings.
 
-Choose a **Graph to run**, then map three graph boundary IDs:
+| Chat setting | Example graph ID | What the graph receives or returns |
+| --- | --- | --- |
+| **User message input** | `question` | The message just sent, as a `string`. |
+| **Conversation history input** | `history` | Earlier messages, oldest first, as `chat-message[]`. The first turn has an empty history. |
+| **Assistant response output** | `answer` | The reply to display. Strings appear directly. Rivet formats other values as readable text. |
 
-- **User message input** receives the newly submitted message as a Rivet `string`.
-- **Conversation history input** receives the conversation before the newly submitted user message as a native Rivet `chat-message[]` value. The current message is sent only through **User message input**, so a graph can append it exactly once before calling an LLM.
-- **Assistant response output** supplies the reply shown in the chat. String outputs are shown directly; other output values are converted into readable text.
+Rivet suggests a `chat-message[]` input or a name such as `history` for the
+conversation, a remaining input such as `question` for the message, and the first
+output for the reply. **Append the current message only once** when building
+the prompt for your model. The history excludes that message.
 
-When a Chat component is first connected, Rivet first prefers a `chat-message[]` Graph Input for conversation history, then an input named like `history`, `conversation`, or `messages`. It prefers a remaining input named like `user`, `message`, `prompt`, or `question` for the current message, and uses the first Graph Output for the response. Review the three dropdowns before running the app.
+For example, send "Who found the letter?" and then "Where did they find it?"
+On the second run, `history` contains the first question and the complete first
+reply. Only `question` contains the follow-up.
 
-Use **Add input** when the Chat graph also needs values from other Input or Textarea components. Each additional row maps one Graph Input ID to one existing web-app data key. You can add rows before those Graph Inputs exist; unfinished rows remain in the editor while you update the graph, but the Chat cannot run until every row is configured. If a mapped Graph Input is later removed, Rivet preserves the row and its data key so you can remap or remove it instead of silently dropping expected context. Rivet sends only explicitly mapped values with the Chat action; unrelated page state stays in the browser.
+Use **Add input** for other values the graph needs. For example, add a
+**Dropdown** with data key `book`, add a Graph Input named `bookId`, and map
+`bookId` to `book` in Chat. Complete or remove every extra row before sending.
+Rivet keeps a row if you remove its Graph Input so you can repair it later.
+Only explicitly mapped inputs go to the graph. Choosing a [storage scope](#keeping-separate-chats-per-page)
+does not tell the graph which book to read.
 
-Press **Enter** to send and **Shift+Enter** for a new line. Only the selected Chat block enters its responding state. Its draft, conversation, and pins are stored locally in the browser for that app's site and URL, so they survive reloads and **Reset app** without being saved into project YAML. Rivet sends only the configured current turn, earlier conversation, and mapped inputs to the backing graph. The complete assistant message is retained and returned in later history, including large Markdown and JSON blocks. Messages stay in chronological order from oldest to newest. Each new message shows its browser-local 24-hour time in the lower-right bubble corner: user messages use the send time and responses use the time they arrive in the browser. Hover an assistant-message time to see its unchanged UTC timestamp and the elapsed end-to-end time since the preceding user message; this includes the entire workflow and browser receipt path, not only model inference. When the timestamped history spans multiple local dates, Rivet inserts a date separator where a later date begins; a one-day conversation has no date separator. Both user and assistant messages render Markdown, including links, lists, and code; raw HTML stays escaped. Every fenced block whose language is exactly `json` receives **Copy JSON** and **Download JSON** controls in ordinary chat messages. The controls preserve the decoded code-block text exactly without validating or reformatting it; prose, fences, non-JSON blocks, and inline code are excluded. A JSON block in the compact pinned-messages panel stays ordinary Markdown text, without a card or actions. A short conversation sits at the bottom of the message area beside the composer; as it grows, the conversation scrolls inside the Chat block while the composer stays visible. The Chat block grows to use the page's remaining viewport height while preserving its minimum height; if surrounding components plus the Chat minimum exceed the viewport, the page itself can still scroll normally.
+### Using Chat
 
-For a deterministic JSON-producing tool, set its **Result handling** to **Return
-directly** and have its handler return complete Markdown, for example:
+| To do this | Use |
+| --- | --- |
+| Send a message or start a new line | **Enter** to send, **Shift+Enter** for a new line. **Stop** cancels the current Chat action and keeps the messages already shown. |
+| Find a phrase | **Search chat**, or **Ctrl+F** (**Cmd+F** on macOS) while focused in Chat. Use the arrows to move between matches. |
+| Save an important answer | Hover over the reply and click its pin. Open the pin count to review each answer with its question. Select an entry to return to that turn. |
+| Read a long answer | Right-click the reply and choose **Open in reading view**. Press **Escape** to close it. |
+| Delete a message | Right-click it and choose **Remove message**. Deleting a pinned answer removes its pin. |
+| Clear the conversation | Choose **New chat** or **Chat options → Flush chat history**. This removes messages and pins for that Chat and keeps the unsent draft. |
+
+Chat keeps the composer visible as the conversation grows. It displays local
+24-hour times and separates days when the conversation spans multiple dates.
+Hover over a reply's time to see its UTC timestamp and elapsed time since the
+preceding question, including workflow execution and delivery.
+
+### Markdown and JSON replies
+
+Both sides of the conversation render Markdown with raw HTML escaped. A fenced
+code block labeled exactly `json` gets **Copy JSON** and **Download JSON** in
+the conversation. The controls copy the block contents without the surrounding
+prose or fences. They do not validate or reformat the JSON. Open the original
+message to use these controls from a pinned reply.
+
+For a tool that generates the final JSON itself, set **Result handling** to
+**Return directly** and have the handler return complete Markdown like this.
 
 ````markdown
-Dear user, here is your JSON:
+Your reading list
 
 ```json
 {
-  "example": true
+  "books": ["The Secret Garden", "Treasure Island"]
 }
 ```
 ````
 
 When this is the only tool call in an auto-continued LLM Chat round, the handler
-string becomes the assistant reply without another model request. If the round
-contains multiple calls, Rivet uses normal LLM continuation for every result.
+string becomes the assistant reply without another model request. A round with
+multiple calls uses normal LLM continuation.
 
-While a response is running, the composer’s green Send control becomes a neutral **Stop** control. It cancels that Chat action without changing the conversation already shown.
+### Inspect a response
 
-Once the conversation has messages, the Chat header includes **Search chat**. Use it, or press `Ctrl+F` on Windows/Linux or `Cmd+F` on macOS while focus is inside the Chat, to search the rendered conversation text. Rivet highlights every visible match, shows the current result as `n/m`, and the previous/next controls keep the active result in view inside the chat history.
+Enable **Allow response inspection** in Chat settings to add **Inspect response**
+to the reply's context menu. It is off by default. The inspector shows timing,
+model attempts, tool executions, token counts, and available costs. A provider
+request retry repeats a failed request. An LLM profile fallback switches to the
+next configured profile.
 
-Hover an assistant response and use its pin icon to keep it handy during a long conversation. When at least one response is pinned, the Chat header shows the pin count. Open it to review each pinned response together with the user message that preceded it, then select an entry to bring that question to the top of the conversation. Right-click (or context-click) an assistant message and choose **Open in reading view** to inspect long Markdown, tables, and code in a large scrollable window. The reading view closes from its close button, the shaded backdrop, or the Escape key. The same context menu offers **Remove message**; user-message context menus offer removal only. Removing a pinned response also unpins it and keeps the other pins aligned with the remaining conversation. Use **New chat** in the Chat header to remove that Chat block's saved messages and pins while keeping any unsent draft. **Chat options** (`...`) still includes the equivalent **Flush chat history** action. These actions affect only local browser state, not project YAML or the backing graph.
+The inspector omits prompts, message content, reasoning, tool arguments and
+results, retrieved documents, request bodies, headers, credentials, and internal
+IDs. Rivet keeps up to 100 traces per Chat separately from the conversation and
+excludes the traces from model history. An older host or unavailable trace can
+produce **Trace unavailable**. The reply remains readable.
 
-Enable **Allow response inspection** on the Chat component when users should be
-able to inspect execution metadata for assistant replies. It is off by default.
-When enabled, the assistant-message context menu adds **Inspect response** after
-**Open in reading view**. The responsive dialog summarizes response timing,
-model attempts, tool executions, reported tokens, and known or unknown cost in
-separate **Execution**, **Recovery behavior**, **Usage and cost**, and **Timing**
-groups. **Provider request retries** are repeated requests after failures; **LLM
-profile fallbacks** are switches to the next configured profile.
-It never exposes prompts, messages, response content, reasoning, tool
-arguments/results, retrieved documents, request bodies, headers, or credentials.
-Opaque runtime IDs are also hidden from the normal inspector. Traces are
-browser-local, separate from Chat messages, limited to the newest 100 per Chat
-component, and are never sent back to the model as conversation history. If a
-page talks to an older host, the inspector may truthfully show **Trace
-unavailable**.
+## What the Browser Remembers
+
+| Data | What happens on reload or reset |
+| --- | --- |
+| Form fields, Button results, errors, and progress | **Reset app** restores the initial page state and cancels active actions. A reload also starts a fresh page. |
+| Chat messages, drafts, pins, and available response details | Rivet restores them from browser storage. **Reset app** keeps them. **New chat** clears the selected Chat's history and pins while keeping its draft. |
+| Browser-backed Stored Values | Later actions in the same app and scope can read them. **Reset app** and **New chat** leave them in place. |
+
+For example, a graph can use [Set Stored Value](../node-reference/set-stored-value.mdx)
+to remember a reader's `lastChapter`. On the next visit,
+[Get Stored Value](../node-reference/get-stored-value.mdx) can read that key.
+Use its **Found** output to choose a starting chapter for a new reader. Different
+Buttons and Chat components in the same app can share a Stored Value. Each Chat
+keeps its own conversation.
+
+Keep browser-backed Stored Value nodes and `callParent` on the path that
+finishes before the app returns its result. A **Start Async Branch** can
+outlive the browser connection for that action.
+
+Stored Values support strings, finite numbers, booleans, null, arrays, and plain
+objects. Use the dedicated nodes in place of the older `setWebAppStorage` and
+`getWebAppStorage` External Calls. An ordinary editor graph run shares values
+only within that run. If a host supplies its own `storedValueStore`, the host
+decides how to separate and retain those values.
+
+Rivet normally uses IndexedDB in the browser. History stays in the browser
+profile and can be lost when someone clears site data, the browser evicts it,
+or a private session ends. Signing out leaves saved browser data in place. Use
+separate browser profiles on a shared computer and keep secrets out of Stored
+Values. A conversation stored locally still sends earlier turns to the graph
+when you ask a follow-up.
+
+## Keeping Separate Chats per Page
+
+**Put the optional `storageScope` query parameter on the web app URL inside
+the iframe.** If two story pages load the same app URL, changing the parent
+page alone leaves them using the same conversation wherever the browser shares
+site storage.
+
+### Set `storageScope` on an iframe
+
+Copy the published app link from **Project settings → Web apps**. On the page
+for story 42, use the story's stable ID as the scope.
+
+```html
+<iframe
+  id="assistant"
+  title="Story assistant"
+  src="https://rivet.example.com/apps/chat-with-a-book?storageScope=story-42"
+  width="100%"
+  height="600"
+></iframe>
+```
+
+On the page for story 73, use the same app with `?storageScope=story-73`.
+You can publish the assistant once and embed it on every story page.
+
+| App URL in the iframe | What the same reader sees |
+| --- | --- |
+| `/apps/chat-with-a-book` | The original shared history, including messages saved before you added scopes. |
+| `/apps/chat-with-a-book?storageScope=` | The same original history. |
+| `/apps/chat-with-a-book?storageScope=story-42` | A separate history for story 42. A new scope starts empty. |
+| `/apps/chat-with-a-book?storageScope=story-73` | A separate history for story 73. Returning to story 42 restores its conversation. |
+
+Each scope separates messages, drafts, pins, response inspection data, and
+browser-backed Stored Values. Adding a scope leaves the original history
+intact. It does not copy existing messages into each story. Remove the
+parameter to return to the original history.
+
+### Switch stories without reloading the parent page
+
+If the host site changes stories in place, update the iframe's `src` when the
+selected story changes. Run this example on the **host website**. Replace the
+example URL and pass your own story ID from the site's navigation code.
+
+```html
+<iframe id="assistant" title="Story assistant" width="100%" height="600"></iframe>
+<script>
+  const assistant = document.getElementById('assistant');
+
+  function showStory(storyId) {
+    const url = new URL('https://rivet.example.com/apps/chat-with-a-book');
+    url.searchParams.set('storageScope', storyId);
+    if (assistant.src !== url.href) assistant.src = url.href;
+  }
+
+  showStory('story-42');
+</script>
+```
+
+Call `showStory('story-73')` when the next story opens. Use a stable, nonempty
+ID so a return visit selects the same history. `searchParams.set` encodes the
+value and preserves other query parameters on the app URL. Pass the original
+ID without encoding it first.
+
+### How Rivet chooses the history
+
+- Rivet uses the app's origin (scheme, host, and port), URL path, web app ID, and optional scope. A trailing slash makes no difference. Published and latest-draft paths have separate histories.
+- Rivet reads the first `storageScope` value when the app loads. Values are case-sensitive after URL decoding. Other query parameters and URL fragments have no effect.
+- Two tabs or frames with the same app and scope can see each other's Chat edits when they share browser storage. Use different scopes for independent conversations. Browser privacy settings can limit storage inside iframes.
+- The same parameter also works when you open the app directly. A different device or browser profile has its own local history.
+
+:::caution[Keep access and storage separate]
+Anyone who can edit the URL can select another scope available in that browser
+profile. Use a non-secret ID. The parameter grants no permissions and supplies
+no workflow input. If your graph needs a book ID, [map it separately](#building-a-chat-app)
+and verify access to that book in the service that provides it.
+:::
+
+**Test the integration** by sending a message and leaving a draft on story 42.
+Switch to story 73 and confirm that neither appears. Send a different message,
+then return to story 42 and reload. Check that its first conversation and draft
+return. Open the original URL without `storageScope` to check that its earlier
+history is still available.
+
+## Request data from the parent website
+
+Use **`callParent(method, params)`** when a Button or Chat workflow needs
+information from the page that embeds the app. For example, a book assistant
+can ask the reader's website for chapter 5 and use the returned text in a
+prompt. The workflow waits for the reply.
+
+Run the app in an iframe with WebSocket actions, as provided by Studio Server.
+The editor preview, a direct visit to the app URL, and HTTP-only `serve-app`
+sessions have no parent connection. `storageScope` is optional and independent
+of the request.
+
+### Configure the workflow
+
+Rivet provides the function automatically. Add an
+[External Call](../node-reference/external-call.mdx) node and set
+**Function Name** to just `callParent`. Use the single **Arguments** input
+for the following values, in order.
+
+| Position | Argument | What to send |
+| --- | --- | --- |
+| 1 | `method` (required) | A nonempty string your website recognizes, such as `getData`. You choose the name. |
+| 2 | `params` (optional) | One JSON value. Group multiple fields in an object. The website receives `null` if you omit it. |
+
+1. Add an [Object](../node-reference/object.mdx) node. Set **JSON Template** to the following array.
+
+   ```json
+   ["getData", { "chapter": 5 }]
+   ```
+
+2. Connect **Object → Output** to **External Call → Arguments**. Rivet passes
+   the two array items as separate arguments. A Text node containing the
+   entire JSON example would send one string. For a method with no parameters,
+   use `["getData"]` or connect a Text node containing just `getData`.
+3. Connect **Result** to the next node. For the reply below, use
+   [Extract Object Path](../node-reference/extract-object-path.mdx) with
+   **Path** set to `$.text`. Connect **Match** to your prompt.
+
+### Reply from the parent page
+
+Rivet creates a new `MessageChannel` for each call. The iframe calls
+`window.parent.postMessage({ method, params }, '*', [channel.port2])`
+automatically. The parent receives the request in `event.data` and a reply
+port in `event.ports[0]`. **Send the reply with `port.postMessage(value)`.**
+Returning a value from the listener or posting a message to the iframe
+window leaves the workflow waiting.
+
+Put this script on the parent website after the [iframe](#set-storagescope-on-an-iframe)
+with `id="assistant"`. Replace `https://rivet.example.com` with the exact origin
+of your Rivet app, including the port if needed and omitting the path.
+
+```js
+const frame = document.getElementById('assistant');
+window.addEventListener('message', (event) => {
+  if (event.origin !== 'https://rivet.example.com' || event.source !== frame.contentWindow) return;
+  const port = event.ports[0];
+  if (!port || event.data?.method !== 'getData') return;
+
+  const chapter = event.data.params?.chapter ?? 1;
+  try {
+    if (!Number.isSafeInteger(chapter) || chapter < 1) throw new Error('Invalid chapter');
+    const text = 'Sample text for chapter ' + chapter + '.';
+    port.postMessage({ text });
+  } catch {
+    port.postMessage({ error: 'Chapter unavailable' });
+  } finally {
+    port.close();
+  }
+});
+```
+
+Run the embedded app. The parent receives `{"method":"getData","params":{"chapter":5}}`.
+**Result** receives `{"text":"Sample text for chapter 5."}`. To fetch real
+data, make the listener `async` and replace the sample text assignment with
+`const text = await readAuthorizedChapter(chapter);`. Implement that lookup
+on your site using the signed-in reader and the current story.
+
+:::warning
+Rivet sends the method and parameters to **any embedding parent**. Web app
+sign-in authenticates the visitor. It does not authenticate the embedding
+website. Keep secrets out of requests and treat replies as untrusted input.
+The host must check permissions before disclosing data. An origin check alone
+cannot distinguish different apps served from the same origin.
+:::
+
+### Handle replies and failures
+
+- The first JSON-compatible reply on each port becomes **Result**. Concurrent
+  calls can finish in any order. Each has its own port, so you can omit request IDs.
+- A reply such as `{"error":"Chapter unavailable"}` is still a **Result**.
+  Check `$.error` in the workflow if your website uses that format.
+- Enable **Use Error Output** to handle an invalid reply, a lost connection,
+  or a timeout on **Error**. Rivet waits up to 30 seconds. A reconnect never
+  repeats the parent call. The website may already have acted on it.
+- Each action can have up to 16 calls in progress. Keep each request and reply
+  under 512 KiB including the message wrapper. The server may have a smaller
+  limit for replies.
 
 ## Previewing Locally
 
-In the desktop app, click **Run detached** in the preview area to open a separate preview window named after the web app. Hosted/server Rivet shells can hide this desktop-preview action when web apps are meant to run only after being published as endpoints. The preview uses the same declarative renderer as hosted web apps. When you click a button in the preview, Rivet runs the target graph through the editor's normal graph-run path with the editor's current providers, context values, settings, attached data, plugins, and project references.
+The live preview runs real graphs with your editor's providers, settings, data,
+plugins, and project references. Open the target graph to inspect node outputs,
+run history, errors, and timing. In the desktop app, **Run detached** opens a
+separate preview window. Its Stored Values belong to the parent editor.
 
-Because preview actions are real editor graph runs, you can open the target graph after clicking a web app button and inspect the generated node outputs, run history, durations, errors, and graph outputs just like you can after clicking **Run project**.
+Switching to another graph and returning preserves the in-editor preview and
+any active action. To cancel a single action, use **Abort** on a Button or
+**Stop** in Chat. **Reset app** in the upper-left corner resets the form and
+cancels actions while preserving Chat. Closing the project, deleting the web
+app, or closing the editor window ends its preview session. Editing the layout
+or mappings changes the project. Typing into the preview does not.
 
-Preview state is temporary and is not saved in the project YAML. Use the reset icon in the upper-left corner of the preview to clear fields, outputs, chat messages, errors, and progress and return to the initial app state. The in-editor preview keeps its state and any in-progress Button or Chat action when you switch to another graph or web app builder and come back; the action result appears when you return. Use that action's **Abort** control or Reset to cancel it. Closing the project, deleting the web app, or unloading the desktop window also cancels in-progress preview actions. Opening the project again starts a fresh preview session. Editing the web app changes the project and can be saved like other project changes. The detached preview window stays open if you switch back to a workflow graph in the editor; close the preview window when you are done with it.
+## Publishing on Rivet Studio Server
+
+1. Save the project. In **Project settings → Web apps**, find your app and give it a unique URL name such as `chat-with-a-book`.
+2. Check who can use it. If your server uses OAuth, set **Allowed emails** or select **Allow public access**. A public link lets anyone who has it run the app's graphs, including calls to paid services.
+3. Click **Publish**. Open the published link in a separate browser profile to test it as a visitor. Use this link in an iframe.
+4. After editing, save again. If the row shows **Unpublished changes**, test the latest saved version, then click **Update** to publish it. Use **Save access** to change access alone.
+
+| Default URL | Which version runs |
+| --- | --- |
+| `/apps/chat-with-a-book` | The saved version you last published or updated. |
+| `/apps-latest/chat-with-a-book` | The latest saved draft. Unsaved editor changes stay in the editor. |
+
+The two links have separate browser histories. Under OAuth, public access
+applies only to the published link. The latest draft still uses the saved
+email list. See [publishing and access settings](../studio-server.mdx#publish-a-web-app)
+for other access modes, dependency updates, and unpublishing.
+
+### Long-running actions
+
+Use **Graph Input** to receive form fields and Chat messages. A **User Input**
+node waits for a separate interactive prompt. Hosted actions fail at that
+node if there is no handler or connected debugger to answer it. If the
+last debugger viewer leaves while a prompt is waiting, the action fails
+instead of waiting indefinitely.
+
+Add a [Report Progress](../node-reference/report-progress.mdx) node to show a
+temporary message, percentage, or both on the Button or Chat that started the
+run. An [External Call](../node-reference/external-call.mdx#web-app-status-messages)
+named `setWebAppStatus` can also send a message. The desktop preview and
+WebSocket hosts can show intermediate status. A single HTTP response arrives
+when the action finishes.
+
+With resumable WebSocket actions, leave the page open through a temporary
+disconnection. Rivet can reconnect to the same run. Use **Stop** or **Abort**
+before leaving if you want to cancel. Reloading, closing the page, or switching
+the iframe to another story can detach the page while server work continues.
+Restoring chat history does not resume an in-flight action after a reload.
+
+If you cancel while disconnected, Rivet tries to stop the original run on
+reconnect. Cancellation cannot undo a write or parent operation already in
+progress. A parent request interrupted by a disconnect is never replayed.
+If the connection drops before the browser confirms a Stored Value write,
+the action can report a save failure after reconnecting. Check the saved
+value before retrying an action that also updates an external system.
+
+For concurrent actions on the same page, the later-started action wins for
+each Stored Value it successfully writes. Other keys are preserved.
 
 ## Serving Locally
 
-Use the CLI to run a saved web app outside the desktop editor:
+To try a saved project in a browser on your own machine, run the CLI from the
+project directory. Omit the app name if the project has only one web app.
 
 ```bash
-# When the project contains one web app
-npx @valerypopoff/rivet2-cli serve-app my-project.rivet-project
-
-# When it contains several web apps
-npx @valerypopoff/rivet2-cli serve-app my-project.rivet-project "Question and answer"
+npx @valerypopoff/rivet2-cli serve-app my-project.rivet-project "Book assistant" --host 127.0.0.1
 ```
 
-The CLI serves the app at `http://localhost:3000` by default. Use `--dev` while editing a project file, `--base-path` to mount it below another path, and `--host 127.0.0.1` for local-only access. See the [serve-app command reference](../cli/serve-app.md) for dataset, API-key, auth, and deployment options.
+Open `http://127.0.0.1:3000/` or try `http://127.0.0.1:3000/?storageScope=story-42`.
+Use `--dev` to pick up saved edits on each request or `--base-path` to serve
+the app under a different path. See the [serve-app reference](../cli/serve-app.md)
+for datasets, provider credentials, and authentication.
 
 ## Serving From a Wrapper
 
-The `@valerypopoff/rivet2-node` package exports `createRivetWebAppHandler(...)`. A wrapper can load a project, choose a UI graph, and adapt the handler to its own HTTP server. Wrapper servers usually mount web apps under their own route family, for example `/apps/my-tool`, while Rivet serves the HTML renderer and graph-action endpoint under that base path.
+If your site already has a Node server, [`createRivetWebAppHandler`](../api-reference/node/createRivetWebAppHandler.mdx)
+serves an app from a loaded project. The host chooses the app and route,
+authenticates visitors, and supplies runtime options such as context, datasets,
+and project references. For resumable actions, use the
+[WebSocket gateway](../api-reference/node/createRivetWebAppWebSocketGateway.mdx).
 
-Button and Chat actions are ordinary same-project graph runs. A wrapper can provide request-scoped processor options so web app actions use the same code runner, runtime libraries, dataset provider, project reference loader, context, recordings, and telemetry policy as normal workflow endpoints.
+The built-in page includes its own renderer and Markdown libraries. A host can
+serve these as separate cacheable assets and control which image sources the
+page can display. For custom routing, HTTP error handling, revision keys, and
+host-managed persistence, see the [Node handler reference](../api-reference/node/createRivetWebAppHandler.mdx).
 
-For graphs that can take minutes, a host can serve actions through Rivet's resumable WebSocket transport instead of keeping one POST request open. The page reconnects after a temporary network/proxy interruption and resumes the same server run rather than starting it again. The active Button or Chat shows its own **Abort** action. Closing or reloading the page detaches from a WebSocket run instead of cancelling it automatically; explicit **Abort** requests cancellation. Automatic resume covers connection loss while the page remains open. A full page reload needs host-provided run discovery to restore an earlier run in the new page session.
+## Troubleshooting
 
-On a Rivet Server, access to a published web app is checked again when you start, cancel, or resume an action. If an administrator removes your access, unpublishes the app, or assigns its URL to a different app while it is open, you cannot start or control further actions. An action that was already accepted can finish safely, but the removed page no longer receives its progress or final result and will close; this also applies to a reconnect replay that was still loading when access changed. Other people who remain on the app's access list continue normally. Sign in again or reload the updated app instead. Republishing only the same app's code does not replace an already-open page's pinned version: it can finish or start actions against that version until you reload.
-
-To show useful status while a graph works, put a **Report Progress** node on the workflow path. It passes its value through unchanged and can report a message, a percentage, or both. You can also use an **External Call** named `setWebAppStatus` and pass the message as its first argument. Progress appears only on the Button or Chat that started that run. In a Chat component, the separate progress panel uses the same text size as chat messages; wrapped status text keeps a slightly roomier bottom inset. It is temporary UI state, not a Graph Output and not project data.
-
-For compact data that should persist in the user's browser, use [Set Stored Value](../node-reference/set-stored-value.mdx) and [Get Stored Value](../node-reference/get-stored-value.mdx). Set a key such as `preferences` and connect an object like `{ density: "compact", sidebarOpen: false }`; a later action can read the complete value using the same key. This works for settings, short local drafts, client-side caches, or other compact JSON data. Rivet isolates browser persistence by origin, app URL path, and UI graph ID. Values may contain strings, finite numbers, booleans, null, arrays, and plain objects. They are limited by the browser's local-storage quota, stay on that browser profile, are not synchronized across devices, may be cleared by the user, and should not contain secrets.
-
-Hosted graphs receive the app's snapshot at action start and return successful changed-key patches. Browser and internal Node executor actions use the same behavior, and the desktop **Run detached** preview keeps storage ownership in the parent editor window even when Tauri isolates the child webview. In an ordinary editor graph run, stored values are shared only within that root run. API hosts can replace browser persistence with a `storedValueStore` implementation; callback-backed actions ignore the browser snapshot and return no browser storage changes.
-
-The older `setWebAppStorage` and `getWebAppStorage` External Calls are no longer installed automatically. Replace them with the dedicated nodes.
-
-Wrappers can also use lower-level helpers:
-
-- `renderRivetWebAppHtml(...)` to serve the HTML from a wrapper-owned route
-- `runRivetWebAppAction(...)` to run a Button or Chat action from an existing route handler
-- `createRivetWebAppWebSocketGateway(...)` to host reconnectable long-running actions on a wrapper-authenticated WebSocket route
-
-The Node handler serves a self-contained page by default. Production wrappers can enable external assets so Rivet's CSS, Markdown libraries, sanitizer, and client use content-addressed filenames that browsers and CDNs can cache. External mode also avoids inline scripts and styles for stricter Content Security Policy setups. The wrapper still owns the CSP header, asset route or CDN, authentication, and deployment policy.
-
-If a hosted app renders remote, `data:`, or `blob:` image sources, its wrapper-owned Content Security Policy must allow the intended source in `img-src`. Rivet applies `referrer-policy: no-referrer` to rendered Output images, but the wrapper remains responsible for deciding which remote image hosts its deployment permits.
-
-Action requests are JSON-only and the web app state must be an object. If a wrapper uses the lower-level action helper, Rivet throws `RivetWebAppActionHttpError` for request-shaped failures such as malformed state or stale revision keys so the wrapper can return the matching HTTP status and optional machine-readable error code.
-
-If a wrapper publishes immutable project revisions, it can pass a `revisionKey`. Rivet embeds that opaque key into the served page and rejects action requests that send a different key, helping wrappers avoid a stale page running against a newer published app revision. When a served page becomes stale, Rivet shows a blocking message, **This app was updated. Reload to continue.**, with a **Reload** button. The app does not refresh automatically, so typed input remains visible until you choose to reload.
-
-Wrappers still own:
-
-- authentication
-- URLs and domains
-- deployment
-- tenancy
-- request context
-- project loading and permissions
-- revision routing and cache invalidation
-- response headers, debug headers, recordings, and public error envelopes
-- WebSocket upgrade authentication, origin policy, durable run metadata, and deployment draining
-
-Rivet only provides the declarative renderer and the action endpoint that runs same-project graphs.
+| Symptom | What to check |
+| --- | --- |
+| The graph runs on the canvas but a Button or Chat fails | Check **Graph to run**, the input and output IDs, and every data key. Remove unfinished additional inputs. Check that the graph returns the selected output on the path it took. |
+| The model sees the same question twice | Send prior `history` and append the new `question` once. |
+| Two pages share a conversation | Inspect the loaded iframe's `src`. Give each page a different nonempty `storageScope` and change the iframe URL when navigating. |
+| History looks empty after a change | Compare the app host, path, app ID, scope spelling, and browser profile. Try the old link before clearing any site data. A renamed app URL or a draft link selects different storage. |
+| A browser storage warning appears | Copy any irreplaceable messages or drafts before reloading. Check available space and site storage permissions. If saved Chat cannot be read, Rivet leaves it untouched and keeps new chat changes in memory until reload. |
+| An iframe asks visitors to sign in | Open the published link directly and check the app's access settings. Under OAuth, an empty private list denies access. Confirm the iframe uses the published URL. |
+| `callParent` times out | Check the parent listener's origin, iframe and method checks. Send the reply on the [port supplied with that request](#reply-from-the-parent-page). |
+| The app says it was updated | Copy any unsaved form values and choose **Reload** to load the current version. |
+| A manually edited project fails to open | Use the reported app, component index, and field to repair the file. Rivet repairs missing or duplicate legacy component IDs automatically. |
 
 ## V1 Limitations
 
-V1 is intentionally small and safe:
-
-- web apps can call only graphs in the same project
-- there is no custom JavaScript
-- there is no separate raw HTML component
-- markdown components and markdown output mode follow Rivet's standard Markdown renderer, with raw HTML escaped
-- there is no project-authored custom asset pipeline
-- there are no reusable UI components or page navigation yet
-
-Use ordinary graphs for workflow logic and web apps for a minimal UI over those graphs.
+Buttons and Chat target graphs in the same project. Those graphs can use
+[subgraphs](./subgraphs.md) for further work. The builder provides a single
+page of built-in components. Custom JavaScript, raw HTML components, custom
+asset pipelines, reusable UI components, and page navigation are outside the
+builder. Put iframe navigation code on the embedding site.

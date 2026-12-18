@@ -1143,19 +1143,23 @@ void describe('createRivetWebAppHandler', () => {
 
     (dom.window.document.querySelector('.rivet-web-app-abort-button') as HTMLButtonElement).click();
     assert.deepEqual(socket.sent.at(-1), { type: 'action.cancel', runId: 'run-1' });
-    socket.receive({
-      type: 'action.cancelled',
-      requestId: start.requestId,
-      runId: 'run-1',
-      sequence: 3,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(dom.window.document.querySelector('.rivet-web-app-progress'), null);
     assert.equal(dom.window.document.querySelector('.rivet-web-app-button')?.textContent, 'Run');
 
     (dom.window.document.querySelector('.rivet-web-app-button') as HTMLButtonElement).click();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // A revision error already on the wire for the cancelled run must not interrupt the replacement.
+    socket.receive({
+      type: 'action.failed',
+      requestId: start.requestId,
+      runId: 'run-1',
+      sequence: 3,
+      code: 'revision_mismatch',
+      error: 'Previous revision',
+    });
     await waitForActionLoadingPresentation();
+    assert.equal(dom.window.document.querySelector('[role="dialog"]'), null);
+    assert.ok(dom.window.document.querySelector('.rivet-web-app-abort-button'));
     const cancelCountBeforeDetach = socket.sent.filter((message) => message.type === 'action.cancel').length;
     dom.window.dispatchEvent(new dom.window.Event('pagehide'));
     assert.equal(socket.sent.filter((message) => message.type === 'action.cancel').length, cancelCountBeforeDetach);
@@ -1163,7 +1167,7 @@ void describe('createRivetWebAppHandler', () => {
     dom.window.close();
   });
 
-  void it('recreates the WebSocket action transport after a back-forward cache restore', async () => {
+  void it('restores idle controls and a fresh transport after caching a page with an active action', async () => {
     const project = makeProject();
     const uiGraph = project.uiGraphs?.['ui-graph' as UiGraphId]!;
     const sockets: FakeBrowserWebSocket[] = [];
@@ -1191,20 +1195,18 @@ void describe('createRivetWebAppHandler', () => {
       runId: 'run-before-page-cache',
       sequence: 1,
     });
-    firstSocket.receive({
-      type: 'action.completed',
-      requestId: firstStart.requestId,
-      runId: 'run-before-page-cache',
-      sequence: 2,
-      statePatch: { result: 'First result' },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const button = () => dom.window.document.querySelector<HTMLButtonElement>('.rivet-web-app-button')!;
+    await waitForWebAppCondition(dom, 'the button to enter its loading state', () => button().disabled);
 
     dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pagehide', { persisted: true }));
     assert.equal(firstSocket.readyState, 3);
     dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
-
-    (dom.window.document.querySelector('.rivet-web-app-button') as HTMLButtonElement).click();
+    assert.equal(button().disabled, false);
+    assert.equal(
+      firstSocket.sent.some((message) => message.type === 'action.cancel'),
+      false,
+    );
+    button().click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(sockets.length, 2);
     assert.equal(
@@ -1428,7 +1430,7 @@ void describe('createRivetWebAppHandler', () => {
     dom.window.dispatchEvent(new dom.window.Event('pagehide'));
   });
 
-  void it('replays a sent start after reconnect so cancellation before acceptance reaches the server', async (t) => {
+  void it('cancels by request ID without replaying an unconfirmed start after reconnect', async (t) => {
     const project = makeProject();
     const uiGraph = project.uiGraphs?.['ui-graph' as UiGraphId]!;
     const sockets: FakeBrowserWebSocket[] = [];
@@ -1465,30 +1467,10 @@ void describe('createRivetWebAppHandler', () => {
 
     await waitForWebAppCondition(
       dom,
-      'reconnect and replay start',
-      () => sockets[1]?.sent.some((message) => message.type === 'action.start') === true,
+      'request cancellation after reconnect',
+      () => sockets[1]?.sent.some((message) => message.type === 'action.cancelRequest') === true,
     );
-    const secondSocket = sockets[1]!;
-    assert.deepEqual(
-      secondSocket.sent.find((message) => message.type === 'action.start'),
-      start,
-    );
-    secondSocket.receive({
-      type: 'action.accepted',
-      requestId: start.requestId,
-      runId: 'run-cancel-before-accept',
-      sequence: 1,
-    });
-    assert.deepEqual(secondSocket.sent.at(-1), {
-      type: 'action.cancel',
-      runId: 'run-cancel-before-accept',
-    });
-    secondSocket.receive({
-      type: 'action.cancelled',
-      requestId: start.requestId,
-      runId: 'run-cancel-before-accept',
-      sequence: 2,
-    });
+    assert.deepEqual(sockets[1]!.sent.slice(1), [{ type: 'action.cancelRequest', requestId: start.requestId }]);
     await waitForWebAppCondition(
       dom,
       'the cancelled action to become runnable',
@@ -2653,7 +2635,7 @@ function makeFakeBrowserWebSocketClass(
       if (respondToHello && message.type === 'client.hello') {
         void Promise.resolve().then(() => {
           if (this.readyState !== FakeWebSocket.OPEN) return;
-          this.receive({ type: 'server.ready', protocolVersion: 1 });
+          this.receive({ type: 'server.ready', protocolVersion: 1, capabilities: ['cancel-request-v1'] });
         });
       }
     }

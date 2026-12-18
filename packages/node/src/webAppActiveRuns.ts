@@ -1,10 +1,14 @@
 import type { RivetWebAppActionController } from './webAppHandler.js';
+import type { WebAppParentCalls } from './webAppParentCalls.js';
+import type { RivetWebAppBrowserStorageRpcHost } from './webAppBrowserStorageRpcHost.js';
 
 export type ActiveWebAppRun = {
   abortController: AbortController;
   durableLeaseActive: boolean;
   interruptionError?: string;
   ownerScope: string;
+  parentCalls?: WebAppParentCalls;
+  storageHost?: RivetWebAppBrowserStorageRpcHost;
   processor?: RivetWebAppActionController;
 };
 

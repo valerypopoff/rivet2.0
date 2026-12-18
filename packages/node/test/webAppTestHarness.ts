@@ -35,6 +35,7 @@ export async function createWebAppSocketHarness(
     | 'onProcessorPrepared'
     | 'onRunFailed'
     | 'onRunFinished'
+    | 'prepareAction'
     | 'storedValueStore'
   > = {},
 ) {
@@ -67,14 +68,14 @@ export async function createWebAppSocketHarness(
   return {
     gateway,
     url,
-    async connect(ownerScope = 'user:project:app:revision', sendHello = true) {
+    async connect(ownerScope = 'user:project:app:revision', sendHello = true, capabilities?: string[]) {
       const socket = new WebSocket(`${url}?owner=${encodeURIComponent(ownerScope)}`);
       openSockets.push(socket);
       await new Promise<void>((resolve, reject) => {
         socket.once('open', resolve);
         socket.once('error', reject);
       });
-      if (sendHello) socket.send(JSON.stringify({ type: 'client.hello', protocolVersion: 1 }));
+      if (sendHello) socket.send(JSON.stringify({ type: 'client.hello', protocolVersion: 1, capabilities }));
       return socket;
     },
   };

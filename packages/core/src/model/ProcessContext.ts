@@ -221,6 +221,8 @@ export type ToolCallFinishedEvent = {
 };
 
 export type ProcessContext = {
+  /** A host may require a live responder for the lifetime of each prompt. */
+  allowUserInput?: boolean | ((processor?: GraphProcessor) => boolean | Promise<boolean>);
   /** Available only when a Server host supplies durable event storage. */
   workflowEventSink?: WorkflowEventSink;
   workflowEventRootProjectId?: string;

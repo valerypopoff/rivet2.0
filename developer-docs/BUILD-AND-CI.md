@@ -805,15 +805,15 @@ not the build-time target-suffixed source filename.
 | Stage                                           | Observed failure                                                                                                                                | Root cause                                                                                                                                                                                                                          | Durable fix                                                                                                                                                                                                                                                     |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Installed app starts Node executor              | `Bad CPU type in executable (os error 86)`                                                                                                      | An Apple Silicon app contained an Intel `app-executor` binary. The package label and app architecture did not make the sidecar native.                                                                                              | `build-executor.cjs` now maps `aarch64-apple-darwin` to `node18-macos-arm64` and `x86_64-apple-darwin` to `node18-macos-x64`, writes a target-suffixed build artifact, and rejects unsupported or falsely universal targets.                                    |
-| Finished-DMG architecture verification          | `lipo` could not open `app-executor-aarch64-apple-darwin` or `app-executor-x86_64-apple-darwin` inside the app                                  | The verifier confused Tauri's target-suffixed **build input** with the canonical **installed runtime name**.                                                                                                                        | The verifier resolves `Contents/MacOS/app-executor` and `Contents/MacOS/pnpm`, while still validating each binary against the matrix target with `lipo`.                                                                                                        |
+| Finished-DMG architecture verification          | `lipo` could not open `app-executor-aarch64-apple-darwin` or `app-executor-x86_64-apple-darwin` inside the app                                  | The verifier confused Tauri's target-suffixed **build input** with the canonical **installed runtime name**.                                                                                                                        | The verifier resolves `Contents/MacOS/app-executor` and `Contents/MacOS/pnpm`, while still validating each binary against the target triple with `lipo`.                                                                                                        |
 | Packaged executor smoke test                    | Expected `{ type: 'string', ... }`, received `{ type: 'any', ... }`                                                                             | The smoke assertion had drifted from the current Code node whole-output contract. The executor was correct; the test graph was not.                                                                                                 | The smoke graph declares an `any` Graph Output and asserts `{ type: 'any', value: 'native sidecar' }`, matching real execution semantics.                                                                                                                       |
 | macOS bundle creation on GitHub's hosted runner | `hdiutil: create failed - Resource busy`, `hdiutil: couldn't eject "disk<N>" - Resource busy`, or `A timestamp was expected but was not found.` | The DMG helper can be busy during creation or unmount, or Apple's online secure-timestamp service can fail. The October 5 Intel failure occurred after successful app notarization and stapling, while detaching the scratch image. | `build-macos-dmg.mjs` retries these specific failures twice. It identifies mounted target-local scratch images through the system inventory, detaches them safely before deletion, and rebuilds through the full Tauri path. All other failures remain visible. |
 
 Verify the installed Node executor on the intended hardware as well as the finished DMG.
 
-- Keep separate `aarch64-apple-darwin` and `x86_64-apple-darwin` matrix builds
+- Keep separate `aarch64-apple-darwin` and `x86_64-apple-darwin` builds
   and Rust and `pkg` caches per target. Use matching native runners by default.
-- Pass the same matrix target through the Tauri `--target` argument and
+- Pass the same build target through the Tauri `--target` argument and
   `RIVET_DESKTOP_TARGET`. `prepare:tauri` rebuilds the executor inside Tauri's
   packaging path, so the sidecar build must receive the intended package
   target rather than guessing from a filename or stale artifact.
@@ -850,7 +850,7 @@ Never “fix” this pipeline by doing any of the following:
 - manufacturing a universal package from thin sidecars, weakening the
   unsupported-target error into an x64 fallback, or sharing target output/cache
   directories between architectures;
-- removing `RIVET_DESKTOP_TARGET` from the release matrix or allowing
+- removing `RIVET_DESKTOP_TARGET` from the release jobs or allowing
   `prepare:tauri` to reuse an executor built for another target;
 - looking for target-suffixed sidecar names inside the installed `.app`, or
   changing `bundle.externalBin` without updating both the build-time and
@@ -872,7 +872,7 @@ When changing any part of this path, review these owners together:
 - [`packages/app/src-tauri/tauri.conf.json`](../packages/app/src-tauri/tauri.conf.json)
   for `bundle.externalBin` and sidecar permissions;
 - [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
-  for native matrix targets, target propagation, and per-target caches;
+  for macOS targets, target propagation, and per-target caches;
 - [`.github/scripts/verify-macos-sidecars.mjs`](../.github/scripts/verify-macos-sidecars.mjs)
   and its canonical-name/smoke-contract tests;
 - [`.github/scripts/verify-macos-dmg.sh`](../.github/scripts/verify-macos-dmg.sh)
@@ -881,7 +881,7 @@ When changing any part of this path, review these owners together:
   and its exact-error retry tests.
 
 At minimum, run `yarn test:style`, the app-executor tests, documentation-link
-validation, and both native macOS release matrix jobs. For a release-affecting
+validation, and both native macOS release jobs. For a release-affecting
 change, inspect the mounted app with `lipo -archs` and exercise Node executor
 mode on real Apple Silicon hardware before declaring Apple Silicon support
 healthy.
@@ -1185,8 +1185,8 @@ that path under the runner temp directory with a Windows-specific PowerShell
 step and a Unix `bash` step, then caches it by runner OS, architecture,
 `yarn.lock`, `packages/app-executor/package.json`, and the app-executor build
 script. Including the build script keeps the cache key fresh if the packaged
-Node target changes. macOS jobs run natively on their matching architecture, so
-their runner-specific cache keys must remain separate.
+Node target changes. macOS caches use the target triple so native Intel and
+ARM64 cross-builds on Intel never share a cache.
 
 Build helper scripts that can hide meaningful work should report timings with
 [`scripts/ci-timing.mjs`](../scripts/ci-timing.mjs). The helper prints
@@ -1207,43 +1207,35 @@ selection. The required summary belongs to Build. The reusable service
 workflow supplies the selected jobs. [Build Images](../.github/workflows/studio-server-images.yml)
 builds and scans main commits separately.
 
-### Recovering a desktop runner-allocation cancellation
+### Intel fallback
 
-A job with `runner_id: 0`, no steps and a runner acquisition annotation
-failed before checkout. Check capacity notices and the
-[hosted runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-before changing compiler, signing or packaging settings.
+Developer and Stable Desktop Release try Apple Silicon first. If GitHub
+confirms that no runner picked up the job, the same run cross-compiles the
+ARM64 installer on `macos-15-intel`. Windows and Intel builds continue
+independently. Publication uses the successful ARM64 upload ID so a retry
+cannot select an older bundle by name.
 
-1. Inspect its check annotations and confirm that no runner or build step started.
-2. Wait for the containing workflow to finish. GitHub rejects a job rerun while
-   another job in that workflow is running; an HTTP 403 saying the run is already
-   running does not queue a retry. Let healthy sibling builds settle.
-3. Rerun the cancelled job once through its job-specific Actions control/API;
-   retain successful artifacts and jobs. Observe the new attempt before taking
-   another action. A timeout or missing write acknowledgement requires readback,
-   not an automatic replay.
-4. Verify that the native build, architecture checks, signing/notarization and
-   publication succeed. An infrastructure retry is not proof of a working build.
+Only the native ARM64 job tolerates failure. A failure or missing upload ID
+triggers the [allocation check](../.github/scripts/confirm-arm64-shortage.mjs).
+It needs read access to Actions and Checks for the exact run attempt and
+commit. It requires one matching `macos-15` job with runner ID zero, no steps,
+and runner acquisition as the sole failure. A slow queue, manual cancellation,
+started job, or incomplete evidence cannot authorize fallback.
 
-Keep the remote branch head unchanged during recovery if the run should
-publish. A new push can fail the freshness check.
+- **If recovery stops**, inspect the native job and allocation check logs.
+  After fixing the cause, rerun the native job and its dependent jobs.
+- **To bypass the queue**, start a new release on `develop` or `main` with
+  `arm64_on_intel` checked and the benchmark off. This can publish downloads.
+  Rerunning an existing job retains the original inputs.
+- **To verify the cross-built DMG**, place it alone in a folder on Apple
+  Silicon. From the matching checkout, unset `RIVET_ARM64_ON_INTEL` and run
+  `bash .github/scripts/verify-macos-dmg.sh <folder> aarch64-apple-darwin`.
+  This exercises the packaged executor graph and pnpm. The Intel fallback
+  compiles ARM tests with `--no-run` and skips ARM runtime checks. Architecture,
+  signing, notarization, stapling and Gatekeeper checks remain mandatory.
 
-#### Intel fallback
-
-If GitHub still cannot assign an Apple Silicon runner, start a **new**
-Developer Desktop Release on `develop` or Stable Desktop Release on `main`
-with `arm64_on_intel` checked. Leave the benchmark off. This is a full release
-that can publish downloads. Re-running an existing job keeps its original
-inputs. Pushes always request native runners.
-
-Both jobs use `macos-15-intel`. Only the Apple Silicon job cross-compiles.
-It builds Rust tests with `--no-run` and reports the missing ARM runtime
-coverage. The packaged executor project tests, graph execution and pnpm
-startup require an Apple Silicon Mac. Architecture, signing, notarization,
-stapling and Gatekeeper checks still apply. Intel runs its full native suite.
-To check the downloaded ARM DMG on Apple Silicon, place it alone in a folder
-and run `bash .github/scripts/verify-macos-dmg.sh <folder> aarch64-apple-darwin`
-from the matching checkout with `RIVET_ARM64_ON_INTEL` unset.
+If you change the caller job name, ARM64 job name, or runner label, update
+the allocation check and run `node --test .github/scripts/confirm-arm64-shortage.test.mjs`.
 
 ## `release.yml`
 
@@ -1357,8 +1349,8 @@ override verifies the complete restored inventory before preparing the native
 sidecars; it does not repeat the frontend build. Missing, changed, extra or
 non-regular files fail closed. Local Tauri builds keep their ordinary frontend
 build hook. The Windows job produces MSI and
-NSIS installers; the macOS matrix produces, signs, notarizes, staples, and
-verifies separate Apple Silicon and Intel DMGs. The verifier requires exactly
+NSIS installers; the macOS jobs produce, sign, notarize, staple, and
+verify separate Apple Silicon and Intel DMGs. The verifier requires exactly
 one DMG before mounting it and exactly one app bundle inside it, requires the app
 executable and both bundled sidecars to be thin executables for the selected
 architecture with `lipo` and checks their signatures with `codesign`. On a native host it starts the
@@ -1470,7 +1462,7 @@ in an isolated Linux container (no network or writable checkout is needed):
 docker run --rm --network none --mount "type=bind,source=$((Get-Location).Path),target=/repo,readonly" --workdir /repo node:22-bookworm node --test .github/scripts/staple-macos-dmg.test.mjs .github/scripts/build-macos-dmg.test.mjs .github/scripts/verify-macos-sidecars.test.mjs
 ```
 
-The macOS matrix invokes [`.github/scripts/build-macos-dmg.mjs`](../.github/scripts/build-macos-dmg.mjs)
+Each macOS job invokes [`.github/scripts/build-macos-dmg.mjs`](../.github/scripts/build-macos-dmg.mjs)
 because the Tauri DMG helper can occasionally receive
 `hdiutil: create failed - Resource busy` or fail to eject its temporary image
 with `Resource busy` on a hosted macOS runner. Those errors and Apple's
@@ -1658,7 +1650,10 @@ dependencies. A new Decision AI provider in Core can also give Desktop and
 App Executor new capabilities.
 
 Use a patch for compatible fixes and a minor bump for compatible features.
-Updates to existing documentation pages can ship as a Docs patch.
+Assess what each host exposes. For example, `callParent` adds a capability to
+the Node WebSocket host and Studio Server. Desktop previews and the App
+Executor can ship fixes from the same changeset without offering iframe
+parent calls. Updates to existing documentation pages can ship as a Docs patch.
 
 | Release track | What to update and verify |
 | --- | --- |

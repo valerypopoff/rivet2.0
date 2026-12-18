@@ -150,6 +150,9 @@ async function run(
   const recorderOptions = { ...request.recordingOptions, createCapturePolicy: recordingMemory.createCapturePolicy };
   const runtime: NodeCreateProcessorOptions = {
     ...services,
+    ...(request.action || request.httpAction
+      ? { allowUserInput: request.observe ? () => call<boolean>('webApp.canPrompt', []) : false }
+      : {}),
     ...(browserStorage ? { storedValueStore: browserStorage.store } : {}),
     executionEnvironment: request.environment,
     abortSignal: owner.controller.signal,

@@ -7,7 +7,6 @@ import {
   formatClassifierRequestCount,
   getProfileAttemptOmissionNotice,
   isClassifierRequest,
-  applyUiGraphWebAppStorageActionPatchAsync,
   copyUiGraphText,
   createUiGraphChatHistoryFlushStatePatch,
   createUiGraphChatMessageRemovalStatePatch,
@@ -20,7 +19,6 @@ import {
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagePresentations,
   getUiGraphChatMessagesStateKey,
-  getUiGraphChatPinsStateKey,
   getUiGraphChatPersistentState,
   hasUiGraphChatPersistentStateChanged,
   highlightUiGraphChatSearchMatches,
@@ -428,22 +426,18 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
   let chatScrollRenderStates = new Map<string, ChatScrollRenderState>();
   const browserPersistence = new UiGraphBrowserPersistence(config.uiGraph);
   await browserPersistence.initialize();
+  const storedChatState = await browserPersistence.loadChatState();
   let storageWarning: UiGraphBrowserPersistenceWarning | undefined = browserPersistence.warning;
   const hostedBrowserStorage = {
     clearTransportIncompatibility: () => browserPersistence.clearTransportIncompatibility(),
     loadSnapshot: () => browserPersistence.loadStoredValues(),
     get: (key: string) => browserPersistence.loadStoredValue(key),
-    commit: async (patch: Record<string, unknown>) =>
-      void (await browserPersistence.applyStoredValuePatch(patch, { requireDurable: true })),
     reportTransportIncompatibility: (message: string) => browserPersistence.reportTransportIncompatibility(message),
   };
-  const storedChatState = await browserPersistence.loadChatState();
   const interactionController = createUiGraphInteractionController(config.uiGraph, {
     initialState: { ...config.initialState, ...storedChatState },
   });
   let actionRunner = createHostedActionRunner(config);
-  let nextStorageAction = 0;
-  const appliedStorageActionByKey = new Map<string, number>();
   let isRestoringChatState = false;
   let restoreActionRunnerFromPageCache = false;
 
@@ -661,40 +655,35 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     revisionMismatch = false;
     await interactionController.runAction(
       component,
-      async ({ abortOtherActions, componentId, reportProgress, signal, state }) => {
-        const storageAction = ++nextStorageAction;
-        try {
-          const result = await actionRunner.run({
-            browserStorage: hostedBrowserStorage,
-            componentId,
-            onProgress: reportProgress,
-            revisionKey: config.revisionKey,
-            signal,
-            state,
-          });
-          signal.throwIfAborted();
-          if (result.storagePatch && Object.keys(result.storagePatch).length > 0) {
-            await applyUiGraphWebAppStorageActionPatchAsync(
-              result.storagePatch,
-              storageAction,
-              appliedStorageActionByKey,
-              async (applicablePatch) =>
-                void (await browserPersistence.applyStoredValuePatch(applicablePatch, { requireDurable: true })),
-            );
+      ({ abortOtherActions, componentId, reportProgress, signal, state }) =>
+        browserPersistence.runStorageAction(signal, async (commit) => {
+          try {
+            const result = await actionRunner.run({
+              browserStorage: { ...hostedBrowserStorage, commit },
+              componentId,
+              onProgress: reportProgress,
+              revisionKey: config.revisionKey,
+              signal,
+              state,
+            });
+            signal.throwIfAborted();
+            if (result.storagePatch && Object.keys(result.storagePatch).length > 0) {
+              await commit(result.storagePatch);
+            }
+            if (component.type === 'chat' && component.allowResponseInspection && result.responseTrace) {
+              await browserPersistence.saveResponseTrace(String(component.id), result.responseTrace);
+            }
+            return { statePatch: result.statePatch, responseTrace: result.responseTrace };
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof HostedActionError && error.code === 'revision_mismatch') {
+              revisionMismatch = true;
+              abortOtherActions();
+              return {};
+            }
+            throw error;
           }
-          if (component.type === 'chat' && component.allowResponseInspection && result.responseTrace) {
-            await browserPersistence.saveResponseTrace(String(component.id), result.responseTrace);
-          }
-          return { statePatch: result.statePatch, responseTrace: result.responseTrace };
-        } catch (error) {
-          if (error instanceof HostedActionError && error.code === 'revision_mismatch') {
-            revisionMismatch = true;
-            abortOtherActions();
-            return {};
-          }
-          throw error;
-        }
-      },
+        }),
     );
   };
 
@@ -1775,28 +1764,15 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     storageWarning = warning;
     render();
   });
-  browserPersistence.subscribe((change) => {
-    if (change.namespace !== 'chat-state') return;
-    void browserPersistence
-      .loadChatState()
-      .then((nextChatState) => {
-        const patch: Record<string, unknown> = {};
-        for (const component of config.uiGraph.components) {
-          if (component.type !== 'chat') continue;
-          const draftKey = getUiGraphChatDraftStateKey(component.id);
-          const messagesKey = getUiGraphChatMessagesStateKey(component.id);
-          const pinsKey = getUiGraphChatPinsStateKey(component.id);
-          patch[draftKey] = nextChatState[draftKey] ?? '';
-          patch[messagesKey] = nextChatState[messagesKey] ?? [];
-          patch[pinsKey] = nextChatState[pinsKey] ?? [];
-        }
-        isRestoringChatState = true;
-        interactionController.updateStatePatch(patch);
-        persistedChatState = interactionController.getSnapshot().state;
-        isRestoringChatState = false;
-        render();
-      })
-      .catch(() => undefined);
+  browserPersistence.subscribeChatState((patch) => {
+    isRestoringChatState = true;
+    try {
+      interactionController.updateStatePatch(patch);
+      persistedChatState = interactionController.getSnapshot().state;
+    } finally {
+      isRestoringChatState = false;
+    }
+    render();
   });
   window.addEventListener('pagehide', (event) => {
     if (actionRunner.survivesPageDetach) {
@@ -1813,7 +1789,7 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     if (!event.persisted || !restoreActionRunnerFromPageCache) return;
     actionRunner = createHostedActionRunner(config);
     restoreActionRunnerFromPageCache = false;
-    disposeOutputResizeObservers = observeOutputResizeBounds(root);
+    render();
   });
   render();
 }

@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import 'fake-indexeddb/auto';
 import {
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagesStateKey,
+  getUiGraphChatPinsStateKey,
   type UiComponentId,
   type UiGraph,
   type UiGraphId,
@@ -19,6 +20,7 @@ import {
   IndexedDbWebAppBrowserStorage,
   RIVET_WEB_APP_BROWSER_STORAGE_CHUNK_BYTES,
   RIVET_WEB_APP_LEGACY_RETENTION_MS,
+  serializeWebAppBrowserStorageScope,
 } from '../../src/model/WebAppBrowserStorage.js';
 
 const scope = { origin: 'https://example.test', pathname: '/apps/chat/', uiGraphId: 'chat-app' };
@@ -119,31 +121,79 @@ describe('IndexedDbWebAppBrowserStorage', () => {
     storage.dispose();
   });
 
-  it('invalidates another tab after its own queued write completes', async () => {
-    FakeBroadcastChannel.reset();
+  it('keeps the entire previous snapshot if the second metadata write throws', async (t) => {
     const databaseName = uniqueDatabaseName();
-    const channelFactory = (name: string) => new FakeBroadcastChannel(name) as unknown as BroadcastChannel;
-    const first = new IndexedDbWebAppBrowserStorage({
-      broadcastChannelFactory: channelFactory,
-      databaseName,
-      indexedDB,
+    const storage = new IndexedDbWebAppBrowserStorage({ databaseName });
+    t.after(() => storage.dispose());
+    await storage.initialize(scope);
+    const batch = (value: number) => ['a', 'b'].map((key) => ({ namespace: 'stored-values' as const, key, value }));
+    await storage.commitBatch(batch(1));
+
+    const put = IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: { key?: string }) {
+      if (this.name === 'metadata' && value.key === 'b') throw new DOMException('Full', 'QuotaExceededError');
+      return put.call(this, value);
     });
-    const second = new IndexedDbWebAppBrowserStorage({
-      broadcastChannelFactory: channelFactory,
-      databaseName,
+    await assert.rejects(storage.commitBatch(batch(2)), /could not be saved/);
+    assert.equal(await storage.get('stored-values', 'a'), 2);
+    const reader = new IndexedDbWebAppBrowserStorage({ databaseName });
+    t.after(() => reader.dispose());
+    await reader.initialize(scope);
+    assert.deepEqual(await reader.list('stored-values'), [
+      { key: 'a', value: 1 },
+      { key: 'b', value: 1 },
+    ]);
+  });
+
+  it('does not cache a stale read over a concurrent save or reuse cached values after disposal', async (t) => {
+    const databaseName = uniqueDatabaseName();
+    const writer = new IndexedDbWebAppBrowserStorage({ databaseName });
+    const reader = new IndexedDbWebAppBrowserStorage({ databaseName });
+    t.after(() => writer.dispose());
+    t.after(() => reader.dispose());
+    await writer.initialize(scope);
+    await writer.set('stored-values', 'page', 1);
+    await reader.initialize(scope);
+    const [value] = await Promise.all([reader.get('stored-values', 'page'), reader.set('stored-values', 'page', 2)]);
+    assert.equal(value, 2);
+    assert.equal(await reader.get('stored-values', 'page'), 2);
+    await writer.set('stored-values', 'other', 'before');
+    const pending = Promise.all([reader.get('stored-values', 'other'), reader.list('stored-values')]);
+    reader.dispose();
+    await pending;
+    await writer.set('stored-values', 'page', 3);
+    await writer.set('stored-values', 'other', 'after');
+    await reader.initialize(scope);
+    assert.equal(await reader.get('stored-values', 'page'), 3);
+    assert.equal(await reader.get('stored-values', 'other'), 'after');
+  });
+
+  it('invalidates only tabs sharing the same storage scope', async () => {
+    FakeBroadcastChannel.reset();
+    const options = {
+      broadcastChannelFactory: (name: string) => new FakeBroadcastChannel(name) as unknown as BroadcastChannel,
+      databaseName: uniqueDatabaseName(),
       indexedDB,
-    });
+    };
+    const first = new IndexedDbWebAppBrowserStorage(options);
+    const second = new IndexedDbWebAppBrowserStorage(options);
+    const story = new IndexedDbWebAppBrowserStorage(options);
     await first.initialize(scope);
     await second.initialize(scope);
+    await story.initialize({ ...scope, storageScope: 'story' });
     const changes: string[] = [];
     second.subscribe((change) => changes.push(`${change.namespace}:${change.key}`));
 
+    await story.set('stored-values', 'story-only', { version: 2 });
     await first.set('stored-values', 'values', { version: 1 });
-    await waitFor(() => changes.length === 1);
+    await waitFor(() => changes.includes('stored-values:values'));
+    assert.deepEqual(changes, ['stored-values:values']);
     assert.deepEqual(await second.get('stored-values', 'values'), { version: 1 });
+    assert.deepEqual(await story.list('stored-values'), [{ key: 'story-only', value: { version: 2 } }]);
 
     first.dispose();
     second.dispose();
+    story.dispose();
     FakeBroadcastChannel.reset();
   });
 
@@ -203,6 +253,128 @@ describe('IndexedDbWebAppBrowserStorage', () => {
     local.dispose();
     remote.dispose();
     FakeBroadcastChannel.reset();
+  });
+});
+
+describe('UiGraphBrowserPersistence URL scopes', () => {
+  it('preserves existing IndexedDB and legacy keys when storageScope is omitted or empty', () => {
+    const uiGraph = makeChatGraph();
+    const original = 'https%3A%2F%2Fexample.test:%2Fapps%2Fchat:chat-app';
+    assert.equal(serializeWebAppBrowserStorageScope(scope), original);
+    for (const search of [undefined, '', '?story=1', '?storageScope=']) {
+      const location = { origin: scope.origin, pathname: scope.pathname, search };
+      assert.equal(getUiGraphChatStorageKey(uiGraph, location), `rivet-web-app-chat-state:v1:${original}`);
+      assert.equal(getUiGraphWebAppStorageKey(uiGraph, location), `rivet-web-app-storage:v1:${original}`);
+      assert.equal(
+        getUiGraphResponseTraceStorageKey(uiGraph, 'chat', location),
+        `rivet-web-app-response-traces:v1:${original}:chat`,
+      );
+    }
+  });
+
+  it('appends only the first decoded storageScope as a separate segment', () => {
+    const uiGraph = makeChatGraph();
+    const key = (search: string) => getUiGraphChatStorageKey(uiGraph, { ...scope, search });
+    assert.equal(key('?storageScope=a%3Ab%2Fc&storageScope=other'), `${key('')}:a%3Ab%2Fc`);
+    assert.notEqual(key('?storageScope=a%253Ab'), key('?storageScope=a%3Ab'));
+  });
+
+  it('finishes pending saves in the original story when the renderer unmounts', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const first = await open(location);
+    const draft = getUiGraphChatDraftStateKey(chatId);
+    const pending = Promise.all([
+      first.saveChatState({ [draft]: 'earlier' }),
+      first.saveChatState({ [draft]: 'last edit' }),
+      first.applyStoredValuePatch({ page: 8 }, { requireDurable: true }),
+    ]);
+    location.search = '?storageScope=two';
+    first.dispose();
+    await pending;
+
+    const other = await open(location);
+    assert.deepEqual(await other.loadChatState(), {});
+    assert.deepEqual(await other.loadStoredValues(), {});
+
+    location.search = '?storageScope=one';
+    const reopened = await open(location);
+    assert.deepEqual(await reopened.loadChatState(), { [draft]: 'last edit' });
+    assert.deepEqual(await reopened.loadStoredValues(), { page: 8 });
+  });
+
+  it('shares action ordering across remounts and keeps the original store alive through the last write', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const first = await open(location);
+    const signal = new AbortController().signal;
+    await first.runStorageAction(signal, async (older) => {
+      first.dispose();
+      const remounted = await open(location);
+      await remounted.runStorageAction(signal, (newer) => newer({ page: 8 }));
+      await older({ page: 5, chapter: 2 });
+      await first.saveResponseTrace(chatId, makeResponseTrace('late'));
+    });
+    const reader = await open(location);
+    assert.deepEqual(await reader.loadStoredValues(), { page: 8, chapter: 2 });
+    assert.equal((await reader.loadResponseTrace(chatId, 'late'))?.traceId, 'late');
+  });
+
+  it('reads edits already queued by this renderer before a refresh or action', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const app = await open(new URL('/apps/chat?storageScope=one', scope.origin));
+    const draft = getUiGraphChatDraftStateKey(chatId);
+    await app.saveChatState({ [draft]: 'before' });
+    await app.applyStoredValuePatch({ page: 1 });
+    const [, , chat, page, snapshot] = await Promise.all([
+      app.saveChatState({ [draft]: 'after' }),
+      app.applyStoredValuePatch({ page: 2 }),
+      app.loadChatState(),
+      app.loadStoredValue('page'),
+      app.loadStoredValues(),
+    ]);
+    assert.equal(chat[draft], 'after');
+    assert.equal(page, 2);
+    assert.deepEqual(snapshot, { page: 2 });
+  });
+
+  it('isolates Chat, traces and Stored Values through fallback, migration and reload', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const state = {
+      [getUiGraphChatDraftStateKey(chatId)]: 'draft',
+      [getUiGraphChatMessagesStateKey(chatId)]: [
+        { role: 'user', content: 'Question' },
+        { role: 'assistant', content: 'Answer', responseTraceId: 'trace' },
+      ],
+      [getUiGraphChatPinsStateKey(chatId)]: [1],
+    };
+    const url = new URL('/apps/chat/?storageScope=book%2F1', scope.origin);
+    const fallback = await open(url, null);
+    url.search = '?storageScope=book/2';
+    await fallback.saveChatState(state);
+    await fallback.saveResponseTrace(chatId, makeResponseTrace('trace'));
+    await fallback.applyStoredValuePatch({ page: 5 });
+
+    const other = await open(url);
+    assert.deepEqual(await other.loadChatState(), {});
+    assert.equal(await other.loadResponseTrace(chatId, 'trace'), undefined);
+    assert.deepEqual(await other.loadStoredValues(), {});
+    await other.applyStoredValuePatch({ page: 9 });
+
+    const first = await open(new URL('/apps/chat?lang=en&storageScope=book/1', scope.origin));
+    assert.deepEqual(await first.loadChatState(), state);
+    await first.pruneResponseTraces(state);
+    assert.equal((await first.loadResponseTrace(chatId, 'trace'))?.traceId, 'trace');
+    assert.equal(await first.loadStoredValue('page'), 5);
+    const reloaded = await open(url);
+    assert.deepEqual(await reloaded.loadStoredValues(), { page: 9 });
+
+    const unscoped = await open(new URL('/apps/chat', scope.origin));
+    assert.deepEqual(await unscoped.loadChatState(), {});
+    assert.equal(await unscoped.loadStoredValue('page'), undefined);
+    assert.equal(await unscoped.loadResponseTrace(chatId, 'trace'), undefined);
+    await first.pruneResponseTraces({});
+    assert.equal(await first.loadResponseTrace(chatId, 'trace'), undefined);
   });
 });
 
@@ -280,6 +452,108 @@ describe('UiGraphBrowserPersistence legacy migration', () => {
     assert.deepEqual(JSON.parse(legacy.getItem(valuesKey)!), { profile: { name: 'Legacy value' } });
     persistence.dispose();
   });
+  it('keeps deletions authoritative when a legacy draft and snapshot appear later', async (t) => {
+    const { open, uiGraph, chatId, legacyStorage, databaseName } = createChatBrowser(t);
+    const location = new URL('/apps/chat', scope.origin);
+    const store = new IndexedDbWebAppBrowserStorage({ databaseName });
+    await store.initialize(scope);
+    await store.delete('stored-values', 'cleared');
+    store.dispose();
+    const app = await open(location);
+    const draft = getUiGraphChatDraftStateKey(chatId);
+    await app.saveChatState({ [draft]: 'new draft' });
+    await app.saveChatState({});
+    legacyStorage.setItem(getUiGraphChatStorageKey(uiGraph, location)!, JSON.stringify({ [draft]: 'old draft' }));
+    legacyStorage.setItem(getUiGraphWebAppStorageKey(uiGraph, location)!, JSON.stringify({ cleared: 'old', page: 8 }));
+    assert.deepEqual(await app.loadChatState(), {});
+    assert.deepEqual(await app.loadStoredValues(), { page: 8 });
+    const reopened = await open(location);
+    assert.deepEqual(await reopened.loadChatState(), {});
+    assert.equal(await reopened.loadStoredValue('cleared'), undefined);
+  });
+
+  it('preserves a concurrent edit in another tab while importing an old draft', async (t) => {
+    const { open, uiGraph, chatId, legacyStorage } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const writer = await open(location);
+    const chatKey = getUiGraphChatStorageKey(uiGraph, location)!;
+    const draft = getUiGraphChatDraftStateKey(chatId);
+    legacyStorage.setItem(chatKey, JSON.stringify({ [draft]: 'old draft' }));
+    const getItem = legacyStorage.getItem;
+    let pending: Promise<void> | undefined;
+    legacyStorage.getItem = (key) => {
+      if (key === chatKey) pending ??= writer.saveChatState({ [draft]: 'new edit' });
+      return getItem(key);
+    };
+    const importing = await open(location);
+    assert.ok(pending);
+    await pending;
+    assert.equal((await importing.loadChatState())[draft], 'new edit');
+    const reopened = await open(location);
+    assert.equal((await reopened.loadChatState())[draft], 'new edit');
+  });
+
+  it('discards an action cancelled after IndexedDB staging and before publication', async (t) => {
+    const { open } = createChatBrowser(t);
+    const location = new URL('/apps/chat', scope.origin);
+    const app = await open(location);
+    await app.applyStoredValuePatch({ page: 1 });
+    const controller = new AbortController();
+    const put = IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: unknown) {
+      if (this.name === 'staging') {
+        this.transaction.addEventListener('complete', () => controller.abort(), { once: true });
+      }
+      return put.call(this, value);
+    });
+    await assert.rejects(
+      app.runStorageAction(controller.signal, (commit) => commit({ page: 2, title: 'cancelled' })),
+      { name: 'AbortError' },
+    );
+    assert.equal(app.warning, undefined);
+    assert.deepEqual(await app.loadStoredValues(), { page: 1 });
+    assert.deepEqual(await (await open(location)).loadStoredValues(), { page: 1 });
+  });
+
+  it('keeps failed action writes out of the memory mirror and releases ordering to older successful writes', async (t) => {
+    const { open } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const app = await open(location);
+    const signal = new AbortController().signal;
+    await app.applyStoredValuePatch({ chapter: 1 });
+    await app.runStorageAction(signal, async (older) => {
+      const put = t.mock.method(IDBObjectStore.prototype, 'put', () => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await assert.rejects(
+        app.runStorageAction(signal, (commit) => commit({ chapter: 3 })),
+        /storage is full/i,
+      );
+      assert.equal(await app.loadStoredValue('chapter'), 1);
+      put.mock.restore();
+      await older({ chapter: 2 });
+    });
+    assert.equal(await (await open(location)).loadStoredValue('chapter'), 2);
+  });
+
+  it('opens readable IndexedDB history even when the browser refuses writes', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const draft = getUiGraphChatDraftStateKey(chatId);
+    const app = await open(location);
+    await app.saveChatState({ [draft]: 'saved' });
+    t.mock.method(IDBObjectStore.prototype, 'put', () => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    const reader = await open(location);
+    assert.equal((await reader.loadChatState())[draft], 'saved');
+    await reader.saveChatState({ [draft]: 'unsaved' });
+    assert.equal(reader.warning?.code, 'quota-exhausted');
+    assert.equal((await reader.loadChatState())[draft], 'unsaved');
+    const reopened = await open(location);
+    assert.equal((await reopened.loadChatState())[draft], 'saved');
+  });
+
   it('clears a migration warning after a later import succeeds', async () => {
     const uiGraph = makeChatGraph();
     const location = { origin: scope.origin, pathname: '/apps/recovered-migration' };
@@ -345,21 +619,47 @@ describe('UiGraphBrowserPersistence legacy migration', () => {
     persistence.dispose();
   });
 
-  it('keeps the legacy path available when IndexedDB cannot be opened', async () => {
-    const uiGraph = makeChatGraph();
-    const location = { origin: scope.origin, pathname: '/apps/no-indexeddb' };
-    const legacy = createMemoryStorage();
-    const persistence = new UiGraphBrowserPersistence(uiGraph, {
-      indexedDB: null,
-      legacyStorage: legacy,
-      location,
-    });
-    await persistence.initialize();
-    await persistence.applyStoredValuePatch({ theme: 'dark' });
+  it('keeps scoped IndexedDB usable when legacy reads are denied', async (t) => {
+    const { open, legacyStorage } = createChatBrowser(t);
+    legacyStorage.getItem = () => {
+      throw new DOMException('Blocked by browser', 'SecurityError');
+    };
+    const app = await open(new URL('/apps/chat?storageScope=one', scope.origin));
+    assert.deepEqual(await app.loadChatState(), {});
+    assert.deepEqual(await app.loadStoredValues(), {});
+    assert.equal(await app.loadStoredValue('page'), undefined);
+    assert.equal(app.warning?.code, 'migration-failed');
+    await app.applyStoredValuePatch({ page: 7 }, { requireDurable: true });
+    assert.deepEqual(await app.loadStoredValues(), { page: 7 });
+  });
 
-    assert.equal(persistence.status.durable, false);
-    assert.deepEqual(JSON.parse(legacy.getItem(getUiGraphWebAppStorageKey(uiGraph, location)!)!), { theme: 'dark' });
-    persistence.dispose();
+  it('merges concurrent fallback patches and preserves an unreadable snapshot', async (t) => {
+    const { open, legacyStorage, uiGraph } = createChatBrowser(t);
+    const location = new URL('/apps/no-indexeddb?storageScope=one', scope.origin);
+    const persistence = await open(location, null);
+    await Promise.all([
+      persistence.applyStoredValuePatch({ theme: 'dark' }),
+      persistence.applyStoredValuePatch({ page: 3 }),
+    ]);
+
+    assert.deepEqual(await persistence.loadStoredValues(), { theme: 'dark', page: 3 });
+    const key = getUiGraphWebAppStorageKey(uiGraph, location)!;
+    legacyStorage.setItem(key, '{invalid');
+    await assert.rejects(persistence.applyStoredValuePatch({ page: 4 }), /could not be read safely/);
+    assert.equal(legacyStorage.getItem(key), '{invalid');
+  });
+
+  it('keeps optional response details in the current story when fallback writes are blocked', async (t) => {
+    const { open, legacyStorage, chatId } = createChatBrowser(t);
+    legacyStorage.setItem = () => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    };
+    const first = await open(new URL('/apps/chat?storageScope=one', scope.origin), null);
+    const other = await open(new URL('/apps/chat?storageScope=two', scope.origin), null);
+    const trace = makeResponseTrace('in-memory');
+    await first.saveResponseTrace(chatId, trace);
+    assert.deepEqual(await first.loadResponseTrace(chatId, trace.traceId), trace);
+    assert.equal(await other.loadResponseTrace(chatId, trace.traceId), undefined);
   });
 
   it('does not mark schema-invalid Chat or trace payloads as migrated', async () => {
@@ -422,6 +722,31 @@ function makeResponseTrace(traceId: string): AgentResponseTrace {
     omittedToolCallCount: 0,
   } as AgentResponseTrace;
 }
+it('cancellation while a Stored Value write is queued leaves the durable value intact', async (t) => {
+  const { open } = createChatBrowser(t);
+  const app = await open(new URL('https://example.test/apps/cancel'));
+  const controller = new AbortController();
+  const initial = app.applyStoredValuePatch({ shared: 'first' });
+  const cancelled = app.applyStoredValuePatch({ shared: 'second' }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  await initial;
+  assert.deepEqual(await app.loadStoredValues(), { shared: 'first' });
+});
+
+function createChatBrowser(t: TestContext) {
+  const uiGraph = makeChatGraph();
+  const legacyStorage = createMemoryStorage();
+  const databaseName = uniqueDatabaseName();
+  const open = async (location: URL, factory: IDBFactory | null = indexedDB) => {
+    const app = new UiGraphBrowserPersistence(uiGraph, { databaseName, indexedDB: factory, legacyStorage, location });
+    t.after(() => app.dispose());
+    assert.equal((await app.initialize()).durable, factory !== null);
+    return app;
+  };
+  return { open, chatId: uiGraph.components[0]!.id, legacyStorage, uiGraph, databaseName };
+}
+
 function makeChatGraph(): UiGraph {
   return {
     components: [

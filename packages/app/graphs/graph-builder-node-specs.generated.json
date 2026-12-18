@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "catalogFingerprint": "fnv1a64:c1c94c78c138be5c",
+  "catalogFingerprint": "fnv1a64:2a858e5a9fd391c9",
   "entries": [
     {
       "authoringChoiceId": "registered:abortGraph",
@@ -838,7 +838,7 @@
       "authoringChoiceId": "registered:getStoredValue",
       "nodeType": "getStoredValue",
       "displayName": "Get Stored Value",
-      "description": "Get Stored Value loads a value from the root run's shared cache and optional persistence store. A missing key returns the selected type's default and Found: false ; an existing null value returns Found: true . If an existing value does not match the node's selected data type, Value returns that type's default while Found remains true . The search field lists static keys from enabled Set Stored Value nodes in the project. Manual and dynamic keys remain valid because a value can come from an earlier run or an external backend, so Rivet does not warn when no setter is present in the project.",
+      "description": "Get Stored Value loads a value from the root run's shared cache and optional persistence store. A missing key returns the selected type's default and Found: false ; an existing null value returns Found: true . If an existing value does not match the node's selected data type, Value returns that type's default while Found remains true . The search field lists static keys from enabled Set Stored Value nodes in the project. Manual and dynamic keys remain valid because a value can come from an earlier run or an external backend, so Rivet does not warn when no setter is present in the project. In a web app using browser storage, the same key can have a different value for each storageScope . For example, lastChapter can be present for one story and missing for another. Use Found to handle the first visit to each story.",
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
@@ -1947,7 +1947,7 @@
       "authoringChoiceId": "registered:setStoredValue",
       "nodeType": "setStoredValue",
       "displayName": "Set Stored Value",
-      "description": "Set Stored Value saves a portable JSON value under a key. All graphs, subgraphs, and delegated tool graphs in the same root run share the saved value. In a Rivet web app the value is also persisted in the app's browser storage; API hosts can supply their own persistence callbacks. Ordinary editor and headless graph runs use fresh in memory storage. Reusing a processor does not preserve values between top level runs unless a host store is configured.",
+      "description": "Set Stored Value saves a portable JSON value under a key. All graphs, subgraphs, and delegated tool graphs in the same root run share the saved value. In a Rivet web app the value is also persisted in the app's browser storage; API hosts can supply their own persistence callbacks. Ordinary editor and headless graph runs use fresh in memory storage. Reusing a processor does not preserve values between top level runs unless a host store is configured. For an embedded web app, add storageScope to the iframe URL to keep browser backed values separate for each page. For example, each story can save its own lastChapter under the same key. New chat leaves Stored Values in place. If the host provides its own store, the host controls how values are separated.",
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,

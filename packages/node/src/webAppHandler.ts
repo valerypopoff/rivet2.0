@@ -35,13 +35,30 @@ import {
   type RivetWebAppAsset,
 } from './webAppAssets.js';
 
-// NodeCreateProcessorOptions has a general Record<string, unknown> index signature.
-// Re-declare this option so consumers retain the concrete store contract after omitting graph.
-export type RivetWebAppProcessorOptions = Omit<NodeCreateProcessorOptions, 'graph'> & {
-  storedValueStore?: RivetStoredValueStore;
-  knowledgeStores?: RivetKnowledgeStoreRegistry;
-  llmProfileHealthStore?: RivetLLMProfileHealthStore;
-};
+// Omit alone loses the concrete field types because the options allow arbitrary settings.
+export type RivetWebAppProcessorOptions = Omit<NodeCreateProcessorOptions, 'graph'> &
+  Pick<
+    NodeCreateProcessorOptions,
+    | 'allowUserInput'
+    | 'onUserInput'
+    | 'remoteDebugger'
+    | 'storedValueStore'
+    | 'knowledgeStores'
+    | 'llmProfileHealthStore'
+  >;
+
+/** Shared by Node and Studio Server actions, including the isolated worker's owner. */
+export function webAppUserInputPolicy(
+  options: RivetWebAppProcessorOptions,
+): NonNullable<NodeCreateProcessorOptions['allowUserInput']> {
+  if (options.allowUserInput !== undefined) return options.allowUserInput;
+  if (typeof options.onUserInput === 'function') return true;
+  const server = options.remoteDebugger;
+  if (!server) return false;
+  return (processor) =>
+    server.hasUserInputClient?.(processor) ??
+    [...server.webSocketServer.clients].some((client) => client.readyState === client.OPEN);
+}
 
 export type RivetWebAppActionContext = {
   actionInput: Record<string, unknown>;
@@ -114,6 +131,7 @@ type RunActionRequestBody = {
 };
 
 export type RunRivetWebAppActionOptions = {
+  callParent?: (...args: unknown[]) => Promise<DataValue>;
   componentId?: string;
   createProcessorOptions?: RivetWebAppCreateProcessorOptions;
   onActionError?: RivetWebAppHandlerOptions['onActionError'];
@@ -343,6 +361,7 @@ export async function prepareRivetWebAppAction(
     onActionStart,
     resolveContext,
     storedValueStore,
+    callParent,
     knowledgeStores,
     llmProfileHealthStore,
     storage = {},
@@ -374,9 +393,15 @@ export async function prepareRivetWebAppAction(
       : createRivetStoredValueSnapshotStore(normalizeActionStorage(storage));
     const processorRunner = createProcessor(project, {
       ...processorOptions,
+      allowUserInput: webAppUserInputPolicy(processorOptions),
       abortSignal: actionAbortController.signal,
       context,
       externalFunctions: {
+        callParent: async (_context, ...args) => {
+          if (!callParent)
+            throw new Error('callParent requires a web app embedded in an iframe with WebSocket actions.');
+          return callParent(...args);
+        },
         ...(processorOptions.externalFunctions ?? {}),
         [RIVET_WEB_APP_STATUS_FUNCTION_NAME]: rivetWebAppStatusExternalFunction,
       },

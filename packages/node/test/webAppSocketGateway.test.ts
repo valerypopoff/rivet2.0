@@ -1,19 +1,26 @@
 import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
 import { afterEach, describe, it } from 'node:test';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
+import { WebAppParentCalls } from '../src/webAppParentCalls.js';
 import {
   ExecutionRecorder,
+  startDebuggerServer,
   type GraphProcessor,
   createInMemoryRivetWebAppRunCoordinator,
   createInMemoryRivetWebAppRunStore,
   createRivetWebAppWebSocketGateway,
   getUiGraphChatMessagesStateKey,
+  prepareRivetWebAppAction,
   RivetWebAppActionHttpError,
   type Project,
   type RivetKnowledgeStore,
   type RivetWebAppServerMessage,
 } from '../src/index.js';
-import { RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY } from '@valerypopoff/rivet2-core/web-app-runtime';
+import {
+  encodeRivetWebAppStorageBinaryFrame,
+  RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY,
+} from '@valerypopoff/rivet2-core/web-app-runtime';
 import {
   makeExternalStatusProject,
   makeKnowledgeStatusProject,
@@ -1239,6 +1246,219 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal(completed.responseTrace?.status, 'completed');
   });
 
+  void it('honors a cancellation during initial authorization before a processor can start', async () => {
+    const gate = createDeferred<void>();
+    let starts = 0;
+    const harness = await createHarness(
+      makeWebAppProject(),
+      () => {
+        starts++;
+      },
+      {},
+      {
+        async authorizeOperation(operation) {
+          if (operation === 'action-start') await gate.promise;
+          return 'authorized';
+        },
+      },
+    );
+    const client = await harness.connect(undefined, true, ['cancel-request-v1']);
+    const events = collectMessages(client);
+    try {
+      client.send(JSON.stringify(makeStartMessage('pending')));
+      client.send(JSON.stringify({ type: 'action.cancelRequest', requestId: 'pending' }));
+      client.send(JSON.stringify({ type: 'run.resume', runId: 'missing', lastSequence: 0 }));
+      await events.next('run.rejected');
+    } finally {
+      gate.resolve();
+    }
+    const accepted = await events.next('action.accepted');
+    assert.equal((await events.next('action.cancelled')).runId, accepted.runId);
+    await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
+    assert.equal(starts, 0);
+  });
+
+  void it('cancels by request ID only for the owning scope and never creates a missing run', async () => {
+    const held = makeHeldAction();
+    let starts = 0;
+    const harness = await createHarness(
+      held.project,
+      () => {
+        starts++;
+      },
+      {},
+      { createProcessorOptions: held.options },
+    );
+    const client = await harness.connect();
+    const events = collectMessages(client);
+    const cancel = JSON.stringify({ type: 'action.cancelRequest', requestId: 'held' });
+    try {
+      client.send(JSON.stringify(makeStartMessage('held')));
+      await events.next('action.accepted');
+      await held.started;
+      const other = await harness.connect('other', true, ['cancel-request-v1']);
+      const otherEvents = collectMessages(other);
+      other.send(cancel);
+      other.send(JSON.stringify({ type: 'run.resume', runId: 'missing', lastSequence: 0 }));
+      await otherEvents.next('run.rejected');
+      assert.equal(held.signal?.aborted, false);
+      const replacement = await harness.connect(undefined, true, ['cancel-request-v1']);
+      replacement.send(JSON.stringify({ type: 'action.cancelRequest', requestId: 'missing' }));
+      replacement.send(cancel);
+      await events.next('action.cancelled');
+      assert.equal(held.signal?.aborted, true);
+      assert.equal(starts, 1);
+    } finally {
+      held.release();
+    }
+  });
+
+  void it('rejects unnegotiated parent calls and advertises the configured message limit', async () => {
+    const harness = await createHarness(makeExternalStatusProject('callParent'), undefined, { maxMessageBytes: 2345 });
+    const client = await harness.connect(undefined, false);
+    const events = collectMessages(client);
+    client.send(JSON.stringify({ type: 'client.hello', protocolVersion: 1 }));
+    assert.equal((await events.next('server.ready')).maxMessageBytes, 2345);
+    client.send(JSON.stringify({ ...makeStartMessage('unsupported'), parentCalls: true }));
+    assert.match((await events.next('action.rejected')).error, /not negotiated/);
+  });
+
+  void it('requires a live client or explicit handler at the User Input node', async (t) => {
+    const project = makeExternalStatusProject();
+    const graph = project.graphs[project.metadata.mainGraphId!]!;
+    const prompt = graph.nodes.find((node) => node.type === 'externalCall')!;
+    Object.assign(prompt, { type: 'userInput', data: { prompt: 'Question', useInput: false } });
+    graph.connections = graph.connections.filter((edge) => edge.outputNodeId === prompt.id);
+    graph.connections[0]!.outputId = 'output' as never;
+    const harness = await createHarness(project);
+    const client = await harness.connect();
+    const events = collectMessages(client);
+    client.send(JSON.stringify(makeStartMessage('prompt')));
+    assert.match((await events.next('action.failed')).error, /User Input requires an interactive handler/);
+
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    t.after(() => {
+      for (const viewer of server.clients) viewer.terminate();
+      server.close();
+    });
+    await once(server, 'listening');
+    const remoteDebugger = startDebuggerServer({ server });
+    const observed = await createHarness(project, undefined, {}, { createProcessorOptions: { remoteDebugger } });
+    const unattended = await observed.connect();
+    const unanswered = collectMessages(unattended);
+    unattended.send(JSON.stringify(makeStartMessage('unattended')));
+    assert.match((await unanswered.next('action.failed')).error, /User Input requires an interactive handler/);
+
+    const interactive = await createHarness(
+      project,
+      undefined,
+      {},
+      {
+        createProcessorOptions: {
+          remoteDebugger,
+          onUserInput: ({ callback }) => callback({ type: 'string[]', value: ['answer'] }),
+        },
+      },
+    );
+    const connected = await interactive.connect();
+    const replies = collectMessages(connected);
+    connected.send(JSON.stringify(makeStartMessage('interactive')));
+    await replies.next('action.completed');
+
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const viewer = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    await once(viewer, 'open');
+    let prompts = 0;
+    viewer.on('message', (raw) => {
+      if (JSON.parse(raw.toString()).message !== 'userInput') return;
+      if (++prompts === 2) return viewer.close();
+      viewer.send(
+        JSON.stringify({
+          type: 'user-input',
+          data: { nodeId: prompt.id, answers: { type: 'string[]', value: ['answer'] } },
+        }),
+      );
+    });
+    unattended.send(JSON.stringify(makeStartMessage('answered')));
+    await unanswered.next('action.completed');
+    unattended.send(JSON.stringify(makeStartMessage('viewer-left')));
+    assert.match((await unanswered.next('action.failed', 5_000)).error, /User Input requires an interactive handler/);
+    assert.equal(prompts, 2);
+  });
+
+  void it('bounds parent calls and releases pending requests on timeout and cancellation', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const controller = new AbortController();
+    const calls = new WebAppParentCalls('run', () => true, controller.signal);
+    await assert.rejects(calls.call('  '), /method name/);
+    await assert.rejects(calls.call('getData', 'x'.repeat(512 * 1024)), /too large/);
+    const timedOut = assert.rejects(calls.call('getData'), /timed out/);
+    t.mock.timers.tick(30_000);
+    await timedOut;
+    const cancelled = assert.rejects(calls.call('getData'), /closed/);
+    controller.abort();
+    await cancelled;
+    await assert.rejects(calls.call('getData'), /closed/);
+  });
+
+  void it('ends a pending parent call when the publication revokes access', async () => {
+    let revoke!: () => void;
+    const harness = await createHarness(
+      makeExternalStatusProject('callParent'),
+      undefined,
+      {},
+      {
+        onPolicyRevoked(listener) {
+          revoke = listener;
+          return () => {};
+        },
+      },
+    );
+    const client = await harness.connect(undefined, true, ['parent-call-v1']);
+    const messages = collectMessages(client);
+    client.send(JSON.stringify({ ...makeStartMessage('parent-revoked'), parentCalls: true }));
+    await messages.next('parent.request');
+    const closed = waitForClose(client);
+    revoke();
+    assert.equal((await closed).code, 1008);
+    assert.equal(harness.gateway.getActiveRunCount(), 0);
+  });
+
+  void it('keeps parent objects with type and value fields as plain data', async () => {
+    const result = { type: 'control-flow-excluded', value: 'data' };
+    const calls = new WebAppParentCalls(
+      'run',
+      (request) => {
+        assert.equal(request.type, 'parent.request');
+        calls.receive({ type: 'parent.response', runId: 'run', callId: request.callId, ok: true, result });
+        return true;
+      },
+      new AbortController().signal,
+    );
+    assert.deepEqual(await calls.call('getData'), { type: 'object', value: result });
+    calls.dispose();
+  });
+
+  void it('routes callParent replies only from the initiating socket and call', async () => {
+    const harness = await createHarness(makeExternalStatusProject('callParent'));
+    const client = await harness.connect(undefined, true, ['parent-call-v1']);
+    const other = await harness.connect();
+    const messages = collectMessages(client);
+    client.send(JSON.stringify({ ...makeStartMessage('parent'), parentCalls: true, state: { prompt: 'getData' } }));
+    const accepted = await messages.next('action.accepted');
+    const request = await messages.next('parent.request');
+    assert.equal(request.method, 'getData');
+    assert.equal(request.runId, accepted.runId);
+    const reply = { type: 'parent.response', runId: request.runId, callId: request.callId, ok: true };
+    other.send(JSON.stringify({ ...reply, result: 'wrong socket' }));
+    client.send(JSON.stringify({ ...reply, callId: 'unknown', result: 'wrong call' }));
+    client.send(JSON.stringify({ ...reply, result: 'Chapter 5' }));
+    const completed = await messages.next('action.completed');
+    assert.deepEqual(completed.statePatch, { result: 'Chapter 5' });
+    assert.equal(completed.sequence, accepted.sequence + 1);
+  });
+
   void it('streams status messages sent by the setWebAppStatus external call', async () => {
     const harness = await createHarness(makeExternalStatusProject());
     const client = await harness.connect();
@@ -1318,6 +1538,7 @@ void describe('Rivet web app WebSocket gateway', () => {
     };
     let processor: GraphProcessor | undefined;
     let runFinished = false;
+    let lateStorageError: unknown;
     const harness = await createHarness(
       project,
       undefined,
@@ -1325,10 +1546,15 @@ void describe('Rivet web app WebSocket gateway', () => {
       {
         createProcessorOptions: {
           externalFunctions: {
-            waitForRelease: async (value) => {
+            waitForRelease: async (context) => {
               reportBranchStarted();
               await branchRelease;
-              return value;
+              try {
+                await context.getStoredValue('late-read');
+              } catch (error) {
+                lateStorageError = error;
+              }
+              return { type: 'string', value: 'done' };
             },
           },
         },
@@ -1340,11 +1566,11 @@ void describe('Rivet web app WebSocket gateway', () => {
         },
       },
     );
-    const client = await harness.connect();
+    const client = await harness.connect(undefined, true, [RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY]);
     const messages = collectMessages(client);
 
     try {
-      client.send(JSON.stringify(makeStartMessage('request-async-result')));
+      client.send(JSON.stringify({ ...makeStartMessage('request-async-result'), storageRpcVersion: 2 }));
       await messages.next('action.accepted');
       await branchStarted;
       const completed = await messages.next('action.completed');
@@ -1363,6 +1589,7 @@ void describe('Rivet web app WebSocket gateway', () => {
       releaseBranch();
       await waitForCondition(() => harness.gateway.getActiveRunCount() === 0);
       assert.equal(runFinished, true);
+      assert.match(String(lateStorageError), /storage connection is unavailable/i);
     } finally {
       releaseBranch();
       await harness.gateway.dispose({ interrupt: true });
@@ -1537,6 +1764,45 @@ void describe('Rivet web app WebSocket gateway', () => {
         runId: cancelled.runId,
       },
     ]);
+  });
+
+  void it('finalizes a hosted recorder once when cancellation wins during preparation', async () => {
+    let preparing = false;
+    const release = createDeferred<void>();
+    const observed: string[] = [];
+    const harness = await createHarness(
+      makeProject(),
+      () => {
+        observed.push('started');
+      },
+      {},
+      {
+        async prepareAction(project, options) {
+          const action = await prepareRivetWebAppAction(project, options);
+          preparing = true;
+          await release.promise;
+          observed.push('prepared');
+          return action;
+        },
+        onRunFailed({ outcome }) {
+          observed.push(outcome);
+        },
+      },
+    );
+    const client = await harness.connect();
+    const messages = collectMessages(client);
+    try {
+      client.send(JSON.stringify(makeStartMessage('cancel-hosted-prepare')));
+      const { runId } = await messages.next('action.accepted');
+      await waitForCondition(() => preparing);
+      client.send(JSON.stringify({ type: 'action.cancel', runId }));
+      await messages.next('action.cancelled');
+      assert.deepEqual(observed, []);
+    } finally {
+      release.resolve();
+      await harness.gateway.dispose();
+    }
+    assert.deepEqual(observed, ['prepared', 'cancelled']);
   });
 
   void it('retains a cancelled run through asynchronous recorder attachment and terminal cleanup', async () => {
@@ -1932,53 +2198,55 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal((await runStore.getRun(interrupted.runId))?.status, 'interrupted');
   });
 
-  void it('closes the read-subscribe race when an existing run finishes during attachment', async () => {
-    const baseStore = createInMemoryRivetWebAppRunStore();
-    await baseStore.createRun({
-      componentId: 'run-button',
-      createdAt: 1,
-      hostId: 'stored-host',
-      ...activeLease(),
-      ownerScope: 'user:project:app:revision',
-      requestId: 'request-racing-replay',
-      runId: 'stored-run',
-    });
-    await baseStore.appendEvent('stored-run', TEST_LEASE_ID, {
-      type: 'action.accepted',
-      requestId: 'request-racing-replay',
-      runId: 'stored-run',
-    });
-    const racingStore = {
-      ...baseStore,
-      async getRunByRequestId(...args: Parameters<typeof baseStore.getRunByRequestId>) {
-        const staleSnapshot = await baseStore.getRunByRequestId(...args);
-        await baseStore.appendEvent('stored-run', TEST_LEASE_ID, {
-          type: 'action.completed',
-          requestId: 'request-racing-replay',
-          runId: 'stored-run',
-          statePatch: { result: 'Stored result' },
-        });
-        return staleSnapshot;
-      },
-    };
-    let starts = 0;
-    const harness = await createHarness(
-      makeProject(),
-      () => {
-        starts += 1;
-      },
-      { runStore: racingStore },
-    );
-    const client = await harness.connect();
-    const messages = collectMessages(client);
+  for (const hostId of ['stored-host', 'another-host']) {
+    void it(`replays acceptance and completion when a run finishes during attachment on ${hostId}`, async () => {
+      const baseStore = createInMemoryRivetWebAppRunStore();
+      await baseStore.createRun({
+        componentId: 'run-button',
+        createdAt: 1,
+        hostId: 'stored-host',
+        ...activeLease(),
+        ownerScope: 'user:project:app:revision',
+        requestId: 'request-racing-replay',
+        runId: 'stored-run',
+      });
+      await baseStore.appendEvent('stored-run', TEST_LEASE_ID, {
+        type: 'action.accepted',
+        requestId: 'request-racing-replay',
+        runId: 'stored-run',
+      });
+      const racingStore = {
+        ...baseStore,
+        async getRunByRequestId(...args: Parameters<typeof baseStore.getRunByRequestId>) {
+          const staleSnapshot = await baseStore.getRunByRequestId(...args);
+          await baseStore.appendEvent('stored-run', TEST_LEASE_ID, {
+            type: 'action.completed',
+            requestId: 'request-racing-replay',
+            runId: 'stored-run',
+            statePatch: { result: 'Stored result' },
+          });
+          return staleSnapshot;
+        },
+      };
+      let starts = 0;
+      const harness = await createHarness(
+        makeProject(),
+        () => {
+          starts += 1;
+        },
+        { hostId, runStore: racingStore },
+      );
+      const client = await harness.connect();
+      const messages = collectMessages(client);
 
-    client.send(JSON.stringify(makeStartMessage('request-racing-replay')));
-    await messages.next('action.accepted');
-    const completed = await messages.next('action.completed');
+      client.send(JSON.stringify(makeStartMessage('request-racing-replay')));
+      await messages.next('action.accepted');
+      const completed = await messages.next('action.completed');
 
-    assert.deepEqual(completed.statePatch, { result: 'Stored result' });
-    assert.equal(starts, 0);
-  });
+      assert.deepEqual(completed.statePatch, { result: 'Stored result' });
+      assert.equal(starts, 0);
+    });
+  }
 
   void it('does not read a newly accepted run back from the store before execution', async () => {
     const baseStore = createInMemoryRivetWebAppRunStore();
@@ -2038,6 +2306,103 @@ void describe('Rivet web app WebSocket gateway', () => {
     assert.equal(progress.sequence, 2);
     assert.equal(completed.sequence, 3);
     assert.deepEqual(completed.statePatch, { result: 'Hello' });
+  });
+
+  void it('resumes with failure when a write was staged before disconnect but never committed', async () => {
+    const held = makeHeldAction();
+    const graph = held.project.graphs[held.project.metadata.mainGraphId!]!;
+    const set = makeStoredValueProject('set').graphs[held.project.metadata.mainGraphId!]!.nodes[1]!;
+    graph.nodes.push(set);
+    const edge = graph.connections[0]!;
+    graph.connections.push({ ...edge, inputNodeId: set.id, inputId: 'value' as never });
+    edge.outputNodeId = set.id;
+    edge.outputId = 'saved-value' as never;
+    const harness = await createHarness(held.project, undefined, {}, { createProcessorOptions: held.options });
+    const client = await harness.connect('owner', true, [RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY]);
+    const events = collectMessages(client);
+    try {
+      client.send(JSON.stringify({ ...makeStartMessage('staged'), storageRpcVersion: 2 }));
+      const accepted = await events.next('action.accepted');
+      const read = await events.next('storage.get');
+      client.send(
+        JSON.stringify({
+          ...read,
+          type: 'storage.transfer.start',
+          transferId: crypto.randomUUID(),
+          byteLength: 0,
+          chunkCount: 0,
+          found: false,
+        }),
+      );
+      await held.started;
+      client.close();
+      await waitForClose(client);
+      const resumed = await harness.connect('owner');
+      const replay = collectMessages(resumed);
+      resumed.send(JSON.stringify({ type: 'run.resume', runId: accepted.runId, lastSequence: 0 }));
+      await replay.next('action.accepted');
+      held.release();
+      const terminal = await replay.nextOf(['action.failed', 'action.completed']);
+      assert.equal(terminal.type, 'action.failed');
+      assert.equal(terminal.code, 'storage_unavailable');
+    } finally {
+      held.release();
+    }
+  });
+
+  async function storageReader(maxBrowserStorageActiveBytes?: number) {
+    const harness = await createHarness(makeStoredValueProject('get'), undefined, { maxBrowserStorageActiveBytes });
+    const client = await harness.connect('owner', true, [RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY]);
+    const events = collectMessages(client);
+    const read = async (requestId: string) => {
+      client.send(JSON.stringify({ ...makeStartMessage(requestId), storageRpcVersion: 2 }));
+      const request = await events.next('storage.get');
+      const transferId = crypto.randomUUID();
+      const bytes = new TextEncoder().encode('"ok"');
+      return {
+        runId: request.runId,
+        header: JSON.stringify({
+          ...request,
+          type: 'storage.transfer.start',
+          transferId,
+          byteLength: bytes.length,
+          chunkCount: 1,
+          found: true,
+        }),
+        frame: encodeRivetWebAppStorageBinaryFrame(request.storageSessionId, transferId, 0, bytes),
+      };
+    };
+    return { harness, client, events, read };
+  }
+
+  void it('discards late storage replies after cancellation only on the original socket', async () => {
+    const { harness, client, events, read } = await storageReader();
+    const stale = await read('cancelled');
+    client.send(JSON.stringify({ type: 'action.cancel', runId: stale.runId }));
+    await events.next('action.cancelled');
+    const current = await read('current');
+    for (const reply of [stale, current]) {
+      client.send(reply.header);
+      client.send(reply.frame);
+    }
+    assert.equal((await events.next('action.completed')).requestId, 'current');
+
+    const other = await harness.connect('owner', true, [RIVET_WEB_APP_BROWSER_STORAGE_RPC_CAPABILITY]);
+    other.send(stale.frame);
+    assert.equal((await waitForClose(other)).code, 1002);
+  });
+
+  void it('drains a capacity-rejected read while a sibling transfer completes on the same socket', async () => {
+    const { client, events, read } = await storageReader(4);
+    const first = await read('first');
+    client.send(first.header);
+    const second = await read('second');
+    client.send(second.header);
+    client.send(second.frame);
+    assert.equal((await events.next('action.failed')).requestId, 'second');
+    client.send(first.frame);
+    assert.equal((await events.next('action.completed')).requestId, 'first');
+    assert.equal(client.readyState, WebSocket.OPEN);
   });
 
   void it('keeps a storage-free RPC-v2 action live across a browser disconnect', async () => {
@@ -3182,12 +3547,12 @@ function makeHeldAction() {
   const started = createDeferred<void>();
   const completion = createDeferred<void>();
   let signal: AbortSignal | undefined;
-  const project = makeExternalStatusProject();
-  const node = project.graphs[project.metadata.mainGraphId!]!.nodes.find((candidate) => candidate.type === 'externalCall')!;
-  (node.data as { functionName: string }).functionName = 'holdAction';
+  const project = makeExternalStatusProject('holdAction');
   return {
     project,
-    get signal() { return signal; },
+    get signal() {
+      return signal;
+    },
     started: started.promise,
     release: () => completion.resolve(),
     options: {
