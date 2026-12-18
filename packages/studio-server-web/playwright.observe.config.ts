@@ -43,6 +43,10 @@ export default defineConfig({
       height: 1000,
     },
     launchOptions: {
+      // Resolve only the live callParent demo hosts, inside this browser process.
+      args: process.env.PLAYWRIGHT_CALL_PARENT_PORT
+        ? ['--host-resolver-rules=MAP reader.test 127.0.0.1, MAP rivet.example 127.0.0.1']
+        : [],
       slowMo: Number.isFinite(slowMo) ? slowMo : 300,
       executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined,
     },

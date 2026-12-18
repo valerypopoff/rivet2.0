@@ -1,0 +1,87 @@
+version: 4
+data:
+  graphs:
+    ask-parent:
+      metadata:
+        description: Request chapter data from the website. Only the parent can supply
+          the receipt displayed by the workflow.
+        id: ask-parent
+        name: Ask the parent page
+      nodes:
+        '[answer]:graphOutput "Workflow result"':
+          data:
+            dataType: string
+            id: answer
+          visualData: 1460/0/285/null//
+        '[arguments]:object "Build the request"':
+          data:
+            jsonTemplate: |-
+              [
+                "getData",
+                {
+                  "chapter": 5,
+                  "question": "{{question}}"
+                }
+              ]
+          outgoingConnections:
+            - output->"Ask the parent page" parent/arguments
+          visualData: 365/0/285/null//
+        '[format]:text "Read the reply"':
+          data:
+            normalizeLineEndings: true
+            text: |-
+              {{reply.text}}
+
+              Receipt {{reply.receipt}}
+          outgoingConnections:
+            - output->"Workflow result" answer/value
+          visualData: 1095/0/285/null//
+        '[parent]:externalCall "Ask the parent page"':
+          data:
+            functionName: callParent
+            useErrorOutput: false
+            useFunctionNameInput: false
+          outgoingConnections:
+            - result->"Read the reply" format/reply
+          visualData: 730/0/285/null//
+        '[question]:graphInput "Question"':
+          data:
+            dataType: string
+            id: question
+          outgoingConnections:
+            - data->"Build the request" arguments/question
+          visualData: 0/0/285/null//
+  metadata:
+    description: Test a round trip between a workflow and an embedding website.
+    id: example-call-parent-tB8v6q
+    mainGraphId: ask-parent
+    title: Call Parent
+  plugins: []
+  references: []
+  uiGraphs:
+    parent-demo:
+      components:
+        - defaultValue: What happens in chapter 5?
+          id: question-input
+          label: Question for the parent page
+          stateKey: question
+          type: input
+        - action:
+            graphId: ask-parent
+            inputMappings:
+              - inputKey: question
+                stateKey: question
+            outputs:
+              - outputKey: answer
+                stateKey: result
+            type: runGraph
+          id: request
+          label: Ask parent
+          type: button
+        - id: result
+          label: Workflow result
+          renderAs: text
+          stateKey: result
+          type: output
+      id: parent-demo
+      name: Call Parent

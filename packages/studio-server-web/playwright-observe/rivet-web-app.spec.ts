@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { UiGraph } from '../../core/src/model/UiGraph';
 import { getUiGraphChatMessagesStateKey } from '../../core/src/model/UiGraph';
 import {
@@ -859,6 +859,60 @@ test('callParent uses one reply port per request in a cross-origin iframe', asyn
     ),
   );
 });
+
+test('live callParent workflow uses each reply across sites and ports', async ({ page, baseURL }) => {
+  const port = process.env.PLAYWRIGHT_CALL_PARENT_PORT;
+  test.skip(!port, 'Requires the local examples/call-parent website and published demo app');
+  expect(port, 'PLAYWRIGHT_CALL_PARENT_PORT must be a port number').toMatch(/^[1-9]\d{0,4}$/);
+  expect(Number(port)).toBeLessThanOrEqual(65535);
+  const rivet = new URL(baseURL!);
+  expect(rivet.protocol).toBe('http:');
+  expect(['127.0.0.1', 'localhost']).toContain(rivet.hostname);
+  const cases = [
+    [rivet.hostname, rivet.hostname, 'same-site'],
+    ['reader.localhost', 'rivet.localhost', 'cross-site'],
+    // Chromium omits Fetch Metadata on ordinary HTTP test domains.
+    ['reader.test', 'rivet.example', null],
+  ] as const;
+  for (const [parentHost, appHost, site] of cases) {
+    await test.step(`${parentHost} embeds ${appHost}`, async () => {
+      const parent = new URL(`http://${parentHost}:${port}/`);
+      parent.searchParams.set('rivetPort', rivet.port || '80');
+      const app = new URL('/apps/call-parent-demo', rivet.origin);
+      app.hostname = appHost;
+      expect(parent.origin).not.toBe(app.origin);
+
+      const [request] = await Promise.all([page.waitForRequest(app.href, { timeout: 10_000 }), page.goto(parent.href)]);
+      expect(request.isNavigationRequest()).toBe(true);
+      expect(request.frame().url()).toBe(app.href);
+      if (site) expect(await request.headerValue('sec-fetch-site')).toBe(site);
+      await checkParentReplies(page);
+    });
+  }
+});
+
+async function checkParentReplies(page: Page) {
+  const app = page.frameLocator('#assistant');
+  const receipts = new Set<string>();
+  for (const turn of [1, 2]) {
+    const question = `Reader asks "Where is the map?" · ${turn}`;
+    const text = `Chapter 5 — ${crypto.randomUUID()}`;
+    await page.getByLabel('Reply to the next request').fill(text);
+    await app.getByRole('textbox').fill(question);
+    await app.getByRole('button', { name: 'Ask parent' }).click();
+
+    await expect(page.locator('#reply')).toContainText(text);
+    expect(JSON.parse(await page.locator('#request').innerText())).toEqual({
+      method: 'getData',
+      params: { chapter: 5, question },
+    });
+    const reply = JSON.parse(await page.locator('#reply').innerText());
+    expect(reply).toEqual({ text, receipt: expect.any(String) });
+    receipts.add(reply.receipt);
+    await expect(app.getByText(`${text} Receipt ${reply.receipt}`, { exact: true })).toBeVisible();
+  }
+  expect(receipts.size).toBe(2);
+}
 
 test('Rivet web app warns when IndexedDB is unavailable', async ({ browser }) => {
   const context = await browser.newContext();

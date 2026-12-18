@@ -1650,7 +1650,10 @@ dependencies. A new Decision AI provider in Core can also give Desktop and
 App Executor new capabilities.
 
 Use a patch for compatible fixes and a minor bump for compatible features.
-Updates to existing documentation pages can ship as a Docs patch.
+Assess what each host exposes. For example, `callParent` adds a capability to
+the Node WebSocket host and Studio Server. Desktop previews and the App
+Executor can ship fixes from the same changeset without offering iframe
+parent calls. Updates to existing documentation pages can ship as a Docs patch.
 
 | Release track | What to update and verify |
 | --- | --- |

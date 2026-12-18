@@ -1,6 +1,6 @@
 ---
 title: 'Rivet Web Apps'
-description: 'Build a form or chat assistant, publish it on Rivet Studio Server, and use storageScope in an iframe to keep separate conversations for each page.'
+description: 'Publish a form or chat assistant on Rivet Studio Server, separate iframe conversations with storageScope, and request data from the parent page with callParent.'
 ---
 
 A Rivet web app gives people a way to run your graphs from a browser. You can
@@ -11,6 +11,7 @@ same project.
 - To build your first app, start with a [form](#build-your-first-form-app) or a [chat assistant](#building-a-chat-app).
 - To share it, [publish it on Rivet Studio Server](#publishing-on-rivet-studio-server) or [serve it locally](#serving-locally).
 - To put the same assistant on several pages, [embed it in an iframe with `storageScope`](#keeping-separate-chats-per-page).
+- To ask the website for data during a run, [use `callParent`](#request-data-from-the-parent-website).
 - To understand what survives a reload or **New chat**, see [what the browser remembers](#what-the-browser-remembers).
 
 ## Before You Build
@@ -228,6 +229,7 @@ for story 42, use the story's stable ID as the scope.
 
 ```html
 <iframe
+  id="assistant"
   title="Story assistant"
   src="https://rivet.example.com/apps/chat-with-a-book?storageScope=story-42"
   width="100%"
@@ -296,41 +298,68 @@ then return to story 42 and reload. Check that its first conversation and draft
 return. Open the original URL without `storageScope` to check that its earlier
 history is still available.
 
-### Request data from the parent website
+## Request data from the parent website
 
-Use an **External Call** node named `callParent` in a Button or Chat workflow.
-The node waits for the embedding page to reply. This requires an iframe and
-WebSocket actions, as provided by Studio Server. Test in the embedded app.
-Opening the app directly, running the graph on the canvas, and HTTP-only
-`serve-app` sessions have no parent connection.
+Use **`callParent(method, params)`** when a Button or Chat workflow needs
+information from the page that embeds the app. For example, a book assistant
+can ask the reader's website for chapter 5 and use the returned text in a
+prompt. The workflow waits for the reply.
 
-1. Set **Function Name** to `callParent`.
-2. Connect a string such as `getData` to **Arguments**. To include parameters,
-   send an `any[]` containing the method and a JSON value. For example, a Code
-   node with output `output1` can return the following value.
+Run the app in an iframe with WebSocket actions, as provided by Studio Server.
+The editor preview, a direct visit to the app URL, and HTTP-only `serve-app`
+sessions have no parent connection. `storageScope` is optional and independent
+of the request.
 
-   ```js
-   return { output1: { type: 'any[]', value: ['getData', { chapter: 5 }] } };
+### Configure the workflow
+
+Rivet provides the function automatically. Add an
+[External Call](../node-reference/external-call.mdx) node and set
+**Function Name** to just `callParent`. Use the single **Arguments** input
+for the following values, in order.
+
+| Position | Argument | What to send |
+| --- | --- | --- |
+| 1 | `method` (required) | A nonempty string your website recognizes, such as `getData`. You choose the name. |
+| 2 | `params` (optional) | One JSON value. Group multiple fields in an object. The website receives `null` if you omit it. |
+
+1. Add an [Object](../node-reference/object.mdx) node. Set **JSON Template** to the following array.
+
+   ```json
+   ["getData", { "chapter": 5 }]
    ```
 
-3. Connect **Result** to the next node. Enable the error output to provide
-   a fallback if the request fails or the parent doesn't reply within 30 seconds.
+2. Connect **Object → Output** to **External Call → Arguments**. Rivet passes
+   the two array items as separate arguments. A Text node containing the
+   entire JSON example would send one string. For a method with no parameters,
+   use `["getData"]` or connect a Text node containing just `getData`.
+3. Connect **Result** to the next node. For the reply below, use
+   [Extract Object Path](../node-reference/extract-object-path.mdx) with
+   **Path** set to `$.text`. Connect **Match** to your prompt.
 
-On the parent site, register a listener for the iframe from the previous
-example. Replace the origin and implement `readAuthorizedChapter` using your
-site's signed-in reader and current story. Send one JSON-compatible value on
-the supplied port. Each request gets its own port.
+### Reply from the parent page
+
+Rivet creates a new `MessageChannel` for each call. The iframe calls
+`window.parent.postMessage({ method, params }, '*', [channel.port2])`
+automatically. The parent receives the request in `event.data` and a reply
+port in `event.ports[0]`. **Send the reply with `port.postMessage(value)`.**
+Returning a value from the listener or posting a message to the iframe
+window leaves the workflow waiting.
+
+Put this script on the parent website after the [iframe](#set-storagescope-on-an-iframe)
+with `id="assistant"`. Replace `https://rivet.example.com` with the exact origin
+of your Rivet app, including the port if needed and omitting the path.
 
 ```js
 const frame = document.getElementById('assistant');
-window.addEventListener('message', async (event) => {
+window.addEventListener('message', (event) => {
   if (event.origin !== 'https://rivet.example.com' || event.source !== frame.contentWindow) return;
   const port = event.ports[0];
   if (!port || event.data?.method !== 'getData') return;
+
   const chapter = event.data.params?.chapter ?? 1;
   try {
     if (!Number.isSafeInteger(chapter) || chapter < 1) throw new Error('Invalid chapter');
-    const text = await readAuthorizedChapter(chapter);
+    const text = 'Sample text for chapter ' + chapter + '.';
     port.postMessage({ text });
   } catch {
     port.postMessage({ error: 'Chapter unavailable' });
@@ -340,12 +369,11 @@ window.addEventListener('message', async (event) => {
 });
 ```
 
-The graph receives the object as **Result**. Check for an `error` field in
-your graph if you use this example. It is an ordinary reply. A missing reply
-causes a timeout. Avoid retrying operations with side effects automatically.
-Each action can have up to 16 calls in progress. Keep each request and reply
-under 512 KiB including the message wrapper. The server may have a smaller
-limit for replies.
+Run the embedded app. The parent receives `{"method":"getData","params":{"chapter":5}}`.
+**Result** receives `{"text":"Sample text for chapter 5."}`. To fetch real
+data, make the listener `async` and replace the sample text assignment with
+`const text = await readAuthorizedChapter(chapter);`. Implement that lookup
+on your site using the signed-in reader and the current story.
 
 :::warning
 Rivet sends the method and parameters to **any embedding parent**. Web app
@@ -354,6 +382,19 @@ website. Keep secrets out of requests and treat replies as untrusted input.
 The host must check permissions before disclosing data. An origin check alone
 cannot distinguish different apps served from the same origin.
 :::
+
+### Handle replies and failures
+
+- The first JSON-compatible reply on each port becomes **Result**. Concurrent
+  calls can finish in any order. Each has its own port, so you can omit request IDs.
+- A reply such as `{"error":"Chapter unavailable"}` is still a **Result**.
+  Check `$.error` in the workflow if your website uses that format.
+- Enable **Use Error Output** to handle an invalid reply, a lost connection,
+  or a timeout on **Error**. Rivet waits up to 30 seconds. A reconnect never
+  repeats the parent call. The website may already have acted on it.
+- Each action can have up to 16 calls in progress. Keep each request and reply
+  under 512 KiB including the message wrapper. The server may have a smaller
+  limit for replies.
 
 ## Previewing Locally
 
@@ -454,6 +495,7 @@ host-managed persistence, see the [Node handler reference](../api-reference/node
 | History looks empty after a change | Compare the app host, path, app ID, scope spelling, and browser profile. Try the old link before clearing any site data. A renamed app URL or a draft link selects different storage. |
 | A browser storage warning appears | Copy any irreplaceable messages or drafts before reloading. Check available space and site storage permissions. If saved Chat cannot be read, Rivet leaves it untouched and keeps new chat changes in memory until reload. |
 | An iframe asks visitors to sign in | Open the published link directly and check the app's access settings. Under OAuth, an empty private list denies access. Confirm the iframe uses the published URL. |
+| `callParent` times out | Check the parent listener's origin, iframe and method checks. Send the reply on the [port supplied with that request](#reply-from-the-parent-page). |
 | The app says it was updated | Copy any unsaved form values and choose **Reload** to load the current version. |
 | A manually edited project fails to open | Use the reported app, component index, and field to repair the file. Rivet repairs missing or duplicate legacy component IDs automatically. |
 

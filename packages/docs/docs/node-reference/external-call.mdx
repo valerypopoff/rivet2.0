@@ -57,10 +57,17 @@ progress and does not require a host-provided external function.
 
 ### Request data from an embedding page
 
-In a Rivet web app embedded in an iframe with WebSocket actions, use
-`callParent` with a method string or an array containing the method and JSON
-parameters. The parent replies on a dedicated MessageChannel port. See
-[the workflow and parent listener example](../user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
+Set **Function Name** to `callParent` in an iframe running a web app with
+WebSocket actions. The built-in function takes a required method name and
+an optional JSON value. Connect an [Object node](./object.mdx) with the
+JSON template `["getData", {"chapter": 5}]` to **Arguments**. To omit the
+second argument, pass `["getData"]`. The parent then receives `params: null`.
+
+Rivet sends `{ method, params }` to the immediate parent with `window.parent.postMessage`.
+The parent replies with `event.ports[0].postMessage(value)` on a dedicated
+`MessageChannel`. The first reply becomes **Result**. Enable **Use Error Output**
+to handle the 30-second timeout. See the
+[workflow setup and parent page script](../user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
 
 ### Stored values
 

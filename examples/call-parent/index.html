@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rivet · callParent demo</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f3f5f8;
+        color: #172235;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 1120px;
+        margin: auto;
+        padding: clamp(20px, 5vw, 66px) 24px;
+      }
+      h1 {
+        margin: 0;
+        font-size: clamp(26px, 4vw, 38px);
+        letter-spacing: -0.04em;
+      }
+      p {
+        margin: 8px 0 28px;
+        color: #465570;
+      }
+      article {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px;
+      }
+      section {
+        min-width: 0;
+        overflow: hidden;
+        background: white;
+        border: 1px solid #d7dee8;
+        border-radius: 14px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 16px 22px;
+        border-bottom: 1px solid #e5e9f0;
+      }
+      h2 {
+        font-size: 18px;
+        margin: 0;
+      }
+      small {
+        color: #54647c;
+      }
+      section > div,
+      aside {
+        padding: 18px 22px;
+      }
+      label,
+      h3 {
+        display: block;
+        font-size: 14px;
+        margin: 0 0 8px;
+        font-weight: 600;
+      }
+      input {
+        width: 100%;
+        border: 1px solid #b1bfd3;
+        border-radius: 7px;
+        color: inherit;
+        padding: 10px;
+        font: inherit;
+      }
+      input:focus-visible {
+        outline: 2px solid #385bcc;
+      }
+      aside {
+        padding-top: 0;
+      }
+      pre {
+        margin: 0;
+        padding: 14px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        color: #24437c;
+        background: #f0f4fb;
+        border-radius: 8px;
+        font:
+          14px/1.55 ui-monospace,
+          monospace;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 100%;
+        min-height: 420px;
+        border: 0;
+      }
+      section:has(iframe) {
+        display: flex;
+        flex-direction: column;
+      }
+      @media (max-width: 800px) {
+        article {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Rivet · callParent</h1>
+      <p>
+        Edit the reply, then click <strong>Ask parent</strong> in the web app. Compare the receipt in the reply with the
+        one in the workflow result.
+      </p>
+      <article>
+        <section>
+          <header>
+            <h2>Parent page</h2>
+            <small id="parent-origin"></small>
+          </header>
+          <div>
+            <label for="answer">Reply to the next request</label>
+            <input id="answer" value="The reader discovers a hidden map." maxlength="250" />
+          </div>
+          <aside>
+            <h3>Received from the iframe</h3>
+            <pre id="request">Waiting for a request…</pre>
+          </aside>
+          <aside aria-live="polite">
+            <h3>Sent through the reply port</h3>
+            <pre id="reply">Waiting for a request…</pre>
+          </aside>
+        </section>
+        <section>
+          <header>
+            <h2>Rivet web app</h2>
+            <small id="app-origin"></small>
+          </header>
+          <iframe id="assistant" title="Rivet web app"></iframe>
+        </section>
+      </article>
+    </main>
+    <script>
+      const frame = document.querySelector('#assistant');
+      const app = new URL('/apps/call-parent-demo', location.origin);
+      // Chromium resolves *.localhost to loopback. The other pair uses browser-local DNS overrides.
+      if (location.hostname === 'reader.localhost') app.hostname = 'rivet.localhost';
+      if (location.hostname === 'reader.test') app.hostname = 'rivet.example';
+      app.port = new URLSearchParams(location.search).get('rivetPort') || '8081';
+      document.querySelector('#parent-origin').textContent = location.origin;
+      document.querySelector('#app-origin').textContent = app.origin;
+
+      window.addEventListener('message', (event) => {
+        if (event.origin !== app.origin || event.source !== frame.contentWindow) return;
+        const port = event.ports[0];
+        const { method, params } = event.data ?? {};
+        if (!port || method !== 'getData' || params?.chapter !== 5 || typeof params.question !== 'string') return;
+
+        document.querySelector('#request').textContent = JSON.stringify(event.data, null, 2);
+        const receipt = crypto.getRandomValues(new Uint32Array(4)).join('-');
+        const reply = { text: document.querySelector('#answer').value, receipt };
+        port.postMessage(reply);
+        port.close();
+        document.querySelector('#reply').textContent = JSON.stringify(reply, null, 2);
+      });
+      frame.src = app.href;
+    </script>
+  </body>
+</html>

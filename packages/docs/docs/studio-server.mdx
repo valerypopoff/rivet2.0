@@ -464,7 +464,9 @@ The default published link is `/apps/chat-with-a-book`. To add it to a website,
 use that link as the iframe's `src`. Add `?storageScope=story-42` to give each
 story its own conversation and browser-backed Stored Values. See
 [embedding a web app in an iframe](./user-guide/rivet-web-apps.md#keeping-separate-chats-per-page)
-for a working example and instructions for switching pages.
+for a working example and instructions for switching pages. To request
+data from the embedding page during a workflow, use
+[`callParent` and a parent-page message listener](./user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
 
 ### Choose who can open the app
 
