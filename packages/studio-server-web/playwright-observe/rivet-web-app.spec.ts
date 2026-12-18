@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
 import type { UiGraph } from '../../core/src/model/UiGraph';
 import { getUiGraphChatMessagesStateKey } from '../../core/src/model/UiGraph';
 import {
@@ -155,6 +155,24 @@ function getLegacyChatState(): Record<string, unknown> {
     ],
     [`__rivet_chat_${CHAT_COMPONENT_ID}_pins`]: [1],
   };
+}
+
+async function mockChatReplies(context: BrowserContext) {
+  const messagesKey = getUiGraphChatMessagesStateKey(CHAT_UI_GRAPH.components[0]!.id);
+  const snapshots: unknown[] = [];
+  await context.route('http://example.test/actions/chat', (route) => {
+    const { state, storage } = route.request().postDataJSON();
+    snapshots.push(storage);
+    const messages = state[messagesKey];
+    const question = messages.at(-1).content;
+    return route.fulfill({
+      json: {
+        statePatch: { [messagesKey]: [...messages, { role: 'assistant', content: `Reply to ${question}` }] },
+        storagePatch: { question },
+      },
+    });
+  });
+  return snapshots;
 }
 
 function createLogoutControlHtml(): string {
@@ -542,12 +560,16 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
       value: JSON.stringify(getLegacyChatState()),
     },
   );
-  await context.route(appUrl, async (route) => {
+  await context.route(`${appUrl}**`, async (route) => {
     await route.fulfill({ body: createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS), contentType: 'text/html', status: 200 });
   });
 
-  await page.goto(appUrl);
   const firstComposer = page.locator('.rivet-web-app-chat-composer textarea');
+  await page.goto(`${appUrl}?storageScope=first-story`);
+  await expect(firstComposer).toHaveValue('');
+  await expect(page.locator('.rivet-web-app-chat-message')).toHaveCount(0);
+
+  await page.goto(appUrl);
   await expect(firstComposer).toHaveValue('Migrated draft');
   await expect(page.getByText('Migrated question', { exact: true })).toBeVisible();
   await expect(page.getByText('Migrated answer', { exact: true })).toBeVisible();
@@ -566,7 +588,7 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
   await expect(pinnedResponsesButton).toBeVisible();
 
   const secondPage = await context.newPage();
-  await secondPage.goto(appUrl);
+  await secondPage.goto(`${appUrl}?view=other&storageScope=`);
   const secondComposer = secondPage.locator('.rivet-web-app-chat-composer textarea');
   await expect(secondComposer).toHaveValue('Migrated draft');
 
@@ -582,6 +604,80 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
   await page.locator('.rivet-web-app-chat-composer textarea').fill('Updated in the first tab');
   await expect(secondComposer).toHaveValue('Updated in the first tab');
   await secondPage.close();
+});
+
+test('embedded Chat restores each story by iframe storageScope, including its Stored Values', async ({ page }) => {
+  const host = 'http://constructor.example.test/story';
+  const app = 'http://example.test/apps/chat';
+  const html = createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS);
+  await page.route(`${host}/*`, (route) => {
+    const story = route.request().url().split('/').pop();
+    const src = `${app}?storageScope=${story}`;
+    return route.fulfill({
+      contentType: 'text/html',
+      body: `<iframe id="chat" src="${src}"></iframe><iframe id="mirror" src="${src}&amp;view=other"></iframe>`,
+    });
+  });
+  await page.route(`${app}**`, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+  const snapshots = await mockChatReplies(page.context());
+
+  const chat = page.frameLocator('#chat');
+  const mirror = page.frameLocator('#mirror');
+  const ask = async (question: string) => {
+    await expect(mirror.getByLabel('Message', { exact: true })).toBeVisible();
+    await chat.getByLabel('Message', { exact: true }).fill(question);
+    await chat.getByRole('button', { name: 'Send message' }).click();
+    // The second frame sees a reply only once the first frame has committed it.
+    await expect(mirror.getByText(`Reply to ${question}`, { exact: true })).toBeVisible();
+  };
+  await page.goto(`${host}/one`);
+  await ask('First');
+  await page.goto(`${host}/two`);
+  await expect(chat.getByLabel('Message', { exact: true })).toBeVisible();
+  await expect(chat.locator('.rivet-web-app-chat-message')).toHaveCount(0);
+  await ask('Second');
+  await page.goto(`${host}/one`);
+  await expect(chat.getByText('Reply to First', { exact: true })).toBeVisible();
+  await expect(chat.getByText('Reply to Second', { exact: true })).toHaveCount(0);
+  await ask('Follow up');
+  expect(snapshots).toEqual([{}, {}, { question: 'First' }]);
+});
+
+test('an unreadable chat opens in memory without replacing saved history or blocking Stored Values', async ({
+  context,
+  page,
+}) => {
+  const app = new URL('http://example.test/apps/chat?storageScope=story');
+  const html = createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS);
+  await context.route(app.href, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+  await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), {
+    key: getUiGraphChatStorageKey(CHAT_UI_GRAPH, app)!,
+    value: JSON.stringify(getLegacyChatState()),
+  });
+  await page.goto(app.href);
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Migrated draft');
+
+  const affected = await context.newPage();
+  await affected.addInitScript(() => {
+    // Simulate missing chunks for just this tab, leaving the real saved record available for verification.
+    const getAll = IDBIndex.prototype.getAll;
+    IDBIndex.prototype.getAll = function (range, count) {
+      const chat = range instanceof IDBKeyRange && String(range.lower[0]).includes('\u0000chat-state\u0000');
+      return getAll.call(this, chat ? 'missing' : range, count);
+    };
+  });
+  const snapshots = await mockChatReplies(context);
+  await affected.goto(app.href);
+  await expect(affected.getByRole('alert')).toContainText('Saved chat could not be read');
+  await affected.getByLabel('Message', { exact: true }).fill('Temporary question');
+  await affected.getByRole('button', { name: 'Send message' }).click();
+  await expect(affected.getByText('Reply to Temporary question', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Migrated draft');
+  await expect(page.getByText('Migrated answer', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Reply to Migrated draft', { exact: true })).toBeVisible();
+  expect(snapshots).toEqual([{}, { question: 'Temporary question' }]);
 });
 
 test('Rivet web app warns when IndexedDB is unavailable', async ({ browser }) => {

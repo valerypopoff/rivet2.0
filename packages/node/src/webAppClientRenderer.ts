@@ -20,7 +20,6 @@ import {
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagePresentations,
   getUiGraphChatMessagesStateKey,
-  getUiGraphChatPinsStateKey,
   getUiGraphChatPersistentState,
   hasUiGraphChatPersistentStateChanged,
   highlightUiGraphChatSearchMatches,
@@ -428,6 +427,7 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
   let chatScrollRenderStates = new Map<string, ChatScrollRenderState>();
   const browserPersistence = new UiGraphBrowserPersistence(config.uiGraph);
   await browserPersistence.initialize();
+  const storedChatState = await browserPersistence.loadChatState();
   let storageWarning: UiGraphBrowserPersistenceWarning | undefined = browserPersistence.warning;
   const hostedBrowserStorage = {
     clearTransportIncompatibility: () => browserPersistence.clearTransportIncompatibility(),
@@ -437,7 +437,6 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
       void (await browserPersistence.applyStoredValuePatch(patch, { requireDurable: true })),
     reportTransportIncompatibility: (message: string) => browserPersistence.reportTransportIncompatibility(message),
   };
-  const storedChatState = await browserPersistence.loadChatState();
   const interactionController = createUiGraphInteractionController(config.uiGraph, {
     initialState: { ...config.initialState, ...storedChatState },
   });
@@ -1775,28 +1774,15 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     storageWarning = warning;
     render();
   });
-  browserPersistence.subscribe((change) => {
-    if (change.namespace !== 'chat-state') return;
-    void browserPersistence
-      .loadChatState()
-      .then((nextChatState) => {
-        const patch: Record<string, unknown> = {};
-        for (const component of config.uiGraph.components) {
-          if (component.type !== 'chat') continue;
-          const draftKey = getUiGraphChatDraftStateKey(component.id);
-          const messagesKey = getUiGraphChatMessagesStateKey(component.id);
-          const pinsKey = getUiGraphChatPinsStateKey(component.id);
-          patch[draftKey] = nextChatState[draftKey] ?? '';
-          patch[messagesKey] = nextChatState[messagesKey] ?? [];
-          patch[pinsKey] = nextChatState[pinsKey] ?? [];
-        }
-        isRestoringChatState = true;
-        interactionController.updateStatePatch(patch);
-        persistedChatState = interactionController.getSnapshot().state;
-        isRestoringChatState = false;
-        render();
-      })
-      .catch(() => undefined);
+  browserPersistence.subscribeChatState((patch) => {
+    isRestoringChatState = true;
+    try {
+      interactionController.updateStatePatch(patch);
+      persistedChatState = interactionController.getSnapshot().state;
+    } finally {
+      isRestoringChatState = false;
+    }
+    render();
   });
   window.addEventListener('pagehide', (event) => {
     if (actionRunner.survivesPageDetach) {

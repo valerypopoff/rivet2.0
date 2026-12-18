@@ -451,14 +451,70 @@ part of the developer UI. The single web server is a separate availability limit
 
 ## Publish a web app
 
-Create a web app in the project, save it, then open **Project settings → Web apps** to publish it independently of the workflow endpoint. Each published app gets `/apps/<slug>` by default, pinned to the saved version captured when you clicked **Publish** or **Update**. When the project has later saved changes and still contains that web app, `/apps-latest/<slug>` serves its latest saved draft. The dialog links to these routes and reports unpublished changes. Unpublishing one app does not delete its design from the project or unpublish the workflow endpoint. See [Rivet Web Apps](./user-guide/rivet-web-apps.md) for building and using one.
+[Build a form or chat assistant](./user-guide/rivet-web-apps.md) and save the
+project. Each web app has its own URL, access settings, and published version.
+You can publish it independently of the project's workflow endpoint.
 
-This pins the app's own project revision, not a complete dependency release.
-Cross-project **Saved latest** references still follow later saves, and
-**Published** references follow the selected project's publication. Changing or
-deleting those dependencies can therefore affect an already-published app, even
-when its own project has not changed. Putting the projects in one bundle does not
-freeze them. The endpoint's revision history applies only to the endpoint;
-each web app is published and updated independently.
+1. Open **Project settings → Web apps** and find the app by name.
+2. Enter a unique URL name such as `chat-with-a-book`. Use letters, numbers, and hyphens. Names are case-insensitive and `auth` is reserved.
+3. If the server uses OAuth, [choose who can open the app](#choose-who-can-open-the-app).
+4. Click **Publish** and open the link shown below the app. Test it as a visitor before sharing it.
 
-If the server uses OAuth for web apps, the **Allowed emails** field controls which signed-in users can open each published app. An empty list denies all signed-in OAuth users. **Save access** applies an access-list change immediately without republishing the app. Web-app publishing and access changes use the same stale-state protection as workflow endpoints: on a conflict, refresh and review before a deliberate retry.
+The default published link is `/apps/chat-with-a-book`. To add it to a website,
+use that link as the iframe's `src`. Add `?storageScope=story-42` to give each
+story its own conversation and browser-backed Stored Values. See
+[embedding a web app in an iframe](./user-guide/rivet-web-apps.md#keeping-separate-chats-per-page)
+for a working example and instructions for switching pages.
+
+### Choose who can open the app
+
+The server administrator selects the web app authentication mode in **Server
+Settings → Web apps → Auth**. In **Key** mode visitors enter the Rivet key.
+**No gate** leaves web app routes open at the server and is intended for use
+behind another access-control layer.
+
+In **OAuth** mode, each app has its own controls in **Project settings → Web apps**.
+
+- **Allowed emails** lets the listed visitors sign in. Enter one address per line. An empty private list denies all signed-in OAuth visitors.
+- **Allow public access** lets anyone with the published link open the app and run its actions without signing in. The checkbox hides the email list and preserves its addresses. Clear the checkbox to restore the restrictions.
+- For an existing publication, click **Save access** to apply access changes immediately without publishing any draft changes. For a new app, click **Publish**.
+
+Public access applies only to that app's published URL. Its latest saved draft
+still requires an allowed email under OAuth. Other web apps, the workflow
+endpoint, and the server dashboard keep their own access rules.
+
+Before making an app public, review the data it displays, progress messages,
+response inspection details, and actions it can perform. Anyone with the link
+can trigger those actions, including paid model calls, even outside the
+embedding website. The iframe and `storageScope` add no access restrictions.
+
+### Test, update, or unpublish
+
+| App status | What to do |
+| --- | --- |
+| **Not published** | Choose a URL and access settings, then click **Publish**. |
+| **Published** | Visitors use the version captured by the last **Publish** or **Update**. |
+| **Unpublished changes** | Save your work, open the latest draft link if available, test it, and click **Update** when ready. |
+
+The latest draft link defaults to `/apps-latest/chat-with-a-book`. It follows
+saved changes and has its own browser history. The dialog shows this link
+when the app has unpublished changes and still exists in the saved project.
+Use the links in the dialog if your administrator customized the route prefixes
+under **Server Settings → Web apps → Routes**. If another editor changed the
+project or publication, refresh and review the new version before retrying.
+
+Publishing captures the app's own project revision. Cross-project **Saved latest**
+references still follow later saves, and **Published** references follow the
+other project's publication. Changes to those dependencies can affect a live
+app even inside a bundle. Rolling back a workflow endpoint leaves web apps
+unchanged.
+
+Use **Unpublish** to remove the app's routes while keeping its design in the
+project. Deleting the design from the draft alone leaves the published version
+live. You can still change its access or unpublish it. Restore the design to
+update its URL or publish a new version.
+
+When a visitor loses access or the app is unpublished, the server blocks new
+starts, cancellations, and reconnects from that page. Already accepted work
+can finish. If you update the same app, ask visitors to reload to pick up the
+new version.

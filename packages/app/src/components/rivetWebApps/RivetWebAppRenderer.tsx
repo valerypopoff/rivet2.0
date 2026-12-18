@@ -39,7 +39,6 @@ import {
   createUiGraphChatSubmissionStatePatch,
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagesStateKey,
-  getUiGraphChatPinsStateKey,
   getUiGraphComponentRenderModel,
   getUiGraphProgressiveJsonOutputChunks,
   normalizeUiGraph,
@@ -180,9 +179,9 @@ function useUiGraphChatBrowserPersistence(
     void (async () => {
       await persistence.initialize();
       if (!active) return;
-      setWarning(persistence.warning);
       const storedState = await persistence.loadChatState();
       if (!active) return;
+      setWarning(persistence.warning);
       const currentState = interactionController.getSnapshot().state;
       const currentPersistentState = getUiGraphChatPersistentState(uiGraph, currentState);
       if (Object.keys(currentPersistentState).length === 0 && Object.keys(storedState).length > 0) {
@@ -199,28 +198,14 @@ function useUiGraphChatBrowserPersistence(
         }
         previousState = nextState;
       });
-      disposeCrossTabSubscription = persistence.subscribe((change) => {
-        if (change.namespace !== 'chat-state') return;
-        void persistence
-          .loadChatState()
-          .then((nextChatState) => {
-            if (!active) return;
-            const patch: Record<string, unknown> = {};
-            for (const component of uiGraph.components) {
-              if (component.type !== 'chat') continue;
-              const draftKey = getUiGraphChatDraftStateKey(component.id);
-              const messagesKey = getUiGraphChatMessagesStateKey(component.id);
-              const pinsKey = getUiGraphChatPinsStateKey(component.id);
-              patch[draftKey] = nextChatState[draftKey] ?? '';
-              patch[messagesKey] = nextChatState[messagesKey] ?? [];
-              patch[pinsKey] = nextChatState[pinsKey] ?? [];
-            }
-            isRestoringRef.current = true;
-            interactionController.updateStatePatch(patch);
-            previousState = interactionController.getSnapshot().state;
-            isRestoringRef.current = false;
-          })
-          .catch(() => undefined);
+      disposeCrossTabSubscription = persistence.subscribeChatState((patch) => {
+        isRestoringRef.current = true;
+        try {
+          interactionController.updateStatePatch(patch);
+          previousState = interactionController.getSnapshot().state;
+        } finally {
+          isRestoringRef.current = false;
+        }
       });
       setHydrated(true);
     })().catch(() => {

@@ -55,6 +55,22 @@ POST /apps/support/actions/run
 
 `/healthz` stays at the server root.
 
+### Test separate conversations
+
+Open the same app in two tabs in one browser profile. With the default port
+and base path, try these URLs.
+
+```text
+http://127.0.0.1:3000/?storageScope=story-42
+http://127.0.0.1:3000/?storageScope=story-73
+```
+
+Type a draft in the first Chat. The second tab should stay empty. Reload the
+first tab to check that your draft returns. Leave off `storageScope` to use the
+original history. This optional query parameter goes on the page URL. It
+requires no CLI flag or additional server process. See the
+[iframe example](../user-guide/rivet-web-apps.md#keeping-separate-chats-per-page).
+
 ## Web App Selection
 
 If the project has exactly one web app, the `uiGraph` positional argument can be omitted.

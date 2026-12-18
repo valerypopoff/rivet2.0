@@ -403,12 +403,13 @@ Undefined values, functions, cycles, binary/media values, and malformed callback
 results fail the node. Missing values remain distinct from stored `null` through
 the Get node's `Found` output.
 
-Web-app persistence defaults to the browser. The server never reads browser
-`localStorage` directly. Each HTTP or WebSocket action carries a JSON-object
-snapshot scoped by origin, normalized app pathname, and UI graph ID. The action
-uses that snapshot as its controller's backing store and returns successful
-changed-key writes in `storagePatch`; the browser merges the patch into the latest
-app record without replacing disjoint keys. Per-key action ordering advances only
+Web-app persistence defaults to the browser. For separate histories in an
+embedded app, set `storageScope` on the iframe URL. The
+[browser storage contract](studio-server/web-app-browser-storage.md) covers
+key selection, migration and privacy. WebSocket RPC v2 reads individual Stored
+Values on demand and commits changes in the same scope. HTTP and older WebSocket
+clients send a scoped JSON snapshot and receive changed keys in `storagePatch`.
+The browser merges the patch without replacing disjoint keys. Per-key action ordering advances only
 after that merge is persisted, so a failed newer write cannot suppress an older
 successful action that completes later. Storage never enters component UI
 state, graph input mapping, or lifecycle-hook state projection.
@@ -705,15 +706,11 @@ otherwise valid `action.completed` state patch.
 
 Assistant messages store only an optional `responseTraceId`. Conversation
 history conversion ignores that field, so trace metadata never enters later LLM
-context. Validated traces are stored separately from messages, scoped by app
-path, UI graph, and Chat component; the browser keeps the newest 100 and prunes
-orphans after history changes. Unavailable browser storage falls back to
-in-memory storage for the page session. If a browser-storage write fails, that
-in-memory copy remains authoritative until a later write succeeds, so an older
-persisted record cannot hide a response trace that the current page just
-produced. Disabling response inspection strips earlier trace IDs from persisted
-messages and deletes that Chat component's separately stored trace data; later
-trace-save attempts are ignored while inspection remains disabled.
+context. Each Chat component keeps its newest 100 validated traces separately
+from messages in the same [browser storage scope](studio-server/web-app-browser-storage.md).
+History changes prune unreferenced traces. A failed trace save leaves the reply
+visible. Disabling response inspection strips earlier trace IDs from persisted
+messages, removes the component's saved traces and prevents further trace saves.
 
 The assistant-message menu order is **Open in reading view**, **Inspect
 response**, **Remove message**. The shared accessible inspector groups metadata

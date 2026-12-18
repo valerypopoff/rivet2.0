@@ -9,9 +9,12 @@ import {
 } from './UiGraph.js';
 import { getUiGraphJsonOutputFilename } from './UiGraphRuntimeModel.js';
 import { isAgentResponseTrace, type AgentResponseTrace } from './AgentResponseTrace.js';
+import { serializeWebAppBrowserStorageScope, type WebAppBrowserStorageScope } from './WebAppBrowserStorage.js';
 
 type UiGraphBrowserStorage = Pick<Storage, 'getItem' | 'removeItem' | 'setItem'>;
-type UiGraphStorageLocation = Pick<Location, 'origin' | 'pathname'>;
+export type UiGraphStorageLocation = Pick<WebAppBrowserStorageScope, 'origin' | 'pathname' | 'storageScope'> & {
+  search?: string;
+};
 
 const OUTPUT_MAX_HEIGHT_PX = 800;
 const OUTPUT_MAX_VIEWPORT_HEIGHT_RATIO = 0.8;
@@ -163,56 +166,42 @@ const parseUiGraphChatTimestamp = (value: unknown): Date | undefined => {
   return Number.isNaN(timestamp.getTime()) ? undefined : timestamp;
 };
 
-/** Returns the browser-local key for one app URL and one persisted UI graph. */
-export function getUiGraphChatStorageKey(
+export function getUiGraphStorageScope(
   uiGraph: UiGraph,
   location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
-): string | undefined {
-  if (!location?.origin) {
-    return undefined;
-  }
+): WebAppBrowserStorageScope {
+  // Keep an unavailable origin explicit. Passing undefined to legacy helpers would read the live page URL again.
+  const { origin = '', pathname = '', search, storageScope } = location ?? {};
+  return {
+    origin,
+    pathname,
+    uiGraphId: String(uiGraph.id),
+    storageScope: search ? new URLSearchParams(search).get('storageScope') ?? undefined : storageScope,
+  };
+}
 
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_CHAT_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-  ].join(':');
+function getUiGraphStorageKey(prefix: string, uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  const scope = getUiGraphStorageScope(uiGraph, location);
+  return scope.origin ? `${prefix}:${serializeWebAppBrowserStorageScope(scope)}` : undefined;
+}
+
+/** Returns the browser-local key for one app URL and one persisted UI graph. */
+export function getUiGraphChatStorageKey(uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  return getUiGraphStorageKey(UI_GRAPH_CHAT_STORAGE_PREFIX, uiGraph, location);
 }
 
 /** Returns the browser-local key for graph-managed storage owned by one web app. */
-export function getUiGraphWebAppStorageKey(
-  uiGraph: UiGraph,
-  location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
-): string | undefined {
-  if (!location?.origin) {
-    return undefined;
-  }
-
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_APP_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-  ].join(':');
+export function getUiGraphWebAppStorageKey(uiGraph: UiGraph, location?: UiGraphStorageLocation): string | undefined {
+  return getUiGraphStorageKey(UI_GRAPH_APP_STORAGE_PREFIX, uiGraph, location);
 }
 
 export function getUiGraphResponseTraceStorageKey(
   uiGraph: UiGraph,
   componentId: string,
-  location: UiGraphStorageLocation | undefined = getDefaultUiGraphStorageLocation(),
+  location?: UiGraphStorageLocation,
 ): string | undefined {
-  if (!location?.origin) return undefined;
-  const pathname = location.pathname.replace(/\/+$/, '') || '/';
-  return [
-    UI_GRAPH_RESPONSE_TRACE_STORAGE_PREFIX,
-    encodeURIComponent(location.origin),
-    encodeURIComponent(pathname),
-    encodeURIComponent(uiGraph.id),
-    encodeURIComponent(componentId),
-  ].join(':');
+  const key = getUiGraphStorageKey(UI_GRAPH_RESPONSE_TRACE_STORAGE_PREFIX, uiGraph, location);
+  return key && `${key}:${encodeURIComponent(componentId)}`;
 }
 
 const isUiGraphResponseInspectionEnabled = (uiGraph: UiGraph, componentId: string): boolean =>
