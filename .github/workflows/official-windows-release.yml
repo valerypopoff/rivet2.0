@@ -31,12 +31,13 @@ on:
   workflow_dispatch:
     inputs:
       arm64_on_intel:
-        description: Build Apple Silicon on Intel during ARM runner shortages. ARM runtime tests cannot run.
+        description: Force Apple Silicon on Intel without waiting for automatic fallback. Skips ARM runtime tests.
         type: boolean
         default: false
 
 permissions:
   actions: read
+  checks: read
   contents: write
   pages: write
   id-token: write
