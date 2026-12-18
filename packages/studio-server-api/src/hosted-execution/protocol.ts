@@ -28,6 +28,7 @@ export type ExecutionCapabilities = {
   references: boolean;
   subgraphs: boolean;
   storedValues?: boolean;
+  parentCalls?: boolean;
   workflowEvents?: boolean;
   childRecording?: { includeTrace?: boolean; includePartialOutputs?: boolean; encoded?: boolean };
 };
@@ -255,8 +256,7 @@ function validateMessage(message: { type?: unknown }): void {
           object(request.capabilities) &&
           text(request.capabilities.dataset) &&
           booleanFields(request.capabilities, ['health', 'references', 'subgraphs']) &&
-          booleanFields(request.capabilities, ['storedValues'], true) &&
-          booleanFields(request.capabilities, ['workflowEvents'], true) &&
+          booleanFields(request.capabilities, ['storedValues', 'parentCalls', 'workflowEvents'], true) &&
           (request.capabilities.childRecording === undefined ||
             booleanFields(
               request.capabilities.childRecording,

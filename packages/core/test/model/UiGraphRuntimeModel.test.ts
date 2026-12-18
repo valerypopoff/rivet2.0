@@ -33,6 +33,7 @@ import {
 } from '../../src/index.js';
 import {
   applyUiGraphWebAppStorageActionPatch,
+  applyUiGraphWebAppStorageActionPatchAsync,
   applyUiGraphWebAppStoragePatch,
   getUiGraphChatStorageKey,
   getUiGraphWebAppStorageKey,
@@ -326,6 +327,25 @@ describe('UiGraphRuntimeModel', () => {
     assert.deepEqual(loadUiGraphWebAppStorage(otherUiGraph, storage, location), {});
     assert.deepEqual(loadUiGraphWebAppStorage(uiGraph, storage, { ...location, pathname: '/apps/another/' }), {});
     assert.notEqual(getUiGraphWebAppStorageKey(uiGraph, location), getUiGraphWebAppStorageKey(otherUiGraph, location));
+  });
+
+  it('orders overlapping asynchronous writes per key and releases the queue on failure', async () => {
+    const order = new Map<string, number>();
+    const writes: Record<string, unknown>[] = [];
+    const persist = async (patch: Record<string, unknown>) => {
+      writes.push(patch);
+    };
+    const apply = (action: number, patch: Record<string, unknown>, save = persist) =>
+      applyUiGraphWebAppStorageActionPatchAsync(patch, action, order, save);
+    await Promise.all([apply(2, { shared: 2 }), apply(1, { shared: 1, other: true })]);
+    assert.deepEqual(writes, [{ shared: 2 }, { other: true }]);
+    const failed = apply(4, { shared: 4 }, async () => {
+      throw new Error('quota');
+    });
+    const older = apply(3, { shared: 3 });
+    await assert.rejects(failed, /quota/);
+    assert.deepEqual(await older, { shared: 3 });
+    assert.equal(order.get('shared'), 3);
   });
 
   it('commits action ordering only after a storage patch is persisted successfully', () => {
@@ -988,11 +1008,14 @@ describe('UiGraphRuntimeModel', () => {
 
   it('aborts removed actions and resets state when the rendered UI graph changes', async () => {
     const button = makeButton('run-button', { type: 'runGraph' });
+    const output = { id: 'result' as UiComponentId, stateKey: 'result', type: 'output' as const };
     const initialGraph = makeUiGraph([
       { defaultValue: 'Initial', id: 'input' as UiComponentId, label: 'Input', stateKey: 'input', type: 'input' },
       button,
+      output,
     ]);
     const controller = createUiGraphInteractionController(initialGraph);
+    controller.toggleOutputCollapsed(output.id);
     const removedAction = deferred<{ statePatch?: Record<string, unknown> }>();
     let removedSignal: AbortSignal | undefined;
     const removedPromise = controller.runAction(button, ({ signal }) => {
@@ -1002,6 +1025,7 @@ describe('UiGraphRuntimeModel', () => {
 
     controller.setUiGraph(makeUiGraph([]));
     assert.equal(removedSignal?.aborted, true);
+    assert.equal(controller.getSnapshot().collapsedOutputComponentIds.size, 0);
     assert.equal(controller.getSnapshot().runningComponentIds.size, 0);
 
     removedAction.resolve({ statePatch: { result: 'ignored' } });
@@ -1066,7 +1090,7 @@ describe('UiGraphRuntimeModel', () => {
     assert.equal(controller.getSnapshot().state['new-result'], 'kept');
   });
 
-  it('normalizes current action progress and drops stale reports after cancellation', async () => {
+  it('normalizes progress and ignores stale progress and cancellation callbacks after a restart', async () => {
     const button = makeButton('run-button', { type: 'runGraph' });
     const controller = createUiGraphInteractionController(makeUiGraph([button]));
     const run = deferred<{ statePatch?: Record<string, unknown> }>();
@@ -1085,9 +1109,15 @@ describe('UiGraphRuntimeModel', () => {
     context?.reportProgress({ message: 'Stale' });
     assert.equal(controller.getSnapshot().actionProgress[button.id], undefined);
 
+    const replacement = deferred<{ statePatch?: Record<string, unknown> }>();
+    const running = controller.runAction(button, () => replacement.promise);
+    context?.abortOtherActions();
     run.resolve({ statePatch: { result: 'ignored' } });
     await runPromise;
     assert.equal(controller.getSnapshot().state.result, undefined);
+    assert.equal(controller.getSnapshot().runningComponentIds.has(button.id), true);
+    replacement.resolve({});
+    await running;
   });
 
   it('resets renderer state, errors, progress, and active actions to the initial state', async () => {

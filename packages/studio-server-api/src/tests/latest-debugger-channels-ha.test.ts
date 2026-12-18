@@ -323,6 +323,15 @@ void test('managed HA replay filters channels and forwards controls only to the 
       client.on('message', (raw) => received[i]!.push(JSON.parse(raw.toString())));
       await once(client, 'open');
     }
+    // Only a default-channel browser can answer a latest web-app prompt. Peers
+    // and named channel clients alone cannot keep it waiting.
+    assert.ok(relays.every((relay) => !relay.hasWebAppViewer()));
+    const viewer = new WebSocket(`ws://127.0.0.1:${ports[1]}/ws/latest-debugger`);
+    clients.push(viewer);
+    await once(viewer, 'open');
+    await until(() => relays.every((relay) => relay.hasWebAppViewer()));
+    viewer.close();
+    await until(() => relays.every((relay) => !relay.hasWebAppViewer()));
     const processorEvents: EventEmitter[] = [];
     const processors = ['A', 'B'].map((channel) => {
       const events = new EventEmitter();

@@ -11,6 +11,17 @@ import {
 } from './WebAppBrowserStorageRpc.js';
 
 export const RIVET_WEB_APP_ACTION_PROTOCOL_VERSION = 1 as const;
+export const WEB_APP_PARENT_CAPABILITY = 'parent-call-v1';
+export const WEB_APP_CANCEL_REQUEST_CAPABILITY = 'cancel-request-v1';
+export const WEB_APP_PARENT_CALL_BYTES = 512 * 1024;
+export const WEB_APP_PARENT_CALL_TIMEOUT_MS = 30_000;
+export const WEB_APP_PARENT_CALL_LIMIT = 16;
+
+type ParentCall = { runId: string; callId: string };
+export type WebAppParentResponse = ParentCall & { type: 'parent.response' } & (
+    | { ok: true; result: unknown }
+    | { ok: false }
+  );
 
 export type RivetWebAppActionStartMessage = {
   type: 'action.start';
@@ -20,6 +31,7 @@ export type RivetWebAppActionStartMessage = {
   state: Record<string, unknown>;
   storage?: Record<string, unknown>;
   storageRpcVersion?: 2;
+  parentCalls?: true;
 };
 
 export type RivetWebAppActionCancelMessage = {
@@ -40,6 +52,8 @@ export type RivetWebAppClientHelloMessage = {
 };
 
 export type RivetWebAppClientMessage =
+  | { type: 'action.cancelRequest'; requestId: string }
+  | WebAppParentResponse
   | RivetWebAppClientHelloMessage
   | RivetWebAppActionStartMessage
   | RivetWebAppActionCancelMessage
@@ -53,10 +67,12 @@ type RunEventBase = {
 };
 
 export type RivetWebAppServerMessage =
+  | (ParentCall & { type: 'parent.request'; method: string; params: unknown })
   | {
       type: 'server.ready';
       protocolVersion: typeof RIVET_WEB_APP_ACTION_PROTOCOL_VERSION;
       capabilities?: readonly string[];
+      maxMessageBytes?: number;
       browserStorageRpcLimits?: RivetWebAppBrowserStorageRpcAdvertisedLimits;
     }
   | ({ type: 'action.accepted' } & RunEventBase)
@@ -89,7 +105,7 @@ export type RivetWebAppServerMessage =
 
 export type RivetWebAppRunEvent = Exclude<
   RivetWebAppServerMessage,
-  | { type: 'server.ready' | 'action.rejected' | 'run.rejected' | 'server.draining' }
+  | { type: 'server.ready' | 'action.rejected' | 'run.rejected' | 'server.draining' | 'parent.request' }
   | RivetWebAppBrowserStorageServerMessage
 >;
 
@@ -99,6 +115,12 @@ export function parseRivetWebAppClientMessage(value: unknown): RivetWebAppClient
   if (storageMessage) return storageMessage;
 
   switch (value.type) {
+    case 'parent.response': {
+      if (!isNonEmptyString(value.runId) || !isNonEmptyString(value.callId)) return undefined;
+      const base = { type: value.type, runId: value.runId, callId: value.callId } as const;
+      if (value.ok === false) return { ...base, ok: false };
+      return value.ok === true && 'result' in value ? { ...base, ok: true, result: value.result } : undefined;
+    }
     case 'client.hello':
       return value.protocolVersion === RIVET_WEB_APP_ACTION_PROTOCOL_VERSION
         ? {
@@ -121,8 +143,11 @@ export function parseRivetWebAppClientMessage(value: unknown): RivetWebAppClient
             ...(isRecord(value.storage) ? { storage: value.storage } : {}),
             ...(typeof value.revisionKey === 'string' ? { revisionKey: value.revisionKey } : {}),
             ...(value.storageRpcVersion === 2 ? { storageRpcVersion: 2 as const } : {}),
+            ...(value.parentCalls === true ? { parentCalls: true } : {}),
           }
         : undefined;
+    case 'action.cancelRequest':
+      return isNonEmptyString(value.requestId) ? { type: value.type, requestId: value.requestId } : undefined;
     case 'action.cancel':
       return isNonEmptyString(value.runId) ? { type: value.type, runId: value.runId } : undefined;
     case 'run.resume':
@@ -141,6 +166,14 @@ export function parseRivetWebAppServerMessage(value: unknown): RivetWebAppServer
   if (!isRecord(value) || typeof value.type !== 'string') return undefined;
   const storageMessage = parseRivetWebAppBrowserStorageServerMessage(value);
   if (storageMessage) return storageMessage;
+  if (value.type === 'parent.request') {
+    return isNonEmptyString(value.runId) &&
+      isNonEmptyString(value.callId) &&
+      isNonEmptyString(value.method) &&
+      'params' in value
+      ? { type: value.type, runId: value.runId, callId: value.callId, method: value.method, params: value.params }
+      : undefined;
+  }
 
   if (value.type === 'server.ready') {
     if (value.protocolVersion !== RIVET_WEB_APP_ACTION_PROTOCOL_VERSION) return undefined;
@@ -150,6 +183,7 @@ export function parseRivetWebAppServerMessage(value: unknown): RivetWebAppServer
       type: value.type,
       protocolVersion: value.protocolVersion,
       ...(isStringArray(value.capabilities) ? { capabilities: value.capabilities } : {}),
+      ...(isPositiveSafeInteger(value.maxMessageBytes) ? { maxMessageBytes: value.maxMessageBytes } : {}),
       ...(browserStorageRpcLimits ? { browserStorageRpcLimits } : {}),
     };
   }

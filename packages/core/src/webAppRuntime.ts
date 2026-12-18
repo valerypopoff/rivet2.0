@@ -29,6 +29,7 @@ export type {
   WebAppBrowserStorage,
   WebAppBrowserStorageBatchChange,
   WebAppBrowserStorageChange,
+  WebAppBrowserStorageCommitOptions,
   WebAppBrowserStorageCommitResult,
   WebAppBrowserStorageEstimate,
   WebAppBrowserStorageMigration,
@@ -56,6 +57,7 @@ export type {
   RivetWebAppStorageTransferStartMessage,
 } from './model/WebAppBrowserStorageRpc.js';
 export {
+  createRivetWebAppStorageTransferId,
   decodeRivetWebAppStorageBinaryFrame,
   deserializeRivetWebAppStoredValue,
   deserializeRivetWebAppStoredValuePatch,
@@ -105,8 +107,14 @@ export {
   getUiGraphJsonOutputFilename,
   getUiGraphProgressiveJsonOutputChunks,
 } from './model/UiGraphRuntimeModel.js';
+export { cloneRivetStoredValue } from './model/StoredValueStore.js';
 export {
   parseRivetWebAppClientMessage,
+  WEB_APP_PARENT_CAPABILITY,
+  WEB_APP_CANCEL_REQUEST_CAPABILITY,
+  WEB_APP_PARENT_CALL_BYTES,
+  WEB_APP_PARENT_CALL_LIMIT,
+  WEB_APP_PARENT_CALL_TIMEOUT_MS,
   parseRivetWebAppServerMessage,
   RIVET_WEB_APP_ACTION_PROTOCOL_VERSION,
 } from './model/UiGraphActionProtocol.js';

@@ -387,6 +387,25 @@ export function applyUiGraphWebAppStoragePatch(
   return nextStorage;
 }
 
+function selectActionPatch(
+  patch: Readonly<Record<string, unknown>>,
+  actionNumber: number,
+  appliedActionByKey: Map<string, number>,
+) {
+  const applicable = Object.fromEntries(
+    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
+  );
+  const keys = Object.keys(applicable);
+  return {
+    applicable,
+    empty: keys.length === 0,
+    committed() {
+      for (const key of keys) appliedActionByKey.set(key, actionNumber);
+      return applicable;
+    },
+  };
+}
+
 /**
  * Applies the keys from one completed action that have not already been superseded.
  * Ordering metadata is committed only after persistence succeeds, so a failed newer
@@ -398,16 +417,12 @@ export function applyUiGraphWebAppStorageActionPatch(
   appliedActionByKey: Map<string, number>,
   persist: (applicablePatch: Record<string, unknown>) => void,
 ): Record<string, unknown> {
-  const applicablePatch = Object.fromEntries(
-    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
-  );
-  const applicableKeys = Object.keys(applicablePatch);
-  if (applicableKeys.length === 0) return applicablePatch;
-
-  persist(applicablePatch);
-  for (const key of applicableKeys) appliedActionByKey.set(key, actionNumber);
-  return applicablePatch;
+  const selected = selectActionPatch(patch, actionNumber, appliedActionByKey);
+  if (!selected.empty) persist(selected.applicable);
+  return selected.committed();
 }
+
+const storageWrites = new WeakMap<Map<string, number>, Promise<void>>();
 
 /**
  * Async equivalent used by IndexedDB-backed clients. Ordering metadata is
@@ -419,15 +434,21 @@ export async function applyUiGraphWebAppStorageActionPatchAsync(
   appliedActionByKey: Map<string, number>,
   persist: (applicablePatch: Record<string, unknown>) => Promise<void>,
 ): Promise<Record<string, unknown>> {
-  const applicablePatch = Object.fromEntries(
-    Object.entries(patch).filter(([key]) => actionNumber >= (appliedActionByKey.get(key) ?? 0)),
+  // Serialize the ordering check with persistence, including when a newer write fails.
+  const previous = storageWrites.get(appliedActionByKey) ?? Promise.resolve();
+  const write = previous.then(async () => {
+    const selected = selectActionPatch(patch, actionNumber, appliedActionByKey);
+    if (!selected.empty) await persist(selected.applicable);
+    return selected.committed();
+  });
+  storageWrites.set(
+    appliedActionByKey,
+    write.then(
+      () => {},
+      () => {},
+    ),
   );
-  const applicableKeys = Object.keys(applicablePatch);
-  if (applicableKeys.length === 0) return applicablePatch;
-
-  await persist(applicablePatch);
-  for (const key of applicableKeys) appliedActionByKey.set(key, actionNumber);
-  return applicablePatch;
+  return write;
 }
 
 /** Selects and validates the private browser-persisted state of Chat components only. */

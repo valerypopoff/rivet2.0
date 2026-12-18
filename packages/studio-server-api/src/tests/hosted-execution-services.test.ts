@@ -265,6 +265,42 @@ void test('reference loading preserves synchronous dataset lookup and per-run da
   await owner.settle();
 });
 
+void test('a web-app worker checks current debugger presence on the run owner', async () => {
+  let connected = false;
+  const owner = new RunServices({
+    datasetProvider: new InMemoryDatasetProvider([]),
+    remoteDebugger: { hasUserInputClient: () => connected } as NonNullable<HostedRunServices['remoteDebugger']>,
+  });
+  try {
+    assert.equal(await owner.invoke('webApp.canPrompt', []), false);
+    connected = true;
+    assert.equal(await owner.invoke('webApp.canPrompt', []), true);
+    connected = false;
+    assert.equal(await owner.invoke('webApp.canPrompt', []), false);
+  } finally {
+    await owner.settle();
+  }
+});
+
+void test('only opted-in workers can call the parent and only JSON arguments cross the bridge', async () => {
+  const owner = new RunServices({
+    datasetProvider: new InMemoryDatasetProvider([]),
+    callParent: async (...args) => {
+      assert.deepEqual(args, ['getData', { chapter: 5 }]);
+      return { type: 'string', value: 'chapter text' };
+    },
+  });
+  const invoke = async <T>(method: string, args: unknown[]) => (await owner.invoke(method, args)) as T;
+  const child = childRuntimeServices(invoke, owner.capabilities);
+  const result = await child.externalFunctions!.callParent!({} as never, 'getData', { chapter: 5 });
+  assert.deepEqual(result, { type: 'string', value: 'chapter text' });
+  assert.equal(
+    childRuntimeServices(invoke, { ...owner.capabilities, parentCalls: false }).externalFunctions,
+    undefined,
+  );
+  await owner.settle();
+});
+
 void test('stored-value capabilities use only their accepting run store', async () => {
   const owners = ['first', 'second'].map(
     (name) =>

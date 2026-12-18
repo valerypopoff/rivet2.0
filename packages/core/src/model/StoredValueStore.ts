@@ -217,8 +217,13 @@ function setStoredValueRecordEntry(record: RivetStoredValueRecord, key: string, 
   Object.defineProperty(record, key, { configurable: true, enumerable: true, value, writable: true });
 }
 
-export function cloneRivetStoredValue(value: unknown, label = 'Stored value'): RivetStoredValue {
-  return clonePortableValue(value, label, new Set<object>());
+export function cloneRivetStoredValue(value: unknown, label = 'Stored value', maxJsonBytes?: number): RivetStoredValue {
+  return clonePortableValue(
+    value,
+    label,
+    new Set<object>(),
+    maxJsonBytes == null ? undefined : { remaining: maxJsonBytes },
+  );
 }
 
 export function cloneRivetStoredValueRecord(
@@ -235,7 +240,18 @@ function cloneReadResult(result: RivetStoredValueReadResult): RivetStoredValueRe
   return result.found ? { found: true, value: cloneRivetStoredValue(result.value, 'Stored value') } : { found: false };
 }
 
-function clonePortableValue(value: unknown, label: string, ancestors: Set<object>): RivetStoredValue {
+function clonePortableValue(
+  value: unknown,
+  label: string,
+  ancestors: Set<object>,
+  budget?: { remaining: number },
+): RivetStoredValue {
+  // Bound expansion of shared references before serialization. This lower bound
+  // supplements the caller's exact UTF-8 size check on the complete envelope.
+  if (budget) {
+    budget.remaining -= typeof value === 'string' ? value.length + 2 : 1;
+    if (budget.remaining < 0) throw new Error(`${label} too large.`);
+  }
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error(`${label} must contain only finite numbers.`);
@@ -254,7 +270,7 @@ function clonePortableValue(value: unknown, label: string, ancestors: Set<object
         if (!Object.prototype.hasOwnProperty.call(value, index)) {
           throw new Error(`${label} must not contain sparse arrays.`);
         }
-        cloned.push(clonePortableValue(value[index], label, ancestors));
+        cloned.push(clonePortableValue(value[index], label, ancestors, budget));
       }
       return cloned;
     }
@@ -262,7 +278,10 @@ function clonePortableValue(value: unknown, label: string, ancestors: Set<object
       throw new Error(`${label} must contain only plain JSON objects and arrays.`);
     }
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, clonePortableValue(item, label, ancestors)]),
+      Object.entries(value).map(([key, item]) => {
+        if (budget) budget.remaining -= key.length + 3;
+        return [key, clonePortableValue(item, label, ancestors, budget)];
+      }),
     );
   } finally {
     ancestors.delete(value);

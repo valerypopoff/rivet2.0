@@ -137,6 +137,7 @@ type Writer = {
   onWritten?: () => void;
   channel?: LatestDebuggerChannel;
   legacyPeer?: boolean;
+  webAppViewer?: boolean;
   timeout?: ReturnType<typeof setTimeout>;
   wake?: ReturnType<typeof setImmediate>;
 };
@@ -155,6 +156,7 @@ export class LatestDebuggerRelay {
   #truncated = false;
   #closed = false;
   #protocolPeers = new Set<string>();
+  readonly #presencePeers = new WeakSet<WebSocket>();
   // Root provenance for old, default-only streams. Shared bound, not per channel.
   #legacyRoots = new Map<string, string>();
   #pendingControls = new Map<
@@ -267,9 +269,29 @@ export class LatestDebuggerRelay {
     });
     return writer;
   }
+  // Web apps run on the default channel. Peer connections and named observers
+  // cannot answer those prompts. Advertise only local presence, never relay it again.
+  #hasLocalViewer(): boolean {
+    for (const [client, writer] of this.#writers) {
+      if (!writer.peer && writer.channel === null && client.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+  hasWebAppViewer = (): boolean => {
+    if (this.#closed) return false;
+    for (const [client, writer] of this.#writers) {
+      if (writer.webAppViewer && client.readyState === WebSocket.OPEN) return true;
+    }
+    return this.#hasLocalViewer();
+  };
+  #announceViewer(): void {
+    const payload = JSON.stringify({ type: 'latest-web-app-viewer', present: this.#hasLocalViewer() });
+    for (const peer of this.#outbound.values()) if (this.#presencePeers.has(peer)) this.#send(peer, payload);
+  }
   #forget(client: WebSocket, writer: Writer): void {
     if (this.#writers.get(client) !== writer) return;
     this.#writers.delete(client);
+    if (!writer.peer && writer.channel === null) this.#announceViewer();
     clearTimeout(writer.timeout);
     clearImmediate(writer.wake);
     writer.prefix = [];
@@ -422,6 +444,7 @@ export class LatestDebuggerRelay {
         ),
       );
       if (this.#truncated) this.#diagnostic(client, 'history-truncated');
+      if (writer.channel === null) this.#announceViewer();
     }
     if (peer && this.managedControl && !writer.legacyPeer)
       this.#send(
@@ -430,6 +453,7 @@ export class LatestDebuggerRelay {
           message: 'latest-peer',
           data: {
             protocol: 2,
+            webAppViewerPresence: true,
             owner: this.config.pod,
             incarnation: this.config.incarnation,
             historyThrough: this.#sequence,
@@ -462,11 +486,16 @@ export class LatestDebuggerRelay {
       this.#report('ownership');
       return true;
     }
-    let frame: { type?: string; data?: Record<string, unknown> };
+    let frame: { type?: string; present?: boolean; data?: Record<string, unknown> };
     try {
       frame = JSON.parse(payload);
     } catch {
       this.#report('ownership');
+      return true;
+    }
+    if (frame?.type === 'latest-web-app-viewer' && this.#inbound.has(client)) {
+      const writer = this.#writers.get(client);
+      if (writer?.peer) writer.webAppViewer = frame.present === true;
       return true;
     }
     const data = frame?.data;
@@ -590,6 +619,10 @@ export class LatestDebuggerRelay {
             peerIncarnation = control.data.incarnation;
             peerHistoryThrough = (control.data.historyThrough as number | undefined) ?? 0;
             this.#protocolPeers.add(pod);
+            if (control.data.webAppViewerPresence === true) {
+              this.#presencePeers.add(socket);
+              if (this.#hasLocalViewer()) this.#announceViewer();
+            }
             return;
           }
           if (control.message === 'latest-control-result') {

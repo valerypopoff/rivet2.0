@@ -7,7 +7,6 @@ import {
   formatClassifierRequestCount,
   getProfileAttemptOmissionNotice,
   isClassifierRequest,
-  applyUiGraphWebAppStorageActionPatchAsync,
   copyUiGraphText,
   createUiGraphChatHistoryFlushStatePatch,
   createUiGraphChatMessageRemovalStatePatch,
@@ -433,16 +432,12 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     clearTransportIncompatibility: () => browserPersistence.clearTransportIncompatibility(),
     loadSnapshot: () => browserPersistence.loadStoredValues(),
     get: (key: string) => browserPersistence.loadStoredValue(key),
-    commit: async (patch: Record<string, unknown>) =>
-      void (await browserPersistence.applyStoredValuePatch(patch, { requireDurable: true })),
     reportTransportIncompatibility: (message: string) => browserPersistence.reportTransportIncompatibility(message),
   };
   const interactionController = createUiGraphInteractionController(config.uiGraph, {
     initialState: { ...config.initialState, ...storedChatState },
   });
   let actionRunner = createHostedActionRunner(config);
-  let nextStorageAction = 0;
-  const appliedStorageActionByKey = new Map<string, number>();
   let isRestoringChatState = false;
   let restoreActionRunnerFromPageCache = false;
 
@@ -660,40 +655,35 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     revisionMismatch = false;
     await interactionController.runAction(
       component,
-      async ({ abortOtherActions, componentId, reportProgress, signal, state }) => {
-        const storageAction = ++nextStorageAction;
-        try {
-          const result = await actionRunner.run({
-            browserStorage: hostedBrowserStorage,
-            componentId,
-            onProgress: reportProgress,
-            revisionKey: config.revisionKey,
-            signal,
-            state,
-          });
-          signal.throwIfAborted();
-          if (result.storagePatch && Object.keys(result.storagePatch).length > 0) {
-            await applyUiGraphWebAppStorageActionPatchAsync(
-              result.storagePatch,
-              storageAction,
-              appliedStorageActionByKey,
-              async (applicablePatch) =>
-                void (await browserPersistence.applyStoredValuePatch(applicablePatch, { requireDurable: true })),
-            );
+      ({ abortOtherActions, componentId, reportProgress, signal, state }) =>
+        browserPersistence.runStorageAction(signal, async (commit) => {
+          try {
+            const result = await actionRunner.run({
+              browserStorage: { ...hostedBrowserStorage, commit },
+              componentId,
+              onProgress: reportProgress,
+              revisionKey: config.revisionKey,
+              signal,
+              state,
+            });
+            signal.throwIfAborted();
+            if (result.storagePatch && Object.keys(result.storagePatch).length > 0) {
+              await commit(result.storagePatch);
+            }
+            if (component.type === 'chat' && component.allowResponseInspection && result.responseTrace) {
+              await browserPersistence.saveResponseTrace(String(component.id), result.responseTrace);
+            }
+            return { statePatch: result.statePatch, responseTrace: result.responseTrace };
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof HostedActionError && error.code === 'revision_mismatch') {
+              revisionMismatch = true;
+              abortOtherActions();
+              return {};
+            }
+            throw error;
           }
-          if (component.type === 'chat' && component.allowResponseInspection && result.responseTrace) {
-            await browserPersistence.saveResponseTrace(String(component.id), result.responseTrace);
-          }
-          return { statePatch: result.statePatch, responseTrace: result.responseTrace };
-        } catch (error) {
-          if (error instanceof HostedActionError && error.code === 'revision_mismatch') {
-            revisionMismatch = true;
-            abortOtherActions();
-            return {};
-          }
-          throw error;
-        }
-      },
+        }),
     );
   };
 
@@ -1799,7 +1789,7 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     if (!event.persisted || !restoreActionRunnerFromPageCache) return;
     actionRunner = createHostedActionRunner(config);
     restoreActionRunnerFromPageCache = false;
-    disposeOutputResizeObservers = observeOutputResizeBounds(root);
+    render();
   });
   render();
 }

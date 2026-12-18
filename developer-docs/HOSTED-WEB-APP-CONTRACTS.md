@@ -413,10 +413,11 @@ The browser merges the patch without replacing disjoint keys. Per-key action ord
 after that merge is persisted, so a failed newer write cannot suppress an older
 successful action that completes later. Storage never enters component UI
 state, graph input mapping, or lifecycle-hook state projection.
-The patch is response-bound: writes performed only after an early web-app result
-cannot be delivered in that HTTP/WebSocket completion payload. Put browser-backed
-Set Stored Value nodes on the foreground path. A host callback-backed store writes
-through directly and is the supported persistence mechanism for async branches.
+The foreground result fixes the browser patch. Once the gateway starts committing
+it, RPC v2 rejects further browser reads and writes. The client stops listening
+for that action after completion, even if an async branch still runs. Keep
+browser-backed Stored Value nodes on the foreground path. A host callback-backed
+store writes through directly and supports async branches.
 
 Hosts can provide `storedValueStore` to `runGraph(...)`, `createProcessor(...)`,
 `runRivetWebAppAction(...)`, a web-app handler, or a WebSocket session. A
@@ -433,15 +434,16 @@ protocol, creates the store in the sidecar, and returns the changed-key patch be
 the successful terminal result. External Remote Debugger sessions do not permit
 editor-originated web-app actions, so they never receive a browser-storage bridge.
 
-The desktop **Run detached** preview keeps the durable app-local record in the
-parent Rivet window rather than relying on its Tauri child webview's browser
-storage. The parent sends that record when the preview starts (or requests its
-payload), supplies the latest record to every action, and persists each successful
-patch before replying. The detached renderer keeps the same record in memory between
-actions, which makes storage work even when Tauri isolates `localStorage` per
-webview. Its temporary bootstrap payload is best-effort browser storage only: if
-either webview cannot access it, the child requests the same payload from the parent
-over its token-scoped `BroadcastChannel`.
+Inline and detached previews run Stored Value operations in the editor using
+the same IndexedDB-backed persistence and per-key ordering. Detached Tauri
+webviews can have isolated storage. Their temporary payload contains the UI
+graph only. If localStorage is unavailable, the child requests the graph over
+its token-scoped BroadcastChannel. The editor reads the action snapshot,
+commits the patch, then returns only mapped UI state and an optional response
+trace. Reserve the action's place in the shared write order before opening
+IndexedDB so a slow first load cannot override a newer edit. An in-flight
+inline action keeps its connection across temporary unmounts. A detached
+window sends cancellation for pending actions before closing its channel.
 
 Ordinary Browser, Node, core, and headless runs create a fresh memory controller for
 every top-level run. Reusing a processor therefore does not retain values by itself;
@@ -451,6 +453,33 @@ seeds the run cache for downstream nodes without repeating the durable write.
 `getWebAppStorage` and `setWebAppStorage` are no longer built-in External Calls.
 This is an intentional breaking change; existing workflows must use the dedicated
 nodes.
+
+### Parent calls from an iframe
+
+An iframe opts in with `parentCalls: true` on `action.start` when the server
+advertises `parent-call-v1`. Keep `callParent(method, params?)` on the
+foreground path of the action.
+
+1. The gateway sends `parent.request` on the socket that started the run.
+2. The iframe sends `{ method, params }` to its immediate parent with
+   `window.parent.postMessage` and transfers one port of a new `MessageChannel`.
+   Omitted parameters become `null`.
+3. The parent replies on `event.ports[0]`. The iframe forwards the first
+   reply as `parent.response` with the original run and call IDs. An object
+   containing an `error` field is still a result. Invalid replies and timeouts
+   fail the External Call.
+
+Each action allows 16 outstanding calls. Each call has a 30-second timeout
+and a 512 KiB limit per JSON envelope. Replies also respect the server's
+inbound frame limit. Bound shared-reference expansion before measuring bytes.
+Abort, disconnect, access revocation and foreground completion close the
+bridge. Keep parent messages out of the run journal. Reconnecting must never
+repeat a parent operation, even if its result was lost.
+
+The target origin is `*`. Neither user authentication nor `storageScope`
+verifies the embedding site. Only send data suitable for any parent, and
+treat replies as untrusted JSON. See the
+[integration example](../packages/docs/docs/user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
 
 ### Long-running WebSocket actions
 
@@ -470,13 +499,28 @@ renderRivetWebAppHtml(uiGraph, {
 The browser creates one socket per page, sends a random action `requestId`, and
 receives a server-assigned `runId` plus monotonic event `sequence`. A reconnecting
 page resumes with `{ runId, lastSequence }`; the gateway replays newer retained
-events. Run attachment replays the first snapshot, subscribes, and then performs a
-catch-up read so a completion cannot disappear in the read/subscribe gap. Repeating
+events, even if the run finished before the first snapshot arrived. Run
+attachment reads the journal, subscribes, then reads again to catch events
+written between the first read and subscription. Repeating
 the same request ID and component within the same owner scope reattaches to the
 original run instead of starting the graph twice; reusing it for another component
 is rejected as `request_id_conflict`. There is deliberately no silent
 fallback from WebSocket to POST, because replaying a request through another
 transport could duplicate side effects.
+
+After acceptance, cancel by run ID. Between sending a start and receiving
+acceptance, a browser with `cancel-request-v1` sends `action.cancelRequest`
+immediately or on reconnect. It never repeats a cancelled start. The server
+checks authorization and looks up the request within its owner scope. If local
+setup is still pending, record cancellation and settle the reserved run before
+preparing the processor. The lookup itself never creates a run.
+Cancellation is best effort. An older host, a request still in flight on
+another replica, or work that already finished may prevent cancellation.
+
+The server advertises the JSON frame limit in `server.ready.maxMessageBytes`.
+Measure the complete UTF-8 start message before sending. Older servers can
+omit the field. The storage snapshot cap and binary transfer limits remain
+separate. Only capabilities offered by both sides are enabled.
 
 Each socket must first send `client.hello` with the exported protocol version. The
 gateway closes missing or unsupported handshakes with WebSocket protocol error
@@ -486,10 +530,13 @@ client waits for that acknowledgement before sending starts or resumes. Temporar
 network/abnormal closes reconnect, while protocol, unsupported-data,
 invalid-payload, policy, and oversized-message closes (`1002`, `1003`, `1007`,
 `1008`, `1009`) are surfaced immediately because retrying the same rejected
-connection cannot recover. Reconnect backoff resets only after a valid
-`server.ready` message, not merely after the TCP/WebSocket connection opens, so a
-proxy that repeatedly accepts and drops an unusable socket cannot create a tight
-retry loop. Relative HTTP paths are upgraded to `ws`/`wss`; explicit `ws://` and
+connection cannot recover. For a locally detected protocol error, the browser
+rejects pending actions immediately and closes with private code `4002`.
+Browser scripts cannot send `1002`. A new action that opens a replacement
+socket cancels the pending retry so it cannot reopen a revoked connection.
+Reset reconnect backoff only after a valid `server.ready` message. This avoids
+a tight retry loop when a proxy accepts and immediately drops the socket.
+Relative HTTP paths are upgraded to `ws`/`wss`. Explicit `ws://` and
 `wss://` endpoints retain their configured scheme.
 
 The host must authenticate the upgrade and resolve the permitted immutable project
@@ -519,9 +566,11 @@ lease-recovery interruptions fall back to their persisted interruption message.
 Rivet invokes at most one terminal hook only after the corresponding terminal event
 is durably stored. Hook exceptions are reported through gateway `onError` and must not
 change protocol state, graph execution, or the persisted terminal event.
-If cancellation arrives while `onProcessorPrepared(...)` is still attaching a recorder,
-the browser receives its persisted cancellation immediately while Rivet waits to invoke
-the terminal hook until that attachment settles.
+Register terminal hooks before awaiting hosted `prepareAction(...)` or local
+`onProcessorPrepared(...)`. The browser receives persisted cancellation immediately.
+If preparation returns an action after cancellation, dispose it before execution
+and finalize its recorder once. If preparation returns no action, there is no
+action context for a terminal hook.
 
 `createInMemoryRivetWebAppRunStore(...)` and
 `createInMemoryRivetWebAppRunCoordinator(...)` are reference/local defaults. The
@@ -659,21 +708,34 @@ through TypeScript: HTTP `actionPath` and WebSocket `socketPath` values must be
 non-empty. This keeps JavaScript wrappers from publishing a page whose action runner
 cannot connect.
 
+HTTP and WebSocket web app actions check for an explicit User Input handler
+or a connected debugger viewer when a prompt executes. Without either, the
+node fails. Studio Server HTTP keeps the diagnostic in the server log and
+returns its standard generic error. Isolated workers ask the owner process,
+which tracks the [default debugger channel across replicas](studio-server/access-and-routing.md).
+Register cancellation before the first check so a delayed reply cannot hold
+a cancelled run or create a late prompt. Poll once a second only while waiting
+for a debugger answer and fail if the last viewer leaves.
+
 Graph-authored status uses the built-in **Report Progress** passthrough node. It
 emits a normalized optional message and/or percentage through GraphProcessor,
 subgraphs, recordings, Browser execution, Node execution, Remote Debugger, desktop
 preview, and the hosted socket. Progress is presentation-only and is never a graph
-output. The shared interaction controller rejects progress from stale/cancelled
-executions and keeps Button/Chat progress independent.
+output. Only the current execution can report progress or cancel other actions.
+A late revision error from a cancelled action cannot open a reload dialog over
+its replacement. Preview edits that remove an action or change its bindings
+cancel it even when the same edit also changes output visibility or dropdown
+state. Label-only edits keep it running.
 
 The generated client aborts active HTTP fetches when the page unloads. WebSocket
 actions instead detach on unload so the server run can continue. Automatic replay
 covers temporary socket loss while the same page is alive; a full reload does not
 currently restore the browser-side run handle unless the host adds its own run
 discovery/session restoration. Detach releases browser-side promises and listeners
-without sending cancellation. Explicit **Abort** sends
-`action.cancel`, immediately records/broadcasts `action.cancelled`, and requests
-processor abort. Button actions keep their authored label and configured green
+without sending cancellation. Returning from the browser's back/forward
+cache recreates the transport and renders the current action state, clearing
+stale busy controls. Explicit **Abort** uses the cancellation flow above.
+Button actions keep their authored label and configured green
 color while running, with reduced opacity, and show the shared circular running
 indicator to its right. Revision mismatch remains a
 terminal error and uses the existing

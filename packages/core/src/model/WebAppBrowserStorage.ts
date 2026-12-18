@@ -55,6 +55,8 @@ export type WebAppBrowserStorageEntry = Readonly<{
   value: RivetStoredValue;
 }>;
 
+export type WebAppBrowserStorageCommitOptions = Readonly<{ requireDurable?: boolean; signal?: AbortSignal }>;
+
 export interface WebAppBrowserStorage {
   initialize(scope: WebAppBrowserStorageScope): Promise<WebAppBrowserStorageStatus>;
   get(namespace: WebAppBrowserStorageNamespace, key: string): Promise<RivetStoredValue | undefined>;
@@ -65,7 +67,10 @@ export interface WebAppBrowserStorage {
     value: RivetStoredValue,
   ): Promise<WebAppBrowserStorageCommitResult>;
   delete(namespace: WebAppBrowserStorageNamespace, key: string): Promise<WebAppBrowserStorageCommitResult>;
-  commitBatch(changes: readonly WebAppBrowserStorageBatchChange[]): Promise<WebAppBrowserStorageCommitResult>;
+  commitBatch(
+    changes: readonly WebAppBrowserStorageBatchChange[],
+    options?: WebAppBrowserStorageCommitOptions,
+  ): Promise<WebAppBrowserStorageCommitResult>;
   subscribe(listener: (change: WebAppBrowserStorageChange) => void): () => void;
   estimateUsage(): Promise<WebAppBrowserStorageEstimate>;
   dispose(): void;
@@ -133,7 +138,8 @@ type PreparedChange = {
   id: string;
   key: string;
   namespace: WebAppBrowserStorageNamespace;
-  serialized?: Uint8Array;
+  byteLength: number;
+  value?: RivetStoredValue;
 };
 
 /**
@@ -286,33 +292,39 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
     return await this.commitBatch([{ key, namespace }]);
   }
 
-  async commitBatch(changes: readonly WebAppBrowserStorageBatchChange[]): Promise<WebAppBrowserStorageCommitResult> {
+  async commitBatch(
+    changes: readonly WebAppBrowserStorageBatchChange[],
+    { requireDurable = false, signal }: WebAppBrowserStorageCommitOptions = {},
+  ): Promise<WebAppBrowserStorageCommitResult> {
     this.#requireScope();
+    signal?.throwIfAborted();
     if (changes.length === 0) return { ...this.#status, revision: this.#now() };
     const prepared = changes.map((change) => prepareChange(this.#recordId(change.namespace, change.key), change));
     if (new Set(prepared.map((change) => change.id)).size !== prepared.length) {
       throw new Error('A browser storage batch cannot change the same scoped key more than once.');
     }
-    for (const change of prepared) {
-      if (change.serialized) {
-        const parsed = cloneRivetStoredValue(
-          JSON.parse(new TextDecoder().decode(change.serialized)),
-          'Browser stored value',
-        );
-        this.#memory.set(change.id, parsed);
-        this.#memoryDeleted.delete(change.id);
-      } else {
-        this.#memory.delete(change.id);
-        this.#memoryDeleted.add(change.id);
+    const updateMirror = () => {
+      for (const change of prepared) {
+        if (change.value !== undefined) {
+          this.#memory.set(change.id, change.value);
+          this.#memoryDeleted.delete(change.id);
+        } else {
+          this.#memory.delete(change.id);
+          this.#memoryDeleted.add(change.id);
+        }
       }
-    }
-
+    };
+    // A failed workflow commit must not replace the value read by the next action.
+    const eager = !requireDurable && !signal;
+    if (eager) updateMirror();
     const revision = this.#nextRevision();
     try {
       let committedRevision = revision;
       await this.#enqueueWrite(async () => {
+        signal?.throwIfAborted();
         if (!this.#database) throw new Error('IndexedDB is unavailable.');
-        committedRevision = await this.#commitPreparedChanges(prepared, revision);
+        committedRevision = await this.#commitPreparedChanges(prepared, revision, { signal });
+        if (!eager) updateMirror();
       });
       for (const change of prepared) {
         this.#memoryOnly.delete(change.id);
@@ -324,10 +336,16 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
         revision: committedRevision,
       };
     } catch (error) {
-      for (const change of prepared) this.#memoryOnly.add(change.id);
+      signal?.throwIfAborted();
+      if (!requireDurable) {
+        if (!eager) updateMirror();
+        for (const change of prepared) this.#memoryOnly.add(change.id);
+      }
       this.#status = { durable: false, reason: 'write-failed' };
       throw new WebAppBrowserStoragePersistenceError(
-        'Browser data could not be saved. Changes will last only until this page is closed.',
+        requireDurable
+          ? 'Browser data could not be saved. The Stored Values were left unchanged.'
+          : 'Browser data could not be saved. Changes will last only until this page is closed.',
         { cause: error, revision },
       );
     }
@@ -360,7 +378,7 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
     const missing = changes.flatMap((change, i) => (existing[i] === undefined ? [prepareChange(ids[i]!, change)] : []));
     if (missing.length) {
       await this.#enqueueWrite(async () => {
-        await this.#commitPreparedChanges(missing, this.#nextRevision(), true);
+        await this.#commitPreparedChanges(missing, this.#nextRevision(), { insertOnly: true });
       });
     }
     return true;
@@ -501,11 +519,11 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
   async #commitPreparedChanges(
     prepared: readonly PreparedChange[],
     revision: number,
-    insertOnly = false,
+    { insertOnly, signal }: { insertOnly?: boolean; signal?: AbortSignal } = {},
   ): Promise<number> {
     const database = this.#database!;
     const generation = createGeneration();
-    const staged = prepared.filter((change) => change.serialized != null);
+    const staged = prepared.filter((change) => change.value !== undefined);
     if (staged.length > 0) {
       const stageTransaction = database.transaction([CHUNKS_STORE, STAGING_STORE], 'readwrite');
       const chunksStore = stageTransaction.objectStore(CHUNKS_STORE);
@@ -528,10 +546,11 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
       const validationTransaction = database.transaction(CHUNKS_STORE, 'readonly');
       const index = validationTransaction.objectStore(CHUNKS_STORE).index(RECORD_GENERATION_INDEX);
       for (const change of staged) {
+        if (signal?.aborted) break;
         const chunks = await requestResult<StoredChunk[]>(index.getAll(IDBKeyRange.only([change.id, generation])));
         decodeChunks(
           {
-            byteLength: change.serialized!.byteLength,
+            byteLength: change.byteLength,
             chunkCount: change.chunks.length,
             generation,
             id: change.id,
@@ -553,10 +572,15 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
     const obsolete: Array<{ id: string; generation: string }> = [];
     const updates: PreparedChange[] = [];
     let committedRevision = revision;
-    for (const change of prepared) {
-      const prior = await requestResult<StoredRecordMetadata | undefined>(metadataStore.get(change.id));
-      if (insertOnly && prior) {
-        // A concurrent save or explicit deletion wins over the staged legacy copy.
+    const previous = await Promise.all(
+      prepared.map((change) => requestResult<StoredRecordMetadata | undefined>(metadataStore.get(change.id))),
+    );
+    // Cancellation before the atomic switch discards the staged generation. Once
+    // the metadata writes start the commit may finish, even if the socket closes.
+    const cancelled = signal?.aborted;
+    for (const [i, change] of prepared.entries()) {
+      const prior = previous[i];
+      if (cancelled || (insertOnly && prior)) {
         obsolete.push({ id: change.id, generation });
         continue;
       }
@@ -570,9 +594,9 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
       for (const change of staged) stagingStore.delete(`${change.id}\u0000${generation}`);
       for (const change of updates) {
         const base = {
-          byteLength: change.serialized?.byteLength ?? 0,
-          chunkCount: change.serialized?.byteLength == null ? 0 : change.chunks.length,
-          deleted: change.serialized == null,
+          byteLength: change.byteLength,
+          chunkCount: change.chunks.length,
+          deleted: change.value === undefined,
           generation,
           id: change.id,
           key: change.key,
@@ -592,6 +616,7 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
     void Promise.all(obsolete.map((metadata) => this.#deleteGeneration(metadata.id, metadata.generation))).catch(
       () => undefined,
     );
+    if (cancelled) throw signal.reason;
     return committedRevision;
   }
 
@@ -657,7 +682,7 @@ export class IndexedDbWebAppBrowserStorage implements WebAppBrowserStorage {
   }
 
   async #enqueueWrite(operation: () => Promise<void>): Promise<void> {
-    const result = this.#writeQueue.catch(() => undefined).then(operation);
+    const result = this.#writeQueue.then(operation);
     this.#writeQueue = result.catch(() => undefined);
     await result;
   }
@@ -705,7 +730,7 @@ export class WebAppBrowserStoragePersistenceError extends Error {
 function prepareChange(id: string, change: WebAppBrowserStorageBatchChange): PreparedChange {
   if (!change.key) throw new Error('Browser storage key cannot be empty.');
   if (change.value === undefined) {
-    return { chunks: [], id, key: change.key, namespace: change.namespace };
+    return { byteLength: 0, chunks: [], id, key: change.key, namespace: change.namespace };
   }
   const portable = cloneRivetStoredValue(change.value, 'Browser stored value');
   const serialized = new TextEncoder().encode(JSON.stringify(portable));
@@ -717,8 +742,14 @@ function prepareChange(id: string, change: WebAppBrowserStorageBatchChange): Pre
     );
     chunks.push(chunk.buffer as ArrayBuffer);
   }
-  if (chunks.length === 0) chunks.push(new ArrayBuffer(0));
-  return { chunks, id, key: change.key, namespace: change.namespace, serialized };
+  return {
+    byteLength: serialized.byteLength,
+    chunks,
+    id,
+    key: change.key,
+    namespace: change.namespace,
+    value: portable,
+  };
 }
 
 function decodeChunks(metadata: StoredRecordMetadata, chunks: StoredChunk[]): RivetStoredValue {

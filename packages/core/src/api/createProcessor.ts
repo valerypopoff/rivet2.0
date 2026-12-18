@@ -37,6 +37,7 @@ import type { RivetKnowledgeStoreRegistry } from '../integrations/KnowledgeStore
 import type { RivetLLMProfileHealthStore } from '../model/chat-v2/llmProfileHealthStore.js';
 
 export type RunGraphOptions = {
+  allowUserInput?: ProcessContext['allowUserInput'];
   workflowEventSink?: ProcessContext['workflowEventSink'];
   graph?: string;
   inputs?: Record<string, LooseDataValue>;
@@ -255,6 +256,7 @@ export function coreCreateProcessor(
       attachAbortSignal();
       const outputsPromise = processor.processGraph(
         {
+          allowUserInput: options.allowUserInput,
           nativeApi: options.nativeApi,
           datasetProvider: options.datasetProvider,
           audioProvider: options.audioProvider,

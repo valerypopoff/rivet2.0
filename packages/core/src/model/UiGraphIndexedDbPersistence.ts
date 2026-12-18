@@ -1,5 +1,6 @@
 import { isAgentResponseTrace, type AgentResponseTrace } from './AgentResponseTrace.js';
 import {
+  applyUiGraphWebAppStorageActionPatchAsync,
   getUiGraphChatPersistentState,
   getUiGraphChatStorageKey,
   getUiGraphResponseTraceStorageKey,
@@ -21,9 +22,11 @@ import {
 } from './UiGraph.js';
 import {
   IndexedDbWebAppBrowserStorage,
+  serializeWebAppBrowserStorageScope,
   RIVET_WEB_APP_LEGACY_RETENTION_MS,
   WebAppBrowserStoragePersistenceError,
   type WebAppBrowserStorageBatchChange,
+  type WebAppBrowserStorageCommitOptions,
   type IndexedDbWebAppBrowserStorageOptions,
   type WebAppBrowserStorageChange,
   type WebAppBrowserStorageScope,
@@ -40,6 +43,10 @@ type LegacyStorage = Pick<Storage, 'getItem' | 'removeItem' | 'setItem'>;
 
 const CHAT_STATE_RECORD_KEY = 'state';
 const RESPONSE_TRACE_LIMIT = 100;
+
+// Views of one app in the same JS realm share ordering only while actions overlap.
+const storageActions = new Map<string, { active: number; next: number; applied: Map<string, number> }>();
+type CommitStoredValues = (patch: Record<string, unknown>, signal?: AbortSignal) => Promise<void>;
 
 export type UiGraphBrowserPersistenceWarning = Readonly<{
   code:
@@ -81,6 +88,9 @@ export class UiGraphBrowserPersistence {
   #warning: UiGraphBrowserPersistenceWarning | undefined;
   #disposeStoreSubscription: (() => void) | undefined;
   #writeQueue: Promise<unknown> = Promise.resolve();
+  #ready?: Promise<WebAppBrowserStorageStatus>;
+  #activeActions = 0;
+  #disposeWhenIdle = false;
   #migrationPending = false;
   #useLegacyStorage = true;
   #chatWarning: UiGraphBrowserPersistenceWarning | undefined;
@@ -97,7 +107,9 @@ export class UiGraphBrowserPersistence {
   }
 
   initialize(): Promise<WebAppBrowserStorageStatus> {
-    return this.#enqueueWrite(() => this.#initialize());
+    this.#disposeWhenIdle = false;
+    this.#ready = this.#enqueueWrite(() => this.#initialize());
+    return this.#ready;
   }
 
   async #initialize(): Promise<WebAppBrowserStorageStatus> {
@@ -263,10 +275,46 @@ export class UiGraphBrowserPersistence {
     return legacyValues[key];
   }
 
+  /** Keep an action's store alive across preview unmount and serialize durable writes per scope. */
+  async runStorageAction<T>(signal: AbortSignal, run: (commit: CommitStoredValues) => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const key = serializeWebAppBrowserStorageScope(this.#scope);
+    const actions = storageActions.get(key) ?? { active: 0, next: 0, applied: new Map<string, number>() };
+    storageActions.set(key, actions);
+    const number = ++actions.next;
+    actions.active++;
+    this.#activeActions++;
+    // A cancelled runner may never settle. Release its lease even in that case.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      signal.removeEventListener('abort', release);
+      if (--actions.active === 0) storageActions.delete(key);
+      if (--this.#activeActions === 0 && this.#disposeWhenIdle) this.dispose();
+    };
+    signal.addEventListener('abort', release, { once: true });
+    try {
+      // Reserve the action number before a detached preview opens its store.
+      // A newer inline action may finish while this one is still initializing.
+      await (this.#ready ?? this.initialize());
+      signal.throwIfAborted();
+      return await run(async (patch, commitSignal = signal) => {
+        signal.throwIfAborted();
+        await applyUiGraphWebAppStorageActionPatchAsync(patch, number, actions.applied, (applicable) =>
+          this.applyStoredValuePatch(applicable, { requireDurable: true, signal: commitSignal }),
+        );
+      });
+    } finally {
+      release();
+    }
+  }
+
   async applyStoredValuePatch(
     patch: Readonly<Record<string, unknown>>,
-    options: Readonly<{ requireDurable?: boolean }> = {},
+    options: WebAppBrowserStorageCommitOptions = {},
   ): Promise<void> {
+    options.signal?.throwIfAborted();
     const portablePatch = cloneRivetStoredValueRecord(patch, 'Stored Value browser patch');
     if (this.#useLegacyStorage) {
       const legacyKey = getUiGraphWebAppStorageKey(this.#uiGraph, this.#scope);
@@ -284,7 +332,7 @@ export class UiGraphBrowserPersistence {
     }
     await this.#enqueueCommit(
       Object.entries(portablePatch).map(([key, value]) => ({ key, namespace: 'stored-values', value })),
-      options.requireDurable,
+      options,
     );
   }
 
@@ -360,6 +408,11 @@ export class UiGraphBrowserPersistence {
   dispose(): void {
     this.#listeners.clear();
     this.#warningListeners.clear();
+    if (this.#activeActions) {
+      this.#disposeWhenIdle = true;
+      return;
+    }
+    this.#ready = undefined;
     // Detach the UI immediately but finish writes already accepted for this scope before closing IndexedDB.
     void this.#enqueueWrite(() => {
       this.#disposeStoreSubscription?.();
@@ -391,10 +444,13 @@ export class UiGraphBrowserPersistence {
     return result;
   }
 
-  #enqueueCommit(changes: WebAppBrowserStorageBatchChange[], requireDurable = false): Promise<void> {
+  #enqueueCommit(
+    changes: WebAppBrowserStorageBatchChange[],
+    options: WebAppBrowserStorageCommitOptions = {},
+  ): Promise<void> {
     return this.#enqueueWrite(async () => {
       if (this.#migrationPending) await this.#tryMigrateLegacyRecords();
-      await this.#persist(changes, requireDurable);
+      await this.#persist(changes, options);
     });
   }
 
@@ -545,9 +601,13 @@ export class UiGraphBrowserPersistence {
     }
   }
 
-  async #persist(changes: WebAppBrowserStorageBatchChange[], requireDurable = false): Promise<void> {
+  async #persist(
+    changes: WebAppBrowserStorageBatchChange[],
+    options: WebAppBrowserStorageCommitOptions = {},
+  ): Promise<void> {
+    const { requireDurable } = options;
     try {
-      const result = await this.#store.commitBatch(changes);
+      const result = await this.#store.commitBatch(changes, options);
       if (!result.durable || result.hasMemoryOnlyRecords) {
         this.#reportDiagnostic({ operation: 'write', outcome: 'failure' });
         this.#status = { durable: false, reason: 'write-failed' };
@@ -570,7 +630,9 @@ export class UiGraphBrowserPersistence {
         const warning: UiGraphBrowserPersistenceWarning = isQuotaExceededError(error)
           ? {
               code: 'quota-exhausted',
-              message: 'Browser storage is full. Changes will last only until this page is closed.',
+              message: requireDurable
+                ? 'Browser storage is full. The Stored Values were left unchanged.'
+                : 'Browser storage is full. Changes will last only until this page is closed.',
             }
           : { code: 'persistence-failed', message: error.message };
         this.#setWarning(warning);

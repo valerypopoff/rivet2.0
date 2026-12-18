@@ -11,6 +11,7 @@ export function childRuntimeServices(
   | 'datasetProvider'
   | 'workflowEventSink'
   | 'storedValueStore'
+  | 'externalFunctions'
   | 'nativeApi'
   | 'projectReferenceLoader'
   | 'subgraphProjectLoader'
@@ -39,6 +40,9 @@ export function childRuntimeServices(
         }
       : {}),
     datasetProvider: dataset(caps.dataset),
+    ...(caps.parentCalls
+      ? { externalFunctions: { callParent: (_context, ...args) => call('parent.call', args) } }
+      : {}),
     ...(caps.storedValues
       ? {
           storedValueStore: {

@@ -103,10 +103,11 @@ async function createPublishedWorkflow(projectName: string, endpointName: string
   return created;
 }
 
-async function createPublishedWebApp(projectName: string, slug: string, appName: string) {
+async function createPublishedWebApp(projectName: string, slug: string, appName: string, withPrompt = false) {
   const created = await storage.createWorkflowProjectItem('', projectName);
   const blankProjectContents = workflowFs.createBlankProjectFile(projectName);
   const project = createWebAppProject(rivetNode, blankProjectContents, appName);
+  if (withPrompt) project.graphs[project.metadata.mainGraphId!]!.nodes.push(UserInputNodeImpl.create());
 
   const current = await storage.loadHostedProject(created.absolutePath);
   project.metadata.id = rivetNode.loadProjectFromString(current.contents).metadata.id;
@@ -453,6 +454,42 @@ void test('the retirement probe controls a real latest owner with scoped acknowl
     closeWebSocket(socket);
     await resetLatestWorkflowRemoteDebuggerForTests();
     await listener.close();
+  }
+});
+
+void test('latest web app prompts fail without a viewer and when the last viewer leaves', async (t) => {
+  await createPublishedWebApp('Prompt Fixture', 'prompt-app', 'Prompt App', true);
+  const server = await startApiServer('control', { debuggerEnabled: true });
+  const url = `${server.baseUrl}/apps-latest/prompt-app`;
+  let socket: WebSocket | undefined;
+  try {
+    const html = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    assert.equal(html.status, 200);
+    const revisionKey = extractWebAppRevisionKey(await html.text());
+    const logged = t.mock.method(console, 'error', () => {});
+    const submit = async () => {
+      const response = await fetch(`${url}/actions/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ componentId: WEB_APP_TEST_ACTION_COMPONENT_ID, revisionKey, state: { prompt: 'test' } }),
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(response.status, 500);
+      assert.equal(((await response.json()) as { error: string }).error, 'Internal server error');
+      assert.ok(
+        logged.mock.calls.some(({ arguments: args }) =>
+          /User Input requires an interactive handler/.test(String(args[1])),
+        ),
+      );
+      logged.mock.resetCalls();
+    };
+    await submit();
+    socket = await connectDebuggerSocket(server.baseUrl);
+    const prompted = waitForDebuggerMessages(socket, ['userInput']);
+    await Promise.all([submit(), prompted.then(() => closeDebuggerSocket(socket))]);
+  } finally {
+    closeDebuggerSocket(socket);
+    await server.close();
   }
 });
 

@@ -125,7 +125,7 @@ export function makeWebAppProject(options: TestWebAppProjectOptions = {}): Proje
   } as Project;
 }
 
-export function makeExternalStatusProject(): Project {
+export function makeExternalStatusProject(functionName = 'setWebAppStatus'): Project {
   const project = makeWebAppProject({ outputId: 'value' });
   project.graphs[TEST_GRAPH_ID]!.nodes = [
     {
@@ -136,7 +136,7 @@ export function makeExternalStatusProject(): Project {
       visualData: { x: 0, y: 0 },
     },
     {
-      data: { functionName: 'setWebAppStatus', useErrorOutput: false, useFunctionNameInput: false },
+      data: { functionName, useErrorOutput: false, useFunctionNameInput: false },
       id: 'status-node' as never,
       title: 'Set web app status',
       type: 'externalCall',

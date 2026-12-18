@@ -197,6 +197,10 @@ Use its **Found** output to choose a starting chapter for a new reader. Differen
 Buttons and Chat components in the same app can share a Stored Value. Each Chat
 keeps its own conversation.
 
+Keep browser-backed Stored Value nodes and `callParent` on the path that
+finishes before the app returns its result. A **Start Async Branch** can
+outlive the browser connection for that action.
+
 Stored Values support strings, finite numbers, booleans, null, arrays, and plain
 objects. Use the dedicated nodes in place of the older `setWebAppStorage` and
 `getWebAppStorage` External Calls. An ordinary editor graph run shares values
@@ -292,6 +296,65 @@ then return to story 42 and reload. Check that its first conversation and draft
 return. Open the original URL without `storageScope` to check that its earlier
 history is still available.
 
+### Request data from the parent website
+
+Use an **External Call** node named `callParent` in a Button or Chat workflow.
+The node waits for the embedding page to reply. This requires an iframe and
+WebSocket actions, as provided by Studio Server. Test in the embedded app.
+Opening the app directly, running the graph on the canvas, and HTTP-only
+`serve-app` sessions have no parent connection.
+
+1. Set **Function Name** to `callParent`.
+2. Connect a string such as `getData` to **Arguments**. To include parameters,
+   send an `any[]` containing the method and a JSON value. For example, a Code
+   node with output `output1` can return the following value.
+
+   ```js
+   return { output1: { type: 'any[]', value: ['getData', { chapter: 5 }] } };
+   ```
+
+3. Connect **Result** to the next node. Enable the error output to provide
+   a fallback if the request fails or the parent doesn't reply within 30 seconds.
+
+On the parent site, register a listener for the iframe from the previous
+example. Replace the origin and implement `readAuthorizedChapter` using your
+site's signed-in reader and current story. Send one JSON-compatible value on
+the supplied port. Each request gets its own port.
+
+```js
+const frame = document.getElementById('assistant');
+window.addEventListener('message', async (event) => {
+  if (event.origin !== 'https://rivet.example.com' || event.source !== frame.contentWindow) return;
+  const port = event.ports[0];
+  if (!port || event.data?.method !== 'getData') return;
+  const chapter = event.data.params?.chapter ?? 1;
+  try {
+    if (!Number.isSafeInteger(chapter) || chapter < 1) throw new Error('Invalid chapter');
+    const text = await readAuthorizedChapter(chapter);
+    port.postMessage({ text });
+  } catch {
+    port.postMessage({ error: 'Chapter unavailable' });
+  } finally {
+    port.close();
+  }
+});
+```
+
+The graph receives the object as **Result**. Check for an `error` field in
+your graph if you use this example. It is an ordinary reply. A missing reply
+causes a timeout. Avoid retrying operations with side effects automatically.
+Each action can have up to 16 calls in progress. Keep each request and reply
+under 512 KiB including the message wrapper. The server may have a smaller
+limit for replies.
+
+:::warning
+Rivet sends the method and parameters to **any embedding parent**. Web app
+sign-in authenticates the visitor. It does not authenticate the embedding
+website. Keep secrets out of requests and treat replies as untrusted input.
+The host must check permissions before disclosing data. An origin check alone
+cannot distinguish different apps served from the same origin.
+:::
+
 ## Previewing Locally
 
 The live preview runs real graphs with your editor's providers, settings, data,
@@ -325,6 +388,12 @@ for other access modes, dependency updates, and unpublishing.
 
 ### Long-running actions
 
+Use **Graph Input** to receive form fields and Chat messages. A **User Input**
+node waits for a separate interactive prompt. Hosted actions fail at that
+node if there is no handler or connected debugger to answer it. If the
+last debugger viewer leaves while a prompt is waiting, the action fails
+instead of waiting indefinitely.
+
 Add a [Report Progress](../node-reference/report-progress.mdx) node to show a
 temporary message, percentage, or both on the Button or Chat that started the
 run. An [External Call](../node-reference/external-call.mdx#web-app-status-messages)
@@ -337,6 +406,16 @@ disconnection. Rivet can reconnect to the same run. Use **Stop** or **Abort**
 before leaving if you want to cancel. Reloading, closing the page, or switching
 the iframe to another story can detach the page while server work continues.
 Restoring chat history does not resume an in-flight action after a reload.
+
+If you cancel while disconnected, Rivet tries to stop the original run on
+reconnect. Cancellation cannot undo a write or parent operation already in
+progress. A parent request interrupted by a disconnect is never replayed.
+If the connection drops before the browser confirms a Stored Value write,
+the action can report a save failure after reconnecting. Check the saved
+value before retrying an action that also updates an external system.
+
+For concurrent actions on the same page, the later-started action wins for
+each Stored Value it successfully writes. Other keys are preserved.
 
 ## Serving Locally
 

@@ -3,7 +3,8 @@ import {
   RIVET_WEB_APP_BROWSER_STORAGE_DEFAULT_MAX_VALUE_BYTES,
   RIVET_WEB_APP_BROWSER_STORAGE_DEFAULT_TRANSFER_TIMEOUT_MS,
   RIVET_WEB_APP_BROWSER_STORAGE_TRANSFER_CHUNK_BYTES,
-  decodeRivetWebAppStorageBinaryFrame,
+  createRivetWebAppStorageTransferId,
+  type decodeRivetWebAppStorageBinaryFrame,
   deserializeRivetWebAppStoredValuePatch,
   encodeRivetWebAppStorageBinaryFrame,
   serializeRivetWebAppStoredValue,
@@ -23,7 +24,7 @@ class BrowserStorageClientLimitError extends Error {
 
 export type HostedBrowserStorageBridge = Readonly<{
   clearTransportIncompatibility?(): void;
-  commit(patch: RivetStoredValueRecord): Promise<void>;
+  commit(patch: RivetStoredValueRecord, signal: AbortSignal): Promise<void>;
   get(key: string): Promise<RivetStoredValue | undefined>;
   loadSnapshot(): Promise<RivetStoredValueRecord>;
   reportTransportIncompatibility?(message: string): void;
@@ -33,6 +34,7 @@ type IncomingCommit = {
   byteLength: number;
   chunks: Uint8Array[];
   expectedChunkIndex: number;
+  receivedBytes: number;
   timer: ReturnType<typeof setTimeout>;
   transferId: string;
 };
@@ -41,7 +43,7 @@ type IncomingCommit = {
 export class WebAppClientStorageRpc {
   readonly #bridge: HostedBrowserStorageBridge;
   readonly #requestId: string;
-  readonly #runId: () => string | undefined;
+  readonly #runId: string;
   readonly #sendJson: (message: RivetWebAppBrowserStorageClientMessage) => boolean;
   readonly #sendBinary: (frame: Uint8Array) => boolean;
   readonly #onFatal: (error: Error) => void;
@@ -49,18 +51,25 @@ export class WebAppClientStorageRpc {
   #incomingCommit: IncomingCommit | undefined;
   #storageSessionId: string | undefined;
   #transferredBytes = 0;
-  #disposed = false;
+  readonly #lifetime = new AbortController();
+  readonly #signal?: AbortSignal;
+
+  get storageSessionId(): string | undefined {
+    return this.#storageSessionId;
+  }
 
   constructor(options: {
     bridge: HostedBrowserStorageBridge;
+    signal?: AbortSignal;
     limits?: RivetWebAppBrowserStorageRpcAdvertisedLimits;
     onFatal(error: Error): void;
     requestId: string;
-    runId(): string | undefined;
+    runId: string;
     sendBinary(frame: Uint8Array): boolean;
     sendJson(message: RivetWebAppBrowserStorageClientMessage): boolean;
   }) {
     this.#bridge = options.bridge;
+    this.#signal = options.signal;
     this.#requestId = options.requestId;
     this.#runId = options.runId;
     this.#sendJson = options.sendJson;
@@ -80,12 +89,12 @@ export class WebAppClientStorageRpc {
   }
 
   async handleMessage(message: RivetWebAppBrowserStorageServerMessage): Promise<void> {
-    const runId = this.#runId();
-    if (this.#disposed || !runId || message.requestId !== this.#requestId || message.runId !== runId) return;
+    if (this.#lifetime.signal.aborted || message.requestId !== this.#requestId || message.runId !== this.#runId) return;
     if (this.#storageSessionId && this.#storageSessionId !== message.storageSessionId) {
       return this.#fail('The server sent browser storage data for another action.');
     }
     this.#storageSessionId = message.storageSessionId;
+    if (this.#signal?.aborted) return;
     if (message.type === 'storage.get') {
       await this.#sendValue(message.storageRequestId, message.key);
       return;
@@ -114,10 +123,12 @@ export class WebAppClientStorageRpc {
         byteLength: message.byteLength,
         chunks: [],
         expectedChunkIndex: 0,
-        timer: this.#createTimer(() => {
+        receivedBytes: 0,
+        timer: setTimeout(() => {
+          if (this.#signal?.aborted) return this.#clearIncomingCommit();
           this.#sendError('storage_unavailable', 'Browser storage commit timed out.', true, message.transferId);
           this.#fail('Browser storage commit timed out.');
-        }),
+        }, this.#limits.transferTimeoutMs),
         transferId: message.transferId,
       };
       return;
@@ -127,27 +138,29 @@ export class WebAppClientStorageRpc {
     }
   }
 
-  async handleBinary(frame: ArrayBuffer | ArrayBufferView): Promise<boolean> {
-    if (this.#disposed) return false;
-    const decoded = decodeRivetWebAppStorageBinaryFrame(frame);
-    if (!decoded) return false;
-    if (!this.#storageSessionId || decoded.storageSessionId !== this.#storageSessionId) return false;
+  async handleBinary(decoded: ReturnType<typeof decodeRivetWebAppStorageBinaryFrame>): Promise<boolean> {
+    if (this.#lifetime.signal.aborted) return false;
+    if (!decoded || decoded.storageSessionId !== this.#storageSessionId) return false;
+    if (this.#signal?.aborted) {
+      this.#clearIncomingCommit();
+      return true;
+    }
     const incoming = this.#incomingCommit;
     if (!incoming || incoming.transferId !== decoded.transferId) {
       return false;
     }
-    const receivedBefore = incoming.chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const received = incoming.receivedBytes + decoded.bytes.byteLength;
     if (
       decoded.chunkIndex !== incoming.expectedChunkIndex ||
       decoded.bytes.byteLength > RIVET_WEB_APP_BROWSER_STORAGE_TRANSFER_CHUNK_BYTES ||
-      receivedBefore + decoded.bytes.byteLength > incoming.byteLength
+      received > incoming.byteLength
     ) {
       this.#fail('The server sent missing, out-of-order, or oversized browser storage chunks.');
       return true;
     }
+    incoming.receivedBytes = received;
     incoming.chunks.push(decoded.bytes);
     incoming.expectedChunkIndex += 1;
-    const received = receivedBefore + decoded.bytes.byteLength;
     if (incoming.expectedChunkIndex === expectedChunkCount(incoming.byteLength)) {
       if (received !== incoming.byteLength) {
         this.#fail('The browser storage commit did not match its declared size.');
@@ -160,14 +173,16 @@ export class WebAppClientStorageRpc {
             throw new BrowserStorageClientLimitError('A browser Stored Value exceeds the supported maximum size.');
           }
         }
-        await this.#bridge.commit(patch);
-        if (this.#disposed || this.#incomingCommit !== incoming) return true;
+        const lifetime = this.#lifetime.signal;
+        await this.#bridge.commit(patch, this.#signal ? AbortSignal.any([this.#signal, lifetime]) : lifetime);
+        if (this.#lifetime.signal.aborted || this.#incomingCommit !== incoming) return true;
         this.#clearIncomingCommit();
+        if (this.#signal?.aborted) return true;
         if (
           !this.#sendJson({
             type: 'storage.commit.ack',
             requestId: this.#requestId,
-            runId: this.#runId()!,
+            runId: this.#runId,
             storageSessionId: this.#storageSessionId,
             transferId: incoming.transferId,
           })
@@ -175,7 +190,11 @@ export class WebAppClientStorageRpc {
           this.#fail('The browser storage connection closed before commit acknowledgement.');
         }
       } catch (error) {
-        if (this.#disposed || this.#incomingCommit !== incoming) return true;
+        if (this.#lifetime.signal.aborted || this.#incomingCommit !== incoming) return true;
+        if (this.#signal?.aborted) {
+          this.#clearIncomingCommit();
+          return true;
+        }
         const isLimitError = error instanceof BrowserStorageClientLimitError;
         const message = isLimitError ? error.message : 'Browser storage could not durably commit this action.';
         this.#clearIncomingCommit();
@@ -192,15 +211,14 @@ export class WebAppClientStorageRpc {
   }
 
   dispose(): void {
-    this.#disposed = true;
+    this.#lifetime.abort();
     this.#clearIncomingCommit();
   }
 
   async #sendValue(storageRequestId: string, key: string): Promise<void> {
-    const runId = this.#runId();
-    if (!runId) return;
     try {
       const value = await this.#bridge.get(key);
+      if (this.#lifetime.signal.aborted || this.#signal?.aborted) return;
       const found = value !== undefined;
       const bytes = found ? serializeRivetWebAppStoredValue(value) : new Uint8Array();
       if (bytes.byteLength > this.#limits.maxValueBytes) {
@@ -214,13 +232,13 @@ export class WebAppClientStorageRpc {
         return;
       }
       this.#reserveBytes(bytes.byteLength);
-      const transferId = crypto.randomUUID();
+      const transferId = createRivetWebAppStorageTransferId();
       const chunks = splitRivetWebAppStorageTransfer(bytes);
       if (
         !this.#sendJson({
           type: 'storage.transfer.start',
           requestId: this.#requestId,
-          runId,
+          runId: this.#runId,
           storageSessionId: this.#storageSessionId!,
           storageRequestId,
           transferId,
@@ -236,6 +254,7 @@ export class WebAppClientStorageRpc {
         this.#fail('The browser storage connection closed during transfer.');
       }
     } catch (error) {
+      if (this.#lifetime.signal.aborted || this.#signal?.aborted) return;
       if (error instanceof BrowserStorageClientLimitError) {
         this.#sendError('storage_too_large', error.message, false, undefined, storageRequestId);
         return;
@@ -264,12 +283,10 @@ export class WebAppClientStorageRpc {
     transferId?: string,
     storageRequestId?: string,
   ): void {
-    const runId = this.#runId();
-    if (!runId) return;
     this.#sendJson({
       type: 'storage.error',
       requestId: this.#requestId,
-      runId,
+      runId: this.#runId,
       storageSessionId: this.#storageSessionId!,
       code,
       error,
@@ -280,9 +297,8 @@ export class WebAppClientStorageRpc {
   }
 
   #fail(message: string): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#clearIncomingCommit();
+    if (this.#lifetime.signal.aborted) return;
+    this.dispose();
     this.#onFatal(new Error(message));
   }
 
@@ -290,10 +306,6 @@ export class WebAppClientStorageRpc {
     const incoming = this.#incomingCommit;
     this.#incomingCommit = undefined;
     if (incoming) clearTimeout(incoming.timer);
-  }
-
-  #createTimer(onTimeout: () => void): ReturnType<typeof setTimeout> {
-    return setTimeout(onTimeout, this.#limits.transferTimeoutMs);
   }
 }
 

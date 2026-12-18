@@ -69,6 +69,49 @@ async function within<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 void describe('selected user input cancellation', { timeout: 5_000 }, () => {
+  void it('aborts during an outstanding debugger check without emitting a late prompt', async (t) => {
+    const { processor } = fixture();
+    const checking = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<boolean>();
+    const prompted = t.mock.fn();
+    processor.on('userInput', prompted);
+    const run = processor.processGraph(
+      {
+        ...testProcessContext(),
+        allowUserInput() {
+          checking.resolve();
+          return response.promise;
+        },
+      },
+      {},
+      {},
+    );
+    const ended = run.catch(() => undefined);
+    await checking.promise;
+    try {
+      await within(processor.abort(false, 'Cancelled'), 'Abort during debugger check');
+    } finally {
+      response.resolve(true);
+      await ended;
+    }
+    assert.equal(prompted.mock.callCount(), 0);
+  });
+
+  void it('releases an unanswered prompt when the last interactive client leaves', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { processor } = fixture();
+    const prompted = processor.once('userInput');
+    let connected = true;
+    const check = t.mock.fn(async () => connected);
+    const run = processor.processGraph({ ...testProcessContext(), allowUserInput: check }, {}, {});
+    await prompted;
+    connected = false;
+    t.mock.timers.tick(1_000);
+    await assert.rejects(run, /User Input requires an interactive handler/);
+    t.mock.timers.tick(5_000);
+    assert.equal(check.mock.callCount(), 2);
+  });
+
   void it('releases a User Input race loser without aborting the selected graph', async () => {
     const { processor } = fixture(true);
     const prompted = processor.once('userInput');

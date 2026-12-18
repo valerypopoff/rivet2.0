@@ -1,6 +1,9 @@
 import { nanoid } from 'nanoid';
+import { WebAppParentCalls } from './webAppParentCalls.js';
+import { AbandonedStorageSessions } from './webAppStorageSessions.js';
 import type WebSocket from 'ws';
 import {
+  decodeRivetWebAppStorageBinaryFrame,
   isRivetWebAppRunTerminalEvent,
   RIVET_WEB_APP_BROWSER_STORAGE_DEFAULT_MAX_ACTION_BYTES,
   RIVET_WEB_APP_BROWSER_STORAGE_DEFAULT_MAX_ACTIVE_BYTES,
@@ -283,14 +286,14 @@ export function createRivetWebAppWebSocketGateway(
   const coordinator = options.runCoordinator;
   const activeRuns = createWebAppActiveRunRegistry();
   const runPermitReleases = new Map<string, () => void>();
-  const pendingRunSetups = new Map<string, Promise<RivetWebAppStoredRun | undefined>>();
+  const pendingRunSetups = new Map<string, { run: Promise<RivetWebAppStoredRun | undefined>; cancelled: boolean }>();
   const actionTasks = new Set<Promise<void>>();
   const connections = new Set<WebSocket>();
   let draining = false;
   let disposed = false;
   let disposal: Promise<void> | undefined;
 
-  const browserStorageHosts = new Map<string, { host: RivetWebAppBrowserStorageRpcHost; socket: WebSocket }>();
+  const storageBySession = new Map<string, { host: RivetWebAppBrowserStorageRpcHost; socket: WebSocket }>();
   const activeRunOwnerSockets = new Map<string, WebSocket>();
   const activeRunIdsBySocket = new Map<WebSocket, Set<string>>();
   const policyRevokedSockets = new Set<WebSocket>();
@@ -313,6 +316,7 @@ export function createRivetWebAppWebSocketGateway(
     // live-connection delivery predicate.
     if (!connections.has(socket)) return;
     policyRevokedSockets.add(socket);
+    for (const runId of activeRunIdsBySocket.get(socket) ?? []) activeRuns.get(runId)?.parentCalls?.dispose();
     // Browser-storage RPC remains attached to an accepted action, but its
     // action journal and remote subscriptions must stop sending results as
     // soon as the user's current publication access is revoked.
@@ -328,6 +332,12 @@ export function createRivetWebAppWebSocketGateway(
   const untrackAcceptedRun = (runId: string): void => {
     const socket = activeRunOwnerSockets.get(runId);
     if (!socket) return;
+    const run = activeRuns.get(runId);
+    run?.parentCalls?.dispose();
+    if (run?.storageHost) {
+      storageBySession.delete(run.storageHost.storageSessionId);
+      run.storageHost.dispose();
+    }
     activeRunOwnerSockets.delete(runId);
     const runIds = activeRunIdsBySocket.get(socket);
     runIds?.delete(runId);
@@ -394,8 +404,6 @@ export function createRivetWebAppWebSocketGateway(
   const { append: appendAndBroadcast, broadcast, subscribe, unsubscribe } = journal;
 
   const finishRun = (runId: string, fallbackOwnerScope?: string): void => {
-    browserStorageHosts.get(runId)?.host.dispose();
-    browserStorageHosts.delete(runId);
     untrackAcceptedRun(runId);
     const releasePermit = runPermitReleases.get(runId);
     runPermitReleases.delete(runId);
@@ -472,7 +480,8 @@ export function createRivetWebAppWebSocketGateway(
       if (!latest || latest.status === 'running') {
         rejectRun(socket, snapshot.runId);
       } else {
-        replay(socket, latest, Math.max(afterSequence, snapshot.lastSequence));
+        // The initial snapshot was never sent on this path.
+        replay(socket, latest, afterSequence);
       }
       return;
     }
@@ -606,6 +615,7 @@ export function createRivetWebAppWebSocketGateway(
     socket: WebSocket,
     session: RivetWebAppSocketSession,
     message: RivetWebAppActionStartMessage,
+    abandonedStorageSessions: AbandonedStorageSessions,
   ): Promise<void> => {
     if (disposed) {
       reject(socket, message.requestId, createServerDrainingError());
@@ -613,21 +623,20 @@ export function createRivetWebAppWebSocketGateway(
     }
 
     const requestKey = getRequestKey(session.ownerScope, message.requestId);
+    const authorizeStart = () =>
+      authorizeSocketOperation(socket, session, 'action-start', () =>
+        rejectPolicyRevokedAction(socket, message.requestId),
+      );
     const pendingSetup = pendingRunSetups.get(requestKey);
     if (pendingSetup) {
-      const run = await pendingSetup;
+      if ((await authorizeStart()) !== 'authorized') return;
+      const run = await pendingSetup.run;
       if (!run) {
         reject(socket, message.requestId, new Error('The original web app action could not be started.'));
       } else if (run.componentId !== message.componentId) {
         reject(socket, message.requestId, createRequestIdConflictError());
       } else {
-        if (
-          (await authorizeSocketOperation(socket, session, 'action-start', () =>
-            rejectPolicyRevokedAction(socket, message.requestId),
-          )) !== 'authorized'
-        ) {
-          return;
-        }
+        if ((await authorizeStart()) !== 'authorized') return;
         await attachRun(socket, run, 0);
       }
       return;
@@ -644,13 +653,19 @@ export function createRivetWebAppWebSocketGateway(
       resolveSetup(run);
       pendingRunSetups.delete(requestKey);
     };
-    pendingRunSetups.set(requestKey, setupPromise);
+    // Register before the first async authorization so a following cancel cannot overtake the start.
+    const setup = { run: setupPromise, cancelled: false };
+    pendingRunSetups.set(requestKey, setup);
 
     let createdRunId: string | undefined;
     let acquiredPermit: RivetWebAppRunPermit | undefined;
     let accepted = false;
     let storedRunCreated = false;
     try {
+      if ((await authorizeStart()) !== 'authorized') {
+        completeSetup(undefined);
+        return;
+      }
       const existing = await store.getRunByRequestId(session.ownerScope, message.requestId);
       if (existing) {
         completeSetup(existing);
@@ -658,13 +673,7 @@ export function createRivetWebAppWebSocketGateway(
           reject(socket, message.requestId, createRequestIdConflictError());
           return;
         }
-        if (
-          (await authorizeSocketOperation(socket, session, 'action-start', () =>
-            rejectPolicyRevokedAction(socket, message.requestId),
-          )) !== 'authorized'
-        ) {
-          return;
-        }
+        if ((await authorizeStart()) !== 'authorized') return;
         await attachRun(socket, existing, 0);
         return;
       }
@@ -772,11 +781,21 @@ export function createRivetWebAppWebSocketGateway(
           // Observability must never alter action execution.
         }
       }
-      if (browserStorageHost) browserStorageHosts.set(runId, { host: browserStorageHost, socket });
+      if (browserStorageHost)
+        storageBySession.set(browserStorageHost.storageSessionId, { host: browserStorageHost, socket });
       const activeRun: ActiveWebAppRun = {
         abortController,
+        storageHost: browserStorageHost,
         durableLeaseActive: true,
         ownerScope: session.ownerScope,
+        parentCalls: message.parentCalls
+          ? new WebAppParentCalls(
+              runId,
+              (request) =>
+                canDeliverRunResult(socket) && (session.isAuthorized?.() ?? true) && safeSend(socket, request),
+              abortController.signal,
+            )
+          : undefined,
       };
       activeRuns.activate(runId, activeRun);
       const publishFailure = (error: unknown) => {
@@ -805,10 +824,16 @@ export function createRivetWebAppWebSocketGateway(
         updatedAt: Date.now(),
       });
 
+      let completedEvent: RivetWebAppRunEvent | undefined;
       try {
+        if (setup.cancelled) {
+          await cancelOwnedRun(created.run);
+          return;
+        }
         const prepareOptions: RunRivetWebAppActionOptions = {
           componentId: message.componentId,
           createProcessorOptions: withAbortSignal(session.createProcessorOptions, abortController.signal),
+          callParent: activeRun.parentCalls?.call,
           onActionError: session.onActionError,
           onActionFinish: session.onActionFinish,
           onActionStart: session.onActionStart,
@@ -823,53 +848,42 @@ export function createRivetWebAppWebSocketGateway(
           storage: message.storage,
           uiGraph: session.uiGraph,
         };
-        let prepared: PreparedRivetWebAppAction<RivetWebAppActionController>;
-        let notifyPrepared: (() => Promise<void>) | undefined;
-        if (session.prepareAction) {
-          if (session.onProcessorPrepared) throw new Error('Hosted preparation owns its processor hooks.');
-          prepared = await session.prepareAction(session.project, prepareOptions, {
-            runId,
-            requestId: message.requestId,
-          });
-        } else {
-          const local = await prepareRivetWebAppAction(session.project, prepareOptions);
-          prepared = local;
-          notifyPrepared = async () => {
+        abortController.signal.throwIfAborted();
+        const finishPreparation = journal.beginPreparation({
+          onRunFailed: session.onRunFailed,
+          onRunFinished: session.onRunFinished,
+          requestId: message.requestId,
+          runId,
+        });
+        let prepared: PreparedRivetWebAppAction<RivetWebAppActionController> | undefined;
+        try {
+          if (session.prepareAction) {
+            if (session.onProcessorPrepared) throw new Error('Hosted preparation owns its processor hooks.');
+            prepared = await session.prepareAction(session.project, prepareOptions, {
+              runId,
+              requestId: message.requestId,
+            });
+            activeRun.processor = prepared.processor;
+          } else {
+            const local = await prepareRivetWebAppAction(session.project, prepareOptions);
+            prepared = local;
+            activeRun.processor = local.processor;
             await session.onProcessorPrepared?.({
               actionContext: local.context,
               processor: local.processor,
               requestId: message.requestId,
               runId,
             });
-          };
-        }
-        try {
-          activeRun.processor = prepared.processor;
-          let resolvePreparation!: () => void;
-          const preparation = new Promise<void>((resolve) => {
-            resolvePreparation = resolve;
-          });
-          journal.setCallbacks(runId, {
-            actionContext: prepared.context,
-            onRunFailed: session.onRunFailed,
-            onRunFinished: session.onRunFinished,
-            preparation,
-            requestId: message.requestId,
-            runId,
-          });
-          try {
-            await notifyPrepared?.();
-          } finally {
-            resolvePreparation();
-            const callbacks = journal.getCallbacks(runId);
-            if (callbacks) delete callbacks.preparation;
           }
           abortController.signal.throwIfAborted();
         } catch (error) {
+          if (!prepared) throw error;
           prepared.dispose();
           if (abortController.signal.aborted) throw error;
           reportError(error);
           throw createActionUnavailableError();
+        } finally {
+          finishPreparation(prepared?.context);
         }
         prepared.processor.on('progress', ({ progress }) => {
           void appendAndBroadcast(runId, {
@@ -880,61 +894,40 @@ export function createRivetWebAppWebSocketGateway(
           }).catch(reportError);
         });
 
-        const execution = prepared
-          .run()
-          .then(
-            async (result) => {
-              try {
-                await browserStorageHost?.commit();
-              } catch (error) {
-                return await publishFailure(error);
-              }
-              const callbacks = journal.getCallbacks(runId);
-              if (callbacks) callbacks.result = result;
-              const completedEvent = await appendAndBroadcast(
-                runId,
-                {
-                  type: 'action.completed',
-                  requestId: message.requestId,
-                  runId,
-                  statePatch: result.statePatch,
-                  storagePatch: result.storagePatch,
-                  ...(result.responseTrace == null ? {} : { responseTrace: result.responseTrace }),
-                },
-                { deferTerminalNotification: true },
-              );
-              if (completedEvent) {
-                activeRun.durableLeaseActive = false;
-              }
-              if (prepared.processor.isRunning) {
-                await prepared.processor.waitForRunCompletion().catch(reportError);
-              }
-              if (completedEvent) {
-                await journal.notifyTerminal(runId, completedEvent);
-              }
-              return completedEvent;
-            },
-            publishFailure,
-          )
-          .catch((error) => handleTerminalPersistenceError(runId, error));
-        try {
-          await execution;
-        } finally {
-          // Rejected/cancelled foreground work can still own executing nodes
-          // or async branches. Release the permit only after they settle.
-          try {
-            if (prepared.processor.isRunning) await prepared.processor.waitForRunCompletion().catch(reportError);
-          } finally {
-            await finishSettledRun(runId);
-          }
-        }
+        const result = await prepared.run().finally(() => activeRun.parentCalls?.dispose());
+        await browserStorageHost?.commit();
+        const callbacks = journal.getCallbacks(runId);
+        if (callbacks) callbacks.result = result;
+        completedEvent = await appendAndBroadcast(
+          runId,
+          {
+            type: 'action.completed',
+            requestId: message.requestId,
+            runId,
+            statePatch: result.statePatch,
+            storagePatch: result.storagePatch,
+            ...(result.responseTrace == null ? {} : { responseTrace: result.responseTrace }),
+          },
+          { deferTerminalNotification: true },
+        ).catch((error) => {
+          handleTerminalPersistenceError(runId, error);
+          return undefined;
+        });
+        if (completedEvent) activeRun.durableLeaseActive = false;
       } catch (error) {
+        await publishFailure(error).catch((storeError) => handleTerminalPersistenceError(runId, storeError));
+      } finally {
+        browserStorageHost?.dispose();
+        if (browserStorageHost && !completedEvent)
+          abandonedStorageSessions.remember(browserStorageHost.storageSessionId);
+        // The browser result is final, but the run still owns capacity and its
+        // recorder until executing nodes and async branches have settled.
         try {
-          await publishFailure(error);
-        } catch (storeError) {
-          handleTerminalPersistenceError(runId, storeError);
+          if (activeRun.processor?.isRunning) await activeRun.processor.waitForRunCompletion().catch(reportError);
+          if (completedEvent) await journal.notifyTerminal(runId, completedEvent);
+        } finally {
+          await finishSettledRun(runId);
         }
-        await finishSettledRun(runId);
       }
     } catch (error) {
       if (createdRunId) {
@@ -974,7 +967,7 @@ export function createRivetWebAppWebSocketGateway(
         await leaseManager.dispose();
         for (const socket of connections) safeSend(socket, { type: 'server.draining' });
         try {
-          await Promise.all([...pendingRunSetups.values()]);
+          await Promise.all([...pendingRunSetups.values()].map((setup) => setup.run));
           if (disposeOptions.interrupt) {
             const pendingEventWrites = journal.pendingWrites();
             for (const [runId, active] of activeRuns.entries()) {
@@ -1035,6 +1028,7 @@ export function createRivetWebAppWebSocketGateway(
       const stopPolicyRevocation = session.onPolicyRevoked?.(() => {
         markSocketPolicyRevoked(socket);
       });
+      const abandonedStorageSessions = new AbandonedStorageSessions();
       attachWebAppSocketSession(socket, {
         isAuthorized: session.isAuthorized,
         handshakeTimeoutMs,
@@ -1046,43 +1040,35 @@ export function createRivetWebAppWebSocketGateway(
           maxValueBytes: browserStorageLimits.maxValueBytes,
           transferTimeoutMs: browserStorageLimits.transferTimeoutMs,
         },
-        async onActionCancel(runId) {
-          if (
-            (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
-              rejectPolicyRevokedRun(socket, runId),
-            )) !== 'authorized'
-          )
-            return;
-          const run = await store.getRun(runId);
+        async onActionCancel(target) {
+          const revoked = () =>
+            'runId' in target
+              ? rejectPolicyRevokedRun(socket, target.runId)
+              : rejectPolicyRevokedAction(socket, target.requestId);
+          const authorized = async () =>
+            (await authorizeSocketOperation(socket, session, 'action-cancel', revoked)) === 'authorized';
+          if (!(await authorized())) return;
+          const setup =
+            'requestId' in target
+              ? pendingRunSetups.get(getRequestKey(session.ownerScope, target.requestId))
+              : undefined;
+          if (setup) setup.cancelled = true;
+          const run =
+            'runId' in target
+              ? await store.getRun(target.runId)
+              : await (setup?.run ?? store.getRunByRequestId(session.ownerScope, target.requestId));
           if (!canDeliverRunResult(socket)) return;
           if (!run || run.ownerScope !== session.ownerScope) {
-            rejectRun(socket, runId);
-          } else if (run.status !== 'running') {
-            if (
-              (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
-                rejectPolicyRevokedRun(socket, runId),
-              )) !== 'authorized'
-            )
-              return;
-            replay(socket, run, 0);
-          } else {
-            if (
-              (await authorizeSocketOperation(socket, session, 'action-cancel', () =>
-                rejectPolicyRevokedRun(socket, runId),
-              )) !== 'authorized'
-            )
-              return;
-            await cancelRun(socket, run);
+            if ('runId' in target) rejectRun(socket, target.runId);
+            return;
           }
+          if (!(await authorized())) return;
+          if (run.status === 'running') {
+            if (!activeRuns.get(run.runId)?.abortController.signal.aborted) await cancelRun(socket, run);
+          } else if ('runId' in target) replay(socket, run, 0);
         },
         onActionStart: async (message) => {
-          if (
-            (await authorizeSocketOperation(socket, session, 'action-start', () =>
-              rejectPolicyRevokedAction(socket, message.requestId),
-            )) !== 'authorized'
-          )
-            return;
-          const task = startAction(socket, session, message);
+          const task = startAction(socket, session, message, abandonedStorageSessions);
           actionTasks.add(task);
           try {
             await task;
@@ -1091,32 +1077,31 @@ export function createRivetWebAppWebSocketGateway(
           }
         },
         onStorageBinary(frame) {
-          const handled = [...browserStorageHosts.values()].some(
-            (entry) => entry.socket === socket && entry.host.handleBinary(normalizeWebSocketBinary(frame)),
-          );
-          if (!handled) socket.close(1002, 'Unexpected browser storage frame');
+          const decoded = decodeRivetWebAppStorageBinaryFrame(normalizeWebSocketBinary(frame));
+          if (decoded && abandonedStorageSessions.has(decoded.storageSessionId)) return;
+          const entry = decoded && storageBySession.get(decoded.storageSessionId);
+          if (entry?.socket !== socket || !entry.host.handleBinary(decoded))
+            socket.close(1002, 'Unexpected browser storage frame');
+        },
+        onParentResponse(message) {
+          if (activeRunOwnerSockets.get(message.runId) === socket && canDeliverRunResult(socket)) {
+            activeRuns.get(message.runId)?.parentCalls?.receive(message);
+          }
         },
         onStorageMessage(message) {
-          const entry = browserStorageHosts.get(message.runId);
-          if (!entry || entry.socket !== socket) {
+          if (abandonedStorageSessions.has(message.storageSessionId)) return;
+          const host = activeRuns.get(message.runId)?.storageHost;
+          if (!host || activeRunOwnerSockets.get(message.runId) !== socket) {
             socket.close(1008, 'Browser storage action ownership mismatch');
             return;
           }
-          entry.host.handleMessage(message);
+          host.handleMessage(message);
         },
         onCleanup() {
           stopPolicyRevocation?.();
           policyRevokedSockets.delete(socket);
           connections.delete(socket);
-          activeRunIdsBySocket.delete(socket);
-          for (const [runId, ownerSocket] of activeRunOwnerSockets) {
-            if (ownerSocket === socket) activeRunOwnerSockets.delete(runId);
-          }
-          for (const [runId, entry] of browserStorageHosts) {
-            if (entry.socket !== socket) continue;
-            entry.host.dispose(new Error('Browser storage connection closed.'));
-            browserStorageHosts.delete(runId);
-          }
+          for (const runId of activeRunIdsBySocket.get(socket) ?? []) untrackAcceptedRun(runId);
           detachSocketRunDelivery(socket);
         },
         onError: reportError,

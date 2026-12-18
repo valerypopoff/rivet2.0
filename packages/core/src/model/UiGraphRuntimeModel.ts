@@ -337,31 +337,24 @@ export function createUiGraphInteractionController(
   };
   const abortMatchingActions = (
     predicate: (activeAction: ActiveUiGraphAction, executionId: number) => boolean,
-    notify: boolean,
   ): boolean => {
     let changed = false;
     for (const [executionId, activeAction] of activeActions) {
       if (!predicate(activeAction, executionId)) {
         continue;
       }
-      activeAction.abortController.abort();
       activeActions.delete(executionId);
       clearActionLoadingPresentation(executionId);
       actionController.finish(activeAction.execution);
+      removeActionPresentation(activeAction.execution.componentId);
+      activeAction.abortController.abort();
       changed = true;
-    }
-    if (changed && notify) {
-      publish('action');
     }
     return changed;
   };
   const abortAllActions = (notify: boolean): void => {
-    let changed = abortMatchingActions(() => true, false);
+    const changed = abortMatchingActions(() => true);
     actionController.reset();
-    if (Object.keys(actionProgress).length > 0) {
-      actionProgress = {};
-      changed = true;
-    }
     if (changed && notify) {
       publish('action');
     }
@@ -439,8 +432,7 @@ export function createUiGraphInteractionController(
       abortAllActions(true);
     },
     cancelAction(componentId) {
-      if (abortMatchingActions(({ execution }) => execution.componentId === componentId, false)) {
-        removeActionPresentation(componentId);
+      if (abortMatchingActions(({ execution }) => execution.componentId === componentId)) {
         publish('action');
       }
     },
@@ -478,8 +470,10 @@ export function createUiGraphInteractionController(
 
       try {
         const result = await runner({
-          abortOtherActions: () =>
-            abortMatchingActions((_activeAction, executionId) => executionId !== execution.id, true),
+          abortOtherActions: () => {
+            if (!actionController.isCurrent(execution)) return;
+            if (abortMatchingActions((_, id) => id !== execution.id)) publish('action');
+          },
           componentId: component.id,
           reportProgress: (progress) => {
             if (!actionController.isCurrent(execution)) return;
@@ -559,41 +553,16 @@ export function createUiGraphInteractionController(
       }
 
       const nextActionComponentsById = getUiGraphActionComponentsById(nextUiGraph);
-      const actionComponentIds = new Set(nextActionComponentsById.keys());
-      const changedActionComponentIds = new Set(
-        [...nextActionComponentsById].flatMap(([componentId, component]) => {
-          const previousComponent = actionComponentsById.get(componentId);
-          return previousComponent && !areUiGraphActionComponentsExecutionEquivalent(previousComponent, component)
-            ? [componentId]
-            : [];
-        }),
-      );
-      let changed =
-        collapsedOutputComponentIds.size !== collapsedOutputIdsBeforeCleanup ||
-        stateChanged ||
-        abortMatchingActions(
-          ({ execution }) =>
-            !actionComponentIds.has(execution.componentId) || changedActionComponentIds.has(execution.componentId),
-          false,
-        );
-      for (const componentId of changedActionComponentIds) {
-        changed = removeActionPresentation(componentId) || changed;
+      const invalidated = new Set<UiComponentId>();
+      let changed = stateChanged || collapsedOutputComponentIds.size !== collapsedOutputIdsBeforeCleanup;
+      for (const [id, previous] of actionComponentsById) {
+        const next = nextActionComponentsById.get(id);
+        if (next && areUiGraphActionComponentsExecutionEquivalent(previous, next)) continue;
+        invalidated.add(id);
+        if (removeActionPresentation(id)) changed = true;
       }
       actionComponentsById = nextActionComponentsById;
-      const remainingErrors = Object.fromEntries(
-        Object.entries(actionErrors).filter(([componentId]) => actionComponentIds.has(componentId as UiComponentId)),
-      );
-      const remainingProgress = Object.fromEntries(
-        Object.entries(actionProgress).filter(([componentId]) => actionComponentIds.has(componentId as UiComponentId)),
-      );
-      if (Object.keys(remainingErrors).length !== Object.keys(actionErrors).length) {
-        actionErrors = remainingErrors;
-        changed = true;
-      }
-      if (Object.keys(remainingProgress).length !== Object.keys(actionProgress).length) {
-        actionProgress = remainingProgress;
-        changed = true;
-      }
+      if (abortMatchingActions(({ execution }) => invalidated.has(execution.componentId))) changed = true;
       if (changed) {
         publish('graph');
       }

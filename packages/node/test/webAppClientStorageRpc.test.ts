@@ -1,13 +1,101 @@
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
 import type { RivetWebAppBrowserStorageClientMessage } from '@valerypopoff/rivet2-core';
-import {
-  encodeRivetWebAppStorageBinaryFrame,
-  serializeRivetWebAppStoredValuePatch,
-} from '@valerypopoff/rivet2-core/web-app-runtime';
+import { serializeRivetWebAppStoredValuePatch } from '@valerypopoff/rivet2-core/web-app-runtime';
 import { WebAppClientStorageRpc } from '../src/webAppClientStorageRpc.js';
 
 void describe('WebAppClientStorageRpc limits', () => {
+  for (const outcome of ['disconnect', 'timeout', 'cancel'] as const) {
+    void it(`cancels a queued write on ${outcome} and never acknowledges it`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const controller = new AbortController();
+      const queue = Promise.withResolvers<void>();
+      const ids = {
+        requestId: 'request',
+        runId: 'run',
+        storageSessionId: crypto.randomUUID(),
+        transferId: crypto.randomUUID(),
+      };
+      const replies: string[] = [];
+      let wrote = false;
+      let queued = false;
+      const client = new WebAppClientStorageRpc({
+        signal: controller.signal,
+        bridge: {
+          async commit(_patch, signal) {
+            queued = true;
+            await queue.promise;
+            signal.throwIfAborted();
+            wrote = true;
+          },
+          get: async () => undefined,
+          loadSnapshot: async () => ({}),
+        },
+        limits: { maxActionBytes: 128, maxValueBytes: 128, transferTimeoutMs: 50 },
+        requestId: ids.requestId,
+        runId: ids.runId,
+        onFatal: () => replies.push('fatal'),
+        sendBinary: () => true,
+        sendJson: (message) => {
+          replies.push(message.type);
+          return true;
+        },
+      });
+      const bytes = serializeRivetWebAppStoredValuePatch({ chapter: 5 });
+      await client.handleMessage({ type: 'storage.commit.start', ...ids, byteLength: bytes.length, chunkCount: 1 });
+      const pending = client.handleBinary({ ...ids, chunkIndex: 0, bytes });
+      assert.equal(queued, true);
+      if (outcome === 'disconnect') client.dispose();
+      else if (outcome === 'timeout') t.mock.timers.tick(50);
+      else controller.abort();
+      queue.resolve();
+      assert.equal(await pending, true);
+      assert.equal(wrote, false);
+      assert.deepEqual(replies, outcome === 'timeout' ? ['storage.error', 'fatal'] : []);
+    });
+  }
+
+  void it('discards frames arriving after a cancelled action passed its transfer deadline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const controller = new AbortController();
+    let committed = false;
+    const replies: unknown[] = [];
+    const ids = {
+      requestId: 'request',
+      runId: 'run',
+      storageSessionId: crypto.randomUUID(),
+      transferId: crypto.randomUUID(),
+    };
+    const client = new WebAppClientStorageRpc({
+      signal: controller.signal,
+      limits: { maxActionBytes: 1024, maxValueBytes: 1024, transferTimeoutMs: 100 },
+      bridge: {
+        commit: async () => {
+          committed = true;
+        },
+        get: async () => undefined,
+        loadSnapshot: async () => ({}),
+      },
+      requestId: ids.requestId,
+      runId: ids.runId,
+      onFatal: (error) => {
+        replies.push(error);
+      },
+      sendBinary: () => true,
+      sendJson: (message) => {
+        replies.push(message);
+        return true;
+      },
+    });
+    const bytes = serializeRivetWebAppStoredValuePatch({ key: 'cancelled' });
+    await client.handleMessage({ type: 'storage.commit.start', ...ids, byteLength: bytes.byteLength, chunkCount: 1 });
+    controller.abort();
+    t.mock.timers.tick(101);
+    assert.equal(await client.handleBinary({ ...ids, chunkIndex: 0, bytes }), true);
+    assert.equal(committed, false);
+    assert.deepEqual(replies, []);
+  });
+
   void it('reports a cumulative transfer limit instead of leaking an unhandled rejection', async () => {
     const sent: RivetWebAppBrowserStorageClientMessage[] = [];
     let fatal: Error | undefined;
@@ -22,7 +110,7 @@ void describe('WebAppClientStorageRpc limits', () => {
         fatal = error;
       },
       requestId: 'request-client-limit',
-      runId: () => 'run-client-limit',
+      runId: 'run-client-limit',
       sendBinary: () => true,
       sendJson: (message) => {
         sent.push(message);
@@ -70,7 +158,7 @@ void describe('WebAppClientStorageRpc limits', () => {
         fatal = error;
       },
       requestId: 'request-value-limit',
-      runId: () => 'run-value-limit',
+      runId: 'run-value-limit',
       sendBinary: () => true,
       sendJson: (message) => {
         sent.push(message);
@@ -90,10 +178,7 @@ void describe('WebAppClientStorageRpc limits', () => {
       byteLength: bytes.byteLength,
       chunkCount: 1,
     });
-    assert.equal(
-      await client.handleBinary(encodeRivetWebAppStorageBinaryFrame(storageSessionId, transferId, 0, bytes)),
-      true,
-    );
+    assert.equal(await client.handleBinary({ storageSessionId, transferId, chunkIndex: 0, bytes }), true);
 
     assert.equal(committed, false);
     assert.match(fatal?.message ?? '', /maximum size/i);
@@ -114,7 +199,7 @@ void describe('WebAppClientStorageRpc limits', () => {
         fatal = error;
       },
       requestId: 'request-stalled-commit',
-      runId: () => 'run-stalled-commit',
+      runId: 'run-stalled-commit',
       sendBinary: () => true,
       sendJson: (message) => {
         sent.push(message);

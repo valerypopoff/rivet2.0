@@ -1,19 +1,11 @@
-import { type FC, useEffect, useMemo, useRef, useState } from 'react';
+import { type FC, useEffect, useRef, useState } from 'react';
 import type { GraphProgress, UiComponentId, UiGraph } from '@valerypopoff/rivet2-core';
-import {
-  RivetWebAppRenderer,
-  type RivetWebAppActionResult,
-  type RivetWebAppStorageAdapter,
-} from './RivetWebAppRenderer.js';
-import {
-  RIVET_WEB_APP_PREVIEW_PARAM,
-  RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX,
-} from './rivetWebAppPreviewContract.js';
+import { RivetWebAppRenderer, type RivetWebAppActionResult } from './RivetWebAppRenderer.js';
+import { RIVET_WEB_APP_PREVIEW_PARAM, RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX } from './rivetWebAppPreviewContract.js';
 
 export { RIVET_WEB_APP_PREVIEW_PARAM, RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX } from './rivetWebAppPreviewContract.js';
 
 type PreviewPayload = {
-  storage?: Record<string, unknown>;
   uiGraph: UiGraph;
 };
 
@@ -22,7 +14,6 @@ type PreviewActionRequest =
       componentId: UiComponentId;
       requestId: string;
       state: Record<string, unknown>;
-      storage: Record<string, unknown>;
       type: 'runAction';
     }
   | {
@@ -42,7 +33,7 @@ type PreviewActionResponse =
     }
   | {
       requestId: string;
-      result: RivetWebAppActionResult;
+      result: Pick<RivetWebAppActionResult, 'statePatch' | 'responseTrace'>;
       type: 'actionResult';
     }
   | {
@@ -94,22 +85,16 @@ export const RivetWebAppPreviewWindow: FC = () => {
   const token = new URLSearchParams(window.location.search).get(RIVET_WEB_APP_PREVIEW_PARAM);
   const [error, setError] = useState<string | undefined>();
   const [payload, setPayload] = useState<PreviewPayload | undefined>();
-  const storageRef = useRef<Record<string, unknown>>({});
-  const channel = useMemo(
-    () => (token ? new BroadcastChannel(`${RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX}${token}`) : undefined),
-    [token],
-  );
+  const connection = useRef<{ channel: BroadcastChannel; signal: AbortSignal }>();
 
   useEffect(() => {
-    if (!token || !channel) {
-      return;
-    }
-
-    let active = true;
+    if (!token) return;
+    const channel = new BroadcastChannel(`${RIVET_WEB_APP_PREVIEW_STORAGE_PREFIX}${token}`);
+    const lifetime = new AbortController();
+    connection.current = { channel, signal: lifetime.signal };
     let timeoutId: ReturnType<typeof globalThis.setTimeout> | undefined;
     let removePayloadListener = () => {};
     const applyPayload = (nextPayload: PreviewPayload) => {
-      storageRef.current = isRecord(nextPayload.storage) ? nextPayload.storage : {};
       document.title = nextPayload.uiGraph.name;
       setPayload(nextPayload);
       setError(undefined);
@@ -125,15 +110,13 @@ export const RivetWebAppPreviewWindow: FC = () => {
     if (!storedPayload) {
       const requestId = crypto.randomUUID();
       const handlePayloadMessage = (event: MessageEvent<PreviewActionResponse>) => {
-        if (!active || event.data.requestId !== requestId) {
-          return;
-        }
-
+        if (event.data.requestId !== requestId) return;
+        if (event.data.type !== 'previewPayload' && event.data.type !== 'previewPayloadError') return;
         removePayloadListener();
 
         if (event.data.type === 'previewPayload') {
           applyPayload(event.data.payload);
-        } else if (event.data.type === 'previewPayloadError') {
+        } else {
           setError(event.data.error);
         }
       };
@@ -152,9 +135,7 @@ export const RivetWebAppPreviewWindow: FC = () => {
 
       timeoutId = globalThis.setTimeout(() => {
         removePayloadListener();
-        if (active) {
-          setError('Rivet web app preview payload is missing.');
-        }
+        setError('Rivet web app preview payload is missing.');
       }, 5000);
     } else {
       try {
@@ -165,35 +146,26 @@ export const RivetWebAppPreviewWindow: FC = () => {
     }
 
     return () => {
-      active = false;
+      // React can unmount the window before the renderer aborts its actions.
+      // Send pending cancellations while this channel is still open.
+      connection.current = undefined;
+      lifetime.abort();
       removePayloadListener();
       channel.close();
     };
-  }, [channel, token]);
-
-  const storageAdapter = useMemo<RivetWebAppStorageAdapter>(
-    () => ({
-      applyPatch: (patch) => {
-        storageRef.current = { ...storageRef.current, ...patch };
-      },
-      load: () => storageRef.current,
-    }),
-    [],
-  );
+  }, [token]);
 
   const runAction = (
     componentId: UiComponentId,
     state: Record<string, unknown>,
-    abortSignal: AbortSignal,
+    actionSignal: AbortSignal,
     onProgress: (progress: GraphProgress) => void,
-    storage: Record<string, unknown>,
   ): Promise<RivetWebAppActionResult> => {
-    if (!channel) {
-      return Promise.reject(new Error('Preview channel is not available.'));
-    }
-
+    if (!connection.current) return Promise.reject(new Error('Preview channel is not available.'));
+    const { channel, signal } = connection.current;
+    const abortSignal = AbortSignal.any([signal, actionSignal]);
     const requestId = crypto.randomUUID();
-    const request: PreviewActionRequest = { componentId, requestId, state, storage, type: 'runAction' };
+    const request: PreviewActionRequest = { componentId, requestId, state, type: 'runAction' };
 
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -210,12 +182,10 @@ export const RivetWebAppPreviewWindow: FC = () => {
           return;
         }
 
+        if (event.data.type !== 'actionResult' && event.data.type !== 'actionError') return;
         cleanup();
-        if (event.data.type === 'actionResult') {
-          resolve(event.data.result);
-        } else if (event.data.type === 'actionError') {
-          reject(new Error(event.data.error));
-        }
+        if (event.data.type === 'actionResult') resolve(event.data.result);
+        else reject(new Error(event.data.error));
       };
       const handleAbort = () => {
         cleanup();
@@ -227,13 +197,15 @@ export const RivetWebAppPreviewWindow: FC = () => {
         reject(abortSignal.reason ?? new DOMException('The web app action was aborted.', 'AbortError'));
       };
 
-      if (abortSignal.aborted) {
-        handleAbort();
-        return;
-      }
+      abortSignal.throwIfAborted();
       channel.addEventListener('message', handleMessage);
       abortSignal.addEventListener('abort', handleAbort, { once: true });
-      channel.postMessage(request);
+      try {
+        channel.postMessage(request);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   };
 
@@ -245,11 +217,7 @@ export const RivetWebAppPreviewWindow: FC = () => {
     return <div>Loading Rivet web app preview...</div>;
   }
 
-  return <RivetWebAppRenderer uiGraph={payload.uiGraph} onRunAction={runAction} storageAdapter={storageAdapter} />;
+  return <RivetWebAppRenderer parentOwnsStorage uiGraph={payload.uiGraph} onRunAction={runAction} />;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 export type { PreviewActionRequest, PreviewActionResponse };

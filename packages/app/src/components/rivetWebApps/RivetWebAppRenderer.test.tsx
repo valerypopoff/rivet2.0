@@ -3,6 +3,7 @@ import test from 'node:test';
 import { act } from 'react-dom/test-utils';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import {
   createUiGraphInteractionController,
   getUiGraphChatDraftStateKey,
@@ -147,8 +148,28 @@ test('React web app actions keep independent loading, reject stale patches, and 
   }
 });
 
-test('persistent editor previews keep an in-flight action through unmount and reattach its result', async () => {
+test('persistent previews save IndexedDB writes across unmount and reattach', { timeout: 5000 }, async (t) => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/app' });
+  Object.defineProperty(dom.window, 'indexedDB', { value: new IDBFactory() });
+  const previousRange = Object.getOwnPropertyDescriptor(globalThis, 'IDBKeyRange');
+  Object.defineProperty(globalThis, 'IDBKeyRange', { value: IDBKeyRange, configurable: true });
+  t.after(() => {
+    if (previousRange) Object.defineProperty(globalThis, 'IDBKeyRange', previousRange);
+    else Reflect.deleteProperty(globalThis, 'IDBKeyRange');
+  });
+  const clickRun = async (element: HTMLElement, started: Promise<void>) => {
+    const deadline = performance.now() + 2000;
+    while (!element.querySelector('.rivet-web-app-button')) {
+      assert.ok(performance.now() < deadline, 'IndexedDB preview did not finish loading');
+      await act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+      });
+    }
+    await act(async () => {
+      element.querySelector<HTMLButtonElement>('.rivet-web-app-button')!.click();
+      await started;
+    });
+  };
   const previousGlobals = {
     document: globalThis.document,
     HTMLElement: globalThis.HTMLElement,
@@ -188,6 +209,8 @@ test('persistent editor previews keep an in-flight action through unmount and re
   let initialRootUnmounted = false;
   let resumedRoot: ReturnType<typeof createRoot> | undefined;
   let resumedStorage: Record<string, unknown> | undefined;
+  const started = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
 
   try {
     await act(async () => {
@@ -198,15 +221,14 @@ test('persistent editor previews keep an in-flight action through unmount and re
           uiGraph={uiGraph}
           onRunAction={(_componentId, _state, signal) => {
             abortSignal = signal;
+            started.resolve();
             return actionResult;
           }}
         />,
       );
     });
 
-    await act(async () => {
-      rootElement.querySelector<HTMLButtonElement>('.rivet-web-app-button')?.click();
-    });
+    await clickRun(rootElement, started.promise);
     assert.equal(abortSignal?.aborted, false);
 
     await act(async () => root.unmount());
@@ -225,6 +247,7 @@ test('persistent editor previews keep an in-flight action through unmount and re
           uiGraph={uiGraph}
           onRunAction={async (_componentId, _state, _signal, _onProgress, storage) => {
             resumedStorage = storage;
+            resumed.resolve();
             return { outputs: {} };
           }}
         />,
@@ -250,9 +273,7 @@ test('persistent editor previews keep an in-flight action through unmount and re
     assert.equal(interactionController.getSnapshot().state.result, 'finished');
     assert.equal(interactionController.getSnapshot().runningComponentIds.size, 0);
 
-    await act(async () => {
-      resumedElement.querySelector<HTMLButtonElement>('.rivet-web-app-button')?.click();
-    });
+    await clickRun(resumedElement, resumed.promise);
     assert.equal(resumedElement.querySelector('.rivet-web-app-output pre')?.textContent, 'finished');
     assert.deepEqual(resumedStorage, { analysis: { summary: 'finished' } });
   } finally {

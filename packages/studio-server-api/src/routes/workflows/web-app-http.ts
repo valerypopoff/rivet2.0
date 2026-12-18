@@ -21,6 +21,7 @@ import {
   jsonValueToDataValue,
   renderRivetWebAppHtml,
   resolveRivetWebAppActionContext,
+  webAppUserInputPolicy,
   RivetWebAppActionHttpError,
   type LooseDataValue,
   type RivetWebAppActionResult,
@@ -455,6 +456,7 @@ async function runRecordedWebAppAction(
     : createRivetStoredValueSnapshotStore(actionStorage);
   const processor = createProcessor(executionProject.project, {
     ...processorOptions,
+    allowUserInput: webAppUserInputPolicy(processorOptions),
     abortSignal: options.abortSignal,
     graph: component.action.graphId,
     inputs,

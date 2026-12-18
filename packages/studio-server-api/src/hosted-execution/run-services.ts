@@ -1,7 +1,9 @@
 import {
   ExecutionRecorder,
+  webAppUserInputPolicy,
   type DatasetProvider,
   type NodeCreateProcessorOptions,
+  type RunRivetWebAppActionOptions,
   type SubgraphProjectRun,
   type WorkflowEventSender,
 } from '@valerypopoff/rivet2-node';
@@ -14,6 +16,7 @@ import { acquireCaptureTurn } from './capture-turn.js';
 import { reportRecordingFailure } from '../routes/workflows/recording-diagnostics.js';
 
 export type HostedRunServices = NodeCreateProcessorOptions & {
+  callParent?: RunRivetWebAppActionOptions['callParent'];
   appendWorkflowEvent?: WorkflowEventSender;
   onEncodedSubgraphProjectRun?: (run: EncodedSubgraphProjectRun) => void | Promise<void>;
 };
@@ -45,6 +48,7 @@ export class RunServices {
       subgraphs: !!runtime.subgraphProjectLoader,
       ...(runtime.appendWorkflowEvent ? { workflowEvents: true } : {}),
       ...(runtime.storedValueStore ? { storedValues: true } : {}),
+      ...(runtime.callParent ? { parentCalls: true } : {}),
       ...(runtime.onSubgraphProjectRun || runtime.onEncodedSubgraphProjectRun
         ? {
             childRecording: {
@@ -72,6 +76,12 @@ export class RunServices {
       });
     });
     this.#add('capture.end', (id: string) => this.#endCaptureTurn(id));
+    if (runtime.callParent) this.#add('parent.call', runtime.callParent);
+    if (runtime.remoteDebugger) {
+      // Worker prompts cross the debugger bridge. In-process callbacks do not cross IPC.
+      const canPrompt = webAppUserInputPolicy({ remoteDebugger: runtime.remoteDebugger });
+      this.#add('webApp.canPrompt', () => typeof canPrompt === 'function' && canPrompt());
+    }
     if (runtime.storedValueStore) {
       this.#add('stored.get', runtime.storedValueStore.get.bind(runtime.storedValueStore));
       this.#add('stored.set', runtime.storedValueStore.set.bind(runtime.storedValueStore));

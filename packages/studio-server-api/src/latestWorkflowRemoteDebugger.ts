@@ -162,6 +162,7 @@ export function initializeLatestWorkflowRemoteDebugger(httpServer: HttpServer): 
     sendBroadcast: relay?.sendBroadcast,
     interceptMessage: relay?.interceptMessage,
   });
+  latestWorkflowRemoteDebugger.hasUserInputClient = activeRelay.hasWebAppViewer;
 
   return policy!.forChannel(latestWorkflowRemoteDebugger, null);
 }

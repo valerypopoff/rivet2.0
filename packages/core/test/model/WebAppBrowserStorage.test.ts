@@ -303,6 +303,23 @@ describe('UiGraphBrowserPersistence URL scopes', () => {
     assert.deepEqual(await reopened.loadStoredValues(), { page: 8 });
   });
 
+  it('shares action ordering across remounts and keeps the original store alive through the last write', async (t) => {
+    const { open, chatId } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const first = await open(location);
+    const signal = new AbortController().signal;
+    await first.runStorageAction(signal, async (older) => {
+      first.dispose();
+      const remounted = await open(location);
+      await remounted.runStorageAction(signal, (newer) => newer({ page: 8 }));
+      await older({ page: 5, chapter: 2 });
+      await first.saveResponseTrace(chatId, makeResponseTrace('late'));
+    });
+    const reader = await open(location);
+    assert.deepEqual(await reader.loadStoredValues(), { page: 8, chapter: 2 });
+    assert.equal((await reader.loadResponseTrace(chatId, 'late'))?.traceId, 'late');
+  });
+
   it('reads edits already queued by this renderer before a refresh or action', async (t) => {
     const { open, chatId } = createChatBrowser(t);
     const app = await open(new URL('/apps/chat?storageScope=one', scope.origin));
@@ -474,6 +491,49 @@ describe('UiGraphBrowserPersistence legacy migration', () => {
     assert.equal((await importing.loadChatState())[draft], 'new edit');
     const reopened = await open(location);
     assert.equal((await reopened.loadChatState())[draft], 'new edit');
+  });
+
+  it('discards an action cancelled after IndexedDB staging and before publication', async (t) => {
+    const { open } = createChatBrowser(t);
+    const location = new URL('/apps/chat', scope.origin);
+    const app = await open(location);
+    await app.applyStoredValuePatch({ page: 1 });
+    const controller = new AbortController();
+    const put = IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype, 'put', function (this: IDBObjectStore, value: unknown) {
+      if (this.name === 'staging') {
+        this.transaction.addEventListener('complete', () => controller.abort(), { once: true });
+      }
+      return put.call(this, value);
+    });
+    await assert.rejects(
+      app.runStorageAction(controller.signal, (commit) => commit({ page: 2, title: 'cancelled' })),
+      { name: 'AbortError' },
+    );
+    assert.equal(app.warning, undefined);
+    assert.deepEqual(await app.loadStoredValues(), { page: 1 });
+    assert.deepEqual(await (await open(location)).loadStoredValues(), { page: 1 });
+  });
+
+  it('keeps failed action writes out of the memory mirror and releases ordering to older successful writes', async (t) => {
+    const { open } = createChatBrowser(t);
+    const location = new URL('/apps/chat?storageScope=one', scope.origin);
+    const app = await open(location);
+    const signal = new AbortController().signal;
+    await app.applyStoredValuePatch({ chapter: 1 });
+    await app.runStorageAction(signal, async (older) => {
+      const put = t.mock.method(IDBObjectStore.prototype, 'put', () => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await assert.rejects(
+        app.runStorageAction(signal, (commit) => commit({ chapter: 3 })),
+        /storage is full/i,
+      );
+      assert.equal(await app.loadStoredValue('chapter'), 1);
+      put.mock.restore();
+      await older({ chapter: 2 });
+    });
+    assert.equal(await (await open(location)).loadStoredValue('chapter'), 2);
   });
 
   it('opens readable IndexedDB history even when the browser refuses writes', async (t) => {
@@ -662,6 +722,18 @@ function makeResponseTrace(traceId: string): AgentResponseTrace {
     omittedToolCallCount: 0,
   } as AgentResponseTrace;
 }
+it('cancellation while a Stored Value write is queued leaves the durable value intact', async (t) => {
+  const { open } = createChatBrowser(t);
+  const app = await open(new URL('https://example.test/apps/cancel'));
+  const controller = new AbortController();
+  const initial = app.applyStoredValuePatch({ shared: 'first' });
+  const cancelled = app.applyStoredValuePatch({ shared: 'second' }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  await initial;
+  assert.deepEqual(await app.loadStoredValues(), { shared: 'first' });
+});
+
 function createChatBrowser(t: TestContext) {
   const uiGraph = makeChatGraph();
   const legacyStorage = createMemoryStorage();

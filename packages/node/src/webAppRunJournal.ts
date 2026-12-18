@@ -16,7 +16,7 @@ import type {
 import { sendWebAppSocketMessage } from './webAppSocketProtocol.js';
 
 export type TerminalRunCallbacks = {
-  actionContext: RivetWebAppActionContext;
+  actionContext?: RivetWebAppActionContext;
   error?: unknown;
   onRunFailed?: RivetWebAppSocketSession['onRunFailed'];
   onRunFinished?: RivetWebAppSocketSession['onRunFinished'];
@@ -56,6 +56,8 @@ export function createWebAppRunJournal(options: {
   };
 
   const invokeTerminalCallbacks = async (callbacks: TerminalRunCallbacks, event: RivetWebAppRunEvent) => {
+    // Preparation failed before the host returned an action to finalize.
+    if (!callbacks.actionContext) return;
     try {
       if (event.type === 'action.completed') {
         if (!callbacks.result) {
@@ -170,8 +172,18 @@ export function createWebAppRunJournal(options: {
       for (const socket of subscribers.get(runId) ?? []) reject(socket);
       subscribers.delete(runId);
     },
-    setCallbacks(runId: string, callbacks: TerminalRunCallbacks): void {
-      terminalCallbacks.set(runId, callbacks);
+    beginPreparation(callbacks: TerminalRunCallbacks) {
+      // Cancellation can be persisted while the host is still attaching its recorder.
+      let resolve!: () => void;
+      callbacks.preparation = new Promise<void>((done) => {
+        resolve = done;
+      });
+      terminalCallbacks.set(callbacks.runId, callbacks);
+      return (context?: RivetWebAppActionContext) => {
+        callbacks.actionContext = context;
+        delete callbacks.preparation;
+        resolve();
+      };
     },
     subscribe(socket: WebSocket, runId: string): void {
       const runSubscribers = subscribers.get(runId) ?? new Set<WebSocket>();

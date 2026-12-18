@@ -8,6 +8,13 @@ import {
 } from '../../src/index.js';
 
 describe('RivetStoredValueController', () => {
+  it('bounds shared references by expanded size while copying portable JSON', () => {
+    const item = { text: 'hello' };
+    const data = [item, item];
+    assert.deepEqual(cloneRivetStoredValue(data, 'Reply', JSON.stringify(data).length), data);
+    assert.throws(() => cloneRivetStoredValue(data, 'Reply', 20), /Reply too large/);
+  });
+
   it('reads through once, writes through, and reports previous values including null', async () => {
     let reads = 0;
     const values = new Map<string, unknown>([['nullable', null]]);

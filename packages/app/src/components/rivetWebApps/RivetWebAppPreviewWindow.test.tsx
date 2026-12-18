@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import 'fake-indexeddb/auto';
+import { UiGraphBrowserPersistence } from '@valerypopoff/rivet2-core/web-app-runtime';
+import { runWithPreviewStorage } from './RivetWebAppRenderer.js';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
@@ -13,7 +16,38 @@ import {
   writeRivetWebAppPreviewPayload,
 } from './RivetWebAppPreviewWindow.js';
 
-test('detached preview requests the parent payload, retains its storage snapshot, and cancels pending work on close', async () => {
+test('editor preview storage survives reopening and ignores cancelled writes', async (t) => {
+  const graph = makeUiGraph();
+  const options = { databaseName: crypto.randomUUID(), location: new URL('https://editor.test/app') };
+  const open = async () => {
+    const persistence = new UiGraphBrowserPersistence(graph, options);
+    t.after(() => persistence.dispose());
+    assert.equal((await persistence.initialize()).durable, true);
+    return persistence;
+  };
+  // The editor receives a detached window's first action before opening its store.
+  const editor = new UiGraphBrowserPersistence(graph, options);
+  t.after(() => editor.dispose());
+  const controller = new AbortController();
+  const result = await runWithPreviewStorage(editor, controller.signal, async () => ({
+    outputs: { unused: { type: 'any', value: () => {} } },
+    storagePatch: { chapter: 5 },
+  }));
+  assert.equal('storagePatch' in result, false);
+  assert.equal('outputs' in result, false);
+  const detached = await open();
+  await assert.rejects(
+    runWithPreviewStorage(detached, controller.signal, async (storage) => {
+      assert.deepEqual(storage, { chapter: 5 });
+      controller.abort();
+      return { outputs: {}, storagePatch: { chapter: 6 } };
+    }),
+    { name: 'AbortError' },
+  );
+  assert.deepEqual(await detached.loadStoredValues(), { chapter: 5 });
+});
+
+test('detached preview requests the parent payload, leaves storage to the editor, and cancels pending work on close', async () => {
   const token = 'preview-token';
   const dom = new JSDOM(`<div id="root"></div>`, {
     url: `https://example.test/?${RIVET_WEB_APP_PREVIEW_PARAM}=${token}`,
@@ -28,7 +62,7 @@ test('detached preview requests the parent payload, retains its storage snapshot
       },
     },
   });
-  assert.doesNotThrow(() => writeRivetWebAppPreviewPayload(token, { storage: { foo: 'seeded' }, uiGraph }));
+  assert.doesNotThrow(() => writeRivetWebAppPreviewPayload(token, { uiGraph }));
   assert.doesNotThrow(() => clearRivetWebAppPreviewPayload(token));
   const rootElement = dom.window.document.getElementById('root')!;
   const root = createRoot(rootElement);
@@ -43,7 +77,7 @@ test('detached preview requests the parent payload, retains its storage snapshot
     )!;
     await act(async () => {
       channel.emit({
-        payload: { storage: { foo: 'seeded' }, uiGraph },
+        payload: { uiGraph },
         requestId: payloadRequest.requestId,
         type: 'previewPayload',
       });
@@ -55,12 +89,12 @@ test('detached preview requests the parent payload, retains its storage snapshot
       (message): message is Extract<PreviewActionRequest, { type: 'runAction' }> => message.type === 'runAction',
     )!;
     assert.deepEqual(runRequest.state, { prompt: 'Hello' });
-    assert.deepEqual(runRequest.storage, { foo: 'seeded' });
+    assert.equal('storage' in runRequest, false);
 
     await act(async () => {
       channel.emit({
         requestId: runRequest.requestId,
-        result: { outputs: {}, statePatch: { result: 'Done' }, storagePatch: { foo: 'updated' } },
+        result: { statePatch: { result: 'Done' } },
         type: 'actionResult',
       });
     });
@@ -70,7 +104,7 @@ test('detached preview requests the parent payload, retains its storage snapshot
     const pendingRequest = channel.messages.findLast(
       (message): message is Extract<PreviewActionRequest, { type: 'runAction' }> => message.type === 'runAction',
     )!;
-    assert.deepEqual(pendingRequest.storage, { foo: 'updated' });
+    assert.equal('storage' in pendingRequest, false);
     await act(async () => root.unmount());
     unmounted = true;
     assert.equal(
@@ -114,6 +148,7 @@ class MockBroadcastChannel {
   }
 
   postMessage(message: PreviewActionRequest): void {
+    if (this.closed) throw new DOMException('Channel is closed', 'InvalidStateError');
     this.messages.push(message);
   }
 
@@ -153,6 +188,7 @@ function installPreviewGlobals(dom: JSDOM): () => void {
   const previous = {
     BroadcastChannel: globalThis.BroadcastChannel,
     document: globalThis.document,
+    indexedDB: globalThis.indexedDB,
     localStorage: globalThis.localStorage,
     navigator: globalThis.navigator,
     window: globalThis.window,
@@ -161,6 +197,7 @@ function installPreviewGlobals(dom: JSDOM): () => void {
   Object.defineProperties(globalThis, {
     BroadcastChannel: { configurable: true, value: MockBroadcastChannel },
     document: { configurable: true, value: dom.window.document },
+    indexedDB: { configurable: true, value: undefined },
     localStorage: { configurable: true, value: dom.window.localStorage },
     navigator: { configurable: true, value: dom.window.navigator },
     window: { configurable: true, value: dom.window },
@@ -171,6 +208,7 @@ function installPreviewGlobals(dom: JSDOM): () => void {
     Object.defineProperties(globalThis, {
       BroadcastChannel: { configurable: true, value: previous.BroadcastChannel },
       document: { configurable: true, value: previous.document },
+      indexedDB: { configurable: true, value: previous.indexedDB },
       localStorage: { configurable: true, value: previous.localStorage },
       navigator: { configurable: true, value: previous.navigator },
       window: { configurable: true, value: previous.window },
