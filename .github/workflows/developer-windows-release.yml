@@ -1,73 +1,87 @@
-name: Developer Desktop Release
-
+name: Verify published Apple Silicon DMG
+run-name: Native ARM64 verification of stable r187
 on:
-  push:
-    branches:
-      - develop
-    paths:
-      - '.github/actions/**'
-      - '.github/desktop-prebuilt.conf.json'
-      - '.github/scripts/**'
-      - '.github/workflows/desktop-release.yml'
-      - '.github/workflows/developer-windows-release.yml'
-      - '.pnp.cjs'
-      - '.pnp.loader.mjs'
-      - '.yarn/**'
-      - '.yarnrc.yml'
-      - 'package.json'
-      - 'packages/app/**'
-      - 'packages/app-executor/**'
-      - 'packages/core/**'
-      - 'packages/docs/**'
-      - 'packages/evaluations/**'
-      - 'packages/node/**'
-      - 'scripts/build-wrapper-target.mjs'
-      - 'scripts/ci/desktop-web-artifact.mjs'
-      - 'scripts/ci/desktop-build-evidence.mjs'
-      - 'scripts/ci/desktop-release-plan.mjs'
-      - 'scripts/checks/check-graph-builder*'
-      - 'scripts/sync-desktop-version.mjs'
-      - 'security/dependency-audit-exceptions.json'
-      - 'yarn.lock'
   workflow_dispatch:
-    inputs:
-      arm64_on_intel:
-        description: Build Apple Silicon on Intel during ARM runner shortages. ARM runtime tests cannot run.
-        type: boolean
-        default: false
-      benchmark_macos_intel:
-        description: Compare signed Intel builds on Intel and Apple Silicon without publishing a release.
-        type: boolean
-        default: false
-
 permissions:
-  actions: read
-  contents: write
-  pages: write
-  id-token: write
-
-concurrency:
-  group: developer-desktop-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
-
+  contents: read
 jobs:
-  release:
-    if: ${{ !inputs.benchmark_macos_intel }}
-    uses: ./.github/workflows/desktop-release.yml
-    with:
-      branch_ref: refs/heads/develop
-      channel: developer
-      channel_label: Developer
-      arm64_on_intel: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel }}
-      environment_name: developer-windows-pages
-      preserve_metadata_file: official-release.json
-      allow_docs_only: true
-    secrets: inherit
-
-  benchmark-macos-intel:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && inputs.benchmark_macos_intel
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/desktop-macos-benchmark.yml
-    secrets: inherit
+  verify:
+    if: github.ref == 'refs/heads/codex/verify-stable-arm64-r187'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DMG: Rivet-2-macOS-Apple-Silicon-2.45.0-cc30ed2-r187-a1.dmg
+      SHA256: 01dc8c4ae70aeea8ea7148991a0c9d2bcccdc48d291a09263a504d6c78ca7ec9
+      RIVET_ARM64_ON_INTEL: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: cc30ed2253f1e5e695bf72c2ce5bb4b5d2da9b83
+          persist-credentials: false
+      - uses: ./.github/actions/setup-yarn
+      - name: Confirm native Apple Silicon and exact stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          test "$(uname -m)" = arm64
+          test "$(node -p process.arch)" = arm64
+          test "$(git rev-parse HEAD)" = 'cc30ed2253f1e5e695bf72c2ce5bb4b5d2da9b83'
+          mkdir candidate
+          curl --fail --location --proto '=https' --retry 3 --silent --show-error \
+            "https://github.com/valerypopoff/rivet2.0/releases/download/rivet-2-stable-feed/$DMG" -o "candidate/$DMG"
+          echo "$SHA256  candidate/$DMG" | shasum -a 256 -c -
+          hdiutil verify "candidate/$DMG"
+      - name: Verify signed DMG, native pnpm and executor WebSocket graph
+        run: bash .github/scripts/verify-macos-dmg.sh candidate aarch64-apple-darwin
+      - name: Prepare the project test harness from the matching source
+        run: |
+          node .yarn/releases/yarn-4.17.1.cjs install --immutable --immutable-cache
+          yarn workspace @valerypopoff/rivet2-core run build
+      - name: Run project bundle test with the mounted stable executor
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount="$(mktemp -d)"
+          hdiutil attach "candidate/$DMG" -nobrowse -readonly -mountpoint "$mount" -quiet
+          trap 'hdiutil detach "$mount" -quiet' EXIT
+          app="$mount/Rivet 2.app"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = 2.45.0
+          export RIVET_TEST_PACKAGED_EXECUTOR="$app/Contents/MacOS/app-executor"
+          test -x "$RIVET_TEST_PACKAGED_EXECUTOR"
+          yarn workspace @valerypopoff/rivet-app-executor exec tsx --test bin/executor.projectBundle.test.mts
+          ditto "$app" "$RUNNER_TEMP/Rivet 2.app"
+      - name: Check the signed application opens a native window
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Rivet 2.app"
+          codesign --verify --deep --strict "$app"
+          bin="$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")"
+          "$app/Contents/MacOS/$bin" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          swift - "$pid" <<'SWIFT'
+          import CoreGraphics
+          import Foundation
+          let pid = Int(CommandLine.arguments.last!)!
+          func hasWindow() -> Bool {
+              let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+              return windows.contains {
+                  ($0[kCGWindowOwnerPID as String] as? Int) == pid &&
+                  ($0[kCGWindowLayer as String] as? Int) == 0
+              }
+          }
+          for _ in 0..<60 {
+              if hasWindow() {
+                  Thread.sleep(forTimeInterval: 10)
+                  if hasWindow() {
+                      print("Rivet opened a window and remained visible for 10 seconds")
+                      exit(0)
+                  }
+              }
+              Thread.sleep(forTimeInterval: 1)
+          }
+          fatalError("No persistent Rivet window appeared")
+          SWIFT
+          kill -0 "$pid"

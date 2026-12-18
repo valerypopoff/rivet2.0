@@ -1245,6 +1245,11 @@ To check the downloaded ARM DMG on Apple Silicon, place it alone in a folder
 and run `bash .github/scripts/verify-macos-dmg.sh <folder> aarch64-apple-darwin`
 from the matching checkout with `RIVET_ARM64_ON_INTEL` unset.
 
+On this isolated verification branch, dispatch the read-only native validation
+workflow to check stable r187. It pins the source and public DMG digest,
+executes the packaged sidecars from a read-only mount, and checks that the
+signed app opens a window. It cannot publish desktop releases.
+
 ## `release.yml`
 
 ### Trigger conditions
