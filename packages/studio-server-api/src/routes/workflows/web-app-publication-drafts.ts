@@ -1,18 +1,22 @@
 import {
+  isWebAppEmail,
+  normalizeWebAppAllowedEmails,
+  WEB_APP_AUTH_SLUG,
   WEB_APP_PUBLIC_ACCESS,
   type WorkflowProjectWebAppAccessDraft,
   type WorkflowProjectWebAppPublicationDraft,
 } from '../../../../studio-server-shared/workflow-types.js';
 import { badRequest } from '../../utils/httpError.js';
 import { normalizeStoredEndpointName, normalizeWorkflowEndpointLookupName } from './endpoint-names.js';
-import { normalizeEmailList } from './publication-policy.js';
 
-function validateAllowedEmailList(allowedEmails: readonly string[]): void {
-  for (const email of allowedEmails) {
-    if (email !== WEB_APP_PUBLIC_ACCESS && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw badRequest(`Invalid allowed email: ${email}`);
-    }
+function readAllowedEmails(value: unknown): string[] {
+  if (typeof value !== 'string' && (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))) {
+    throw badRequest('Web app access requires an email list');
   }
+  const emails = normalizeWebAppAllowedEmails(value);
+  const invalid = emails.find((email) => email !== WEB_APP_PUBLIC_ACCESS && !isWebAppEmail(email));
+  if (invalid) throw badRequest(`Invalid allowed email: ${invalid}`);
+  return emails;
 }
 
 /** Normalize the caller's edits only; each backend preserves its own stored access list when omitted. */
@@ -23,14 +27,10 @@ export function normalizeWebAppPublicationDrafts(value: unknown): WorkflowProjec
 
   const normalized = value.map((item) => {
     const raw = (item ?? {}) as Record<string, unknown>;
-    const allowedEmails = Object.prototype.hasOwnProperty.call(raw, 'allowedEmails')
-      ? normalizeEmailList(raw.allowedEmails)
-      : undefined;
-    if (allowedEmails) validateAllowedEmailList(allowedEmails);
     return {
       uiGraphId: typeof raw.uiGraphId === 'string' ? raw.uiGraphId.trim() : '',
       slug: normalizeStoredEndpointName(typeof raw.slug === 'string' ? raw.slug : ''),
-      allowedEmails,
+      allowedEmails: raw.allowedEmails === undefined ? undefined : readAllowedEmails(raw.allowedEmails),
     };
   });
 
@@ -44,7 +44,7 @@ export function normalizeWebAppPublicationDrafts(value: unknown): WorkflowProjec
     if (!publication.uiGraphId) throw badRequest('Web app selection is required');
     if (!publication.slug) throw badRequest('Web app URL slug is required');
     const slugLookup = normalizeWorkflowEndpointLookupName(publication.slug);
-    if (slugLookup === 'auth') {
+    if (slugLookup === WEB_APP_AUTH_SLUG) {
       throw badRequest('Web app URL slug "auth" is reserved');
     }
 
@@ -68,11 +68,9 @@ export function normalizeWebAppAccessDrafts(value: unknown): WorkflowProjectWebA
 
   const normalized = value.map((item) => {
     const raw = (item ?? {}) as Record<string, unknown>;
-    const allowedEmails = normalizeEmailList(raw.allowedEmails);
-    validateAllowedEmailList(allowedEmails);
     return {
       uiGraphId: typeof raw.uiGraphId === 'string' ? raw.uiGraphId.trim() : '',
-      allowedEmails,
+      allowedEmails: readAllowedEmails(raw.allowedEmails),
     };
   });
 

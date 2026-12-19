@@ -12,7 +12,7 @@ import type {
   WorkflowRecordingExecutionIdentity,
   WorkflowRunCost,
 } from '../../../../studio-server-shared/workflow-recording-types.js';
-import { isTrustedClientRequest, isTrustedProxyRequest } from '../../auth.js';
+import { getPublicRequestOrigin, hasSameRequestOrigin } from '../../public-request-origin.js';
 import {
   isLatestWorkflowRemoteDebuggerEnabled,
   maybeGetLatestWorkflowRemoteDebugger,
@@ -21,15 +21,15 @@ import { trackLLMProfileHealthRecordingOutcome } from '../../llm-profile-health/
 import { recordStudioMetrics } from '../../metrics.js';
 import { getRequestCorrelationId, RIVET_CORRELATION_HEADER } from '../../request-correlation.js';
 import { type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
-import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
 import { createHttpError } from '../../utils/httpError.js';
+import { getPublicWebAppVisitorOwnerKey, getWebAppOAuthSessionOwnerKey } from '../../web-app-oauth.js';
 import {
-  getPublicWebAppVisitorOwnerKey,
-  getWebAppAuthMode,
-  getWebAppOAuthSessionOwnerKey,
-  readWebAppOAuthSession,
-  resolveWebAppOAuthAccess,
-} from '../../web-app-oauth.js';
+  isWebAppIdentityCurrent,
+  readWebAppIdentity,
+  recheckWebAppAccess,
+  resolveWebAppForRequest,
+  type WebAppRouteKind,
+} from './web-app-access.js';
 import { getLatestWebAppsBasePath, getPublishedWebAppsBasePath } from '../../workflowEndpointPaths.js';
 import { normalizeStoredEndpointName } from './endpoint-names.js';
 import { getExecutionErrorMessage, getExecutionOutputStatus } from './execution-session.js';
@@ -42,7 +42,7 @@ import { isWorkflowRecordingEnabled, shouldSnapshotWorkflowRecordingDatasets } f
 import { unavailableRunEvidence } from './run-evidence.js';
 import { getLLMProfileHealthStore } from './storage-backend.js';
 import { persistWorkflowExecutionRecording } from './recording-storage.js';
-import { getWorkflowExecutionSources, resolveWebAppAccessPolicy } from './execution-storage.js';
+import { resolveWebAppAccessPolicy } from './execution-storage.js';
 import {
   type WorkflowExecutionDefinition,
   type WorkflowWebAppAccessPolicy as WebAppAccessPolicy,
@@ -150,60 +150,8 @@ function getWebAppWorkflowExecutionContext(req: IncomingMessage): WorkflowExecut
   };
 }
 
-function getIncomingHeader(req: IncomingMessage, name: string): string {
-  const value = req.headers[name.toLowerCase()];
-  return Array.isArray(value) ? value[0] ?? '' : value ?? '';
-}
-
-function getWebAppSocketRequestOrigin(req: IncomingMessage): string | null {
-  const trustedProxy = isTrustedProxyRequest(req);
-  const protocol = trustedProxy
-    ? getIncomingHeader(req, 'x-forwarded-proto').split(',')[0]?.trim().toLowerCase()
-    : (req.socket as { encrypted?: boolean }).encrypted
-      ? 'https'
-      : 'http';
-  const host = trustedProxy
-    ? getIncomingHeader(req, 'x-forwarded-host').split(',')[0]?.trim() || getIncomingHeader(req, 'host')
-    : getIncomingHeader(req, 'host');
-  if (!protocol || !host) return null;
-  try {
-    return new URL(`${protocol}://${host}`).origin;
-  } catch {
-    return null;
-  }
-}
-
-function isWebAppSocketOriginAllowed(req: IncomingMessage): boolean {
-  const requestOrigin = getWebAppSocketRequestOrigin(req);
-  const origin = getIncomingHeader(req, 'origin').trim();
-  if (!requestOrigin || !origin) return false;
-  try {
-    return new URL(origin).origin === requestOrigin;
-  } catch {
-    return false;
-  }
-}
-
 function encodeUrlPathSegment(value: string): string {
   return encodeURIComponent(value).replace(/%2F/gi, '%252F');
-}
-
-export type WebAppRouteKind = 'published' | 'latest';
-
-export function matchesWebAppBinding(
-  policy: WebAppAccessPolicy | null,
-  project: Pick<WorkflowExecutionProject, 'projectVirtualPath' | 'revisionKey' | 'webAppUiGraphId' | 'webAppBindingId'>,
-  target: WebAppRouteKind | 'pinned',
-): policy is WebAppAccessPolicy {
-  // Republishing keeps the app ID. A new public grant must never expose a
-  // previous cached revision. Already-open sockets keep their pinned graph.
-  return (
-    policy != null &&
-    (target !== 'published' || policy.publishedRevisionKey === project.revisionKey) &&
-    policy.projectVirtualPath === project.projectVirtualPath &&
-    policy.uiGraphId === project.webAppUiGraphId &&
-    policy.bindingId === project.webAppBindingId
-  );
 }
 
 export function getWebAppBasePath(routeKind: WebAppRouteKind, slug: string): string {
@@ -336,14 +284,13 @@ export async function resolveWebAppSocketExecution(
   rawSlug: string,
   readOpeningPolicy: typeof resolveWebAppAccessPolicy,
 ): Promise<WebAppSocketExecutionResolution> {
-  if (!isWebAppSocketOriginAllowed(req)) {
+  if (!hasSameRequestOrigin(req)) {
     return { statusCode: 403, code: 'origin_forbidden', message: 'Cross-origin web app request denied' };
   }
 
-  const mode = getWebAppAuthMode();
-  const trustedClient = isTrustedClientRequest(req);
-  if (!trustedClient && mode === 'ui-gate' && !isServerUiAuthRequestAllowed(req)) {
-    return { statusCode: 401, code: 'ui_gate_required', message: 'Rivet access key required' };
+  const identity = readWebAppIdentity(req);
+  if (!identity) {
+    return { statusCode: 401, code: 'ui_gate_required', message: 'Rivet server sign-in required' };
   }
 
   const slug = normalizeStoredEndpointName(rawSlug);
@@ -351,24 +298,19 @@ export async function resolveWebAppSocketExecution(
     return { statusCode: 400, code: 'invalid_slug', message: 'Web app slug is required' };
   }
 
-  const oauthSession = !trustedClient && mode === 'oauth' ? readWebAppOAuthSession(req) : null;
-  const anonymous = !trustedClient && mode === 'oauth' && !oauthSession;
-  // Don't load a private project for an anonymous visitor. The upgrade and
-  // subsequent commands still check the current binding and access policy.
-  if (anonymous) {
-    let policy: WebAppAccessPolicy | null;
-    try {
-      policy = routeKind === 'published' ? await readOpeningPolicy(slug) : null;
-    } catch {
-      return { statusCode: 503, code: 'policy_unavailable', message: 'Service Unavailable' };
-    }
-    if (!resolveWebAppOAuthAccess(routeKind, null, policy?.allowedEmails)) {
-      return { statusCode: 401, code: 'oauth_required', message: 'OAuth login required' };
-    }
+  let resolved;
+  try {
+    resolved = await resolveWebAppForRequest(identity, routeKind, slug, readOpeningPolicy);
+  } catch {
+    return { statusCode: 503, code: 'policy_unavailable', message: 'Service Unavailable' };
+  }
+  if (resolved === 'denied') {
+    return identity.session
+      ? { statusCode: 403, code: 'oauth_forbidden', message: 'Forbidden' }
+      : { statusCode: 401, code: 'oauth_required', message: 'OAuth login required' };
   }
 
-  const executionProject = await resolveWebAppExecutionDefinition(routeKind, slug);
-  if (!executionProject) {
+  if (resolved === 'missing') {
     return {
       statusCode: 404,
       code: 'not_found',
@@ -376,44 +318,31 @@ export async function resolveWebAppSocketExecution(
     };
   }
 
+  const { executionProject } = resolved;
   const uiGraph = resolveWebAppUiGraph(executionProject);
   if (!uiGraph) {
     return { statusCode: 404, code: 'not_found', message: 'Rivet web app not found' };
   }
 
-  let principal: string = trustedClient ? 'trusted-client' : mode;
-  if (anonymous) principal = `public:${getPublicWebAppVisitorOwnerKey(req)}`;
-  if (oauthSession) {
+  let principal: string = identity.kind === 'trusted' ? 'trusted-client' : identity.kind;
+  if (identity.kind === 'oauth') {
     try {
-      principal = `oauth:${getWebAppOAuthSessionOwnerKey(oauthSession)}`;
+      principal = identity.session
+        ? `oauth:${getWebAppOAuthSessionOwnerKey(identity.session)}`
+        : `public:${getPublicWebAppVisitorOwnerKey(req)}`;
     } catch {
       return { statusCode: 401, code: 'oauth_required', message: 'OAuth login required' };
     }
   }
 
-  const isBaseAuthorized = () => {
-    // Keep the identity scope fixed for the life of this socket. A client that
-    // later appears trusted must reconnect rather than acquiring a new scope.
-    if (isTrustedClientRequest(req) !== trustedClient) return false;
-    if (trustedClient) return true;
-    const currentMode = getWebAppAuthMode();
-    if (currentMode !== mode) return false;
-    if (mode === 'ui-gate') return isServerUiAuthRequestAllowed(req);
-    if (mode === 'oauth') return anonymous || readWebAppOAuthSession(req) != null;
-    return true;
-  };
-
+  const isBaseAuthorized = () => isWebAppIdentityCurrent(req, identity);
   const readCurrentAccessPolicy = () => resolveWebAppAccessPolicy(slug);
   const evaluateCurrentAccessPolicy = (
     policy: WebAppAccessPolicy | null,
     opening: boolean,
   ): WebAppSocketAuthorizationStatus => {
-    if (!isBaseAuthorized()) return 'revoked';
-    if (!matchesWebAppBinding(policy, executionProject, opening ? routeKind : 'pinned')) return 'policy-revoked';
-    if (trustedClient || mode !== 'oauth') return 'authorized';
-    return resolveWebAppOAuthAccess(routeKind, oauthSession, policy.allowedEmails)
-      ? 'authorized'
-      : 'policy-revoked';
+    const access = recheckWebAppAccess(req, resolved, policy, opening ? 'opening' : 'pinned');
+    return access === 'revoked' || access === 'policy-revoked' ? access : 'authorized';
   };
   const accessPolicyInvalidationKey =
     executionProject.webAppPolicyInvalidationKey ?? `web-app:${routeKind}:${executionProject.projectVirtualPath}`;
@@ -430,19 +359,8 @@ export async function resolveWebAppSocketExecution(
   };
 }
 
-/** Definition lookup is shared; HTTP redirects and socket identity lifetimes are not. */
-export async function resolveWebAppExecutionDefinition(
-  routeKind: WebAppRouteKind,
-  slug: string,
-): Promise<WorkflowExecutionProject | null> {
-  const execution = await getWorkflowExecutionSources();
-  return routeKind === 'published'
-    ? execution.loadPublishedWebAppExecutionProject(slug)
-    : execution.loadLatestWebAppExecutionProject(slug);
-}
-
 export function createWebAppSocketFetchRequest(req: IncomingMessage): globalThis.Request {
-  const origin = getWebAppSocketRequestOrigin(req) ?? 'http://rivet.local';
+  const origin = getPublicRequestOrigin(req) ?? 'http://rivet.local';
   const headers = getWorkflowRequestHeaders(req);
   return new globalThis.Request(new URL(req.url || '/', origin), { headers });
 }

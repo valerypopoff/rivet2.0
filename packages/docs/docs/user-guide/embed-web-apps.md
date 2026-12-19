@@ -1,7 +1,7 @@
 ---
 title: Embed a web app in an iframe
 sidebar_label: Embed and call the parent
-description: Separate iframe conversations with storageScope and use callParent to send a request and receive a reply through postMessage and MessageChannel.
+description: Sign visitors in to a private iframe, separate conversations with storageScope and use callParent to exchange data with the parent website.
 ---
 
 [Publish the app on Studio Server](./rivet-web-apps.md#publishing-on-rivet-studio-server)
@@ -9,6 +9,42 @@ and copy its link from the server project's **Web apps** tab. The parent website
 controls the iframe URL. Choose a separate history per page with `storageScope`
 or [ask the parent for data](#request-data-from-the-parent-website) with `callParent`.
 The two features work independently.
+
+## Sign in to a private app
+
+Choose **OAuth** in **Settings → Web apps → Auth**. Keep **Allow public access**
+off and [list the allowed email addresses](./rivet-web-apps.md#choose-who-can-open-the-app).
+Use the published URL as the iframe's `src`. The parent page needs no login
+script, credentials or message listener.
+
+1. Serve the website and Rivet over HTTPS. Allow popups for the website.
+2. Select **Sign in** inside the iframe. Complete OAuth in the window that opens.
+3. The iframe loads the app with its original URL parameters. If the provider
+   disconnects the window, return to the iframe and select **Finish sign-in**
+   within two minutes. If you selected **Finish sign-in** too early, complete
+   the provider's steps and select it again. Use **Start over** if you closed
+   the window before completing those steps.
+
+If you use a sandbox, the iframe needs scripts, its own origin and permission
+to open an unsandboxed sign-in window. For a trusted cross-site Rivet host,
+the following example also permits forms.
+
+```html
+<iframe
+  title="Private assistant"
+  src="https://rivet.example.com/apps/assistant"
+  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+  width="100%"
+  height="600"
+></iframe>
+```
+
+On a different site, Rivet uses a browser cookie partitioned by the embedding
+site. A direct visit to Rivet and an embed on another site have separate
+sessions. Signing out of the iframe signs you out of Rivet web apps in that
+partition. If your browser blocks even partitioned cookies, use **Open in new
+tab** to run the app directly. If you see **Web app access denied**, choose
+another account or ask the app owner to check **Allowed emails**.
 
 ## Set `storageScope` on an iframe
 

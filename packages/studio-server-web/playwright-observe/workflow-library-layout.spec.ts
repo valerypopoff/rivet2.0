@@ -1071,7 +1071,7 @@ test.describe('Workflow library layout', () => {
     const webAppAuthMode = appSettingsModal.getByRole('group', { name: 'Web app auth mode' });
     await expect(webAppAuthMode).toHaveClass(/segmented-control/);
     await expect(webAppAuthMode.getByRole('button', { name: 'Key' })).toHaveCSS('height', '28px');
-    await expect(appSettingsModal.getByText('Visitors enter the Rivet key before opening web apps.')).toBeVisible();
+    await expect(appSettingsModal.getByText(/server UI sign-in method.*admin OAuth/)).toBeVisible();
     await appSettingsModal.getByRole('button', { name: 'OAuth' }).click();
     await expect(appSettingsModal.getByText(/allowed email.*Allow public access/)).toBeVisible();
 

@@ -32,6 +32,7 @@ import { disposeWorkflowStorage } from '../routes/workflows/storage-backend.js';
 import { getWorkflowTreeSyncState } from '../routes/workflows/workflow-tree-events.js';
 import { disposeRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
 import { writeRuntimeLimitSettings } from '../runtime-limit-settings.js';
+import { writeTrustedClientSettings } from '../trusted-client-settings.js';
 import { createHttpError } from '../utils/httpError.js';
 import { initializeWebAppActionWebSockets, isWebAppSocketRouteEnabled } from '../web-app-action-websocket.js';
 import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
@@ -39,6 +40,7 @@ import { writeWorkflowEndpointAuthSettings } from '../workflow-endpoint-auth-set
 import { createManagedWorkflowSuiteHarness } from './helpers/managed-workflow-suite-harness.js';
 import { requestBody } from './helpers/http-server-harness.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+import { oauthCookie } from './helpers/oauth-http-fixture.js';
 import {
   apiRoutingEnvKeys,
   assertRoute404,
@@ -1318,9 +1320,32 @@ test('enforced replies require worker custody or terminal handoff and never wait
   });
 });
 
+function enableVisitorOAuth() {
+  return writeWebAppAuthSettings({
+    mode: 'oauth',
+    provider: 'dummy',
+    dummyEmail: 'default@example.test',
+    sessionSecret: 'fixture-session-secret',
+  });
+}
+
+async function saveWebAppProject(name: string, graphs: [string, string][] = [[WEB_APP_TEST_UI_GRAPH_ID, name]]) {
+  const { storage, rivetNode } = managedFixture;
+  await storage.initializeWorkflowStorage();
+  const item = await storage.createWorkflowProjectItem('', name);
+  const loaded = await storage.loadHostedProject(item.absolutePath);
+  const project = createWebAppProjectWithUiGraphs(rivetNode, loaded.contents, graphs);
+  await storage.saveHostedProject({
+    projectPath: item.absolutePath,
+    contents: serializeWebAppProject(rivetNode, project),
+    datasetsContents: loaded.datasetsContents,
+  });
+  return item;
+}
+
 test('published web app requests fail closed without disclosing a policy lookup failure', async (t) => {
   await withApiEnv({}, async () => {
-    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
+    await enableVisitorOAuth();
     const failure = new Error('private database detail');
     const diagnostics = t.mock.method(console, 'error', (..._args: unknown[]) => {});
     t.mock.method(await getWorkflowExecutionSources(), 'resolveWebAppAccessPolicy', async () => {
@@ -1348,46 +1373,112 @@ async function signInWebAppVisitor(baseUrl: string, email: string) {
   const headers = { ...trustedProxyHeaders(), 'x-rivet-client-ip': '127.0.0.1' };
   const login = await fetch(baseUrl + '/apps/private-app?auth_action=login', { headers, redirect: 'manual' });
   assert.equal(login.status, 302);
-  const state = new URL(login.headers.get('location')!).searchParams.get('state');
+  const providerUrl = new URL(login.headers.get('location')!);
+  assert.equal(providerUrl.origin + providerUrl.pathname, baseUrl + '/apps/auth/dummy');
+  const state = providerUrl.searchParams.get('state');
   assert.ok(state);
-  const provider = await fetch(baseUrl + '/apps/auth/dummy', {
+  const form = await fetch(providerUrl, { headers });
+  assert.equal(form.status, 200);
+  const html = await form.text();
+  assert.match(html, /value="default@example\.test"/);
+  assert.ok(html.includes(`name="state" value="${state}"`));
+  const provider = await fetch(providerUrl.origin + providerUrl.pathname, {
     method: 'POST',
     headers,
     body: new URLSearchParams({ state, email }),
     redirect: 'manual',
   });
   assert.equal(provider.status, 303);
-  const callback = await fetch(baseUrl + provider.headers.get('location'), {
-    headers: { ...headers, cookie: login.headers.get('set-cookie')!.split(';')[0]! },
+  const location = provider.headers.get('location')!;
+  assert.match(location, /^\/apps\/auth\/callback\?/);
+  const callback = await fetch(baseUrl + location, {
+    headers: { ...headers, cookie: oauthCookie(login.headers.getSetCookie(), 'rivet_web_app_oauth_state') },
     redirect: 'manual',
   });
   assert.equal(callback.status, 303);
-  const cookie = callback.headers.get('set-cookie')?.match(/rivet_web_app_oauth_session=[^;]+/)?.[0];
-  assert.ok(cookie);
+  assert.equal(callback.headers.get('location'), '/apps/private-app');
+  const cookie = oauthCookie(callback.headers.getSetCookie(), 'rivet_web_app_oauth_session');
   return { headers: { ...headers, cookie } };
 }
 
-test('public access opens only the published web app, isolates visitors and revokes pending access on save', async () => {
+// Change policy only after admission, while the JSON parser is waiting for the rest of the body.
+async function uploadDuringChange(
+  server: Awaited<ReturnType<typeof startServer>>,
+  url: string,
+  action: unknown,
+  change: () => Promise<unknown>,
+  headers: Record<string, string> = {},
+) {
+  const signal = AbortSignal.timeout(10_000);
+  const upload = http.request(url + '/actions/run', {
+    method: 'POST',
+    headers: { origin: server.baseUrl, 'content-type': 'application/json', ...headers },
+    signal,
+  });
+  const body = JSON.stringify(action);
+  const admitted = once(server.server, 'request', { signal }).then(async ([request]) => {
+    if (!request.readableFlowing) await once(request, 'resume', { signal });
+    await change();
+    upload.end(body.slice(1));
+  });
+  try {
+    const response = once(upload, 'response');
+    upload.write(body.slice(0, 1));
+    const [[result]] = await Promise.all([response, admitted]);
+    result.resume();
+    return result.statusCode;
+  } finally {
+    upload.destroy();
+  }
+}
+
+test('a pending upload checks the gate, client trust and publication again before execution', async () => {
+  await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
+    await writeWebAppAuthSettings({ mode: 'none' });
+    const { storage } = managedFixture;
+    const item = await saveWebAppProject('Upload permissions');
+    await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'upload-permissions' },
+    ]);
+    const server = await startServer('combined');
+    const url = server.baseUrl + '/apps/upload-permissions';
+    try {
+      const action = {
+        componentId: WEB_APP_TEST_ACTION_COMPONENT_ID,
+        revisionKey: extractWebAppRevisionKey(await (await fetch(url)).text()),
+        state: { prompt: 'pending' },
+        storage: {},
+      };
+      assert.equal(await uploadDuringChange(server, url, action, enableVisitorOAuth), 401, 'OAuth enabled');
+
+      await writeTrustedClientSettings({ trustedClients: ['10.20.0.0/16'] });
+      const trusted = { ...trustedProxyHeaders(), 'x-rivet-client-ip': '10.20.1.2' };
+      const revokeTrust = () => writeTrustedClientSettings({ trustedClients: [] });
+      assert.equal(await uploadDuringChange(server, url, action, revokeTrust, trusted), 401, 'Client lost trust');
+
+      await writeWebAppAuthSettings({ mode: 'none' });
+      const unpublish = () => storage.unpublishWorkflowProjectWebApp(item.relativePath, WEB_APP_TEST_UI_GRAPH_ID);
+      assert.equal(await uploadDuringChange(server, url, action, unpublish), 404, 'App unpublished');
+    } finally {
+      await storage.flushWorkflowExecutionRecordingPersistence();
+      await server.close();
+    }
+  });
+});
+
+test('public access opens only the published web app, isolates visitors and revokes pending access on save', async (t) => {
   const env = {
     RIVET_SERVER_UI_AUTH_MODE: 'key',
     RIVET_ENABLE_DEVELOPMENT_AUTH: 'true',
     RIVET_DEVELOPMENT_AUTH_CLIENTS: '127.0.0.1',
   };
   await withApiEnv(env, async () => {
-    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
-    const { storage, rivetNode } = managedFixture;
-    await storage.initializeWorkflowStorage();
-    const item = await storage.createWorkflowProjectItem('', 'Public web app');
-    const loaded = await storage.loadHostedProject(item.absolutePath);
-    const project = createWebAppProjectWithUiGraphs(rivetNode, loaded.contents, [
+    await enableVisitorOAuth();
+    const { storage } = managedFixture;
+    const item = await saveWebAppProject('Public web app', [
       [WEB_APP_TEST_UI_GRAPH_ID, 'Public'],
       ['private-graph', 'Private'],
     ]);
-    await storage.saveHostedProject({
-      projectPath: item.absolutePath,
-      contents: serializeWebAppProject(rivetNode, project),
-      datasetsContents: loaded.datasetsContents,
-    });
     const allowedEmails = ['member@example.com'];
     const published = await storage.publishWorkflowProjectWebApps(item.relativePath, [
       { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'open-app', allowedEmails: ['*@*', ...allowedEmails] },
@@ -1400,7 +1491,6 @@ test('public access opens only the published web app, isolates visitors and revo
     const headers = { origin: baseUrl };
     let sockets: Awaited<ReturnType<typeof initializeWebAppActionWebSockets>> | undefined;
     const connections: Awaited<ReturnType<typeof connectWebSocket>>[] = [];
-    let upload: http.ClientRequest | undefined;
     try {
       sockets = await initializeWebAppActionWebSockets(server.server);
       const html = await fetch(url);
@@ -1424,15 +1514,23 @@ test('public access opens only the published web app, isolates visitors and revo
       assert.equal((await fetch(baseUrl + '/apps-latest/open-app')).status, 401);
       const member = await signInWebAppVisitor(baseUrl, 'Member@example.com');
       const outsider = await signInWebAppVisitor(baseUrl, 'outsider@example.com');
+      const privatePage = await fetch(baseUrl + '/apps/private-app?story=42', member);
+      assert.equal(privatePage.status, 200);
+      assert.ok(
+        (await privatePage.text()).includes(
+          'href="/apps/auth/logout?return_to=%2Fapps%2Fprivate-app%3Fstory%3D42&amp;select_account=1"',
+        ),
+      );
       const draft = baseUrl + '/apps-latest/open-app/app.json';
       assert.equal((await fetch(draft, member)).status, 200);
       assert.equal((await fetch(draft, outsider)).status, 403);
       assert.equal((await fetch(url + '/app.json', outsider)).status, 200);
-      const run = (origin: string) => fetch(url + '/actions/run', {
-        method: 'POST',
-        headers: { origin, 'content-type': 'application/json' },
-        body: JSON.stringify(action),
-      });
+      const run = (origin: string) =>
+        fetch(url + '/actions/run', {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify(action),
+        });
       assert.equal((await run('https://other.example')).status, 403);
       const result = await run(baseUrl);
       assert.equal(result.status, 200);
@@ -1447,7 +1545,24 @@ test('public access opens only the published web app, isolates visitors and revo
       assert.equal(management.status, 403);
       const latestSocket = socketUrl.replace('/apps/', '/apps-latest/');
       assert.equal((await expectWebSocketConnectionFailure(latestSocket, { headers })).statusCode, 401);
-      const crossOrigin = await expectWebSocketConnectionFailure(socketUrl, { headers: { origin: 'https://other.example' } });
+      const loads = t.mock.method(await getWorkflowExecutionSources(), 'loadPublishedWebAppExecutionProject');
+      const rejected = await expectWebSocketConnectionFailure(socketUrl.replace('open-app', 'private-app'), {
+        headers: { ...headers, ...outsider.headers, 'x-forwarded-proto': 'http' },
+      });
+      assert.equal(rejected.statusCode, 403);
+      assert.equal(loads.mock.callCount(), 0, 'Rejected visitors should not load the private project');
+      loads.mock.restore();
+      const forwarded = {
+        ...member.headers,
+        origin: 'https://apps.example.test:9443',
+        'x-forwarded-host': 'apps.example.test:9443, internal',
+        'x-forwarded-proto': 'https, http',
+      };
+      assert.equal((await fetch(draft, { headers: forwarded })).status, 200);
+      closeWebSocket(await connectWebSocket(latestSocket, { headers: forwarded }));
+      const crossOrigin = await expectWebSocketConnectionFailure(socketUrl, {
+        headers: { origin: 'https://other.example' },
+      });
       assert.equal(crossOrigin.statusCode, 403);
 
       const requestId = randomUUID();
@@ -1475,47 +1590,38 @@ test('public access opens only the published web app, isolates visitors and revo
       assert.deepEqual(await start('', 'no cookie'), { result: 'no cookie' });
       assert.deepEqual(await start('', 'new connection'), { result: 'new connection' });
 
-      // Wait until the parser has admitted this body before removing public access.
+      const revokePublicAccess = async () => {
+        const response = await fetch(baseUrl + '/api/workflows/projects/web-apps/access', {
+          method: 'PATCH',
+          headers: { ...operatorSessionHeaders(), 'content-type': 'application/json' },
+          body: JSON.stringify({
+            relativePath: item.relativePath,
+            preconditions: {
+              expectedProjectId: published.projectMetadataId,
+              expectedPublicationVersion: published.settings.publicationVersion,
+            },
+            accessUpdates: [{ uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, allowedEmails }],
+          }),
+        });
+        assert.equal(response.status, 200, await response.text());
+      };
       const signal = AbortSignal.timeout(10_000);
-      const incoming = once(server.server, 'request', { signal });
-      upload = http.request(url + '/actions/run', {
-        method: 'POST',
-        headers: { ...headers, cookie, 'content-type': 'application/json' },
-        signal,
-      });
-      const uploadResponse = once(upload, 'response');
-      const body = JSON.stringify(action);
-      upload.write(body.slice(0, 1));
-      const [request] = await incoming;
-      if (!request.readableFlowing) await once(request, 'resume', { signal });
-      const revoked = Promise.all(connections.map((socket) => once(socket, 'close', { signal })));
-
-      const response = await fetch(baseUrl + '/api/workflows/projects/web-apps/access', {
-        method: 'PATCH',
-        headers: { ...operatorSessionHeaders(), 'content-type': 'application/json' },
-        body: JSON.stringify({
-          relativePath: item.relativePath,
-          preconditions: {
-            expectedProjectId: published.projectMetadataId,
-            expectedPublicationVersion: published.settings.publicationVersion,
-          },
-          accessUpdates: [{ uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, allowedEmails }],
-        }),
-      });
-      assert.equal(response.status, 200, await response.text());
-      upload.end(body.slice(1));
-      const [denied] = await uploadResponse;
-      denied.resume();
-      assert.equal(denied.statusCode, 401);
-      for (const [code] of await revoked) assert.equal(code, 1008);
+      const [revoked, uploadStatus] = await Promise.all([
+        Promise.all(connections.map((socket) => once(socket, 'close', { signal }))),
+        uploadDuringChange(server, url, action, revokePublicAccess, { cookie }),
+      ]);
+      assert.equal(uploadStatus, 401);
+      for (const [code] of revoked) assert.equal(code, 1008);
       assert.equal((await fetch(url + '/app.json', member)).status, 200);
       assert.equal((await fetch(url + '/app.json', outsider)).status, 403);
       assert.equal((await fetch(url, { headers: { cookie } })).status, 401);
       assert.equal((await fetch(url + '/app.json')).status, 401);
       assert.equal((await run(baseUrl)).status, 401);
-      assert.equal((await expectWebSocketConnectionFailure(socketUrl, { headers: { ...headers, cookie } })).statusCode, 401);
+      assert.equal(
+        (await expectWebSocketConnectionFailure(socketUrl, { headers: { ...headers, cookie } })).statusCode,
+        401,
+      );
     } finally {
-      upload?.destroy();
       connections.forEach(closeWebSocket);
       await sockets?.dispose();
       await storage.flushWorkflowExecutionRecordingPersistence();
@@ -1526,7 +1632,7 @@ test('public access opens only the published web app, isolates visitors and revo
 
 test('public HTTP actions in the execution worker expose only mapped results and handle Chat state', async () => {
   await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
-    await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'fixture-session-secret' });
+    await enableVisitorOAuth();
     const { storage, rivetNode } = managedFixture;
     await storage.initializeWorkflowStorage();
     const item = await storage.createWorkflowProjectItem('', 'Public action boundaries');
@@ -1551,7 +1657,13 @@ test('public HTTP actions in the execution worker expose only mapped results and
       {
         id: chatId,
         type: 'chat',
-        action: { type: 'runGraph', graphId, userInputId: 'input', historyInputId: 'history', responseOutputId: 'value' },
+        action: {
+          type: 'runGraph',
+          graphId,
+          userInputId: 'input',
+          historyInputId: 'history',
+          responseOutputId: 'value',
+        },
       },
     );
     await storage.saveHostedProject({
@@ -1607,15 +1719,8 @@ test('each app uses its own workflow sessions and web-app reservations in the ri
   await withApiEnv({}, async () => {
     await writeWorkflowEndpointAuthSettings({ requireBearerAuth: false });
     await writeWebAppAuthSettings({ mode: 'none' });
-    const { storage, rivetNode } = managedFixture;
-    const item = await storage.createWorkflowProjectItem('', 'Routing fixture');
-    const loaded = await storage.loadHostedProject(item.absolutePath);
-    const project = createWebAppProject(rivetNode, loaded.contents, 'Routing fixture');
-    await storage.saveHostedProject({
-      projectPath: item.absolutePath,
-      contents: serializeWebAppProject(rivetNode, project),
-      datasetsContents: loaded.datasetsContents,
-    });
+    const { storage } = managedFixture;
+    const item = await saveWebAppProject('Routing fixture');
     await storage.publishWorkflowProjectItem(item.relativePath, { endpointName: 'routing-probe' });
     await storage.publishWorkflowProjectWebApps(item.relativePath, [
       { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'routing-app' },

@@ -94,7 +94,15 @@ When only reader slots are occupied, up to `64` requests per process can wait fo
 
 The existing body-admission metrics now include `rivet_http_body_admission_queued_requests`, `rivet_http_body_admission_queue_limit`, and `rivet_http_body_admission_wait_seconds` (outcome: `admitted`, `capacity_exceeded`, `wait_expired`, `receive_timeout`, or `cancelled`). The rejection counter increases only when a request is actually rejected; an absorbed burst is not a rejection.
 
-Web-app HTTP actions check origin, credentials, project and access policy before the JSON parser examines even the declared size. The request keeps the same body size limit through parsing. Under OAuth, the API rechecks the current auth settings, session, binding and access policy after upload, outside the request’s settings snapshot. Revoking public access while a request is uploading stops an anonymous action before execution.
+Web-app HTTP actions check origin, credentials, project and access policy before
+the parser examines the declared size. The request keeps its original body
+limit through parsing. Before allocating an execution slot, every gate reads
+the current publication binding and rechecks the opening identity outside the
+request's settings snapshot. Enabling a gate, removing client trust, revoking
+a grant or unpublishing the app can therefore stop an upload in progress.
+Reload the app after `401 access_revoked` to sign in under the current gate.
+An action admitted under public access keeps the restricted response shape
+even if an allowed member finishes uploading after the app becomes private.
 
 Both checks share a limit of 16 concurrent preflights. Saturation returns `503`, `Retry-After: 1` and `web_app_action_preflight_capacity_exhausted`. A 15-second timeout returns the same retry guidance with `web_app_action_preflight_timeout`. An unresolved storage operation keeps its slot until it settles so retries cannot create unbounded work.
 
@@ -195,7 +203,12 @@ recovered local execution before notifying its observers. The durable terminal
 event and physical settlement remain separate: signalling cancellation never
 releases the execution permit early.
 
-WebSocket upgrades require a same-origin `Origin` header even for public apps, No gate and trusted clients. The API checks the binding and current access policy before accepting the socket. Run ownership includes the route kind, app slug and pinned revision. Signed-in visitors use an HMAC-derived OAuth user key.
+WebSocket upgrades require a same-origin `Origin` header even for public apps,
+No gate and trusted clients. The [web-app access checks](#how-rivet-checks-access)
+run before project loading. The API checks the binding and current access
+policy again before accepting the socket so a grant withdrawn during loading
+cannot open a connection. Run ownership includes the route kind, app slug
+and pinned revision. Signed-in visitors use an HMAC-derived OAuth user key.
 
 For isolated runs, `RunServices` exposes `parent.call` only when the accepted
 action has an [iframe parent connection](../HOSTED-WEB-APP-CONTRACTS.md#parent-calls-from-an-iframe).
@@ -479,23 +492,181 @@ proxies poll the authenticated API for public routes. After a change the proxy
 regenerates the route include, validates it with `nginx -t` and reloads nginx.
 The stack can keep running during the change.
 
-The `Auth` section controls the API-owned web-app auth mode, not `.env`:
+### How Rivet checks access
 
-- `Key` is the default. Visitors enter the Rivet key before opening web apps.
-- `OAuth` lets the API show a hosted sign-in page for app visitors before they leave for the configured OAuth provider. The default callback path is `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`, and logout is served from `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/logout`, so the app slug `auth` is reserved.
-- `No gate` leaves web-app route auth open at the API layer and should only be used behind an external access-control layer.
+Choose a gate under **Settings → Web apps → Auth**. The API reads saved
+settings on each request. Legacy `RIVET_WEB_APPS_AUTH_MODE` and `OAUTH_*`
+environment values are ignored. Changing the gate or OAuth provider settings
+does not require recreating containers.
 
-The proxy no longer reads a web-app auth mode env var or serves the web-app key prompt itself. It forwards the web-app route families to the API with the same trusted proxy metadata used elsewhere. Legacy `RIVET_WEB_APPS_AUTH_MODE` and `OAUTH_*` env values are ignored; changing the web-app auth mode is done through the `Auth` section, and changing shared provider/session settings is done through `Settings` -> `OAuth`. Neither change requires recreating containers.
+| Gate | Published app | Latest draft |
+| --- | --- | --- |
+| Key (default) | Inherits the server UI gate (`ui-gate`) | Same as published |
+| OAuth | Requires an allowed email unless **Allow public access** is saved | Always requires an allowed email |
+| No gate | No built-in visitor authentication | Same as published |
 
-Server Settings -> General -> Trusted clients allows only verified client IPs/networks to bypass built-in gates. Hostnames no longer grant access. See [Trusted clients](trusted-clients.md) for forwarding provenance, migration, and session revocation.
+In **Key** mode, `RIVET_SERVER_UI_AUTH_MODE` determines what visitors see.
+`key` shows the access key form, `oauth` signs in against **Rivet Server UI
+access → Server UI admin emails**, and `none` leaves the app open. Both the
+dashboard and the app use `routes/ui-auth-presentation.ts` for this prompt.
+A failed sign-in shows the error and retries with the original app URL
+and query parameters, clearing the previous `auth_error`.
 
-OAuth mode is intentionally vendor-neutral. The `OAuth` tab stores the provider authorize, token, and profile URLs; client ID; write-only client secret; optional callback URL; scopes; email claim path such as `data.email`; session lifetime; token endpoint client-auth method; write-only session signing secret; provider choice; local dummy-login options; and temporary profile debug logging. The `Rivet Server UI access` tab stores the server UI admin emails because that allowlist belongs to the editor/dashboard gate, while the gate mode itself remains controlled by `RIVET_SERVER_UI_AUTH_MODE` in deployment env. The default token exchange sends `client_id` and `client_secret` in the form body; `HTTP Basic` sends them through the `Authorization` header instead. External OAuth provider URLs must use `https`; plain `http` is accepted only for localhost development endpoints. For local testing only, `Local dummy` replaces the external provider with a local page at `/apps/auth/dummy`; it lets the tester submit an email, then completes the normal callback/session-cookie flow. Dummy OAuth requires deployment opt-in and an allowed verified development client, including when using its session cookies; see [Trusted clients](trusted-clients.md). Enable profile debug logging only temporarily while discovering the correct claim path, then turn it back off because the payload can contain user profile data. Unauthenticated HTML requests to private apps render a `Sign in required` page; its `Sign in` button starts the OAuth redirect. Web-app HTML and OAuth redirect responses are sent with `Cache-Control: no-store` because they can carry auth prompts, sign-out links, revision keys, or short-lived state cookies. The temporary OAuth state cookie carries the sanitized original web-app path and the saved OAuth settings version, so provider-side errors that return without echoing the OAuth `state` parameter, token exchange failures, or missing-email profile responses can still redirect the browser back to the app with an `auth_error` query, but callbacks from an older OAuth policy cannot mint a session after settings change. If OAuth settings are cleared, disabled, rotated, or otherwise changed while an old provider callback is in flight, stale signed state is treated as an invalid sign-in state and does not mint a fresh OAuth session. Existing web-app OAuth session cookies are also bound to the saved OAuth auth settings version, so changing provider, mode, client credentials, scopes, email claim, admin emails, or session policy invalidates old app sessions even when the session signing secret itself did not change. HTML app requests that already have an OAuth `auth_error` render a sign-in failure page with a retry link instead of immediately starting another OAuth loop, even if a stale login trigger is also present. After callback, the API stores only a signed HTTP-only web-app session cookie and uses the email claim for per-web-app allowlists. Each OAuth-protected web app must explicitly list allowed emails; an empty allowlist denies all signed-in users. Non-empty allowlists are exact email matches, case-insensitive.
+Choose **OAuth** under **Web apps** for a separate visitor allowlist or a
+private cross-site embed. This mode uses the web-app callback and visitor
+session even when the dashboard also uses OAuth. Keep **No gate** behind
+external access controls. [Trusted clients](trusted-clients.md) can bypass
+these gates based on a verified client IP or network.
 
-Because `ui-gate` and `oauth` modes use browser cookies, app JSON and action requests also enforce a same-origin browser request check before session lookup. This keeps the global API CORS policy from turning a user's web-app session into cross-site action credentials. HTML requests that fail this early origin check render a styled `Web app request blocked` page with `code: "origin_forbidden"` instead of raw browser boilerplate, which usually points to a proxy origin/host mismatch. By default, the Rivet proxy derives the browser-facing host from the request `Host` header, including its port, and passes that sanitized value to the API in `X-Forwarded-Host`; OAuth redirects, dummy-provider URLs, and `/api/config` browser URLs therefore stay on `localhost:8081` or whatever public host the user opened. The API only trusts `X-Forwarded-Host` and `X-Forwarded-Proto` from requests that carry the internal proxy-auth header, so directly exposed API ports cannot make spoofed forwarded headers look same-origin. Set `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=true` only when a trusted ingress sits immediately in front of the Rivet proxy and strips/replaces client-supplied `X-Forwarded-Host` and `X-Forwarded-Proto`. Hostnames and ports remain routing/origin information only. Trusted-client bypass uses verified client IPs, never hostnames.
+`routes/workflows/web-app-access.ts` applies the same decisions to HTML,
+`app.json`, HTTP actions and WebSocket upgrades. For OAuth visitors it reads
+the live publication policy before loading a project, even for a signed-in
+visitor. An anonymous request cannot distinguish a private app from a missing
+slug. A grant must match the project, UI graph and publication binding. On
+the published route it must also match the revision. Cached execution
+pointers carry no email list. See [publication and public data exposure](workflow-publication.md#web-app-publish-flow).
 
-Signed-in visitors see a floating `Sign out` link. The wrapper inserts it at the document’s final closing body tag to avoid matching text inside bundled scripts. It calls `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/logout` and returns to the app. Logout clears the Rivet web-app OAuth cookie. The provider’s own session remains active. A marker on the return path tells the next OAuth authorization request to send `prompt=select_account` for providers that support an account chooser. If a private app denies the signed-in email, HTML displays `Web app access denied` with a sign-out action. JSON and action requests return `403` with `oauth_forbidden`.
+`public-request-origin.ts` resolves the browser-facing host, port and
+protocol for web-app requests, OAuth and CORS. Only the authenticated proxy
+can supply `X-Forwarded-Host` and `X-Forwarded-Proto`. It must send the
+protocol for WebSocket upgrades. Preserve the public port, for example
+`localhost:8081`. Set `RIVET_TRUST_INCOMING_FORWARDED_HEADERS=true` only
+behind an ingress that strips and replaces incoming forwarding headers.
 
-**Allow public access** in Project Settings applies only to a published web app with a valid, explicitly configured OAuth mode. The fallback used for malformed settings never grants public access. The API checks the current policy before loading a project for an anonymous visitor. New requests must match the published revision, project, UI graph and binding. Cached execution pointers carry no email list. The app HTML, `app.json`, HTTP actions and WebSocket actions accept anonymous access while the marker is present. Origin checks still apply. HTML and `app.json` use `Cache-Control: no-store` so each visit checks current access. The latest draft ignores the marker and checks the retained addresses. See [workflow publication](workflow-publication.md#web-app-publish-flow) for public data exposure, storage and save behavior.
+Protected HTTP requests check any supplied `Origin` before checking trust or
+credentials. Without that header, a cross-site navigation may load HTML.
+A cross-site JSON or action request marked by Fetch Metadata is rejected.
+All [action sockets](#web-app-action-sockets) require a matching origin.
+Adding a site to the API CORS list does not change these rules. For
+`origin_forbidden`, compare the browser's origin with the forwarded scheme,
+host and port.
+
+### Visitor OAuth
+
+Configure the authorization, token and profile URLs, client ID, write-only
+credentials and session signing secret, scopes, email claim (such as
+`data.email`) and session lifetime in **Settings → OAuth**. The default
+token exchange sends the client credentials in the form body. **HTTP Basic**
+uses the `Authorization` header. Use HTTPS for provider URLs except during
+loopback development. Enable profile logging only while discovering the claim
+path because profiles can contain personal data.
+
+The default callback is `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`.
+The optional **Local dummy** provider uses `/auth/dummy` under that same
+base. Both signing in and using a dummy session require [development opt-in
+and a verified development client](trusted-clients.md).
+
+On a direct visit, **Sign in** starts a redirect. A signed state cookie
+records the return path and settings version. A successful callback sets a
+signed HTTP-only visitor cookie. Changes to the provider, credentials,
+scopes, claim or session policy invalidate stale state and sessions.
+Provider errors can use the saved return path even when the provider omits
+`state`. The app shows a retry link for `auth_error` to prevent redirect
+loops. HTML, `app.json` and OAuth responses use `Cache-Control: no-store`.
+
+Private allowlists match exact email addresses case-insensitively. An empty
+list denies all OAuth visitors. A public grant requires explicitly configured,
+valid OAuth mode. Malformed settings cannot activate it.
+
+| Visitor state | Private app HTML | JSON and HTTP actions |
+| --- | --- | --- |
+| No session | Sign in required | `401 oauth_required` |
+| Signed in with an unlisted email | Web app access denied with a sign-out link | `403 oauth_forbidden` |
+
+The wrapper inserts **Sign out** at the last closing body tag to avoid
+matching text inside bundled scripts. It calls `/auth/logout` under the
+published apps base and returns to the app. Logout clears the visitor cookie.
+The next authorization sends `prompt=select_account` for providers that
+offer account selection.
+
+### OAuth inside a web-app iframe
+
+Use the [private embed setup](../../packages/docs/docs/user-guide/embed-web-apps.md#sign-in-to-a-private-app)
+for the iframe permissions. Both pages need a secure context. Localhost and
+loopback HTTP are suitable for development. Keep the OAuth callback on the
+Rivet origin and forward the browser-facing host and protocol. All handoff
+routes live under the configured published apps base, including for latest
+drafts. The provider uses the existing `/auth/callback` registration.
+
+The ordinary visitor and operator cookies stay `SameSite=Lax`. A cross-site
+iframe cannot rely on them or display a provider that refuses framing. The
+sign-in prompt opens a popup on the visitor's click. The following exchange
+requires no shared in-process state or replica affinity.
+
+1. `POST /auth/embed/prepare` sets a random, HTTP-only verifier in the iframe's
+   cookie partition. Only its SHA-256 challenge goes to the popup. The
+   `/auth/embed/start` redirect binds that challenge to signed OAuth state
+   and a separate first-party state cookie. It rejects requests marked as
+   coming from another origin. The frame keeps its original URL.
+2. The callback validates the state, provider and email as usual. It replaces
+   the popup's state cookie with a signed result for at most two minutes,
+   capped by session expiry. The popup at `/auth/embed/finish` claims and clears
+   it with `POST /auth/embed/claim`, then posts it to its Rivet opener with an
+   exact target origin. A provider that severs the opener leaves the result
+   available for a second popup opened by **Finish sign-in**. An early claim
+   returns `409` and keeps the pending state. Missing or expired results
+   return `401` and require a fresh sign-in.
+3. The frame checks the popup window and origin. `POST /auth/embed/session`
+   verifies the result signature, expiry, settings version, initiating
+   challenge and verifier cookie. It clears the verifier and sets a
+   `Secure; HttpOnly; SameSite=None; Partitioned` host-only visitor cookie.
+   When the first-party popup could already see the verifier, the server
+   uses the ordinary Lax cookie to avoid creating a shared cross-site session
+   in browsers that ignore partitioning. The frame calls `POST /auth/embed/check`
+   before navigating back to the app. If the browser dropped the cookie,
+   the prompt offers **Open in new tab** and avoids a login loop.
+
+Each attempt uses its challenge in both temporary cookie names so overlapping
+popups can finish independently. Each new attempt trims the visible cookies
+of its kind to leave room for four attempts, including the new one. This
+limits cookie header growth after abandoned sign-ins. Logout clears the
+current partition's visitor session and pending verifiers. A late callback
+cannot restore a session without its verifier.
+
+All handoff POSTs require the exact Rivet origin, even where API CORS
+allows other origins. A result cannot act as a session. The parent gets
+no login message or credential. Each app still checks its current email list
+for HTML, JSON, HTTP actions and WebSockets. The provider's own session may
+remain active after logout.
+
+### Verifying web-app access
+
+Run the focused API checks from the repository root. They use in-memory settings
+and a loopback OAuth provider. No live provider credentials are needed.
+
+```sh
+yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/web-app-oauth.test.ts src/tests/ui-auth.test.ts src/tests/oauth-http.test.ts src/tests/oauth-browser-state.test.ts src/tests/oauth-provider-client.test.ts src/tests/web-app-policy-lookup.test.ts
+```
+
+Keep redirect and email policy cases in `web-app-oauth.test.ts`. Exercise
+callbacks, logout, settings rotation and popup handoff through the mounted
+routes in `oauth-http.test.ts`. The shared provider records requests and can
+pause a token or profile response while settings change. For publication,
+uploads and live socket revocation, run the [API profile tests](development.md#choose-a-check)
+with the managed storage fixtures.
+
+Run `yarn studio-server:ui:observe oauth-mechanics.spec.ts rivet-web-app.spec.ts`
+with the [headless settings](development.md#observable-playwright-flow).
+Include `project-settings-modal.spec.ts` and `workflow-library-layout.spec.ts`
+when changing the project or server access controls.
+The OAuth browser fixture uses a loopback IP and `localhost` as different
+sites and restricts third-party cookies.
+
+For a deployed app, use a browser profile outside the trusted networks.
+
+1. Keep **Allow public access** off. Sign in directly with an allowed email,
+   then open the app on the embedding site. The cross-site iframe should
+   still prompt for its own session.
+2. Try an unlisted account. Switch to the allowed account, run an action
+   and reload the parent. Verify the iframe retains its login and URL parameters.
+3. On a test publication, remove the email with **Save access**. Check that
+   the open app cannot start another action and a reload shows access denied.
+   Restore the email and reload. Signing out in the iframe should leave the
+   direct tab signed in.
+
+For a blocked popup, check the sandbox and browser permissions. For a 403
+from an embed POST, check the forwarded origin. If login succeeds in the
+popup but the iframe cannot retain the session, check cookie partitioning.
 
 ### Diagnosing web-app OAuth connection failures
 

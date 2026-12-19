@@ -148,19 +148,25 @@ Use [`callParent`](#request-data-from-the-parent-website) to request data from t
 ### Choose who can open the app
 
 The server administrator selects the authentication mode in **Settings →
-Web apps → Auth**. In **Key** mode visitors enter the Rivet key.
+Web apps → Auth**. **Key** follows the server UI's sign-in settings. Visitors
+enter the Rivet key or sign in with an administrator account, depending on
+the server configuration. If the server UI is open, the app is open too.
+Choose **OAuth** to allow visitors by email without giving them server access.
 **No gate** leaves web app routes open at the server and is intended for use
 behind another access-control layer.
 
 In **OAuth** mode, each app has its own controls in **Project settings → Web apps**.
 
-- **Allowed emails** lets the listed visitors sign in. Enter one address per line. An empty private list denies all signed-in OAuth visitors.
+- **Allowed emails** lets the listed visitors sign in. Separate addresses with line breaks, commas or semicolons. An empty private list denies all signed-in OAuth visitors.
 - **Allow public access** lets anyone with the published link open the app and run its actions without signing in. The checkbox hides the email list and preserves its addresses. Clear the checkbox to restore the restrictions.
-- For an existing publication, click **Save access** to apply access changes immediately without publishing any draft changes. For a new app, click **Publish**.
+- For an existing publication, click **Save access** to apply access changes immediately without publishing any draft changes. For a new app, click **Publish**. Updating the app or its URL keeps the saved access settings unless you edit them.
 
 Public access applies only to that app's published URL. Its latest saved draft
 still requires an allowed email under OAuth. Other web apps, the workflow
 endpoint, and the server dashboard keep their own access rules.
+
+For a private [app embedded on another site](./embed-web-apps.md#sign-in-to-a-private-app),
+visitors sign in through a popup and continue in the iframe.
 
 Before making an app public, review the data it displays, progress messages,
 response inspection details, and actions it can perform. Anyone with the link

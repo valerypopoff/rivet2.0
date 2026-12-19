@@ -1,5 +1,5 @@
 import express, { type Request } from 'express';
-import { createHmac } from 'node:crypto';
+import { subscribe } from 'node:diagnostics_channel';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -8,24 +8,28 @@ import { disposeAppSettingsRepositories, runWithAppSettingsSnapshot } from '../.
 import { createApiApp } from '../../app.js';
 import { getExpectedProxyAuthToken } from '../../auth.js';
 import { captureAppSettingsSnapshot } from '../../middleware/app-settings-snapshot.js';
+import { escapeHtml } from '../../ui-auth-utils.js';
 import {
-  clearCookie,
+  getWebAppCurrentLogoutPath,
+  renderWebAppAccessDeniedHtml,
+  renderWebAppLoginRequiredHtml,
+} from '../../routes/workflows/web-app-auth-presentation.js';
+import {
   completeServerUiOAuthCallback,
-  createCookie,
   createServerUiOAuthAuthorizationRedirect,
-  getServerUiOAuthSettingsVersion,
   isServerUiAuthRequestAllowed,
   readServerUiOAuthSession,
 } from '../../server-ui-auth.js';
 import { writeTrustedClientSettings } from '../../trusted-client-settings.js';
 import { watchAuthorization } from '../../watch-authorization.js';
-import { readWebAppAuthSettingsSync, writeWebAppAuthSettings } from '../../web-app-auth-settings.js';
+import { webAppAuthSettingsRepository, writeWebAppAuthSettings } from '../../web-app-auth-settings.js';
 import {
   createWebAppOAuthAuthorizationRedirect,
   readWebAppOAuthSession,
   resolveWebAppOAuthAccess,
 } from '../../web-app-oauth.js';
 import { listenTestServer } from './http-server-harness.js';
+import { createDeferred } from './managed-backend-harness.js';
 import { initializeMemoryAppSettings } from './memory-app-settings.js';
 import type { OAuthProviderRequest } from './oauth-http-fixture.js';
 
@@ -37,34 +41,28 @@ await writeTrustedClientSettings({ trustedClients: [] });
 
 type Stage = 'token' | 'profile';
 const requests: OAuthProviderRequest[] = [];
+const profileLogs: string[] = [];
+subscribe('console.warn', (args) => {
+  if (Array.isArray(args) && args[0] === '[web-app-oauth] OAuth profile response:') profileLogs.push(args[1]);
+});
 let behavior: {
   tokenStatus?: number;
   profileStatus?: number;
-  invalidJson?: Stage;
   disconnect?: Stage;
   missingToken?: boolean;
   missingEmail?: boolean;
+  isolateOpener?: boolean;
 } = {};
-let hold: { stage: Stage; entered: Promise<void>; enter(): void; released: Promise<void>; release(): void } | undefined;
+type Deferred = ReturnType<typeof createDeferred<void>>;
+let hold: { stage: Stage; entered: Deferred; released: Deferred } | undefined;
 let stopWatching: (() => void) | undefined;
 let revocations = 0;
-
-function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-}
-
-function sign(value: object, secret = readWebAppAuthSettingsSync().sessionSecret): string {
-  const payload = Buffer.from(JSON.stringify(value)).toString('base64url');
-  return `${payload}.${createHmac('sha256', secret).update(payload).digest('base64url')}`;
-}
-
-function decode(value: string): Record<string, unknown> {
-  return JSON.parse(Buffer.from(value.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
-}
 
 async function providerResponse(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url!, 'http://fixture');
   if (url.pathname === '/authorize') {
+    res.setHeader('X-Frame-Options', 'DENY');
+    if (behavior.isolateOpener) res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('content-type', 'text/html');
     res.end(`<form action="/approve"><label>Email<input name="email" value="admin@example.test"></label>
       <input type="hidden" name="redirect_uri" value="${escapeHtml(url.searchParams.get('redirect_uri')!)}">
@@ -100,8 +98,10 @@ async function providerResponse(req: http.IncomingMessage, res: http.ServerRespo
     body,
   });
   const currentHold = hold?.stage === stage ? hold : undefined;
-  currentHold?.enter();
-  if (currentHold) await currentHold.released;
+  if (currentHold) {
+    currentHold.entered.resolve();
+    await currentHold.released.promise;
+  }
   if (behavior.disconnect === stage) {
     res.destroy();
     return;
@@ -109,10 +109,6 @@ async function providerResponse(req: http.IncomingMessage, res: http.ServerRespo
   res.writeHead(behavior[stage === 'token' ? 'tokenStatus' : 'profileStatus'] ?? 200, {
     'content-type': 'application/json',
   });
-  if (behavior.invalidJson === stage) {
-    res.end('invalid JSON');
-    return;
-  }
   if (stage === 'token') {
     res.end(JSON.stringify(behavior.missingToken ? {} : { access_token: new URLSearchParams(body).get('code') }));
   } else {
@@ -137,6 +133,39 @@ edge.use((req, _res, next) => {
   next();
 });
 edge.use('/fixture', captureAppSettingsSnapshot);
+edge.get('/fixture/parent', (req, res) => {
+  const sandbox =
+    req.query.sandbox === 'blocked'
+      ? 'sandbox="allow-scripts allow-same-origin"'
+      : req.query.sandbox === 'popup'
+        ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"'
+        : '';
+  res.send(
+    `<iframe title="App" ${sandbox} width="600" height="400" src="${application.baseUrl}/fixture/app?storageScope=story-42"></iframe>`,
+  );
+});
+edge.get('/fixture/app', (req, res) => {
+  const session = readWebAppOAuthSession(req);
+  res.set('Cache-Control', 'no-store');
+  if (!session && req.query.auth_action === 'login') {
+    const redirect = createWebAppOAuthAuthorizationRedirect(req, req.originalUrl, {
+      prompt: req.query.auth_prompt === 'select_account' ? 'select_account' : undefined,
+    });
+    res.setHeader('Set-Cookie', redirect.cookies);
+    res.redirect(302, redirect.location);
+    return;
+  }
+  if (!session) {
+    res.status(401).send(renderWebAppLoginRequiredHtml(req));
+    return;
+  }
+  const logout = getWebAppCurrentLogoutPath(req);
+  if (!resolveWebAppOAuthAccess('published', session, ['visitor@example.test'])) {
+    res.status(403).send(renderWebAppAccessDeniedHtml(session.email, logout));
+    return;
+  }
+  res.send(`<h1>Private app</h1><a href="${escapeHtml(logout)}">Sign out</a>`);
+});
 edge.get('/fixture/status', (req, res) => {
   const ui = readServerUiOAuthSession(req);
   const visitor = readWebAppOAuthSession(req);
@@ -157,40 +186,29 @@ edge.get('/fixture/ui', (req, res) => {
         : `<h1>UI denied</h1><a href="/__rivet_auth/oauth/start?return_to=/fixture/ui">Sign in UI</a>`,
     );
 });
-edge.get('/fixture/app', (req, res) => {
-  const session = readWebAppOAuthSession(req);
-  const allowed = resolveWebAppOAuthAccess('published', session, ['visitor@example.test']) != null;
-  res.status(allowed ? 200 : 403);
-  if (session) {
-    res.send(`<h1>App ${allowed ? 'protected' : 'denied'}</h1>
-      <a href="/apps/auth/logout?return_to=/fixture/app">Sign out app</a>`);
-  } else {
-    const redirect = createWebAppOAuthAuthorizationRedirect(req, '/fixture/app');
-    res.setHeader('Set-Cookie', redirect.cookies);
-    res.send(`<h1>App denied</h1><a href="${escapeHtml(redirect.location)}">Sign in app</a>`);
-  }
-});
 edge.use(createApiApp('control'));
 const application = await listenTestServer(http.createServer(edge));
 
 async function reset(): Promise<void> {
-  hold?.release();
+  hold?.released.resolve();
   hold = undefined;
   behavior = {};
   requests.length = 0;
+  profileLogs.length = 0;
   stopWatching?.();
   stopWatching = undefined;
   revocations = 0;
   await writeWebAppAuthSettings({
     mode: 'oauth',
     provider: 'external',
-    authorizeUrl: `${provider.baseUrl}/authorize`,
+    authorizeUrl: provider.baseUrl.replace('127.0.0.1', 'localhost') + '/authorize',
     tokenUrl: `${provider.baseUrl}/token`,
     userUrl: `${provider.baseUrl}/profile`,
     clientId: 'fixture-client',
     clientSecret: 'fixture-client-secret',
     sessionSecret: 'fixture-session-v1',
     callbackUrl: `${application.baseUrl}/apps/auth/callback`,
+    scopes: 'email',
     emailClaim: 'account.email',
     clientAuthMethod: 'body',
     serverUiAdminEmails: ['admin@example.test'],
@@ -199,59 +217,53 @@ async function reset(): Promise<void> {
   });
 }
 
-function fixtureRequest(cookie = '', secure = false): Request {
+function fixtureRequest(cookie = ''): Request {
   const headers: Record<string, string> = {
     cookie,
     host: 'fixture.example.test',
     'x-rivet-proxy-auth': getExpectedProxyAuthToken(),
     'x-rivet-client-ip': '198.51.100.20',
-    'x-forwarded-proto': secure ? 'https' : 'http',
+    'x-forwarded-proto': 'http',
   };
   return { headers, protocol: 'http', get: (name: string) => headers[name.toLowerCase()] } as Request;
 }
 
 async function command(name: string, value: Record<string, unknown> = {}): Promise<unknown> {
   switch (name) {
-    case 'crash':
-      process.exit(1);
     case 'reset':
       await reset();
       return null;
+    case 'clear-settings':
+      await webAppAuthSettingsRepository.update(() => webAppAuthSettingsRepository.descriptor.getDefault());
+      return null;
     case 'configure':
       return writeWebAppAuthSettings(value);
+    case 'profile-logs':
+      return profileLogs;
     case 'behavior':
       behavior = value;
       return null;
     case 'requests':
       return requests;
     case 'hold': {
-      hold?.release();
-      let enter!: () => void, release!: () => void;
-      const entered = new Promise<void>((resolve) => {
-        enter = resolve;
-      });
-      const released = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      hold?.released.resolve();
       if (value.stage !== 'token' && value.stage !== 'profile') throw Error('Invalid held stage');
-      hold = { stage: value.stage, entered, enter, released, release };
+      hold = { stage: value.stage, entered: createDeferred<void>(), released: createDeferred<void>() };
       return null;
     }
     case 'wait-held':
       if (!hold) throw Error('No held stage');
-      await hold.entered;
+      await hold.entered.promise;
       return null;
     case 'release':
-      hold?.release();
+      hold?.released.resolve();
       return null;
     case 'start': {
       const req = fixtureRequest();
       return value.surface === 'ui'
         ? createServerUiOAuthAuthorizationRedirect(req, '/fixture/ui')
-        : createWebAppOAuthAuthorizationRedirect(req, '/fixture/app');
+        : createWebAppOAuthAuthorizationRedirect(req, String(value.returnTo ?? '/fixture/app'));
     }
-    case 'sign':
-      return sign(value.payload as object);
     case 'direct-ui':
       return completeServerUiOAuthCallback(fixtureRequest(), String(value.code));
     case 'watch-ui':
@@ -267,39 +279,6 @@ async function command(name: string, value: Record<string, unknown> = {}): Promi
       return null;
     case 'revocations':
       return revocations;
-    case 'wire': {
-      await writeWebAppAuthSettings({
-        authorizeUrl: 'https://oauth.example.test/authorize',
-        tokenUrl: 'https://oauth.example.test/token',
-        userUrl: 'https://oauth.example.test/profile',
-        callbackUrl: 'http://127.0.0.1/apps/auth/callback',
-      });
-      const uiVersion = getServerUiOAuthSettingsVersion();
-      const visitorVersion = decode(
-        new URL(createWebAppOAuthAuthorizationRedirect(fixtureRequest(), '/fixture/app').location).searchParams.get(
-          'state',
-        )!,
-      ).settingsVersion;
-      const payload = { email: 'admin@example.test', expiresAt: 4_102_444_800_000, settingsVersion: uiVersion };
-      const uiToken = sign(payload);
-      const visitorToken = sign({ ...payload, email: 'visitor@example.test', settingsVersion: visitorVersion });
-      return {
-        uiVersion,
-        visitorVersion,
-        uiToken,
-        visitorToken,
-        uiRead: readServerUiOAuthSession(fixtureRequest(`rivet_ui_oauth_session=${uiToken}`)),
-        visitorRead: readWebAppOAuthSession(fixtureRequest(`rivet_web_app_oauth_session=${visitorToken}`)),
-        crossUi: readServerUiOAuthSession(fixtureRequest(`rivet_ui_oauth_session=${visitorToken}`)),
-        crossVisitor: readWebAppOAuthSession(fixtureRequest(`rivet_web_app_oauth_session=${uiToken}`)),
-        cookies: [
-          createCookie('example', 'A==', fixtureRequest(), 600),
-          createCookie('example', 'A==', fixtureRequest('', true), 600),
-          clearCookie('example', fixtureRequest()),
-          clearCookie('example', fixtureRequest('', true)),
-        ],
-      };
-    }
     default:
       throw Error(`Unknown OAuth fixture command: ${name}`);
   }
@@ -308,7 +287,7 @@ async function command(name: string, value: Record<string, unknown> = {}): Promi
 let closing: Promise<void> | undefined;
 function close(): Promise<void> {
   return (closing ??= (async () => {
-    hold?.release();
+    hold?.released.resolve();
     stopWatching?.();
     const results = await Promise.allSettled([application.close(), provider.close()]);
     results.push(

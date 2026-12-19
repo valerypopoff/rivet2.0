@@ -1,8 +1,10 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { WEB_APP_PUBLIC_ACCESS } from '../../studio-server-shared/workflow-types.js';
-import { getDevelopmentAuthPolicyVersion, isDevelopmentAuthRequest } from './development-auth.js';
 import type { IncomingMessage } from 'node:http';
 import { Router, type Request, type Response } from 'express';
+import type { WebAppAuthMode } from '../../studio-server-shared/app-settings-types.js';
+import { WEB_APP_PUBLIC_ACCESS } from '../../studio-server-shared/workflow-types.js';
+import { getDevelopmentAuthPolicyVersion, isDevelopmentAuthRequest } from './development-auth.js';
+import { createSmallCredentialBodyParser } from './middleware/body-parsers.js';
 import {
   signOAuthPayload,
   readSignedOAuthPayload,
@@ -17,14 +19,13 @@ import {
   readOAuthAccessToken,
   readOAuthProfileEmail,
 } from './oauth-provider-client.js';
-import { createSmallCredentialBodyParser } from './middleware/body-parsers.js';
-
-import { getPublishedWebAppsBasePath } from './workflowEndpointPaths.js';
+import { getPublicRequestOrigin } from './public-request-origin.js';
+import { addUiAuthErrorToReturnTo, escapeHtml, sanitizeUiAuthReturnTo } from './ui-auth-utils.js';
 import { createHttpError } from './utils/httpError.js';
-import { addUiAuthErrorToReturnTo, sanitizeUiAuthReturnTo } from './ui-auth-utils.js';
-import { isTrustedProxyRequest } from './auth.js';
 import { readWebAppAuthSettingsSync, requireSecureOAuthUrl } from './web-app-auth-settings.js';
-import type { WebAppAuthMode } from '../../studio-server-shared/app-settings-types.js';
+import { renderEmbedPopupCompletion } from './web-app-embed-login.js';
+import * as embedOAuth from './web-app-embed-oauth.js';
+import { getPublishedWebAppsBasePath } from './workflowEndpointPaths.js';
 
 const OAUTH_STATE_COOKIE_NAME = 'rivet_web_app_oauth_state';
 const OAUTH_SESSION_COOKIE_NAME = 'rivet_web_app_oauth_session';
@@ -44,12 +45,7 @@ type OAuthStatePayload = SignedPayload & {
   nonce: string;
   returnTo: string;
   settingsVersion: string;
-};
-
-type OAuthStateCookiePayload = SignedPayload & {
-  nonce: string;
-  returnTo?: string;
-  settingsVersion: string;
+  embed?: embedOAuth.Login;
 };
 
 type OAuthConfig =
@@ -68,11 +64,6 @@ type OAuthConfig =
       emailClaim: string;
       scopes: string;
     };
-
-function isDummyOAuthProvider(): boolean {
-  const settings = readWebAppAuthSettingsSync();
-  return settings.mode === 'oauth' && settings.provider === 'dummy';
-}
 
 export function getWebAppAuthMode(): WebAppAuthMode {
   return readWebAppAuthSettingsSync().mode;
@@ -165,41 +156,14 @@ function getOAuthSettingsSessionVersion(): string {
     .digest('base64url');
 }
 
-function readCookie(req: Request | IncomingMessage, name: string): string | null {
-  return readOAuthCookie(req, name);
-}
-
-function getForwardedProtocol(req: Request): string {
-  if (!isTrustedProxyRequest(req)) {
-    return req.protocol || 'http';
-  }
-
-  return req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() || req.protocol || 'http';
-}
-
-function getForwardedHost(req: Request): string {
-  if (!isTrustedProxyRequest(req)) {
-    return req.get('host') || 'localhost';
-  }
-
-  return req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'localhost';
-}
-
 function getRequestOrigin(req: Request): string {
-  return `${getForwardedProtocol(req)}://${getForwardedHost(req)}`;
+  const origin = getPublicRequestOrigin(req);
+  if (!origin) throw createHttpError(400, 'Invalid web app origin');
+  return origin;
 }
 
 function getCookieSecuritySuffix(req: Request): string {
-  return getForwardedProtocol(req) === 'https' ? '; Secure' : '';
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
+  return getRequestOrigin(req).startsWith('https://') ? '; Secure' : '';
 }
 
 function createCookie(name: string, value: string, req: Request, maxAgeSeconds: number): string {
@@ -239,6 +203,7 @@ export function createWebAppOAuthAuthorizationRedirect(
   returnTo: string,
   options: {
     prompt?: typeof WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT;
+    embed?: embedOAuth.Login;
   } = {},
 ): {
   location: string;
@@ -254,13 +219,11 @@ export function createWebAppOAuthAuthorizationRedirect(
     returnTo: sanitizedReturnTo,
     settingsVersion,
     expiresAt,
+    ...(options.embed ? { embed: options.embed } : {}),
   } satisfies OAuthStatePayload);
-  const stateCookie = signPayload({
-    nonce,
-    returnTo: sanitizedReturnTo,
-    settingsVersion,
-    expiresAt,
-  } satisfies OAuthStateCookiePayload);
+  const cookies = options.embed
+    ? embedOAuth.createStateCookies(req, options.embed, state, STATE_TTL_SECONDS)
+    : [createCookie(OAUTH_STATE_COOKIE_NAME, state, req, STATE_TTL_SECONDS)];
 
   if (config.provider === 'dummy') {
     if (!isDummyOAuthAllowedForRequest(req)) {
@@ -270,10 +233,7 @@ export function createWebAppOAuthAuthorizationRedirect(
     const authorizeUrl = new URL(`${getRequestOrigin(req)}${getPublishedWebAppsBasePath()}/auth/dummy`);
     authorizeUrl.searchParams.set('state', state);
 
-    return {
-      location: authorizeUrl.toString(),
-      cookies: [createCookie(OAUTH_STATE_COOKIE_NAME, stateCookie, req, STATE_TTL_SECONDS)],
-    };
+    return { location: authorizeUrl.toString(), cookies };
   }
 
   const authorizeUrl = new URL(config.authorizeUrl);
@@ -289,15 +249,14 @@ export function createWebAppOAuthAuthorizationRedirect(
     authorizeUrl.searchParams.set('prompt', WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT);
   }
 
-  return {
-    location: authorizeUrl.toString(),
-    cookies: [createCookie(OAUTH_STATE_COOKIE_NAME, stateCookie, req, STATE_TTL_SECONDS)],
-  };
+  return { location: authorizeUrl.toString(), cookies };
 }
 
 export function readWebAppOAuthSession(req: Request | IncomingMessage): WebAppOAuthSession | null {
   if (readWebAppAuthSettingsSync().provider === 'dummy' && !isDevelopmentAuthRequest(req)) return null;
-  const payload = readSignedPayload<WebAppOAuthSession>(readCookie(req, OAUTH_SESSION_COOKIE_NAME));
+  const payload =
+    readSignedPayload<WebAppOAuthSession>(readOAuthCookie(req, OAUTH_SESSION_COOKIE_NAME)) ??
+    embedOAuth.readSession(req, getSigningSecret);
   if (!payload || typeof payload.email !== 'string') {
     return null;
   }
@@ -327,7 +286,7 @@ export function getWebAppOAuthSessionOwnerKey(session: WebAppOAuthSession): stri
 
 // This random identifier scopes run replay and cancellation. It grants no access.
 function readPublicVisitorId(req: IncomingMessage): string | null {
-  const value = readCookie(req, PUBLIC_VISITOR_COOKIE_NAME);
+  const value = readOAuthCookie(req, PUBLIC_VISITOR_COOKIE_NAME);
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
 }
 
@@ -337,13 +296,15 @@ export function ensurePublicWebAppVisitor(req: Request, res: Response): void {
     path: getPublishedWebAppsBasePath(),
     httpOnly: true,
     sameSite: 'lax',
-    secure: getForwardedProtocol(req) === 'https',
+    secure: getRequestOrigin(req).startsWith('https://'),
   });
 }
 
 export function getPublicWebAppVisitorOwnerKey(req: IncomingMessage): string {
   // A cookieless client may still use the app, with an isolated scope per connection.
-  return createHash('sha256').update(readPublicVisitorId(req) ?? randomBytes(32)).digest('base64url');
+  return createHash('sha256')
+    .update(readPublicVisitorId(req) ?? randomBytes(32))
+    .digest('base64url');
 }
 
 export function resolveWebAppOAuthAccess(
@@ -422,12 +383,75 @@ function shouldRedirectOAuthCallbackFailure(error: unknown): boolean {
 export const webAppOAuthRouter = Router();
 const smallCredentialBodyParser = createSmallCredentialBodyParser();
 
-function isDummyOAuthAllowedForRequest(req: Request): boolean {
-  if (!isDummyOAuthProvider()) {
-    return false;
+webAppOAuthRouter.use('/auth/embed', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  res.set('Referrer-Policy', 'same-origin');
+  res.set('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'");
+  // CORS exceptions for the rest of the API do not extend to this handoff.
+  res.removeHeader('Access-Control-Allow-Origin');
+  const settings = readWebAppAuthSettingsSync();
+  if (
+    settings.mode !== 'oauth' ||
+    settings.invalidWebAppAuth ||
+    (settings.provider === 'dummy' && !isDevelopmentAuthRequest(req))
+  ) {
+    res.sendStatus(403);
+    return;
   }
+  let origin: string;
+  try {
+    origin = getRequestOrigin(req);
+    requireSecureOAuthUrl('Web app origin', origin);
+  } catch {
+    res.sendStatus(403);
+    return;
+  }
+  if (req.method === 'POST' && req.get('origin') !== origin) {
+    res.sendStatus(403);
+    return;
+  }
+  next();
+});
 
-  return isDevelopmentAuthRequest(req);
+webAppOAuthRouter.post('/auth/embed/prepare', (req, res) => embedOAuth.prepareLogin(req, res, STATE_TTL_SECONDS));
+
+function popupFinishPath() {
+  return getPublishedWebAppsBasePath() + '/auth/embed/finish';
+}
+
+webAppOAuthRouter.get('/auth/embed/start', (req, res) => {
+  const site = req.get('Sec-Fetch-Site');
+  if (site && site !== 'same-origin' && site !== 'none') {
+    res.sendStatus(403);
+    return;
+  }
+  const embed = embedOAuth.readLogin(req);
+  if (!embed) {
+    res.sendStatus(400);
+    return;
+  }
+  const redirect = createWebAppOAuthAuthorizationRedirect(req, popupFinishPath() + '?challenge=' + embed.challenge, {
+    embed,
+    prompt: req.query.select_account === '1' ? WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT : undefined,
+  });
+  res.setHeader('Set-Cookie', redirect.cookies);
+  res.redirect(302, redirect.location);
+});
+
+webAppOAuthRouter.get('/auth/embed/finish', (_req, res) => res.type('html').send(renderEmbedPopupCompletion()));
+webAppOAuthRouter.post('/auth/embed/claim', (req, res) => embedOAuth.claimResult(req, res, getSigningSecret));
+webAppOAuthRouter.post('/auth/embed/session', smallCredentialBodyParser, (req, res) => {
+  embedOAuth.redeemResult(req, res, getSigningSecret, getOAuthSettingsSessionVersion(), (session, lifetime) =>
+    createCookie(OAUTH_SESSION_COOKIE_NAME, signPayload(session), req, lifetime),
+  );
+});
+webAppOAuthRouter.post('/auth/embed/check', (req, res) => {
+  res.sendStatus(readWebAppOAuthSession(req) ? 204 : 401);
+});
+
+function isDummyOAuthAllowedForRequest(req: Request): boolean {
+  const settings = readWebAppAuthSettingsSync();
+  return settings.mode === 'oauth' && settings.provider === 'dummy' && isDevelopmentAuthRequest(req);
 }
 
 function createDummyOAuthCode(email: string): string {
@@ -510,11 +534,21 @@ webAppOAuthRouter.get('/auth/callback', async (req, res, next) => {
     const state = typeof req.query.state === 'string' ? req.query.state : '';
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const statePayload = readSignedPayload<OAuthStatePayload>(state);
-    const stateCookie = readSignedPayload<OAuthStateCookiePayload>(readCookie(req, OAUTH_STATE_COOKIE_NAME));
-    const fallbackReturnTo = sanitizeUiAuthReturnTo(statePayload?.returnTo ?? stateCookie?.returnTo);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Set-Cookie', clearCookie(OAUTH_STATE_COOKIE_NAME, req));
+    const popup = statePayload?.embed && embedOAuth.readPopupCookie(req, statePayload.embed.challenge);
+    const stateCookie = readSignedPayload<OAuthStatePayload>(
+      popup ? popup.value : readOAuthCookie(req, OAUTH_STATE_COOKIE_NAME),
+    );
+    const expiredState = popup?.clear ?? clearCookie(OAUTH_STATE_COOKIE_NAME, req);
+    // An error without state can still use the original direct return path.
+    // Never discard another attempt or a result waiting for the opener.
+    const ambiguous = !statePayload && embedOAuth.hasPendingPopup(req);
+    const fallbackReturnTo = statePayload?.returnTo ?? stateCookie?.returnTo ?? (ambiguous ? popupFinishPath() : '/');
+    const matchingState = statePayload?.nonce && statePayload.nonce === stateCookie?.nonce;
+    if (matchingState || (!popup && !ambiguous && (!stateCookie || !statePayload))) {
+      res.setHeader('Set-Cookie', expiredState);
+    }
 
     if (typeof req.query.error === 'string') {
       res.redirect(303, addUiAuthErrorToReturnTo(fallbackReturnTo, 'oauth_denied'));
@@ -531,9 +565,7 @@ webAppOAuthRouter.get('/auth/callback', async (req, res, next) => {
 
     if (
       !code ||
-      !statePayload ||
-      !stateCookie ||
-      statePayload.nonce !== stateCookie.nonce ||
+      !matchingState ||
       statePayload.settingsVersion !== stateCookie.settingsVersion ||
       statePayload.settingsVersion !== currentSettingsVersion
     ) {
@@ -555,17 +587,11 @@ webAppOAuthRouter.get('/auth/callback', async (req, res, next) => {
     }
 
     const ttlSeconds = Math.max(60, readWebAppAuthSettingsSync().sessionTtlSeconds || DEFAULT_SESSION_TTL_SECONDS);
-    const sessionCookie = createCookie(
-      OAUTH_SESSION_COOKIE_NAME,
-      signPayload({
-        email,
-        expiresAt: Date.now() + ttlSeconds * 1000,
-        settingsVersion: getOAuthSettingsSessionVersion(),
-      }),
-      req,
-      ttlSeconds,
-    );
-    res.setHeader('Set-Cookie', [clearCookie(OAUTH_STATE_COOKIE_NAME, req), sessionCookie]);
+    const session = { email, expiresAt: Date.now() + ttlSeconds * 1000, settingsVersion: currentSettingsVersion };
+    const sessionCookie = statePayload.embed
+      ? embedOAuth.createResultCookie(statePayload.embed, session, getSigningSecret)
+      : createCookie(OAUTH_SESSION_COOKIE_NAME, signPayload(session), req, ttlSeconds);
+    res.setHeader('Set-Cookie', statePayload.embed ? [sessionCookie] : [expiredState, sessionCookie]);
     res.redirect(303, sanitizeUiAuthReturnTo(statePayload.returnTo));
   } catch (error) {
     next(error);
@@ -579,6 +605,16 @@ webAppOAuthRouter.get('/auth/logout', (req, res) => {
     req.query.select_account === '1' ? addSelectAccountPromptToReturnPath(sanitizedReturnTo) : sanitizedReturnTo;
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Set-Cookie', [clearCookie(OAUTH_STATE_COOKIE_NAME, req), clearCookie(OAUTH_SESSION_COOKIE_NAME, req)]);
+  const cookies = embedOAuth.clearCookies(req);
+  // A cross-site logout should expire only the current partition. The
+  // browser does not send either ordinary Lax cookie in that context.
+  if (
+    !cookies.length ||
+    readOAuthCookie(req, OAUTH_SESSION_COOKIE_NAME) ||
+    readOAuthCookie(req, OAUTH_STATE_COOKIE_NAME)
+  ) {
+    cookies.push(clearCookie(OAUTH_STATE_COOKIE_NAME, req), clearCookie(OAUTH_SESSION_COOKIE_NAME, req));
+  }
+  res.setHeader('Set-Cookie', cookies);
   res.redirect(303, finalRedirectPath);
 });

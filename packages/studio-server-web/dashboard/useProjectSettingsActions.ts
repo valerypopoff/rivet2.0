@@ -14,7 +14,7 @@ import {
   updateWorkflowProjectWebAppAccess,
 } from './workflowApi';
 import { WORKFLOW_ENDPOINT_MAIN_GRAPH_REQUIRED_MESSAGE } from '../../studio-server-shared/workflow-types';
-import { ENDPOINT_NAME_PATTERN, validateEndpointName, webAppAccessForm } from './projectSettingsForm';
+import { validateEndpointName, validateWebAppSlugs, webAppAccessForm } from './projectSettingsForm';
 import { isUnconfirmedPublication } from './publicationVersion';
 import type {
   WorkflowPublicationPreconditions,
@@ -98,53 +98,23 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     return endpointNameError;
   }, [endpointDuplicateProject, hasMainGraph, trimmedDraftEndpointName]);
 
-  const webAppSlugValidationErrors = useMemo(() => {
-    const errors: Record<string, string> = {};
-    const seenSlugs = new Map<string, string>();
+  const webAppSlugValidationErrors = useMemo(
+    () => validateWebAppSlugs(webApps, webAppSlugDrafts),
+    [webApps, webAppSlugDrafts],
+  );
 
-    for (const webApp of webApps) {
-      if (webApp.isMissingFromProject && webApp.publishedSlug) {
-        seenSlugs.set(webApp.publishedSlug.toLowerCase(), webApp.name);
-      }
-    }
-
-    for (const webApp of webApps) {
-      const slug = (webAppSlugDrafts[webApp.uiGraphId] ?? '').trim();
-      if (webApp.isMissingFromProject) {
-        continue;
-      }
-
-      if (!slug) {
-        errors[webApp.uiGraphId] = 'Web app URL slug is required.';
-        continue;
-      }
-
-      if (!ENDPOINT_NAME_PATTERN.test(slug)) {
-        errors[webApp.uiGraphId] = 'URL slug must contain only letters, numbers, and hyphens.';
-        continue;
-      }
-
-      const lookup = slug.toLowerCase();
-      const existingWebAppName = seenSlugs.get(lookup);
-      if (existingWebAppName) {
-        errors[webApp.uiGraphId] = `URL slug is already used by ${existingWebAppName}.`;
-        continue;
-      }
-
-      seenSlugs.set(lookup, webApp.name);
-    }
-
-    return errors;
-  }, [webApps, webAppSlugDrafts]);
-
-  const webAppsWithAccess = useMemo(() => webApps.map((app) => ({
-    ...app,
-    access: webAppAccessForm(
-      app,
-      accessDrafts.emails[app.uiGraphId] ?? '',
-      accessDrafts.publicAccess[app.uiGraphId] ?? false,
-    ),
-  })), [accessDrafts, webApps]);
+  const webAppsWithAccess = useMemo(
+    () =>
+      webApps.map((app) => ({
+        ...app,
+        access: webAppAccessForm(
+          app,
+          accessDrafts.emails[app.uiGraphId] ?? '',
+          accessDrafts.publicAccess[app.uiGraphId] ?? false,
+        ),
+      })),
+    [accessDrafts, webApps],
+  );
 
   const requireReviewedPublication = (): WorkflowPublicationPreconditions | null => {
     if (reviewedPublication) return reviewedPublication;
@@ -289,7 +259,7 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     }
   };
 
-  const handlePublishWebApp = async ({ uiGraphId, access, isMissingFromProject }: WebAppWithAccess) => {
+  const handlePublishWebApp = async ({ uiGraphId, access, isMissingFromProject, publishedSlug }: WebAppWithAccess) => {
     const preconditions = requireReviewedPublication();
     if (!preconditions?.expectedDraftRevisionId || isMissingFromProject) return;
     const validationError = webAppSlugValidationErrors[uiGraphId] ?? access.error;
@@ -302,7 +272,9 @@ export function useProjectSettingsActions(options: UseProjectSettingsActionsOpti
     setSavingWebApps(true);
 
     try {
-      const project = await publishWorkflowProjectWebApps(activeProject.relativePath, [{ ...access.update, slug }], preconditions);
+      // Omitting an unchanged policy lets the server keep the publication's existing access.
+      const publication = publishedSlug && !access.changed ? { uiGraphId, slug } : { ...access.update, slug };
+      const project = await publishWorkflowProjectWebApps(activeProject.relativePath, [publication], preconditions);
       await reloadWebApps(project, preconditions);
       await refreshTreeAfterSuccess();
     } catch (err: any) {

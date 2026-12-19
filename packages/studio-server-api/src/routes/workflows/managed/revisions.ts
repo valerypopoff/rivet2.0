@@ -12,11 +12,13 @@ import {
 } from '@valerypopoff/rivet2-node';
 import { type Pool, type PoolClient } from 'pg';
 
-import { WORKFLOW_PROJECT_EXTENSION } from '../../../../../studio-server-shared/workflow-types.js';
+import {
+  normalizeWebAppAllowedEmails,
+  WORKFLOW_PROJECT_EXTENSION,
+} from '../../../../../studio-server-shared/workflow-types.js';
 import { conflict, createHttpError } from '../../../utils/httpError.js';
 import { normalizeHostedProjectTitle, parseHostedProjectContents } from '../hosted-project-contents.js';
 import { normalizeStoredEndpointName, normalizeWorkflowEndpointLookupName } from '../endpoint-names.js';
-import { normalizeEmailList } from '../publication-policy.js';
 import {
   getManagedWorkflowProjectVirtualPath,
   normalizeManagedWorkflowRelativePath,
@@ -623,7 +625,7 @@ export function createManagedWorkflowRevisionService(options: ManagedWorkflowRev
             slug,
             publishedAt: webApp.publishedAt.trim() || updatedAt,
             revisionId,
-            allowedEmails: normalizeEmailList(webApp.allowedEmails),
+            allowedEmails: normalizeWebAppAllowedEmails(webApp.allowedEmails),
             appId: webApp.appId || randomUUID(),
           });
         }

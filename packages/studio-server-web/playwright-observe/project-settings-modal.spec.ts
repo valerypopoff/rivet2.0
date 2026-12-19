@@ -1,5 +1,6 @@
 import { expect, type Request } from '@playwright/test';
 import { test } from './helpers/projectPublicationFixture';
+import type { WorkflowProjectWebAppSummary } from '../dashboard/types';
 import { authenticateIfNeeded, openProjectContextMenu, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import {
   createProjectSettingsFixture,
@@ -10,6 +11,18 @@ import {
   openProjectSettingsModal,
   showProjectSettingsModal,
 } from './helpers/projectSettingsObserve';
+
+function draftWebApp(uiGraphId: string, name: string): WorkflowProjectWebAppSummary {
+  return {
+    uiGraphId,
+    name,
+    publishedSlug: null,
+    publishedAt: null,
+    status: 'unpublished',
+    isMissingFromProject: false,
+    allowedEmails: [],
+  };
+}
 
 test.describe('Project settings modal', () => {
   for (const state of [
@@ -758,77 +771,54 @@ test.describe('Project settings modal', () => {
     expect(trackers.endpointPublishRequests).toHaveLength(1);
   });
 
-  test('a newer publication found after web-app publish requires review', async ({ page }) => {
-    const project = createProjectSettingsFixture('codex-web-app-post-publish-race');
-    project.webApps = [
-      {
-        uiGraphId: 'ui-graph-race',
-        name: 'Race App',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
-    ];
-    const trackers = createProjectSettingsRouteTrackers();
-    await installProjectSettingsRoutes(page, project, trackers);
-    let reads = 0;
-    await page.route('**/api/workflows/projects/web-apps**', async (route) => {
-      if (isRouteRequest(route.request(), 'GET', '/api/workflows/projects/web-apps') && ++reads === 2) {
-        project.settings.publicationVersion = (BigInt(project.settings.publicationVersion ?? '0') + 1n).toString();
-      }
-      await route.fallback();
-    });
+  for (const [refresh, message] of [
+    ['newer', 'The project or its publication changed during your attempt.'],
+    ['incoherent', 'Publication state is inconsistent.'],
+    ['unavailable', 'The change succeeded, but publication state could not refresh.'],
+  ] as const) {
+    test(`web-app publish retains edited fields when the next read is ${refresh}`, async ({ page }) => {
+      const project = createProjectSettingsFixture(`codex-web-app-refresh-${refresh}`);
+      project.webApps = [draftWebApp('reader', 'Reader')];
+      const trackers = createProjectSettingsRouteTrackers();
+      await installProjectSettingsRoutes(page, project, trackers);
+      const { modal } = await openProjectSettingsModal(page, project);
+      await modal.getByRole('tab', { name: 'Web apps' }).click();
+      const row = modal.locator('.project-settings-web-app-row', { hasText: 'Reader' });
+      const path = row.getByRole('textbox', { name: /endpoint path/ });
+      await path.fill('edited-reader');
 
-    const { modal } = await openProjectSettingsModal(page, project);
-    await modal.getByRole('tab', { name: 'Web apps' }).click();
-    const row = modal.locator('.project-settings-web-app-row', { hasText: 'Race App' });
-    await row.locator('input').fill('my-race-app');
-    await row.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(
-      modal.getByText('The project or its publication changed during your attempt.', { exact: false }),
-    ).toBeVisible();
-    await expect(row.locator('input')).toHaveValue('my-race-app');
-    await expect(row.getByRole('button', { name: 'Update', exact: true })).toBeDisabled();
-    expect(trackers.webAppPublishRequests).toHaveLength(1);
-  });
-
-  test('an incoherent publication read leaves edited web-app fields intact', async ({ page }) => {
-    const project = createProjectSettingsFixture('codex-incoherent-publication-read');
-    project.webApps = [
-      {
-        uiGraphId: 'ui-graph-incoherent',
-        name: 'Incoherent App',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
-    ];
-    await installProjectSettingsRoutes(page, project, createProjectSettingsRouteTrackers());
-    let reads = 0;
-    await page.route('**/api/workflows/projects/web-apps**', async (route) => {
-      if (!isRouteRequest(route.request(), 'GET', '/api/workflows/projects/web-apps') || ++reads !== 2) {
-        await route.fallback();
-        return;
-      }
-      await route.fulfill({
-        json: {
-          ...createProjectWebAppsResponse(project),
-          project: { ...project, settings: { ...project.settings, publicationVersion: 'malformed' } },
+      // Intercept the refresh after Publish, independent of how many initial reads the modal needed.
+      await page.route(
+        '**/api/workflows/projects/web-apps?**',
+        async (route) => {
+          if (refresh === 'unavailable')
+            return route.fulfill({ status: 503, json: { error: 'Temporary read failure' } });
+          if (refresh === 'newer') {
+            project.settings.publicationVersion = (BigInt(project.settings.publicationVersion!) + 1n).toString();
+            return route.fallback();
+          }
+          return route.fulfill({
+            json: {
+              ...createProjectWebAppsResponse(project),
+              project: { ...project, settings: { ...project.settings, publicationVersion: 'malformed' } },
+            },
+          });
         },
-      });
-    });
+        { times: 1 },
+      );
 
-    const { modal } = await openProjectSettingsModal(page, project);
-    await modal.getByRole('tab', { name: 'Web apps' }).click();
-    const row = modal.locator('.project-settings-web-app-row', { hasText: 'Incoherent App' });
-    await row.locator('input').fill('my-incoherent-app');
-    await row.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(page.getByText('Publication state is inconsistent.', { exact: false })).toBeVisible();
-    await expect(row.locator('input')).toHaveValue('my-incoherent-app');
-    await expect(row.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
-  });
+      await row.getByRole('button', { name: 'Publish', exact: true }).click();
+      await expect(page.getByText(message, { exact: false })).toBeVisible();
+      await expect(path).toHaveValue('edited-reader');
+      expect(trackers.webAppPublishRequests).toHaveLength(1);
+      if (refresh === 'unavailable') {
+        await expect(modal.getByRole('button', { name: 'Review latest' })).toBeVisible();
+      } else {
+        const name = refresh === 'newer' ? 'Update' : 'Publish';
+        await expect(row.getByRole('button', { name, exact: true })).toBeDisabled();
+      }
+    });
+  }
 
   test('reviewing a conflict updates clean web-app fields without discarding edited fields', async ({ page }) => {
     const project = createProjectSettingsFixture('codex-web-app-review-drafts');
@@ -896,40 +886,6 @@ test.describe('Project settings modal', () => {
     await expect(clean.getByRole('textbox', { name: /endpoint path/ })).toHaveValue('colleague-app');
     await expect(clean.locator('textarea')).toHaveValue('colleague@example.com');
     expect(publicationReads).toBe(initialReads + 1);
-  });
-
-  test('a failed post-publish web-app refresh preserves local drafts', async ({ page }) => {
-    const project = createProjectSettingsFixture('codex-web-app-post-publish-refresh');
-    project.webApps = [
-      {
-        uiGraphId: 'ui-graph-refresh',
-        name: 'Refresh App',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
-    ];
-    await installProjectSettingsRoutes(page, project, createProjectSettingsRouteTrackers());
-    let reads = 0;
-    await page.route('**/api/workflows/projects/web-apps**', async (route) => {
-      if (isRouteRequest(route.request(), 'GET', '/api/workflows/projects/web-apps') && ++reads === 2) {
-        await route.fulfill({ status: 503, json: { error: 'Temporary read failure' } });
-        return;
-      }
-      await route.fallback();
-    });
-
-    const { modal } = await openProjectSettingsModal(page, project);
-    await modal.getByRole('tab', { name: 'Web apps' }).click();
-    const row = modal.locator('.project-settings-web-app-row', { hasText: 'Refresh App' });
-    await row.locator('input').fill('my-refresh-app');
-    await row.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(
-      page.getByText('The change succeeded, but publication state could not refresh.', { exact: false }),
-    ).toBeVisible();
-    await expect(row.locator('input')).toHaveValue('my-refresh-app');
-    await expect(modal.getByRole('button', { name: 'Review latest' })).toBeVisible();
   });
 
   test('web-app unpublish does not approve a newer draft saved during the command', async ({ page }) => {
@@ -1268,32 +1224,20 @@ test.describe('Project settings modal', () => {
     expect(routeTrackers.endpointPublishRequests).toEqual([]);
   });
 
-  test('Allow public access hides and preserves allowed emails across publishing and access changes', async ({ page }) => {
+  test('Allow public access hides and preserves allowed emails across publishing and access changes', async ({
+    page,
+  }) => {
     const project = createProjectSettingsFixture('codex-public-web-app');
-    project.webApps = [{
-      uiGraphId: 'reader',
-      name: 'Book reader',
-      publishedSlug: null,
-      publishedAt: null,
-      status: 'unpublished',
-      isMissingFromProject: false,
-      allowedEmails: [],
-    }];
+    project.webApps = [draftWebApp('reader', 'Book reader')];
     const trackers = createProjectSettingsRouteTrackers();
     await installProjectSettingsRoutes(page, project, trackers, { routeConfig: { webAppsAuthMode: 'oauth' } });
-    const updates: string[][] = [];
-    await page.route('**/api/workflows/projects/web-apps/access', async (route) => {
-      const { accessUpdates } = route.request().postDataJSON();
-      const emails = accessUpdates[0].allowedEmails;
-      updates.push(emails);
-      project.webApps![0]!.allowedEmails = emails;
-      project.settings.publishedWebApps![0]!.allowedEmails = emails;
-      project.settings.publicationVersion = String(Number(project.settings.publicationVersion) + 1);
-      await route.fulfill({ json: { project } });
-    });
     const { modal } = await openProjectSettingsModal(page, project);
     const tab = modal.getByRole('tab', { name: 'Web apps' });
     await tab.click();
+    await expect(modal.getByText('No web apps are published.')).toBeVisible();
+    const row = modal.locator('.project-settings-web-app-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('Book reader');
     const checkbox = modal.getByRole('checkbox', { name: 'Allow public access' });
     const list = modal.getByRole('textbox', { name: 'Allowed emails' });
     const save = modal.getByRole('button', { name: 'Save access' });
@@ -1304,11 +1248,11 @@ test.describe('Project settings modal', () => {
     await list.fill(emails.join('\n'));
     await checkbox.check();
     await expect(list).toHaveCount(0);
-    await expect(modal.getByText('Allowed emails', { exact: true })).toHaveCount(0);
     await checkbox.uncheck();
     await expect(list).toHaveValue(emails.join('\n'));
     await checkbox.check();
     await modal.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(row.locator('.project-settings-web-app-state')).toHaveText('Published');
     await expect(save).toBeDisabled();
     expect(trackers.webAppPublishRequests[0]?.publications[0]?.allowedEmails).toEqual([...emails, '*@*']);
     await modal.getByRole('button', { name: 'Close project settings' }).click();
@@ -1328,7 +1272,12 @@ test.describe('Project settings modal', () => {
     await expect(save).toBeDisabled();
     await checkbox.check();
     await save.click();
-    await expect.poll(() => updates).toEqual([emails, [...emails, '*@*']]);
+    await expect
+      .poll(() => trackers.webAppAccessRequests)
+      .toEqual([
+        [{ uiGraphId: 'reader', allowedEmails: emails }],
+        [{ uiGraphId: 'reader', allowedEmails: [...emails, '*@*'] }],
+      ]);
     expect(trackers.webAppPublishRequests).toHaveLength(1);
   });
 
@@ -1336,26 +1285,13 @@ test.describe('Project settings modal', () => {
     const unique = 'codex-project-settings-web-apps';
     const project = createProjectSettingsFixture(unique);
     project.webApps = [
-      {
-        uiGraphId: 'ui-graph-alpha',
-        name: 'Alpha Helper',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
-      {
-        uiGraphId: 'ui-graph-beta',
-        name: 'Beta Console',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
+      draftWebApp('ui-graph-alpha', 'Alpha Helper'),
+      draftWebApp('ui-graph-beta', 'Beta Console'),
       {
         uiGraphId: 'ui-graph-gamma',
         name: 'Gamma Reporter',
         publishedSlug: 'gamma-reporter',
+        allowedEmails: ['member@example.com', '*@*'],
         publishedAt: '2026-04-08T10:25:00.000Z',
         status: 'unpublished_changes',
         isMissingFromProject: false,
@@ -1364,6 +1300,7 @@ test.describe('Project settings modal', () => {
         uiGraphId: 'ui-graph-stale',
         name: 'Legacy Tool',
         publishedSlug: 'legacy-tool',
+        allowedEmails: [],
         publishedAt: '2026-04-08T10:20:00.000Z',
         status: 'unpublished_changes',
         isMissingFromProject: true,
@@ -1435,12 +1372,20 @@ test.describe('Project settings modal', () => {
     await expect.poll(() => routeTrackers.webAppPublishRequests.length).toBe(1);
     expect(routeTrackers.webAppPublishRequests[0]).toMatchObject({
       relativePath: project.relativePath,
-      publications: [{ uiGraphId: 'ui-graph-gamma', slug: 'gamma-reporter', allowedEmails: [] }],
+      publications: [{ uiGraphId: 'ui-graph-gamma', slug: 'gamma-reporter' }],
     });
+    expect(routeTrackers.webAppPublishRequests[0]!.publications[0]).not.toHaveProperty('allowedEmails');
+    expect(project.webApps?.find((app) => app.uiGraphId === 'ui-graph-gamma')?.allowedEmails).toEqual([
+      'member@example.com',
+      '*@*',
+    ]);
     await expect(gammaRow.locator('.project-settings-web-app-state.published')).toHaveText('Published');
     await expect(gammaRow.getByRole('button', { name: 'Update', exact: true })).toBeDisabled();
     await expect(gammaRow).not.toContainText('/custom-apps-latest/gamma-reporter');
-    await alphaRow.locator('input').fill('legacy-tool');
+    await alphaRow.locator('input').fill('Auth');
+    await expect(alphaRow).toContainText('reserved for sign-in');
+    await expect(alphaRow.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
+    await alphaRow.locator('input').fill('LEGACY-tool');
     await expect(alphaRow).toContainText('URL slug is already used by Legacy Tool.');
     await expect(alphaRow.getByRole('button', { name: 'Publish', exact: true })).toBeDisabled();
     await alphaRow.locator('input').fill('alpha-helper');
@@ -1502,27 +1447,5 @@ test.describe('Project settings modal', () => {
       uiGraphId: 'ui-graph-stale',
     });
     await expect(staleRow).toHaveCount(0);
-  });
-
-  test('web app settings explains when available web apps are not published yet', async ({ page }) => {
-    const project = createProjectSettingsFixture('codex-project-settings-unpublished-web-apps');
-    project.webApps = [
-      {
-        uiGraphId: 'ui-graph-draft',
-        name: 'Draft Helper',
-        publishedSlug: null,
-        publishedAt: null,
-        status: 'unpublished',
-        isMissingFromProject: false,
-      },
-    ];
-    await installProjectSettingsRoutes(page, project, createProjectSettingsRouteTrackers());
-
-    const { modal } = await openProjectSettingsModal(page, project);
-    await modal.getByRole('tab', { name: 'Web apps' }).click();
-    const webAppSection = modal.locator('.project-settings-web-app-section');
-    await expect(webAppSection).toContainText('No web apps are published.');
-    await expect(webAppSection.locator('.project-settings-web-app-row')).toHaveCount(1);
-    await expect(webAppSection).toContainText('Draft Helper');
   });
 });

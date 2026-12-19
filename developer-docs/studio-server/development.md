@@ -66,7 +66,7 @@ describes branch checks. For a release use [release and recovery](release.md).
 | Storage or repository lifetime | [Storage commands](#storage-verification-commands) and [focused tests](#verifying-workflow-storage-changes) |
 | Execution, cancellation or recording | [Serving paths](#serving-path-regression-checks), [recording durability](recording-durability.md#local-verification) and [worker isolation](hosted-execution-isolation-candidate.md) |
 | Workflow library, editor, modal or navigation | Web workspace tests and [Playwright](#observable-playwright-flow) |
-| Publishing and web-app access | [Publication](workflow-publication.md), `project-settings-modal.spec.ts`, `rivet-web-app.spec.ts` and the API profile tests |
+| Publishing and web-app access | [Publication](workflow-publication.md) and [web-app access checks](access-and-routing.md#verifying-web-app-access) for OAuth, iframe sessions and revocation |
 | Recording UI and statistics | [Families and playback](recording-browser.md#verification), [search and statistics](recording-search-performance.md) |
 | Schedules and events | [Scheduled runs](scheduled-runs.md#verification) and [workflow events](workflow-events.md) |
 | Shared node or editor behavior | [Cross-host checks](feature-readiness-refactoring.md#verification) and the [refactor matrix](../REFACTOR-BASELINE.md) |

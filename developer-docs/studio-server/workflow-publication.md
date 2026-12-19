@@ -496,7 +496,7 @@ the CI-enrolled headless `graph-deletion-references.spec.ts` observer.
 Rivet web apps are stored in project YAML under `Project.uiGraphs`. They are published separately from workflow HTTP endpoints:
 
 1. Project Settings loads the project's web-app list from `GET /api/workflows/projects/web-apps?relativePath=...`.
-2. The user assigns a slug for one or more web apps. Slugs use the same public-name rule as workflow endpoints: letters, numbers, and hyphens only.
+2. The user assigns a slug for one or more web apps. Slugs allow letters, numbers and hyphens. The dashboard reserves `auth` and all saved web-app slugs in the project before suggesting URLs. Editing another row's slug leaves its current URL reserved until the update succeeds.
 3. The dashboard posts `{ relativePath, preconditions: { expectedProjectId, expectedDraftRevisionId, expectedPublicationVersion }, publications: [{ uiGraphId, slug, allowedEmails? }] }` to `POST /api/workflows/projects/web-apps/publish`, using the reviewed settings snapshot rather than a later tree item.
 4. The server validates that every `uiGraphId` exists in the current saved project, that every slug is globally unique across published web apps case-insensitively, and that `auth` is not used as an app slug because `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/*` belongs to OAuth callback/logout routes.
 5. The server pins the selected web apps to the current saved project snapshot/revision and exposes each as `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/<slug>`.
@@ -506,7 +506,19 @@ Multiple web apps from the same project can be published at once. Republish repl
 
 In OAuth mode, **Project Settings → Web apps → Allow public access** lets anyone with the published link open the app and run its actions without signing in. This includes actions that consume paid services. Review the published graph before enabling access. The checkbox hides **Allowed emails** and keeps the addresses. Choose **Save access** for an existing publication or **Publish** for a new app. Uncheck it and save to restore the email restrictions. An empty private list denies all OAuth users.
 
-The API stores the exact marker `*@*` alongside normalized addresses in `workflow_web_apps.allowed_emails`. Only the published route honors it. The latest draft still requires an allowed address under OAuth. The marker has no effect on the workflow endpoint, dashboard, other apps or server-wide Key and No gate modes. Email matching remains case-insensitive. The list stays out of `.rivet-project` YAML. `PATCH /api/workflows/projects/web-apps/access` changes the policy without creating a snapshot or revision.
+The API stores the exact marker `*@*` alongside normalized addresses in
+`workflow_web_apps.allowed_emails`. Only the published route honors it. The
+latest draft still requires an allowed address under OAuth. The marker has
+no effect on the workflow endpoint, dashboard, other apps or server-wide Key
+and No gate modes. The list stays out of `.rivet-project` YAML.
+
+The dashboard and API share email normalization and validation in
+`studio-server-shared/workflow-types.ts`. Entries are trimmed, lowercased
+and deduplicated in first-seen order. Use the checkbox for the public marker.
+Publishing an existing app without editing access omits `allowedEmails` and
+keeps the saved list. An explicit `[]` clears all grants. Each entry in
+`PATCH /api/workflows/projects/web-apps/access` requires an explicit list.
+That operation changes access without creating a snapshot or revision.
 
 Before making an app public, review everything the graph sends to the browser. This includes UI text and defaults, output bindings (including bindings to all outputs), Chat responses and any enabled response inspection, progress messages and browser storage writes. Treat visitor inputs and browser storage as untrusted. Keep credentials and authorization decisions on the server.
 

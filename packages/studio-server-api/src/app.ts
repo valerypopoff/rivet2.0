@@ -24,6 +24,7 @@ import express, {
 } from 'express';
 
 import { isTrustedExecutorRequest, isTrustedProxyRequest } from './auth.js';
+import { getPublicRequestOrigin } from './public-request-origin.js';
 import { getDeploymentTopology } from './deployment-status.js';
 import { readDeploymentStorageRuntimeSettingsSync } from './deployment-storage-settings.js';
 import { getExecutionTransportReservedBytes } from './hosted-execution/message-sender.js';
@@ -181,21 +182,6 @@ function normalizeOrigin(value: string | undefined | null): string | null {
   } catch {
     return null;
   }
-}
-
-function getFirstHeaderValue(value: string | undefined): string {
-  return value?.split(',')[0]?.trim() ?? '';
-}
-
-function getPublicRequestOrigin(req: Request): string | null {
-  const shouldTrustForwardedHeaders = isTrustedProxyRequest(req);
-  const protocol = shouldTrustForwardedHeaders
-    ? getFirstHeaderValue(req.get('x-forwarded-proto')).toLowerCase() || req.protocol || 'http'
-    : req.protocol || 'http';
-  const host = shouldTrustForwardedHeaders
-    ? getFirstHeaderValue(req.get('x-forwarded-host')) || req.get('host') || ''
-    : req.get('host') || '';
-  return normalizeOrigin(host ? `${protocol}://${host}` : null);
 }
 
 function getConfiguredCorsAllowedOrigins(): Set<string> {

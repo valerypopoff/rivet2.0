@@ -4,6 +4,7 @@ import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady 
 import type {
   HostedRouteConfig,
   WorkflowProjectItem,
+  WorkflowProjectWebAppAccessDraft,
   WorkflowProjectWebAppSummary,
   WorkflowPublishedVersionSummary,
   WorkflowTreeResponse,
@@ -21,6 +22,7 @@ type ProjectSettingsRouteTrackers = {
     };
   }>;
   endpointAccessRequests: Array<{ relativePath: string; access: 'public' | 'internal' }>;
+  webAppAccessRequests: WorkflowProjectWebAppAccessDraft[][];
   webAppPublishRequests: Array<{
     relativePath: string;
     publications: Array<{ uiGraphId: string; slug: string; allowedEmails?: string[] }>;
@@ -63,6 +65,7 @@ export function createProjectSettingsRouteTrackers(): ProjectSettingsRouteTracke
     projectLoadRequests: [],
     endpointPublishRequests: [],
     endpointAccessRequests: [],
+    webAppAccessRequests: [],
     webAppPublishRequests: [],
     webAppUnpublishRequests: [],
     publishedVersionCommentRequests: [],
@@ -395,7 +398,7 @@ export async function installProjectSettingsRoutes(
         publishedSlug: publication.slug,
         publishedAt,
         status: 'published',
-        allowedEmails: publication.allowedEmails ?? [],
+        allowedEmails: publication.allowedEmails ?? webApp.allowedEmails ?? [],
       };
     });
     targetProject.settings = {
@@ -417,6 +420,25 @@ export async function installProjectSettingsRoutes(
       contentType: 'application/json',
       body: JSON.stringify({ project: targetProject }),
     });
+  });
+
+  await page.route('**/api/workflows/projects/web-apps/access', async (route) => {
+    if (!isRouteRequest(route.request(), 'PATCH', '/api/workflows/projects/web-apps/access')) {
+      return route.fallback();
+    }
+    const { relativePath, accessUpdates, preconditions } = route.request().postDataJSON();
+    const target = requireProject(relativePath);
+    if (!preconditionsMatch(target, preconditions, false)) return rejectStale(route);
+    trackers.webAppAccessRequests.push(accessUpdates);
+    for (const { uiGraphId, allowedEmails } of accessUpdates) {
+      const app = target.webApps?.find((item) => item.uiGraphId === uiGraphId);
+      const published = target.settings.publishedWebApps.find((item) => item.uiGraphId === uiGraphId);
+      if (!app || !published) throw new Error(`Expected published web app ${uiGraphId}`);
+      app.allowedEmails = allowedEmails;
+      published.allowedEmails = allowedEmails;
+    }
+    advancePublicationVersion(target);
+    await route.fulfill({ json: { project: target } });
   });
 
   await page.route('**/api/workflows/projects/web-apps/unpublish', async (route) => {

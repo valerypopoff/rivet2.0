@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'react-toastify';
 import { fetchWorkflowProjectWebApps } from './workflowApi';
-import { carryEditedWebAppDrafts, parseWebAppAllowedEmailDraft, webAppAccessFields } from './projectSettingsForm';
+import { normalizeWebAppAllowedEmails } from '../../studio-server-shared/workflow-types';
+import { carryEditedWebAppDrafts, createInitialWebAppSlugDrafts, webAppAccessFields } from './projectSettingsForm';
 import {
   publicationSnapshotFromProject,
   publicationSnapshotFieldsAgree,
@@ -22,46 +23,6 @@ type ReviewReadScope = {
   projectId: string | undefined;
   pending: object | null;
 };
-
-function createSlugFromWebAppName(name: string, fallback: string): string {
-  const normalized = name
-    .trim()
-    .replace(/[^A-Za-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-
-  if (normalized) {
-    return normalized;
-  }
-
-  return (
-    fallback
-      .trim()
-      .replace(/[^A-Za-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .toLowerCase() || 'web-app'
-  );
-}
-
-function createInitialWebAppSlugDrafts(webApps: WorkflowProjectWebAppSummary[]): Record<string, string> {
-  const seen = new Set<string>();
-  const drafts: Record<string, string> = {};
-
-  for (const webApp of webApps) {
-    const baseSlug = webApp.publishedSlug ?? createSlugFromWebAppName(webApp.name, webApp.uiGraphId);
-    let slug = baseSlug;
-    let suffix = 2;
-    while (seen.has(slug.toLowerCase())) {
-      slug = `${baseSlug}-${suffix}`;
-      suffix += 1;
-    }
-
-    seen.add(slug.toLowerCase());
-    drafts[webApp.uiGraphId] = slug;
-  }
-
-  return drafts;
-}
 
 function createWebAppAccessDrafts(webApps: WorkflowProjectWebAppSummary[]) {
   const emails: Record<string, string> = Object.create(null);
@@ -200,9 +161,13 @@ export function useProjectPublicationReview({
         preserveDrafts
           ? {
               emails: carryEditedWebAppDrafts(drafts.emails, previousAccess.emails, access.emails, (value) =>
-                parseWebAppAllowedEmailDraft(value).join('\n'),
+                normalizeWebAppAllowedEmails(value).join('\n'),
               ),
-              publicAccess: carryEditedWebAppDrafts(drafts.publicAccess, previousAccess.publicAccess, access.publicAccess),
+              publicAccess: carryEditedWebAppDrafts(
+                drafts.publicAccess,
+                previousAccess.publicAccess,
+                access.publicAccess,
+              ),
             }
           : access,
       );

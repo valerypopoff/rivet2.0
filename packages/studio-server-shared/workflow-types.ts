@@ -239,6 +239,24 @@ export const WORKFLOW_ENDPOINT_MAIN_GRAPH_REQUIRED_MESSAGE = 'Choose a Main Grap
 // Stored alongside the retained email addresses. Only the published app can be public.
 export const WEB_APP_PUBLIC_ACCESS = '*@*';
 
+/** The sign-in routes own this slug, including when the app base path changes. */
+export const WEB_APP_AUTH_SLUG = 'auth';
+
+/** Keep the first occurrence and retain invalid entries for feedback before saving. */
+export function normalizeWebAppAllowedEmails(value: unknown): string[] {
+  const entries = typeof value === 'string' ? value.split(/[\n,;]/) : Array.isArray(value) ? value : [];
+  const normalized = new Set<string>();
+  for (const item of entries) {
+    const email = typeof item === 'string' ? item.trim().toLowerCase() : '';
+    if (email) normalized.add(email);
+  }
+  return [...normalized];
+}
+
+export function isWebAppEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export type WorkflowProjectWebAppPublicationDraft = {
   uiGraphId: string;
   slug: string;
