@@ -9,21 +9,22 @@ import {
   type ExpiringOAuthPayload as SignedPayload,
 } from './oauth-browser-state.js';
 import {
-  requestOAuthToken,
-  requestOAuthProfile,
-  readOAuthProviderJsonResponse,
-  readOAuthAccessToken,
+  exchangeOAuthCode,
+  fetchOAuthProfile,
   readOAuthProfileEmail,
+  type OAuthProviderConfig,
 } from './oauth-provider-client.js';
 
-import {
-  isTrustedClientRequest,
-  isTrustedUiSessionRequest,
-} from './auth.js';
+import { isTrustedClientRequest, isTrustedUiSessionRequest } from './auth.js';
 import { addUiAuthErrorToReturnTo, sanitizeUiAuthReturnTo } from './ui-auth-utils.js';
 import { readWebAppAuthSettingsSync, requireSecureOAuthUrl } from './web-app-auth-settings.js';
 import { createHttpError } from './utils/httpError.js';
-import { getDevelopmentAuthPolicyVersion, isDevelopmentAuthRequest } from './development-auth.js';
+import {
+  getDevelopmentAuthPolicyVersion,
+  isDevelopmentAuthRequest,
+  readDummyOAuthEmail,
+  requireDevelopmentAuthRequest,
+} from './development-auth.js';
 
 export type ServerUiAuthMode = 'none' | 'key' | 'oauth';
 
@@ -44,27 +45,11 @@ type ServerUiOAuthSession = SignedPayload & {
   settingsVersion: string;
 };
 
-type ServerUiOAuthConfig = {
-  provider: 'dummy';
-  email: string;
-} | {
-  provider: 'external';
-  authorizeUrl: string;
-  tokenUrl: string;
-  userUrl: string;
-  clientId: string;
-  clientSecret: string;
-  clientAuthMethod: 'body' | 'basic';
-  emailClaim: string;
-  scopes: string;
-};
-
 export const SERVER_UI_OAUTH_STATE_COOKIE_NAME = 'rivet_ui_oauth_state';
 export const SERVER_UI_OAUTH_SESSION_COOKIE_NAME = 'rivet_ui_oauth_session';
 
 const DEFAULT_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const STATE_TTL_SECONDS = 10 * 60;
-const DUMMY_OAUTH_CODE_PREFIX = 'dummy:';
 
 function normalizeString(value: string | undefined): string {
   return value?.trim() ?? '';
@@ -117,17 +102,14 @@ export function getServerUiAuthMode(): ServerUiAuthMode {
   return normalizeBoolean(process.env.RIVET_REQUIRE_UI_GATE_KEY) ? 'key' : 'none';
 }
 
-function getRequiredServerUiOAuthConfig(): ServerUiOAuthConfig {
+function getRequiredServerUiOAuthConfig(): OAuthProviderConfig {
   if (getServerUiAuthMode() !== 'oauth') {
     throw createHttpError(401, 'OAuth server UI auth is not enabled');
   }
 
   const settings = readWebAppAuthSettingsSync();
   if (settings.provider === 'dummy') {
-    return {
-      provider: 'dummy',
-      email: settings.dummyEmail || 'local@example.test',
-    };
+    return { provider: 'dummy' };
   }
 
   const authorizeUrl = settings.authorizeUrl;
@@ -254,10 +236,7 @@ export function createServerUiOAuthAuthorizationRedirect(req: Request, returnTo:
   const stateCookie = signPayload({ nonce, returnTo: sanitizedReturnTo, settingsVersion, expiresAt });
 
   if (config.provider === 'dummy') {
-    if (!isDummyOAuthAllowedForRequest(req)) {
-      throw createHttpError(403, 'Dummy OAuth requires deployment opt-in and an allowed development client');
-    }
-
+    requireDevelopmentAuthRequest(req);
     const authorizeUrl = new URL(`${getRequestOrigin(req)}/__rivet_auth/oauth/dummy`);
     authorizeUrl.searchParams.set('state', state);
     return {
@@ -361,44 +340,23 @@ export function isServerUiAuthRequestAllowed(req: Request | IncomingMessage): bo
   return isServerUiOAuthSessionAllowed(readServerUiOAuthSession(req));
 }
 
-async function exchangeCodeForToken(req: Request, code: string): Promise<string> {
+async function resolveOAuthEmail(req: Request, code: string): Promise<string> {
   const config = getRequiredServerUiOAuthConfig();
-  if (config.provider === 'dummy') {
-    if (!isDummyOAuthAllowedForRequest(req)) {
-      throw createHttpError(403, 'Dummy OAuth requires deployment opt-in and an allowed development client');
-    }
+  if (config.provider === 'dummy') return readDummyOAuthEmail(req, code);
 
-    if (!code.startsWith(DUMMY_OAUTH_CODE_PREFIX)) {
-      throw createHttpError(401, 'OAuth dummy code is invalid');
-    }
-
-    return code;
+  const accessToken = await exchangeOAuthCode(config, code, getCallbackUrl(req));
+  // Direct callers can observe settings changes while waiting for the token.
+  // Read the current claim, but never send the token to a replacement endpoint.
+  const current = getRequiredServerUiOAuthConfig();
+  if (current.provider !== 'external' || current.userUrl !== config.userUrl) {
+    throw createHttpError(401, 'OAuth provider changed during sign-in');
   }
-
-  const response = await requestOAuthToken(config, code, getCallbackUrl(req));
-  const payload = await readOAuthProviderJsonResponse(response, 'token exchange');
-  return readOAuthAccessToken(payload);
-}
-
-async function fetchOAuthUserEmail(accessToken: string): Promise<string> {
-  const config = getRequiredServerUiOAuthConfig();
-  if (config.provider === 'dummy') {
-    const encodedEmail = accessToken.slice(DUMMY_OAUTH_CODE_PREFIX.length);
-    const email = Buffer.from(encodedEmail, 'base64url').toString('utf8').trim().toLowerCase();
-    if (!email) {
-      throw createHttpError(401, 'OAuth dummy profile did not include email');
-    }
-
-    return email;
-  }
-
-  const response = await requestOAuthProfile(config.userUrl, accessToken);
-  const profile = await readOAuthProviderJsonResponse(response, 'profile request');
+  const profile = await fetchOAuthProfile(current.userUrl, accessToken);
   if (readWebAppAuthSettingsSync().debugLogProfile) {
     console.warn('[server-ui-oauth] OAuth profile response:', JSON.stringify(profile));
   }
 
-  return readOAuthProfileEmail(profile, config.emailClaim);
+  return readOAuthProfileEmail(profile, current.emailClaim);
 }
 
 export function getServerUiOAuthCallbackFailureCode(error: unknown): string {
@@ -421,25 +379,17 @@ export function shouldRedirectServerUiOAuthCallbackFailure(error: unknown): bool
 }
 
 export function isDummyOAuthAllowedForRequest(req: Request): boolean {
-  const settings = readWebAppAuthSettingsSync();
-  if (getServerUiAuthMode() !== 'oauth' || settings.provider !== 'dummy') {
-    return false;
-  }
-
-  return isDevelopmentAuthRequest(req);
-}
-
-export function createDummyOAuthCode(email: string): string {
-  return `${DUMMY_OAUTH_CODE_PREFIX}${Buffer.from(email.trim().toLowerCase(), 'utf8').toString('base64url')}`;
+  return (
+    getServerUiAuthMode() === 'oauth' && readWebAppAuthSettingsSync().provider === 'dummy' && isDevelopmentAuthRequest(req)
+  );
 }
 
 export function getServerUiOAuthDummyEmail(): string {
-  return readWebAppAuthSettingsSync().dummyEmail || 'local@example.test';
+  return readWebAppAuthSettingsSync().dummyEmail;
 }
 
 export async function completeServerUiOAuthCallback(req: Request, code: string): Promise<string> {
-  const accessToken = await exchangeCodeForToken(req, code);
-  const email = await fetchOAuthUserEmail(accessToken);
+  const email = await resolveOAuthEmail(req, code);
   const settingsVersion = getServerUiOAuthSettingsVersion();
   if (!isServerUiOAuthSessionAllowed({ email, expiresAt: Date.now() + 1000, settingsVersion })) {
     throw createHttpError(403, 'OAuth user is not allowed to open the Rivet server UI');

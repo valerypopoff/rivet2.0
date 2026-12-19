@@ -15,14 +15,14 @@ import {
   isTrustedClientRequest,
 } from '../auth.js';
 import { clientMatchesNetworks, normalizeClientNetwork } from '../client-networks.js';
-import { isDevelopmentAuthRequest } from '../development-auth.js';
+import { createDummyOAuthCode } from '../development-auth.js';
 import { requireOperatorAuth } from '../middleware/auth.js';
 import { runtimeLibrariesRouter } from '../routes/runtime-libraries.js';
 import { openEvaluationLibraryEventStream } from '../routes/workflows/evaluation-library-events.js';
 import { openWorkflowTreeEventStream } from '../routes/workflows/workflow-tree-events.js';
 import { getRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
 import { pollRuntimeLibraryJob, type RuntimeLibraryJobObserver } from '../runtime-libraries/job-observation.js';
-import { completeServerUiOAuthCallback, createDummyOAuthCode, readServerUiOAuthSession } from '../server-ui-auth.js';
+import { completeServerUiOAuthCallback, readServerUiOAuthSession } from '../server-ui-auth.js';
 import {
   readTrustedClientSettings,
   trustedClientSettingsRepository,
@@ -33,7 +33,13 @@ import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 
 async function isolated(run: (backend: InMemoryAppSettingsBackend) => Promise<void>) {
   await withScopedEnv(
-    ['RIVET_KEY', 'RIVET_SERVER_UI_AUTH_MODE', 'RIVET_ENABLE_DEVELOPMENT_AUTH', 'RIVET_DEVELOPMENT_AUTH_CLIENTS'],
+    [
+      'RIVET_KEY',
+      'RIVET_SERVER_UI_AUTH_MODE',
+      'RIVET_LOCAL_DEV_SERVER',
+      'RIVET_ENABLE_DEVELOPMENT_AUTH',
+      'RIVET_DEVELOPMENT_AUTH_CLIENTS',
+    ],
     { RIVET_KEY: 'test-only', RIVET_SERVER_UI_AUTH_MODE: 'key' },
     () => withMemoryAppSettings(run),
   );
@@ -348,7 +354,7 @@ test('malformed optional trust policy revokes bypass without blocking ordinary l
     }
   }));
 
-test('dummy OAuth requires deployment opt-in and its cookies cannot leave the allowed network', () =>
+test('dummy OAuth sessions stay within the local proxy or the configured test network that issued them', () =>
   isolated(async () => {
     process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
     await writeWebAppAuthSettings({
@@ -357,13 +363,22 @@ test('dummy OAuth requires deployment opt-in and its cookies cannot leave the al
       serverUiAdminEmails: ['admin@example.test'],
       sessionSecret: 'test-session',
     });
-    const local = request('127.0.0.1', { host: 'localhost' });
-    assert.equal(isDevelopmentAuthRequest(local), false);
+    const local = (cookie = '') => request('127.0.0.1', { host: 'localhost', cookie });
+    const code = createDummyOAuthCode('admin@example.test');
+    await assert.rejects(completeServerUiOAuthCallback(local(), code), { status: 403 });
+
+    process.env.RIVET_LOCAL_DEV_SERVER = 'true';
+    const devCookie = await completeServerUiOAuthCallback(local(), code);
+    assert.ok(readServerUiOAuthSession(local(devCookie)));
+    assert.equal(readServerUiOAuthSession(request('127.0.0.1', { host: 'public.example.test', cookie: devCookie })), null);
+
+    delete process.env.RIVET_LOCAL_DEV_SERVER;
     process.env.RIVET_ENABLE_DEVELOPMENT_AUTH = 'true';
     process.env.RIVET_DEVELOPMENT_AUTH_CLIENTS = '127.0.0.1';
-    const cookie = await completeServerUiOAuthCallback(local, createDummyOAuthCode('admin@example.test'));
-    assert.ok(readServerUiOAuthSession(request('127.0.0.1', { cookie })));
+    assert.equal(readServerUiOAuthSession(local(devCookie)), null);
+    const cookie = await completeServerUiOAuthCallback(local(), code);
+    assert.ok(readServerUiOAuthSession(local(cookie)));
     assert.equal(readServerUiOAuthSession(request('203.0.113.1', { host: 'localhost', cookie })), null);
     delete process.env.RIVET_ENABLE_DEVELOPMENT_AUTH;
-    assert.equal(readServerUiOAuthSession(request('127.0.0.1', { cookie })), null);
+    assert.equal(readServerUiOAuthSession(local(cookie)), null);
   }));

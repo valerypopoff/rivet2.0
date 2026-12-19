@@ -107,11 +107,11 @@ and exact predecessor lineage. Local storage is not an exemption from release
 safety. The API image already contains the editor executor; its separate
 manifest component is retained as release evidence, not another local runner.
 
-Dummy OAuth also requires a deployment-owned development capability. These six
-commands deliberately omit that capability, even when matching variables exist
-in the shared dotenv. A loopback-bound development installation can use an
-explicitly approved private override; see [Dummy OAuth](trusted-clients.md#dummy-oauth)
-for its client-address checks and recreation/reset behavior.
+Both development commands support [Local dummy OAuth](trusted-clients.md#dummy-oauth)
+on localhost without a Compose override, dotenv changes or a client IP list.
+The launcher derives this from the dev stage regardless of storage choice.
+Staging and production omit it. Dummy sign-in accepts any email, so keep
+the dev server private and use an external provider for shared access.
 
 The one-shot `migrate` service uses an exact schema window (minimum = maximum =
 the selected image's schema version). Only the verify-only `backend` and
@@ -211,8 +211,7 @@ bootstrap with key mode, save OAuth provider settings and the administrator emai
 allowlist, then switch to OAuth and restart. Missing OAuth settings or an empty
 allowlist fails closed, never silently falling back to a key session. Port/auth-mode
 changes do not change storage identity or require deleting/rebinding the installation.
-Development-auth bypass flags remain unforwarded; dummy OAuth is not enabled by
-selecting OAuth. The existing API owns sessions and policy revocation.
+The API checks the selected provider, sessions and access policy on each request.
 Launcher validation reports the selected auth mode without secrets; successful
 startup gives mode-specific login guidance and the fresh-OAuth bootstrap requirement.
 Regression coverage checks that an old key UI cookie does not authorize dashboard

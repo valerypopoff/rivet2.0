@@ -151,38 +151,38 @@ revocation is not a new global graph cancellation mechanism.
 
 ## Dummy OAuth
 
-Dummy login requires `RIVET_ENABLE_DEVELOPMENT_AUTH=true` **and** an explicitly
-configured `RIVET_DEVELOPMENT_AUTH_CLIENTS` list on the API. Defaults deny all.
-The legacy Compose templates forward both variables from deployment configuration;
-Helm accepts them under `env`, and the Kubernetes launcher carries them into
-generated values. The six commands in [Supported Server Stack](server-stack.md)
-deliberately omit development-auth variables from their generated Compose model.
-Selecting the dummy provider in browser settings does not opt a deployment in.
-Forwarding peer selection uses Nginx's
-[recursive real-IP rules](https://nginx.org/en/docs/http/ngx_http_realip_module.html)
-with explicit trusted peers, never an unrestricted forwarded-header trust setting.
-Use a separate isolated development deployment, a loopback-only host binding, or
-a properly restricted VPN/tunnel. Container loopback and host loopback are not
-interchangeable; verify the observed address instead of assuming the Docker gateway
-is safe. These deployment variables must not be changed through browser settings.
+Use **Local dummy** to test email lists on an isolated development machine.
+Anyone who can reach the sign-in form can enter any email, including an
+administrator's address. Keep this server private. Use an external provider
+for shared deployments and tunnels.
 
-For an explicitly approved local test, a private Compose override can set both
-variables on the `backend` and `execution` services. Keep the proxy published only
-on loopback and allow only the observed verified client address. Check installation
-ownership and storage identity before recreating API services, retain their images,
-volumes and graceful-stop period, and leave the migration service unchanged.
-Verify the real sign-in form from the allowed path and denial from a different
-client, including spoofed forwarding headers. A Docker restart retains that
-container configuration; rerunning a standard six-command launcher regenerates
-the model and removes the private override. Reapply an approved local override
-explicitly when needed; never change the default deny policy to retain it.
+1. Run `yarn studio-server:dev` or either [dev storage command](server-stack.md#six-single-machine-commands).
+   Rerun the command once to rebuild an older installation.
+2. In **Settings → OAuth**, choose **Local dummy**, save a session signing
+   secret if needed and optionally set the default test email.
+3. Select **OAuth** in **Settings → Web apps → Auth** and save an allowed
+   email for a private app. Open its published URL on `localhost` or
+   `127.0.0.1`. Try an unlisted email, sign out and retry with the listed
+   email. The first attempt should be denied and the second should open the app.
 
-Both OAuth implementations check this capability during login/callback and session
-use. Their dummy state/session version includes the deployment policy, invalidating
-older dummy sessions. `dummyAllowNonLocalhost` remains readable for storage compatibility
-but no longer grants access and is not offered as a UI switch. A cookie minted on
-the allowed development path cannot authorize a public-path request. External
-provider identity verification is a separate work item, not changed here.
+The dev launcher binds the proxy to loopback and sets `RIVET_LOCAL_DEV_SERVER`
+internally on both serving API roles. The API requires an authenticated proxy
+request with a browser-facing host of `localhost`, `127.0.0.1` or `[::1]`.
+Docker can report a gateway address for a local browser, so this path needs
+no client network list. The iframe's parent may be on another site. Do not
+add a Docker gateway to Trusted clients, which would bypass normal access checks.
+The staging and production launchers omit the marker, even with local storage.
+
+Other isolated test deployments can retain the explicit API policy of
+`RIVET_ENABLE_DEVELOPMENT_AUTH=true` and a nonempty `RIVET_DEVELOPMENT_AUTH_CLIENTS`
+list of verified client addresses or networks. Missing or malformed policy
+denies access. The legacy Compose templates and Kubernetes test deployments
+support this policy. The six single-machine commands ignore both variables.
+
+The web app and server UI check the applicable policy at sign-in, callback and
+session use. Switching policies invalidates dummy state and sessions. The provider
+does not change the selected UI authentication mode or either email list.
+The legacy saved `dummyAllowNonLocalhost` field grants no access.
 
 ## Verification
 

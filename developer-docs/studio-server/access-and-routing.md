@@ -412,14 +412,19 @@ Current download-route behavior:
 
 ## Server UI auth
 
-The two OAuth surfaces share only mechanics in `oauth-browser-state.ts`
-(signed envelopes and cookie parsing/serialization) and `oauth-provider-client.ts`
-(external token/profile requests, JSON validation and email claims).
-`server-ui-auth.ts` and `web-app-oauth.ts` retain their existing settings,
-fingerprints, secret selection, state checks, origins, allowlists and responses.
-The helpers receive operation inputs and never cache settings or register routes.
-Both production HTTP routers retain the app's request settings snapshot;
-long-lived authorization still leaves that snapshot to check current policy.
+The server UI and web apps share signed state and cookie handling in
+`oauth-browser-state.ts`. For external sign-in, `oauth-provider-client.ts`
+exchanges the authorization code and fetches the profile. Direct server UI
+callbacks outside an HTTP request read the email claim again after token
+exchange. If the provider or profile URL changed, sign-in stops before the
+token can reach a different endpoint.
+For [Local dummy](trusted-clients.md#dummy-oauth), `development-auth.ts` checks
+the request again before reading the test email from the callback code.
+
+`server-ui-auth.ts` and `web-app-oauth.ts` keep separate state checks,
+session cookies, callback URLs and email lists. Both use the saved session
+signing secret when configured. Each HTTP request uses a settings snapshot.
+Long-lived connections check current policy outside that snapshot.
 
 The browser/editor surface is protected by the proxy asking the API whether the current request is allowed. The bootstrap mode is intentionally deployment-owned and comes from `.env` or Kubernetes/Vault-provided env:
 
@@ -553,8 +558,10 @@ path because profiles can contain personal data.
 
 The default callback is `${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/auth/callback`.
 The optional **Local dummy** provider uses `/auth/dummy` under that same
-base. Both signing in and using a dummy session require [development opt-in
-and a verified development client](trusted-clients.md).
+base. On the development server it works through the local proxy without
+extra configuration. It accepts any email and still applies the app's
+allowed list. See [Dummy OAuth](trusted-clients.md#dummy-oauth) for local
+setup and restrictions on dummy sessions.
 
 On a direct visit, **Sign in** starts a redirect. A signed state cookie
 records the return path and settings version. A successful callback sets a

@@ -19,6 +19,7 @@ import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import { createWebAppOAuthAuthorizationRedirect } from '../web-app-oauth.js';
 
 const SERVER_UI_AUTH_ENV_KEYS = [
+  'RIVET_LOCAL_DEV_SERVER',
   'RIVET_ENABLE_DEVELOPMENT_AUTH',
   'RIVET_DEVELOPMENT_AUTH_CLIENTS',
   'RIVET_KEY',
@@ -37,8 +38,7 @@ function withServerUiAuthEnv(
     SERVER_UI_AUTH_ENV_KEYS,
     {
       RIVET_KEY: 'server-ui-auth-test-key',
-      RIVET_ENABLE_DEVELOPMENT_AUTH: 'true',
-      RIVET_DEVELOPMENT_AUTH_CLIENTS: '127.0.0.1',
+      RIVET_LOCAL_DEV_SERVER: 'true',
       ...values,
     },
     () => withMemoryAppSettings(run),
@@ -130,7 +130,7 @@ test('explicit UI auth mode takes precedence over the legacy key flag', async ()
 });
 
 test('switching to OAuth rejects a previous key session even when provider setup is incomplete', async () => {
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key', RIVET_ENABLE_DEVELOPMENT_AUTH: 'false' }, async () => {
+  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     await writeWebAppAuthSettings({ provider: 'external', serverUiAdminEmails: [] });
     await withUiAuthServer(async (baseUrl) => {
       assert.equal((await fetch(baseUrl + '/ui-auth/check', { headers: trustedProxyHeaders() })).status, 401);

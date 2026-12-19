@@ -19,6 +19,7 @@ import {
   toSettingsRecord,
 } from './app-settings/schema.js';
 import { VersionedSettingsRepository } from './app-settings/settings-repository.js';
+import { isLocalhostUrl } from './public-request-origin.js';
 import { getAppDataRoot } from './security.js';
 import { badRequest, createHttpError } from './utils/httpError.js';
 
@@ -152,10 +153,6 @@ function normalizeSessionTtlSeconds(value: unknown, fallback: number): number {
   }
 
   return Math.min(MAX_SESSION_TTL_SECONDS, Math.max(MIN_SESSION_TTL_SECONDS, parsed));
-}
-
-function isLocalhostUrl(url: URL): boolean {
-  return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname);
 }
 
 export function requireSecureOAuthUrl(fieldLabel: string, value: string): void {

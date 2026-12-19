@@ -82,6 +82,7 @@ test.after(async () => {
 const fixtureKey = 'routing-test-key';
 const relevantEnvKeys = [
   'RIVET_KEY',
+  'RIVET_LOCAL_DEV_SERVER',
   'RIVET_ENABLE_DEVELOPMENT_AUTH',
   'RIVET_DEVELOPMENT_AUTH_CLIENTS',
   ...apiRoutingEnvKeys,

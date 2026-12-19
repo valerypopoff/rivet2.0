@@ -300,6 +300,7 @@ export function createManagedCompose(
       ...common,
       PORT: '8080',
       RIVET_API_PROFILE: role,
+      ...(config.stage === 'dev' ? { RIVET_LOCAL_DEV_SERVER: 'true' } : {}),
       RIVET_REFERENCE_RECOVERY_ENABLED: role === 'control' && config.referenceRecoveryEnabled ? '1' : '0',
       RIVET_DEPLOYMENT_RESOURCE_MONITORING: JSON.stringify({
         enabled: true,

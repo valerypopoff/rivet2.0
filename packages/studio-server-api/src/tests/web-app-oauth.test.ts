@@ -39,8 +39,9 @@ function withProxy(run: () => Promise<void>) {
   const env = {
     RIVET_KEY: 'web-app-oauth-test-key',
     RIVET_PUBLISHED_APPS_BASE_PATH: '/apps',
-    RIVET_ENABLE_DEVELOPMENT_AUTH: 'true',
-    RIVET_DEVELOPMENT_AUTH_CLIENTS: '127.0.0.1',
+    RIVET_LOCAL_DEV_SERVER: 'true',
+    RIVET_ENABLE_DEVELOPMENT_AUTH: undefined,
+    RIVET_DEVELOPMENT_AUTH_CLIENTS: undefined,
   };
   return withScopedEnv(Object.keys(env), env, () => withMemoryAppSettings(run));
 }
@@ -91,19 +92,23 @@ test('provider URLs require HTTPS except on loopback', () =>
     assert.doesNotMatch(auth.cookies[0]!, /Secure/);
   }));
 
-test('dummy OAuth uses the public port but requires an allowed client even on localhost', () =>
+test('dev dummy OAuth follows the loopback proxy origin even when Docker reports its gateway', () =>
   withProxy(async () => {
     await writeWebAppAuthSettings({ mode: 'oauth', provider: 'dummy', sessionSecret: 'test-secret' });
-    const local = { 'x-forwarded-host': 'localhost:8081', 'x-forwarded-proto': 'http' };
-    const login = (address: string) =>
-      createWebAppOAuthAuthorizationRedirect(request({ ...local, 'x-rivet-client-ip': address }), '/apps/my-tool');
-    const url = new URL(login('127.0.0.1').location);
-    assert.equal(url.origin + url.pathname, 'http://localhost:8081/apps/auth/dummy');
-    assert.deepEqual([...url.searchParams.keys()], ['state']);
-    assert.throws(
-      () => login('203.0.113.5'),
-      /Dummy OAuth requires deployment opt-in and an allowed development client/,
-    );
+    const login = (host: string, extra: Record<string, string> = {}) =>
+      createWebAppOAuthAuthorizationRedirect(
+        request({ 'x-forwarded-host': host, 'x-forwarded-proto': 'http', 'x-rivet-client-ip': '172.18.0.1', ...extra }),
+        '/apps/my-tool',
+      );
+    for (const host of ['localhost:8081', '127.0.0.1:8081', '[::1]:8081']) {
+      const url = new URL(login(host).location);
+      assert.equal(url.origin + url.pathname, `http://${host}/apps/auth/dummy`);
+      assert.deepEqual([...url.searchParams.keys()], ['state']);
+    }
+    assert.throws(() => login('localhost.example.test'), { status: 403 });
+    assert.throws(() => login('localhost', { host: 'localhost', 'x-rivet-proxy-auth': '' }), { status: 403 });
+    delete process.env.RIVET_LOCAL_DEV_SERVER;
+    assert.throws(() => login('localhost'), { status: 403 });
   }));
 
 test('only published apps can grant public access and the public marker is never a member email', () =>

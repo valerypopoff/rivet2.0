@@ -537,6 +537,7 @@ test('shared port and UI auth configure all six deployments without changing int
             RIVET_STAGING_PORT: '9992',
             RIVET_PROD_PORT: '9993',
             RIVET_SERVER_UI_AUTH_MODE: mode,
+            RIVET_LOCAL_DEV_SERVER: stage === 'dev' ? undefined : 'true',
             RIVET_ENABLE_DEVELOPMENT_AUTH: 'true',
             RIVET_DEVELOPMENT_AUTH_CLIENTS: '0.0.0.0/0',
           },
@@ -552,6 +553,7 @@ test('shared port and UI auth configure all six deployments without changing int
           assert.equal(env.RIVET_SERVER_UI_AUTH_MODE, mode);
           assert.equal(env.RIVET_REQUIRE_UI_GATE_KEY, 'true');
           assert.equal(env.RIVET_KEY, config.key);
+          assert.equal(env.RIVET_LOCAL_DEV_SERVER, stage === 'dev' && service !== 'migrate' ? 'true' : undefined);
           assert.equal(env.RIVET_ENABLE_DEVELOPMENT_AUTH, undefined);
           assert.equal(env.RIVET_DEVELOPMENT_AUTH_CLIENTS, undefined);
         }

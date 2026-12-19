@@ -155,6 +155,12 @@ Choose **OAuth** to allow visitors by email without giving them server access.
 **No gate** leaves web app routes open at the server and is intended for use
 behind another access-control layer.
 
+To test on the local development server, select **Local dummy** in
+**Settings → OAuth** and save a session signing secret. Open the app on
+`localhost` or `127.0.0.1` and enter a test email. Rivet checks the app's
+allowed emails without verifying who owns the address. Keep this server
+private and use an external provider for shared apps.
+
 In **OAuth** mode, each app has its own controls in **Project settings → Web apps**.
 
 - **Allowed emails** lets the listed visitors sign in. Separate addresses with line breaks, commas or semicolons. An empty private list denies all signed-in OAuth visitors.

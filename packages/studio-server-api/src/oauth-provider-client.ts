@@ -1,18 +1,20 @@
 import { createHttpError } from './utils/httpError.js';
 
-type OAuthTokenConfig = {
+type ExternalOAuthConfig = {
+  provider: 'external';
+  authorizeUrl: string;
   tokenUrl: string;
+  userUrl: string;
   clientId: string;
   clientSecret: string;
   clientAuthMethod: 'body' | 'basic';
+  emailClaim: string;
+  scopes: string;
 };
 
-/** Return fetch directly so the surface keeps its response/JSON await boundaries. */
-export function requestOAuthToken(
-  config: OAuthTokenConfig,
-  code: string,
-  callbackUrl: string,
-): Promise<globalThis.Response> {
+export type OAuthProviderConfig = { provider: 'dummy' } | ExternalOAuthConfig;
+
+export async function exchangeOAuthCode(config: ExternalOAuthConfig, code: string, callbackUrl: string): Promise<string> {
   const body = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl });
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
@@ -24,11 +26,16 @@ export function requestOAuthToken(
     body.set('client_id', config.clientId);
     body.set('client_secret', config.clientSecret);
   }
-  return fetch(config.tokenUrl, { method: 'POST', headers, body });
+
+  const response = await fetch(config.tokenUrl, { method: 'POST', headers, body });
+  return readOAuthAccessToken(await readOAuthProviderJsonResponse(response, 'token exchange'));
 }
 
-export function requestOAuthProfile(userUrl: string, accessToken: string): Promise<globalThis.Response> {
-  return fetch(userUrl, { headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` } });
+export async function fetchOAuthProfile(userUrl: string, accessToken: string): Promise<Record<string, unknown>> {
+  const response = await fetch(userUrl, {
+    headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
+  });
+  return readOAuthProviderJsonResponse(response, 'profile request');
 }
 
 export async function readOAuthProviderJsonResponse(

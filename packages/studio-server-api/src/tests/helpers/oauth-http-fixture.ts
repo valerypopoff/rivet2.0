@@ -43,7 +43,7 @@ export async function startOAuthFixtureProcess(entry: string[], uiAuthMode: 'oau
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
     RIVET_KEY: 'oauth-fixture-key',
     RIVET_SERVER_UI_AUTH_MODE: uiAuthMode,
-    RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',
+    RIVET_LOCAL_DEV_SERVER: 'true',
     DOTENV_CONFIG_PATH: path.join(root, 'absent.env'),
     NODE_USE_ENV_PROXY: '0',
   });

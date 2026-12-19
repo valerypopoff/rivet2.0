@@ -72,6 +72,17 @@ async function callback(surface: 'ui' | 'visitor', email = 'admin@example.test',
   return response;
 }
 
+test('selecting an external provider closes both dummy forms on the dev server', async () => {
+  for (const path of ['/apps/auth/dummy', '/__rivet_auth/oauth/dummy']) {
+    for (const method of ['GET', 'POST']) {
+      const response = await request(path, { method, redirect: 'manual' });
+      assert.equal(response.status, 403, method + ' ' + path);
+      assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+      await response.text();
+    }
+  }
+});
+
 for (const surface of ['ui', 'visitor'] as const) {
   for (const clientAuthMethod of ['body', 'basic']) {
     test(`${surface} callback uses ${clientAuthMethod} credentials and normalizes the session`, async () => {
@@ -285,6 +296,15 @@ test('direct UI completion re-reads the claim after token exchange', async () =>
     changeDuringExchange('token', completeUi, { emailClaim: 'account.changed' }),
     /OAuth profile did not include account.changed/,
   );
+});
+
+test('direct UI completion stops before sending a token to a replacement profile endpoint', async () => {
+  const { userUrl } = await fixture.command<{ userUrl: string }>('configure');
+  await assert.rejects(
+    changeDuringExchange('token', completeUi, { userUrl: userUrl + '?replacement=1' }),
+    /OAuth provider changed during sign-in/,
+  );
+  assert.deepEqual((await fixture.command<OAuthProviderRequest[]>('requests')).map((r) => r.stage), ['token']);
 });
 
 test('direct UI completion signs with the current secret outside a request snapshot', async () => {

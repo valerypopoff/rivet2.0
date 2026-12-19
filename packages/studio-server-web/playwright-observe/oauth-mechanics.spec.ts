@@ -114,6 +114,20 @@ async function signInEmbedded(page: Page, email: string, selectAccount = false) 
   await completeProvider(popup, email);
 }
 
+test('Local dummy checks allowed emails on the dev server and signs in through a cross-site popup', async ({ page }) => {
+  await fixture.command('configure', { provider: 'dummy', dummyEmail: 'visitor@example.test' });
+  await page.goto(fixture.baseUrl + '/fixture/app');
+  await signIn(page, 'Sign in', 'outsider@example.test');
+  await expect(page.getByRole('heading', { name: 'Web app access denied' })).toBeVisible();
+
+  const app = await openEmbeddedApp(page);
+  const popup = await openProvider(page);
+  await expect(popup.getByRole('heading', { name: 'Dummy OAuth sign in' })).toBeVisible();
+  await expect(popup.getByRole('textbox', { name: 'Email' })).toHaveValue('visitor@example.test');
+  await popup.getByRole('button', { name: 'Continue' }).click();
+  await expect(app.getByRole('heading', { name: 'Private app' })).toBeVisible();
+});
+
 test('cross-site web app sign-in survives reload, checks allowed emails and isolates the direct session', async ({
   page,
 }) => {

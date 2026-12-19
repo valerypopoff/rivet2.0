@@ -1,6 +1,7 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 
 import { getExpectedUiSessionToken, isTrustedProxyRequest, isValidSharedKey } from '../auth.js';
+import { createDummyOAuthCode, DUMMY_OAUTH_UNAVAILABLE } from '../development-auth.js';
 import {
   SERVER_UI_OAUTH_SESSION_COOKIE_NAME,
   SERVER_UI_OAUTH_STATE_COOKIE_NAME,
@@ -8,7 +9,6 @@ import {
   clearCookie,
   completeServerUiOAuthCallback,
   createCookie,
-  createDummyOAuthCode,
   createServerUiOAuthAuthorizationRedirect,
   getServerUiAuthMode,
   getServerUiOAuthDummyEmail,
@@ -167,70 +167,25 @@ uiAuthRouter.get('/ui-auth/oauth/start', (req, res, next) => {
   }
 });
 
-uiAuthRouter.get('/ui-auth/oauth/dummy', (req, res) => {
+function requireDummyOAuth(req: Request, res: Response, next: NextFunction): void {
   setNoStoreHeaders(res);
-  if (!isTrustedProxyRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        renderAuthShell({
-          title: 'Forbidden',
-          message: 'This sign-in route is only available through the trusted Rivet proxy.',
-          bodyHtml: '',
-        }),
-      );
+  const trusted = isTrustedProxyRequest(req);
+  if (trusted && isDummyOAuthAllowedForRequest(req)) {
+    next();
     return;
   }
+  const message = trusted
+    ? DUMMY_OAUTH_UNAVAILABLE
+    : 'This sign-in route is only available through the trusted Rivet proxy.';
+  res.status(403).type('html').send(renderAuthShell({ title: 'Forbidden', message, bodyHtml: '' }));
+}
 
-  if (!isDummyOAuthAllowedForRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        renderAuthShell({
-          title: 'Forbidden',
-          message: 'Dummy OAuth requires deployment opt-in and an allowed development client.',
-          bodyHtml: '',
-        }),
-      );
-    return;
-  }
-
+uiAuthRouter.get('/ui-auth/oauth/dummy', requireDummyOAuth, (req, res) => {
   const state = typeof req.query.state === 'string' ? req.query.state : '';
   res.status(200).type('html').send(renderDummyOAuthPage(state));
 });
 
-uiAuthRouter.post('/ui-auth/oauth/dummy', smallCredentialBodyParser, (req, res) => {
-  setNoStoreHeaders(res);
-  if (!isTrustedProxyRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        renderAuthShell({
-          title: 'Forbidden',
-          message: 'This sign-in route is only available through the trusted Rivet proxy.',
-          bodyHtml: '',
-        }),
-      );
-    return;
-  }
-
-  if (!isDummyOAuthAllowedForRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        renderAuthShell({
-          title: 'Forbidden',
-          message: 'Dummy OAuth requires deployment opt-in and an allowed development client.',
-          bodyHtml: '',
-        }),
-      );
-    return;
-  }
-
+uiAuthRouter.post('/ui-auth/oauth/dummy', smallCredentialBodyParser, requireDummyOAuth, (req, res) => {
   const state = typeof req.body?.state === 'string' ? req.body.state : '';
   const email = typeof req.body?.email === 'string' ? req.body.email : '';
   const callbackUrl = new URL('/__rivet_auth/oauth/callback', 'http://rivet.local');

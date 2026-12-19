@@ -1,9 +1,16 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { Router, type Request, type Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { WebAppAuthMode } from '../../studio-server-shared/app-settings-types.js';
 import { WEB_APP_PUBLIC_ACCESS } from '../../studio-server-shared/workflow-types.js';
-import { getDevelopmentAuthPolicyVersion, isDevelopmentAuthRequest } from './development-auth.js';
+import {
+  createDummyOAuthCode,
+  DUMMY_OAUTH_UNAVAILABLE,
+  getDevelopmentAuthPolicyVersion,
+  isDevelopmentAuthRequest,
+  readDummyOAuthEmail,
+  requireDevelopmentAuthRequest,
+} from './development-auth.js';
 import { createSmallCredentialBodyParser } from './middleware/body-parsers.js';
 import {
   signOAuthPayload,
@@ -13,11 +20,10 @@ import {
   type ExpiringOAuthPayload as SignedPayload,
 } from './oauth-browser-state.js';
 import {
-  requestOAuthToken,
-  requestOAuthProfile,
-  readOAuthProviderJsonResponse,
-  readOAuthAccessToken,
+  exchangeOAuthCode,
+  fetchOAuthProfile,
   readOAuthProfileEmail,
+  type OAuthProviderConfig,
 } from './oauth-provider-client.js';
 import { getPublicRequestOrigin } from './public-request-origin.js';
 import { addUiAuthErrorToReturnTo, escapeHtml, sanitizeUiAuthReturnTo } from './ui-auth-utils.js';
@@ -32,7 +38,6 @@ const OAUTH_SESSION_COOKIE_NAME = 'rivet_web_app_oauth_session';
 const PUBLIC_VISITOR_COOKIE_NAME = 'rivet_web_app_visitor';
 const DEFAULT_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const STATE_TTL_SECONDS = 10 * 60;
-const DUMMY_OAUTH_CODE_PREFIX = 'dummy:';
 export const WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT = 'select_account';
 
 export type WebAppOAuthSession = {
@@ -48,38 +53,18 @@ type OAuthStatePayload = SignedPayload & {
   embed?: embedOAuth.Login;
 };
 
-type OAuthConfig =
-  | {
-      provider: 'dummy';
-      email: string;
-    }
-  | {
-      provider: 'external';
-      authorizeUrl: string;
-      tokenUrl: string;
-      userUrl: string;
-      clientId: string;
-      clientSecret: string;
-      clientAuthMethod: 'basic' | 'body';
-      emailClaim: string;
-      scopes: string;
-    };
-
 export function getWebAppAuthMode(): WebAppAuthMode {
   return readWebAppAuthSettingsSync().mode;
 }
 
-function getRequiredOauthConfig(): OAuthConfig {
+function getRequiredOauthConfig(): OAuthProviderConfig {
   const settings = readWebAppAuthSettingsSync();
   if (settings.mode !== 'oauth') {
     throw createHttpError(401, 'OAuth web-app auth is not enabled');
   }
 
   if (settings.provider === 'dummy') {
-    return {
-      provider: 'dummy',
-      email: settings.dummyEmail || 'local@example.test',
-    };
+    return { provider: 'dummy' };
   }
 
   const authorizeUrl = settings.authorizeUrl;
@@ -226,10 +211,7 @@ export function createWebAppOAuthAuthorizationRedirect(
     : [createCookie(OAUTH_STATE_COOKIE_NAME, state, req, STATE_TTL_SECONDS)];
 
   if (config.provider === 'dummy') {
-    if (!isDummyOAuthAllowedForRequest(req)) {
-      throw createHttpError(403, 'Dummy OAuth requires deployment opt-in and an allowed development client');
-    }
-
+    requireDevelopmentAuthRequest(req);
     const authorizeUrl = new URL(`${getRequestOrigin(req)}${getPublishedWebAppsBasePath()}/auth/dummy`);
     authorizeUrl.searchParams.set('state', state);
 
@@ -319,39 +301,12 @@ export function resolveWebAppOAuthAccess(
   return allowedEmails.some((email) => email.trim().toLowerCase() === session.email) ? 'member' : null;
 }
 
-async function exchangeCodeForToken(req: Request, code: string): Promise<string> {
+async function resolveOAuthEmail(req: Request, code: string): Promise<string> {
   const config = getRequiredOauthConfig();
-  if (config.provider === 'dummy') {
-    if (!isDummyOAuthAllowedForRequest(req)) {
-      throw createHttpError(403, 'Dummy OAuth requires deployment opt-in and an allowed development client');
-    }
+  if (config.provider === 'dummy') return readDummyOAuthEmail(req, code);
 
-    if (!code.startsWith(DUMMY_OAUTH_CODE_PREFIX)) {
-      throw createHttpError(401, 'OAuth dummy code is invalid');
-    }
-
-    return code;
-  }
-
-  const response = await requestOAuthToken(config, code, getCallbackUrl(req));
-  const payload = await readOAuthProviderJsonResponse(response, 'token exchange');
-  return readOAuthAccessToken(payload);
-}
-
-async function fetchOAuthUserEmail(accessToken: string): Promise<string> {
-  const config = getRequiredOauthConfig();
-  if (config.provider === 'dummy') {
-    const encodedEmail = accessToken.slice(DUMMY_OAUTH_CODE_PREFIX.length);
-    const email = Buffer.from(encodedEmail, 'base64url').toString('utf8').trim().toLowerCase();
-    if (!email) {
-      throw createHttpError(401, 'OAuth dummy profile did not include email');
-    }
-
-    return email;
-  }
-
-  const response = await requestOAuthProfile(config.userUrl, accessToken);
-  const profile = await readOAuthProviderJsonResponse(response, 'profile request');
+  const accessToken = await exchangeOAuthCode(config, code, getCallbackUrl(req));
+  const profile = await fetchOAuthProfile(config.userUrl, accessToken);
   if (readWebAppAuthSettingsSync().debugLogProfile) {
     console.warn('[web-app-oauth] OAuth profile response:', JSON.stringify(profile));
   }
@@ -449,18 +404,27 @@ webAppOAuthRouter.post('/auth/embed/check', (req, res) => {
   res.sendStatus(readWebAppOAuthSession(req) ? 204 : 401);
 });
 
-function isDummyOAuthAllowedForRequest(req: Request): boolean {
+function requireDummyOAuth(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   const settings = readWebAppAuthSettingsSync();
-  return settings.mode === 'oauth' && settings.provider === 'dummy' && isDevelopmentAuthRequest(req);
-}
-
-function createDummyOAuthCode(email: string): string {
-  return `${DUMMY_OAUTH_CODE_PREFIX}${Buffer.from(email.trim().toLowerCase(), 'utf8').toString('base64url')}`;
+  if (
+    settings.mode === 'oauth' &&
+    settings.provider === 'dummy' &&
+    !settings.invalidWebAppAuth &&
+    isDevelopmentAuthRequest(req)
+  ) {
+    next();
+    return;
+  }
+  res
+    .status(403)
+    .type('html')
+    .send(`<!doctype html><meta charset="utf-8"><title>Forbidden</title><body>${escapeHtml(DUMMY_OAUTH_UNAVAILABLE)}</body>`);
 }
 
 function renderDummyOAuthPage(state: string): string {
-  const config = getRequiredOauthConfig();
-  const email = config.provider === 'dummy' ? config.email : 'local@example.test';
+  const email = readWebAppAuthSettingsSync().dummyEmail;
   const action = `${getPublishedWebAppsBasePath()}/auth/dummy`;
   return `<!doctype html>
 <meta charset="utf-8">
@@ -491,41 +455,17 @@ function renderDummyOAuthPage(state: string): string {
 </main>`;
 }
 
-webAppOAuthRouter.get('/auth/dummy', (req, res) => {
-  if (!isDummyOAuthAllowedForRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        '<!doctype html><meta charset="utf-8"><title>Forbidden</title><body>Dummy OAuth requires deployment opt-in and an allowed development client.</body>',
-      );
-    return;
-  }
-
+webAppOAuthRouter.get('/auth/dummy', requireDummyOAuth, (req, res) => {
   const state = typeof req.query.state === 'string' ? req.query.state : '';
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
   res.status(200).type('html').send(renderDummyOAuthPage(state));
 });
 
-webAppOAuthRouter.post('/auth/dummy', smallCredentialBodyParser, (req, res) => {
-  if (!isDummyOAuthAllowedForRequest(req)) {
-    res
-      .status(403)
-      .type('html')
-      .send(
-        '<!doctype html><meta charset="utf-8"><title>Forbidden</title><body>Dummy OAuth requires deployment opt-in and an allowed development client.</body>',
-      );
-    return;
-  }
-
+webAppOAuthRouter.post('/auth/dummy', smallCredentialBodyParser, requireDummyOAuth, (req, res) => {
   const state = typeof req.body?.state === 'string' ? req.body.state : '';
   const email = typeof req.body?.email === 'string' ? req.body.email : '';
   const callbackUrl = new URL(`${getPublishedWebAppsBasePath()}/auth/callback`, getRequestOrigin(req));
   callbackUrl.searchParams.set('code', createDummyOAuthCode(email));
   callbackUrl.searchParams.set('state', state);
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-  res.setHeader('Pragma', 'no-cache');
   res.redirect(303, `${callbackUrl.pathname}${callbackUrl.search}`);
 });
 
@@ -575,8 +515,7 @@ webAppOAuthRouter.get('/auth/callback', async (req, res, next) => {
 
     let email: string;
     try {
-      const accessToken = await exchangeCodeForToken(req, code);
-      email = await fetchOAuthUserEmail(accessToken);
+      email = await resolveOAuthEmail(req, code);
     } catch (error) {
       if (!shouldRedirectOAuthCallbackFailure(error)) {
         throw error;

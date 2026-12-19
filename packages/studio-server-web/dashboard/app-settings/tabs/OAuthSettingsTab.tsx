@@ -30,21 +30,15 @@ export function OAuthSettingsTab({ auth, routeConfig }: {
               <ModeButton active={form.provider === 'external'} disabled={auth.controlsDisabled} onClick={() => update('provider', 'external')}>External provider</ModeButton>
               <ModeButton active={form.provider === 'dummy'} disabled={auth.controlsDisabled} onClick={() => update('provider', 'dummy')}>Local dummy</ModeButton>
             </ModeGroup>
-            <span className="app-settings-field-help">{form.provider === 'dummy' ? 'Use a local test sign-in page instead of leaving localhost for a real provider.' : 'Use a real OAuth provider for public or shared deployments.'}</span>
+            <span className="app-settings-field-help">{form.provider === 'dummy' ? 'On the development server, open localhost or 127.0.0.1 to test sign-in with any email. Rivet skips email verification, so keep the server private.' : 'Use a real OAuth provider for public or shared deployments.'}</span>
           </div>
 
           {form.provider === 'dummy' ? (
-            <>
-              <label className="app-settings-field">
-                <span className="app-settings-field-label">Default test email</span>
-                <TextField aria-label="Default test email" value={form.dummyEmail} isDisabled={auth.controlsDisabled} placeholder="local@example.test" onChange={(event) => update('dummyEmail', event.currentTarget.value)} />
-                <span className="app-settings-field-help">The dummy sign-in form is prefilled with this email for local testing.</span>
-              </label>
-              <div className="app-settings-field">
-                <p className="app-settings-field-help">Dummy sign-in requires deployment opt-in and an explicitly allowed development client network. It permits email impersonation and must not be exposed publicly.</p>
-                <span className="app-settings-field-help">Keep this off for shared environments. It exists only for local integration testing.</span>
-              </div>
-            </>
+            <label className="app-settings-field">
+              <span className="app-settings-field-label">Default test email</span>
+              <TextField aria-label="Default test email" value={form.dummyEmail} isDisabled={auth.controlsDisabled} placeholder="local@example.test" onChange={(event) => update('dummyEmail', event.currentTarget.value)} />
+              <span className="app-settings-field-help">This prefills the sign-in form. Each web app still checks its allowed emails.</span>
+            </label>
           ) : (
             <>
               <label className="app-settings-field"><span className="app-settings-field-label">Authorization URL</span><TextField aria-label="Authorization URL" value={form.authorizeUrl} isDisabled={auth.controlsDisabled} placeholder="https://identity.example.com/oauth/authorize" onChange={(event) => update('authorizeUrl', event.currentTarget.value)} /></label>
