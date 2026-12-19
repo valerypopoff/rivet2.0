@@ -12,7 +12,11 @@ async function expectTimeChartLayout(chart: Locator) {
     const legend = card.querySelector('.recharts-legend-wrapper')!.getBoundingClientRect();
     const labels = [...card.querySelectorAll<SVGTextElement>('.recharts-xAxis-tick-labels text[aria-label]')];
     const marks = [...card.querySelectorAll('.recharts-xAxis-tick-lines .recharts-cartesian-axis-tick-line')];
+    const values = [...card.querySelectorAll('.chart-value-label')].map((label) => label.getBoundingClientRect());
     return {
+      valuesFit: values.every((a, i) => values.slice(i + 1).every((b) =>
+        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+      )),
       rightAligned: Math.abs(header.getBoundingClientRect().right - control.getBoundingClientRect().right) < 1,
       twoLines: labels.length > 0 && labels.every((label) => {
         const lines = [...label.querySelectorAll('tspan')];
@@ -29,7 +33,7 @@ async function expectTimeChartLayout(chart: Locator) {
         return label.left >= svg.left - 1 && label.right <= svg.right + 1 && label.bottom <= legend.top;
       }),
     };
-  })).toEqual({ rightAligned: true, twoLines: true, marked: true, labelsFit: true });
+  })).toEqual({ rightAligned: true, twoLines: true, marked: true, labelsFit: true, valuesFit: true });
 }
 
 function getStatisticsResponse(request: StatisticsRequest, costMode: CostMode = 'none') {
@@ -507,6 +511,7 @@ test.describe('Run statistics modal', () => {
     await expect(timing.locator('.recharts-line-dot')).toHaveCount(2);
     await expect(timing.locator('.recharts-line-dot').first()).toBeVisible();
     await expect(timing.locator('.recharts-line-dot').nth(1)).toBeVisible();
+    await expect(timing.locator('.chart-value-label')).toHaveText(['2 m 0 s', '5 m 0 s']);
     await timing.screenshot({ path: test.info().outputPath('single-bucket-duration.png') });
   });
 
@@ -609,6 +614,8 @@ test.describe('Run statistics modal', () => {
         await expect(cost.getByRole('group', { name: 'Cost chart metric' })).toHaveCount(0);
         await expect(cost.locator('.recharts-legend-item-text')).toHaveText(['Average per complete run', 'Known subtotal']);
         await expect(cost.locator('.recharts-line')).toHaveCount(2);
+        const labels = cost.locator('.chart-value-label');
+        await expect(labels).toHaveText([/0[.,]0009/, /0[.,]0009/, /0[.,]0003/, /0[.,]0003/]);
         const axes = cost.locator('.recharts-yAxis');
         await expect(axes).toHaveCount(2);
         const ticksForLine = async (lineIndex: number) => {
@@ -631,6 +638,7 @@ test.describe('Run statistics modal', () => {
         }
       } else if (costMode === 'partial') {
         await expect(cost).toContainText('No complete cost estimates to average');
+        await expect(cost.locator('.chart-value-label')).toHaveCount(2);
         await expect(cost.locator('.recharts-line').first().locator('.recharts-line-curve')).toHaveAttribute('d', /\S/);
         await expect(cost.locator('.recharts-line').nth(1).locator('.recharts-line-curve')).toHaveCount(0);
       } else if (costMode === 'unknown') {

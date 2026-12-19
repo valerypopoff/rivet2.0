@@ -16992,6 +16992,7 @@ const RAW_RUNTIME_STATE =
           ["fuse.js", "npm:6.6.2"],\
           ["github-markdown-css", "npm:5.9.0"],\
           ["gpt-tokenizer", "npm:2.1.2"],\
+          ["html-to-image", "npm:1.11.13"],\
           ["idb", "npm:8.0.3"],\
           ["immer", "npm:10.0.3"],\
           ["jest-diff", "npm:29.7.0"],\
@@ -24977,6 +24978,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/html-tags-npm-3.3.1-c8f411791b-d0e808544b.zip/node_modules/html-tags/",\
         "packageDependencies": [\
           ["html-tags", "npm:3.3.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["html-to-image", [\
+      ["npm:1.11.13", {\
+        "packageLocation": "./.yarn/cache/html-to-image-npm-1.11.13-86e990604f-f5950a0221.zip/node_modules/html-to-image/",\
+        "packageDependencies": [\
+          ["html-to-image", "npm:1.11.13"]\
         ],\
         "linkType": "HARD"\
       }]\

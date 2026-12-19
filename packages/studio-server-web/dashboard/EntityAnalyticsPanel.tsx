@@ -235,7 +235,7 @@ export function EntityAnalyticsPanel(
         canExport={visibleAnalysisColumns(d)?.length !== 0}
         onRun={() => c.run('report')}
         onExport={() => c.run('export')}
-        chart={c.report && <AnalyticsChart query={c.report.query} result={c.report.result} />}
+        chart={c.report && <AnalyticsChart {...c.report} />}
       >
         {c.busy === 'fields' && <div>Finding fields…</div>}
         {c.stale && (

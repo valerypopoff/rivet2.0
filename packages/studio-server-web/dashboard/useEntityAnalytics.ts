@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  AnalysisLibrary,
-  AnalysisQuery,
-  AnalysisResult,
-} from '../../studio-server-shared/workflow-events-analytics';
+import type { AnalysisLibrary } from '../../studio-server-shared/workflow-events-analytics';
 import { analysisLibraryResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
 import { useWorkflowEventResource } from './useSavedWorkflowEventQueries';
@@ -16,6 +12,7 @@ import {
   restoreAnalysis,
   visibleAnalysisColumns,
   type AnalysisDraft,
+  type AnalysisReport,
 } from './entityAnalytics';
 import { triggerBrowserDownload } from './workflowApi';
 import { requestAnalysis } from './workflowEventsApi';
@@ -49,7 +46,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   const { clearDeniedResults } = access;
   const [error, setError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
-  const [report, setReport] = useState<{ query: AnalysisQuery; result: AnalysisResult } | null>(null);
+  const [report, setReport] = useState<AnalysisReport | null>(null);
   const [busy, setBusy] = useState<'fields' | 'report' | 'export' | null>(null);
   const [opening, setOpening] = useState(() => reportSource(draft.original) ?? openingSource);
   const request = useRef<AbortController | null>(null);
@@ -75,6 +72,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
     },
   });
   const { entities, reports } = library.baseline;
+  const selectedEntity = entities.find((e) => encodeEventField(e.field) === draft.entity);
   // The draft outlives this panel. A fresh library revision alone cannot protect an older edit.
   const latest = reports.find((r) => r.id === draft.original?.id);
   const conflict = useMemo(
@@ -83,7 +81,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   );
   function currentQuery() {
     const query = buildAnalysis(draft, fields);
-    if (query.entity && !entities.some((e) => encodeEventField(e.field) === draft.entity))
+    if (query.entity && !selectedEntity)
       throw new Error('The selected entity is no longer available. Choose another one.');
     return query;
   }
@@ -257,7 +255,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
       if (action === 'report' && last) setDraft((current) => withEventRunRange(current, last, query.source));
       const result = await requestAnalysis(query, signal);
       if (signal.aborted) return;
-      if (action === 'report') setReport({ query, result });
+      if (action === 'report') setReport({ query, result, entityName: selectedEntity?.name });
       else {
         const { headers, cells } = analysisTable(query, result, { columns: visibleAnalysisColumns(draft) });
         const file = csvWriter();

@@ -1,4 +1,3 @@
-import type { AnalysisQuery, AnalysisResult } from '../../studio-server-shared/workflow-events-analytics';
 import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
 import type {
   EventTimeBucket,
@@ -6,7 +5,7 @@ import type {
   WorkflowEventQuery,
   WorkflowEventQueryResult,
 } from '../../studio-server-shared/workflow-events-types';
-import { analysisPresentation } from './entityAnalytics';
+import { analysisPresentation, type AnalysisReport } from './entityAnalytics';
 import { eventTimeMinute, rawEventColumnLabel } from './workflowEventsQuery';
 import { timeBucketColumn } from './workflowEventColumns';
 
@@ -83,8 +82,8 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
   };
 }
 
-export function analysisChart(query: AnalysisQuery, result: AnalysisResult, contributions = false): EventChart {
-  const { labels, dateValue } = analysisPresentation(query);
+export function analysisChart({ query, result, entityName }: AnalysisReport, contributions = false): EventChart {
+  const { labels, dateValue } = analysisPresentation(query, entityName);
   const distribution = query.statistic === 'distribution';
   const contributorLabel = distribution || query.statistic === 'count' ? undefined : labels.count;
   const frequency = distribution || (!!contributorLabel && contributions);

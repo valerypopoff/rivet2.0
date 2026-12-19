@@ -27,12 +27,27 @@ const result = (rows: WorkflowEventRow[] = [row]) => ({
   nextCursor: null,
   truncated: false,
 });
-async function csvRows(download: Download) {
+async function downloadBytes(download: Download) {
   const stream = await download.createReadStream();
   if (!stream) throw Error('CSV download has no stream');
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(chunk);
-  return parseCsv(Buffer.concat(chunks).toString('utf8'), { bom: true });
+  return Buffer.concat(chunks);
+}
+
+async function csvRows(download: Download) {
+  return parseCsv((await downloadBytes(download)).toString('utf8'), { bom: true });
+}
+
+async function downloadChart(page: Page, chart: Locator, name: string) {
+  const pending = page.waitForEvent('download');
+  await chart.getByRole('button', { name: 'Download chart as PNG' }).click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toMatch(/\.png$/);
+  await download.saveAs(test.info().outputPath(name + '.png'));
+  const png = await downloadBytes(download);
+  expect(png.subarray(0, 8)).toEqual(Buffer.from('89504e470d0a1a0a', 'hex'));
+  return png;
 }
 
 async function setup(page: Page, { combine = false, rows = [row], analytics = false } = {}) {
@@ -300,6 +315,8 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   page,
 }) => {
   await setup(page);
+  const counts = [0, 4, 2, 15, 29, 16, 2, 14, 14];
+  const completions = [0, 1, 2, 3, null, 1, 2, 3, 0];
   const requests: WorkflowEventQuery[] = [];
   await page.route('**/api/workflow-events/query', (route) => {
     const q = route.request().postDataJSON() as WorkflowEventQuery;
@@ -311,10 +328,13 @@ test('charts count all pages, respect applied filters and reuse the returned sum
       bucketStart,
     });
     const groups = q.timeBucket
-      ? Array.from({ length: 10 }, (_, i) => {
+      ? counts.flatMap((count, i) => {
           const date = new Date(Date.UTC(2026, 11, i + 1)).toISOString();
-          return [group('generationStart', 3 + ((i * 5) % 14), date), group('storyComplete', i % 4, date)];
-        }).flat()
+          const groups = [group('generationStart', count, date)];
+          const completed = completions[i];
+          if (completed != null) groups.push(group('storyComplete', completed, date));
+          return groups;
+        })
       : [group('generationStart', 136), group('storyComplete', 27)];
     return route.fulfill({ json: { ...result([]), groups } });
   });
@@ -357,18 +377,44 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(chart.locator('.event-chart-tooltip')).toContainText('generationStart');
   await chart.getByRole('button', { name: 'Remove storyComplete' }).click();
   await expect(chart.locator('.recharts-line-curve')).toHaveCount(1);
-  await chart.getByRole('button', { name: 'Reset series' }).click();
-  await expect(chart.locator('.recharts-line-curve')).toHaveCount(2);
+  const labels = chart.locator('.chart-value-label');
+  await expect(labels).toHaveText(counts.map(String));
+  await downloadChart(page, chart, 'timeline');
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
-  await expect(chart.locator('.recharts-bar-rectangle').first()).toBeVisible();
+  await expect(chart.locator('.recharts-bar-rectangle').first()).toBeAttached();
+  await expect(labels).toHaveText(counts.map(String));
+  await downloadChart(page, chart, 'columns');
+  await chart.getByRole('button', { name: 'Reset series' }).click();
+  await expect(labels).toHaveText([...counts, ...completions.filter((n) => n != null)].map(String));
   await page.setViewportSize({ width: 520, height: 760 });
+  await expect(labels).toHaveCount(0);
   await expect.poll(() => chart.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await toggle.click();
   await expect(chart).toHaveCount(0);
   expect(requests.filter((q) => q.mode === 'summary')).toHaveLength(2);
 });
 
-test('the chart keeps the same six stories when comparing results with contributor counts', async ({ page }) => {
+test('dense timelines keep values in the tooltip without labeling every point', async ({ page }) => {
+  await setup(page);
+  await open(page);
+  const groups = Array.from({ length: 200 }, (_, hour) => ({
+    keys: [],
+    bucketStart: new Date(Date.UTC(2026, 11, 1, hour)).toISOString(),
+    count: String(1000 + hour),
+  }));
+  await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: { ...result([]), groups } }));
+  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await chooseEventOption(page, 'Split by time', 'Hour');
+  await submitQuery(page);
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  await expect(chart.locator('.recharts-line-dot')).toHaveCount(groups.length);
+  await expect(chart.locator('.chart-value-label')).toHaveCount(0);
+  await chart.locator('.recharts-surface').first().press('ArrowRight');
+  await expect(chart.locator('.event-chart-reading')).toBeVisible();
+});
+
+async function openStoryReport(page: Page) {
   await setupAnalytics(page, [
     { name: 'User', field: { kind: 'data', path: ['user'] } },
     { name: 'Story', field: { kind: 'data', path: ['story'] } },
@@ -377,6 +423,59 @@ test('the chart keeps the same six stories when comparing results with contribut
   await openAnalytics(page);
   await chooseEventOption(page, 'Group results by', 'Story');
   await chooseEventOption(page, 'One contribution per', 'User');
+}
+
+test('chart PNG includes all filtered groups without moving the scrolled ranking', async ({ page }) => {
+  await openStoryReport(page);
+  const rows = Array.from({ length: 500 }, (_, i) => ({
+    group: i ? 'История ' + i : 'Other',
+    value: 7.5 - i / 100,
+    count: String(i + 1),
+  }));
+  await page.route('**/api/workflow-events/query', (route) =>
+    route.fulfill({
+      json: { mode: 'analytics', matched: '125250', invalidKeys: '0', excluded: '0', queriedAt: row.recordedAt, rows },
+    }),
+  );
+  await submitReport(page);
+  await page.getByRole('button', { name: 'Chart', exact: true }).click();
+  const chart = page.getByRole('region', { name: 'Result chart' });
+  await chart.getByRole('searchbox').fill('История');
+  await expect(chart.getByRole('listitem')).toHaveCount(rows.length - 1);
+  await expect(chart.getByRole('listitem').first().locator('small')).toHaveText('Users · 2');
+  const ranking = chart.getByRole('list');
+  const scrollTop = await ranking.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(scrollTop).toBeGreaterThan(0);
+  const png = await downloadChart(page, chart, 'ranking');
+  expect(await ranking.evaluate((el) => el.scrollTop)).toBe(scrollTop);
+  // Scan through the colored part of every bar, including those above the scroll position.
+  const bars = await page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + data;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, -Math.floor(image.width * 0.38), 0);
+    const pixels = ctx.getImageData(0, 0, 1, image.height).data;
+    let count = 0;
+    let inside = false;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const blue = pixels[i + 2]! - pixels[i]! > 100;
+      if (blue && !inside) count++;
+      inside = blue;
+    }
+    return count;
+  }, png.toString('base64'));
+  expect(bars).toBe(rows.length - 1);
+});
+
+test('the chart keeps the same six stories when comparing results with contributor counts', async ({ page }) => {
+  await openStoryReport(page);
   await chooseEventOption(page, 'Split by time', 'Day');
   const stories = Array.from({ length: 7 }, (_, i) => 'Story ' + (i + 1));
   await page.route('**/api/workflow-events/query', (route) =>
@@ -396,7 +495,7 @@ test('the chart keeps the same six stories when comparing results with contribut
   const chart = page.getByRole('region', { name: 'Result chart' });
   const selected = chart.locator('.workflow-event-select__multi-value__label');
   await expect(selected).toHaveText(stories.slice(0, 6));
-  await chart.getByRole('button', { name: 'Entities', exact: true }).click();
+  await chart.getByRole('button', { name: 'Users', exact: true }).click();
   await expect(selected).toHaveText(stories.slice(0, 6));
   await chart.getByRole('button', { name: 'Remove Story 6' }).click();
   await chart.getByRole('combobox', { name: 'Chart series' }).click();
@@ -505,13 +604,15 @@ test('edit a report sentence from an entity measurement to an interval without r
   const bar = chart.getByRole('listitem');
   await expect(bar.locator('span')).toHaveText('Story A');
   await expect(bar.locator('strong')).toHaveText('9');
-  await expect(bar.locator('small')).toHaveText('Entities · 1');
-  await chart.getByRole('button', { name: 'Entities' }).click();
+  await expect(bar.locator('small')).toHaveText('Users · 1');
+  await chart.getByRole('button', { name: 'Users', exact: true }).click();
   await expect(bar.locator('strong')).toHaveText('1');
   await chooseEventOption(page, 'One contribution per', 'Thread');
+  await expect(chart.locator('.event-chart-heading strong')).toHaveText('Users');
   await chooseEventOption(page, 'Across threads, show', 'Distribution');
   await expectSentence(page, 'for each thread, then show the distribution across threads.');
   await submitReport(page);
+  await expect(chart.locator('.event-chart-heading strong')).toHaveText('Threads');
   await expect(bar.locator('span')).toHaveText('Story A / 9');
   await expect(bar.locator('strong')).toHaveText('1');
   await toggleChart.click();
