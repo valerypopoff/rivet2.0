@@ -30,6 +30,7 @@ import type { RuntimeHealthCheckContext } from './runtime-health.js';
 import { createRivetCorrelationId } from './request-correlation.js';
 import { getManagedDbConnectionConfig, getManagedDbPoolConfig } from './routes/workflows/managed/db.js';
 import { resolveWebAppAccessPolicy } from './routes/workflows/execution-storage.js';
+import type { WebAppRouteKind } from './routes/workflows/web-app-access.js';
 import { getManagedWorkflowStorageConfig } from './routes/workflows/storage-config.js';
 import {
   createWebAppProcessorOptions,
@@ -42,7 +43,6 @@ import {
   resolveWebAppSocketExecution,
   type WebAppSocketAuthorizationStatus,
   type WebAppSocketExecutionResolution,
-  type WebAppRouteKind,
 } from './routes/workflows/web-app-execution.js';
 import { subscribeWebAppSocketPolicyInvalidation } from './routes/workflows/web-app-policy-invalidation.js';
 import {
@@ -273,11 +273,9 @@ function checkResolvedWebAppSocketAuthorization(
   }
 
   return lookups
-    .read(
-      resolved.accessPolicyLookupKey,
-      () => runOutsideAppSettingsSnapshot(resolved.readCurrentAccessPolicy),
-      { fresh: check !== 'background' },
-    )
+    .read(resolved.accessPolicyLookupKey, () => runOutsideAppSettingsSnapshot(resolved.readCurrentAccessPolicy), {
+      fresh: check !== 'background',
+    })
     .then(
       (policy) => {
         try {

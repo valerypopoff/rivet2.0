@@ -1,58 +1,38 @@
-# Installation
+---
+title: Open Rivet in your browser or on desktop
+sidebar_label: Installation
+---
 
-## System Requirements
+## Browser
 
-- macOS: macOS Monterey or later
-- Windows: Windows 10 or later
-- Linux: Modern version of `webkitgtk` installed that supports most of the recent web standards
+**Rivet Studio Server is the primary way to build and run AI workflows and agents
+in production.** If your team already runs a server, open its URL and sign in.
+You can use the full editor in your browser without installing the desktop app.
 
-## Releases
+You can also [start a local server](../studio-server.mdx#start-a-local-server)
+on your computer and open it on `localhost`. You get the same tools for local
+development and testing as on a shared server.
 
-### [Download Rivet](../download.mdx)
+- [Publish a workflow as an HTTP endpoint](../user-guide/workflow-endpoints.md) for another application to call.
+- [Serve a web app](../user-guide/rivet-web-apps.md) so people can use a form or chat in their browser.
+- [Save and replay run recordings](../user-guide/recordings.md) to see what each node received and returned when something went wrong.
+- [Track run statistics](../user-guide/run-statistics.md) to see how often a workflow runs, how long it takes and how often it fails.
 
-Use the Download page for stable Windows and macOS releases from the `main` branch, plus developer Windows and macOS releases from the `develop` branch. For a Mac, choose the separate **Apple Silicon** or **Intel** disk image that matches **Apple menu > About This Mac**; the Apple Silicon build runs natively and does not require Rosetta.
+## Desktop
 
-## Building from Source
+Use the desktop app to experiment with an individual workflow, run it manually
+and debug it on your computer. The app can't serve workflow endpoints or host
+web apps. For those features, use Studio Server, even when working locally.
 
-### Prerequisites
+Open [Download Rivet](../download.mdx) and choose a **Stable** release for your computer.
 
-To build and run Rivet from source, you will need:
+- **Windows** — run the installer and follow the prompts.
+- **macOS** — check **Apple menu → About This Mac**. Choose **Apple Silicon** for an Apple chip or **Intel** for an Intel processor. Open the disk image and drag Rivet to Applications.
 
-- Rust (use [rustup](https://rustup.rs/))
-- Node.js 22.21.1 or another compatible Node 22 runtime
-- the checked-in Yarn release (`packageManager` currently points at Yarn 4.17.1)
-- On Windows, Visual Studio Build Tools with the Windows SDK. Tauri needs
-  `RC.EXE` on `PATH`, so use Developer PowerShell for Visual Studio or another
-  shell where the Windows SDK tools are available.
+Choose a **Developer** build only if you need changes that haven't reached the stable release.
+To build Rivet yourself, follow the [source setup](https://github.com/valerypopoff/rivet2.0#getting-started-with-local-development).
 
-### Install
+## Next step
 
-A [blobless clone](https://github.blog/2020-12-21-get-up-to-speed-with-partial-clone-and-shallow-clone/) is recommended to download the repository more quickly. After cloning the repository, install the dependencies with `yarn`:
-
-```bash
-git clone --filter=blob:none git@github.com:valerypopoff/rivet2.0.git
-cd rivet2.0
-yarn install --immutable
-```
-
-### Build & Run
-
-```bash
-yarn dev
-```
-
-This will build and run the application in development mode.
-
-To build the desktop app frontend package without launching Tauri:
-
-```bash
-yarn workspace @valerypopoff/rivet-app run build
-```
-
-To build package-consumer artifacts for wrappers that vendor this checkout:
-
-```bash
-yarn build:packages:local
-```
-
-Once running, proceed to [Setup](./setup.md)!
+[Connect a model provider](./setup.md) or [run a text node](./first-ai-agent.md#run-a-text-node)
+without credentials.

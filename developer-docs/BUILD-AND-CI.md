@@ -1653,7 +1653,10 @@ Use a patch for compatible fixes and a minor bump for compatible features.
 Assess what each host exposes. For example, `callParent` adds a capability to
 the Node WebSocket host and Studio Server. Desktop previews and the App
 Executor can ship fixes from the same changeset without offering iframe
-parent calls. Updates to existing documentation pages can ship as a Docs patch.
+parent calls. Cross-site sign-in for private web apps is a Studio Server
+feature, so it bumps the five server workspaces together. Updates to existing
+documentation pages can ship as a Docs patch. A new collection of guides
+with reorganized navigation warrants a Docs minor release.
 
 | Release track | What to update and verify |
 | --- | --- |

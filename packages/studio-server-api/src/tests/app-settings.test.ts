@@ -1075,6 +1075,9 @@ test('Web app auth settings ignore environment values until saved', async () => 
     assert.equal(defaultSettings.clientSecretConfigured, false);
     assert.equal(getWebAppAuthMode(), 'ui-gate');
 
+    const unsupported = await writeWebAppAuthSettings({ mode: 'surprise' });
+    assert.equal(unsupported.mode, 'ui-gate');
+
     await writeWebAppAuthSettings({
       mode: 'none',
     });
@@ -1107,7 +1110,11 @@ test('Web app auth settings fail closed when the stored settings row is invalid'
       clientId: 'client-id',
       clientSecret: 'client-secret',
     };
-    for (const row of [{ ...valid, mode: 'surprise' }, { ...valid, provider: 'unknown' }, { version: 1, mode: 'oauth' }]) {
+    for (const row of [
+      { ...valid, mode: 'surprise' },
+      { ...valid, provider: 'unknown' },
+      { version: 1, mode: 'oauth' },
+    ]) {
       await replaceSettingsRow(backend, webAppAuthSettingsRepository, row);
       await webAppAuthSettingsRepository.refresh();
       assert.equal(resolveWebAppOAuthAccess('published', null, ['*@*']), null);

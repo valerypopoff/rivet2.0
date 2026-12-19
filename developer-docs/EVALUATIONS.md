@@ -15,7 +15,11 @@ CLI and ordinary remote Evaluation adapters are unchanged. See
 [Hosted Evaluations](./studio-server/kubernetes.md#hosted-evaluations) for deployment
 and predecessor-rollback details.
 
-`@valerypopoff/rivet2-evaluations` is the single evaluation engine for the Rivet app, CLI, and host integrations. It replaces the retired Trivet package. Public user-facing behavior is documented under `packages/docs/docs/evaluations.md` and `packages/docs/docs/user-guide/`; this file owns implementation and host-integration invariants.
+`@valerypopoff/rivet2-evaluations` runs evaluations in the app, CLI and host
+integrations. The [Evaluations overview](../packages/docs/docs/evaluations.md)
+helps users choose a test. The editor's help link opens
+[Results and baselines](../packages/docs/docs/user-guide/evaluations.md) at
+`/user-guide/evaluations`. Keep both routes when reorganizing the guide.
 
 ## Ownership boundaries
 

@@ -4,7 +4,7 @@ This package contains the Docusaurus documentation site for Rivet 2.
 
 The docs should describe the current Rivet 2 package and app shape:
 
-- User Guide pages, especially the introduction, are for desktop app users; introduce Rivet as a visual low-code tool for AI and non-AI workflows, quick experiments, production workflows, and the optional self-hosted web-app form through Rivet Studio Server, while runtime package, CLI, source-checkout, and wrapper embedding details belong in the API Reference
+- The [User Guide](docs/introduction.md) starts with Studio Server in the browser. Label features that require Studio Server and link to the API and CLI references for integrations.
 - public runtime packages: `@valerypopoff/rivet2-core`, `@valerypopoff/rivet2-node`, `@valerypopoff/rivet2-evaluations`, and `@valerypopoff/rivet2-cli`
 - desktop/editor package: `@valerypopoff/rivet-app`
 - Node executor package: `@valerypopoff/rivet-app-executor`
@@ -104,20 +104,38 @@ and the landing module rather than importing the editor's global app styles.
 
 ### Keeping user guides current
 
-Verify workflow instructions against the owning UI and runtime before changing
-them. In particular, review `working-with-projects.md`, `working-with-graphs.md`,
-`recordings.md`, `subgraphs.md`, and `studio-server.mdx` when their menus, status
-labels, or publication semantics change. Keep the Subgraph node reference in sync
-with the guide. Distinguish captured endpoint dependencies from live web-app
-dependencies, and desktop/browser storage from Studio Server's PostgreSQL/S3.
-Document visible behavior rather than internal protocols or planned features.
+Use `sidebars.js` to group pages by task. Keep one walkthrough per task, show
+the expected result and link to reference pages for exhaustive settings. Check
+labels against the editor and examples against the runtime. Flag data loss,
+access, provider costs and retry risks where the reader makes the decision.
 
-The November 2026 refresh covers full-text/Subgraph search, fresh one-click
-bundle downloads, project relationships and connection maps, compact recording
-cards and diagnostics, sub-run sorting, retained playback names, and endpoint
-history. Validate documentation changes with `yarn test:docs`, a production docs
-build, and browser checks of affected routes. Keep generated site, search index,
-and browser artifacts out of Git.
+Start with the Studio Server path for workflows and agents, including servers
+on localhost. Distinguish the server project sidebar from the graph tree in
+the editor. Give desktop steps for file-based experiments and debugging where
+they differ. Check both the hosted file menu and the desktop menu before
+describing a command as desktop-only.
+
+Show the [node or profile's key source](docs/getting-started/setup.md) first.
+Keep server variables in the administrator guide. Distinguish the Browser
+executor from opening the editor in a browser. Mention editor drafting keys
+and plugin-specific credentials only for the features that use them.
+
+Keep deployment in `studio-server.mdx`. Put bundle operations, endpoint
+publication, schedules, analytics and server settings in their dedicated
+guides. Cover forms and chat in `rivet-web-apps.md` and the parent website in
+`embed-web-apps.md`. Distinguish captured endpoint revisions from live web app
+dependencies, and local evaluation storage from a shared server library.
+
+Preserve published routes and update incoming links when moving sections.
+Check the editor's [help URLs](../app/src/utils/documentationUrls.ts) and
+[plugin links](../app/src/plugins.ts) too. The site build rejects missing
+internal pages and anchors, but it can't follow links from the app.
+
+From the repository root, run `node scripts/checks/check-doc-links.mjs`,
+`yarn test:docs` and `yarn docs build`. Use `yarn docs serve` to check the
+affected pages, sidebar and search under `/rivet2.0/`. For Node Reference
+edits, also run `yarn test:style` to verify registry coverage and Graph
+Builder help. Keep generated site files and browser artifacts out of Git.
 
 ### Search
 
@@ -131,7 +149,7 @@ updates, and retain page/doc indexing, result paths, and `mod+k` keyboard
 focus. Search terms are highlighted after navigation. The static search index
 is generated into the ignored `build/` output; never check it in. The normal
 production build runs `check:search-bundle`, which verifies the hashed index,
-the root-routed node-reference entry, and the full-results page.
+the editor's User Guide, Evaluations and Subgraph links, and the full-results page.
 
 ### Installation
 

@@ -1,32 +1,35 @@
 ---
-title: 'Live Debugging'
+title: Debug a live run
+sidebar_label: Live debugging
 ---
 
-## Currently Executing Nodes
+Start with the first node whose output differs from what you expected.
+Check its input wires before changing anything downstream.
 
-During the execution of a graph, the nodes that are currently executing will be highlighted in orange. For nodes that implement it, you can zoom in and examine the partial output (such as streaming data from an LLM) by hovering over the node.
+## Follow a run
 
-## Currently Executing Graphs
+1. Click **Run**. Active nodes are highlighted. A spinner in the graph tree
+   shows which graphs are running, including subgraphs.
+2. Select a running graph. Zoom in on a node to see its output. Streaming nodes
+   can show a partial answer while they run.
+3. Copy or expand the output to inspect the full value. To display elapsed time
+   when available, enable **Rivet settings → Graphs → Show node run durations**.
 
-When a graph is executing, such as when using subgraphs, a spinner will be shown beside the graph in the Graphs list. You can click on the graph to view it and its current data, such as the currently executing node.
+### Execution picker
 
-## Node Output Data
+For a loop or repeated call, use the number above the output to select an
+invocation. To find the exact call across several graphs, open [Run Activity](./features/run-activity.md)
+and select **Locate on canvas** on its row.
 
-For each node, after its execution, the output of the node will be shown below the node. You can see exactly what data was output from the node.
+## Pausing and aborting
 
-### Execution Picker
+**Pause** lets current nodes finish and holds back new ones. Choose **Resume**
+to continue. **Abort** stops the run. Calls that have already reached an
+external service can still take effect.
 
-When a node runs multiple times, such as during a loop or repeated Subgraph
-calls, use the numeric picker above its output to inspect each invocation.
+## Try a fix
 
-For a larger run, open [Run Activity](./features/run-activity.md) and use a row's
-**Locate on canvas** action. It selects the exact graph run and node invocation
-represented by that row. A managed Studio Server [Remote Debugger](./remote-debugging.md)
-also lets you choose among its retained runs. Use [recordings](./recordings.md)
-for durable history after live execution data is no longer available.
-
-## Pausing and Aborting
-
-You may pause the current execution of the graph by clicking **Pause** in the top right. Any currently executing node will finish, but no new nodes will start executing. This is useful for examining the current state of the graph, without entirely aborting it.
-
-To abort the current execution, click **Abort** in the top right.
+- If a node was skipped, [trace the branch](./control-flow.md).
+- If a value has the wrong shape, check its [data type](./data-types.md).
+- To retry only the affected steps, use [Run from here](./executing-ai-chains.md#run-from-here).
+- To inspect a past run without repeating it, [load a recording](./recordings.md).

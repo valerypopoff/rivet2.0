@@ -1,47 +1,19 @@
 ---
+title: Google plugin
 sidebar_label: Google
 ---
 
-# Google Plugin
+For Gemini, choose Google and the [API key source](../../../getting-started/setup.md)
+on [LLM Chat](../../../node-reference/llm-chat.mdx) or its **LLM Profile**.
+The plugin is only needed for the legacy chat node.
 
-The Google plugin allows you to use Vertex AI to access models like Gemini.
+## Chat (Google) Node
 
-:::info
+For an existing **Chat (Google, Legacy)** node, install the Google plugin.
+It can use `GOOGLE_GENERATIVE_AI_API_KEY` on the
+[server](../../server-settings.md#environment-variables) or **Google API Key**
+under **Rivet settings → Plugins settings** in the editor.
 
-You must use the [node executor](../../executors.md) to use the Google plugin in the Rivet UI. You may also use the plugin when embedding Rivet in your own application.
-
-:::
-
-## Configuration
-
-Before you start, you must create a service account key. The service account key is a JSON file that you download, and then set the env variable `GOOGLE_APPLICATION_CREDENTIALS` to the location of. See [Google's "Install the Vertex AI client libraries"](https://cloud.google.com/vertex-ai/docs/start/client-libraries) article.
-
-Then, you must add your GCP Project ID, Region, and the location of your application credentials to the Rivet settings panel, once the Google plugin has been enabled. See [Settings](../../../getting-started/setup.md) for more information.
-
-## Nodes
-
-### Chat (Google) Node
-
-The Chat (Google) node allows you to use the Google Vertex API to generate text.
-
-#### Inputs
-
-| Title  | Data Type                                                    | Description                                       | Default Value | Notes                                                                                                               |
-| ------ | ------------------------------------------------------------ | ------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Prompt | `string` or `string[]` or `chat-message` or `chat-message[]` | The messages to send to Google to get a response. | (Required)    | Google models do not support a separate system prompt. System prompts will be converted to Assistant prompts. |
-
-#### Outputs
-
-| Title    | Data Type | Description                      | Notes |
-| -------- | --------- | -------------------------------- | ----- |
-| Response | `string`  | The response message from Google |       |
-
-#### Editor Settings
-
-| Setting     | Description                                                                                                            | Default Value | Use Input Toggle | Input Data Type |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------- | ------------- | ---------------- | --------------- |
-| Model       | The Google model to use for the request (Gemini Pro, Gemini Pro Vision, etc)                                           | gemini-pro    | Yes              | `string`        |
-| Temperature | The sampling temperature to use. Lower values are more deterministic. Higher values are more "creative".               | 0.5           | Yes              | `number`        |
-| Top P       | Alternate sampling mode using the top X% of values. 0.1 corresponds to the top 10%.                                    | 1             | Yes              | `number`        |
-| Use Top P   | Whether to use the Top P sampling mode.                                                                                | false         | Yes              | `boolean`       |
-| Max Tokens  | The maximum number of tokens that the model is allowed to return. When hitting the max tokens, the response will be cut off. | 1024          | Yes              | `number`        |
+The plugin's project ID, region and application credentials fields are
+deprecated. Existing Vertex AI setups can depend on them. Check the
+executor's configuration before removing those settings.

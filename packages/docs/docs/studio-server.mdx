@@ -2,521 +2,147 @@
 id: studio-server
 title: Deploy Rivet Studio Server
 sidebar_label: Deploy Studio Server
+description: Start Rivet Studio Server with Docker Compose, sign in, configure storage, and prepare a production deployment.
 ---
 
 # Deploy Rivet Studio Server
 
-Rivet Studio Server runs the editor in your browser and lets you manage projects,
-publish workflow endpoints and web apps, schedule runs, and inspect recordings
-on your own host. For everyday editing, see
-[project-wide search](./user-guide/working-with-graphs.md#searching-a-project),
-[project relationships and bundle maps](./user-guide/working-with-projects.md#project-status-and-relationships-in-studio-server),
-and [recordings](./user-guide/recordings.md).
+Use Docker Compose to run Rivet on one machine. For a shared server, see
+[staging and production](#staging-and-production). If you already run Studio
+Server, [check the upgrade steps first](#move-an-existing-installation).
 
-## Upload a project bundle
+## Start a local server
 
-Right-click the workflow library or a destination folder and choose **Upload
-bundle**, beside **Upload project**. Select an extracted bundle folder or its ZIP
-archive containing `rivet-bundle.json`. Bundle contents must fit within 64 MiB.
+Install **Git**, **Node.js 24** with Corepack, and **Docker** with Compose v2.
+Start Docker with Linux containers enabled, then run these commands in a terminal.
 
-Rivet imports the projects and their datasets together into a new folder. Existing
-projects are not overwritten. You can then move or rename any imported project;
-references within the bundle continue to work. Imported projects are unpublished,
-and their Subgraphs use the imported saved-latest drafts. Publish endpoints as
-needed afterward. Plugin installations, credentials and server settings are not
-included in project bundles.
-Disabled nodes, unused library templates and saved variants can retain targets
-outside the exported bundle. Supply or select those targets before activating
-that configuration; imported internal targets are remapped automatically.
+```bash
+git clone --branch main https://github.com/valerypopoff/rivet2.0.git
+cd rivet2.0
+corepack enable
+yarn install --immutable
+yarn studio-server:dev:local-storage
+```
 
-If an old bundle contains several versions of the same project, download it again
-with one bundle-wide version choice before uploading. If the upload loses its
-connection, refresh the tree before retrying: it may already have completed, and
-uploading again creates another folder.
+On the first run, Rivet builds the server, starts private PostgreSQL and MinIO
+containers, and generates missing credentials in `.env` at the repository root.
 
-## Follow a bundle run across editor tabs
+1. Wait for **Rivet started** and open the printed address, usually `http://127.0.0.1:8080`.
+2. Sign in with the value of `RIVET_KEY` from `.env`.
+3. Open **Settings → Storage** to check the database and object store. For a
+   readiness check, request `/readyz` on the same address and expect HTTP `200`.
 
-Open the bundle projects you want to inspect, then run a graph in any member.
-When a Subgraph calls another open member, that member's tab shows its own node
-outputs and execution activity. You can switch tabs while the caller is still
-running; there is no need to connect Remote Debugger. This works in Browser and
-Node execution modes in Rivet Server and in opened desktop bundles.
+**Keep `.env` private and back it up.** Rivet needs the same credentials and
+encryption keys when it reopens the Docker volumes.
 
-Only called projects in the same bundle receive new data; closed tabs are not
-opened automatically. Abort, pause and user-input controls stay with the project
-that started the run. A tab running its own execution, observing Remote Debugger
-or displaying a loaded recording keeps that display. If it becomes free halfway
-through the caller's run, it waits for the next run rather than showing an
-incomplete execution history. Save dependency edits before running the caller:
-showing live results does not change which saved dependency version is executed.
-Open the tabs before starting the run. Reopening a tab, rebinding its file or
-moving it between bundles during execution makes it wait for the next run; old
-results are not attached to its new tab binding.
+### Stop or restart
 
-## Record structured workflow events
+Run this command from the repository root to stop the server and keep its data.
 
-Enable **Event recording** in **Settings → Workflow events** and select **Save**.
-Set **Days retained** in the same tab to choose how long events remain available
-(1–3650 days, default 30). Save applies both settings without restarting. Reducing
-retention allows older events to be deleted by background cleanup.
-Then use the [Record Event node](./node-reference/record-event.mdx)
-to save a named JSON object from a Server-executed workflow. Expand **…** below
-the project tree and open **Workflow events** to filter stored observations, browse their data, count
-events or count distinct values such as user IDs. Summary results can be grouped
-by up to two fields. No database schema setup is needed for your event fields.
+```bash
+yarn studio-server:dev:local-storage -- --stop
+```
 
-Choose the time period beside **Run query** or **Run report**, just above the
-results. Select **Last** and enter a number of hours, days, weeks or months. For
-example, **Last 7 days** covers the 168 hours ending when you click Run.
-Each new run or export counts back from the current time.
-
-Switch to **Exact dates** to reuse the local start and end times of the last
-run. For example, if you run **Last 2 hours** at 12:23 and switch at 13:00,
-the inputs still show 10:23 and 12:23. The end time is exclusive.
-If you select a new period and switch before running it, the range ends
-when you switch. Switching back to **Last** restores the amount and unit.
-Saved queries and reports remember the active period. Results show
-timestamps in UTC to the minute. CSV exports retain the full timestamps.
-
-To compare periods, choose **Split by time** and select **Minute**, **Hour**,
-**Day**, **Week**, **Month** or **Year**. Run the query or report again.
-For example, choose **Last 1 month** and **Week** to get weekly event counts
-in Summary. Weeks start on Monday in your local time zone. Only events within
-the selected range contribute, so the first and last weeks can be partial.
-For the same reason, **Last 24 days** ending at noon can show 25 calendar
-dates when split by day. The daily event counts still add up to the total.
-Choose **No split** to return to one result for the whole period.
-
-Each bucket repeats the calculation independently. In Entity analytics,
-each player can contribute once per week to a weekly average. Intervals
-and Combine matches stay within one bucket. Raw Events adds the bucket
-to each row. Saved queries, reports and CSV exports keep the selected split
-and time zone.
-
-Fields marked **Data:** come from the recorded payload. For example,
-**Data: projectId** can differ from Rivet's **projectId**. A numeric field
-still supports comparisons such as **greater than** if some events contain
-null. If a field mixes numbers and text, set its type under **Custom fields**
-or in the relevant Combine source.
-
-Click the **Choose columns** icon at the left of the Events table header to
-show or hide the column picker. Select fields and drag them to reorder the table.
-You can also hide Time, Event or Project. Event details remain available with
-any column selection, and saved queries remember your selected columns.
-
-**Run result** and **Run time** describe the completed root workflow that emitted
-each event, including events from its Subgraphs. They become available after the
-run settles. Results are Successful, Failed or No final result; Not available yet
-means there is no confirmed result, not a failure. Run time matches Run Activity.
-You can filter and group by these fields; duration filters and CSV use milliseconds.
-Select **Run query** again to see newly completed runs. Existing pages and one CSV
-export keep a consistent view of these results. Older events may remain unknown.
-
-Select the **Download CSV** arrow beside **Run query** to export all events matching the current query with
-your selected columns, or the displayed time, group and count columns in Summary mode. The button
-shows a loading indicator and downloads the file automatically when ready.
-Closing the explorer cancels the export. Large exports are limited to 32 MiB
-and two minutes; incomplete exports produce an error instead of a partial file.
-Narrow the query if an export exceeds those limits or the summary group limit.
-
-To reuse a query, enter a **Query name** and select **Save query**. It is saved
-on this Rivet Server and remains available after refreshing or returning from
-another browser. Select it under **Saved queries**, then select **Run query**
-to fetch results. You can update or delete a saved query; deleting it does not
-delete events. Select **Unsaved query** to save the current form as another query.
-If someone else changed the same query, select it again to load their version
-or choose **Unsaved query** to keep your edits as a separate copy.
-
-On servers that advertise **Combine events**, a third view lets you put fields
-from several events on the same row. For example, select `order_created` as the
-base source and `payment_attempt` as the second source. Choose **Fields I choose**,
-map the order ID from each source, and select a total from the order and a status
-from the payment. Use **Same workflow run** instead when the run itself is the key.
-
-**Latest recorded** shows the last matching payment. Its match count still
-includes earlier attempts. Choose **One row per match** to see each payment, or
-**Require a match** to omit orders with no payment. A source condition decides
-which events can match. A result condition filters the resulting rows.
-An empty match means no qualifying event was *recorded* in that date range.
-Hover over a payload value to check its type. For example, text and boolean
-values can both appear as `false`. **No match** means the source had no matching event.
-**Missing** means the event matched but did not have that field.
-
-Saving a Combine query preserves its definition and time period. **Run query** reads
-the current data. **Download CSV** makes one fresh read and exports every
-matching row, including later display pages. If the server asks you to narrow
-a query, reduce the date range or choose a more specific event source.
-
-Logging failures show a node warning and `recorded: false`; they do not stop the
-workflow. Counts describe events successfully stored, so they are not a complete
-delivery audit. The switch is saved for the server and applies without a restart.
-Disabling it stops new events and preserves existing history. The node requires
-Server Node execution; Browser execution does not save events.
-
-### Build an entity report
-
-Choose **Entity analytics** to give each player, session or other entity one
-contribution per group. Define each entity by its ID field, then edit the
-highlighted words in **Report**. For example, if Player uses `thread.userId`
-and Story uses `story.id`, you can build this sentence.
-
-> For each **Story**, find the **highest value** of **thread › currentScene**
-> for each **player**, then calculate the **average** across players.
-
-Select **Overall** to choose a grouping. Change **player** to a session
-entity to count each attempt separately. Select **Run report** to see the
-results. Entity definitions and saved reports are shared on the server.
-
-Use **Choose columns** at the left of the report table to hide or reorder
-the grouping, measurement and number of contributions. Drag a column to
-move it. The CSV follows the visible columns in order. Save or update the
-report to keep this layout. If the calculation adds or removes a column or
-you switch between entities, events and intervals, the report shows all
-available columns. Undoing that change brings back
-your previous layout unless you've already chosen a new one.
-
-Opening a saved report suggests fields from its event name and time range
-without running the report. **Find fields** refreshes the suggestions from
-up to 32 recent events and lists up to 256 paths. If a field is missing from
-the sample, add its path under **Custom fields**.
+Run `yarn studio-server:dev:local-storage` again to start it. If port 8080 is
+busy, set `RIVET_PORT=8081` in `.env` before starting. This override applies
+to every installation using that file.
 
 ## Installation options
 
-Rivet Server uses PostgreSQL and S3-compatible object storage. Docker Compose or
-Kubernetes can deploy the same application; Kubernetes is not required.
-The desktop editor and standalone graph runtimes do not require Kubernetes.
+**Local storage** runs PostgreSQL and MinIO on the Docker host. This is the
+simplest choice for one machine. Keep backups off the host.
 
-On one VM, use local-storage with PostgreSQL and MinIO running in private Docker
-containers. For clustered production, use the same application chart
-with external PostgreSQL and S3-compatible services. Single-machine installation
-does not provide high availability: keep recoverable backups off the VM.
+**External storage** requires a dedicated PostgreSQL database and an existing
+S3-compatible bucket that the containers can reach. Switching commands does
+not transfer existing data.
 
-With Docker/Compose running, `yarn studio-server:dev:local-storage`
-builds the server, provisions PostgreSQL/MinIO and starts Rivet automatically,
-without starting Kubernetes. It adds missing local credentials to private `.env`
-once, preserving the existing file; by default use its `RIVET_KEY` to sign in at the printed local address.
-The database and object-store containers have private networking and durable
-volumes. Do not replace the credential file while keeping those volumes.
-Local-storage credentials are shared across tiers:
-`RIVET_LOCAL_POSTGRES_PASSWORD`, `RIVET_LOCAL_S3_ACCESS_KEY_ID` and
-`RIVET_LOCAL_S3_SECRET_ACCESS_KEY`. Each tier still has separate containers and
-data volumes. Older tier-prefixed values are preserved on upgrade when they agree;
-conflicting old passwords require explicit configuration, not automatic replacement.
+For a fresh development installation with external storage, follow the local
+setup through `yarn install --immutable`. Use the [configuration example](https://github.com/valerypopoff/rivet2.0/blob/main/deploy/studio-server/.env.example)
+to set a random `RIVET_KEY` of at least 32 characters and your `RIVET_DEV_DATABASE_*`
+and `RIVET_DEV_STORAGE_*` values in `.env`. Start the server with this command.
 
-For the six `dev|staging|prod:local-storage|external-storage` commands, configure the same `.env` using
-`deploy/studio-server/.env.example`, then use
-`yarn studio-server:prod:external-storage -- --manifest <promoted-manifest> --confirm rivet-prod-external`.
-External-storage never provisions local substitutes. Production local-storage
-has the same promoted-release safety gates. Public TLS/routing and
-backups still require deployment configuration.
+```bash
+yarn studio-server:dev:external-storage
+```
 
-Default browser ports are dev **8080**, staging **8082**, and production **8083**;
-set shared `RIVET_PORT` to override the browser port for any of the six commands.
-Tier-specific port variables are no longer used. Two installations cannot use
-the same host port simultaneously.
-The Docker listener is loopback-only. Stop without deleting data with, for example,
-`yarn studio-server:dev:local-storage -- --stop`. Staging/production require their
-installation confirmation when stopping as well as starting.
+For a multi-machine deployment, follow the [Kubernetes guide](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/kubernetes.md).
 
-If startup fails after some application services start, Rivet attempts to drain
-them while keeping storage available. It does not reset data or automatically
-roll back a migrated schema. Follow the supported stack guide to recover the same
-installation; do not delete its private deployment state or replace its keys.
+## Staging and production
 
-All six commands deploy the same Rivet application. Local-storage ignores external
-connection settings and uses private PostgreSQL/MinIO; external-storage uses
-only the selected tier's external connections. Settings are prefixed by
-`RIVET_DEV_`, `RIVET_STAGING_` or `RIVET_PROD_`, except shared local-storage credentials,
-browser-port and UI-auth selection. You do not need to edit a storage-mode switch or swap environment files.
+The local commands build from source. For staging or production, obtain a
+**Docker release manifest** for the exact images and commit you plan to deploy.
+Staging accepts a candidate or promoted manifest. Production requires a
+promoted manifest that identifies the currently installed release on upgrades.
 
-Set `RIVET_SERVER_UI_AUTH_MODE=key` (default) or `oauth` in the shared `.env`.
-For a fresh installation, start with key mode, configure **Settings → OAuth**
-and the administrator-email allowlist in **Settings → Server UI access**, then
-select `oauth` and restart. OAuth without complete settings or an allowed email
-denies access; it does not fall back to key login. Keep `RIVET_KEY` in either mode
-for internal authentication. Development-auth bypass flags are not forwarded.
+1. Use a clean checkout of the manifest's commit and run `yarn install --immutable`.
+   Prepare a separate [Docker installation](https://github.com/valerypopoff/rivet2.0/blob/main/deploy/studio-server/README.md#production-docker)
+   for each environment. For external storage, fill in the `RIVET_STAGING_` or `RIVET_PROD_` settings in `.env`.
+2. Choose the Bash command for your environment and storage. Replace the
+   example filename with your manifest path. If you set a custom Compose
+   project name, use that name for `--confirm`.
 
-The [supported stack guide](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/server-stack.md)
-covers Docker startup, optional Kubernetes deployment, private `.env` credentials,
-promoted release manifests, installation and upgrades. Release tiers retain schema migration, release identity
-and recovery checks. Configure a TLS gateway before exposing the server.
+   **Staging with local storage** (default port `8082`)
 
-**Settings → Storage** shows PostgreSQL/S3 connections read-only, with secrets
-hidden. There is no Local folders option: local-storage uses private PostgreSQL
-and MinIO; external-storage uses the services you provide. The panel explains how
-to configure the selected tier's connections in `.env` and start its
-`external-storage` command. Starting another deployment does not move existing
-data—keep the original data and keys until a supported transfer is verified.
+   ```bash
+   yarn studio-server:staging:local-storage -- \
+     --manifest candidate.json --confirm rivet-staging-local
+   ```
 
-In **Settings → Deployment**, **Concurrent runs per execution replica** controls how
-many published endpoint, web-app and scheduled runs each execution worker can
-accept. Save an integer from 1 to 10,000; workers pick it up automatically without
-a restart. Running work finishes normally when you lower it. While full, workers
-use the usual overload response. This changes concurrency, not CPU, memory or the
-number of workers, so a higher number does not guarantee faster processing.
+   **Production with local storage** (default port `8083`)
 
-The setting persists through upgrades and is separate for each installation.
-**Saved** confirms the setting was stored; synchronization across workers can take a few
-seconds and longer during an outage. This control is available only on supported
-replicated deployments with enforced admission.
+   ```bash
+   yarn studio-server:prod:local-storage -- \
+     --manifest promoted.json --confirm rivet-prod-local
+   ```
 
-HTTP uploads have a separate limit: each server process reads up to four request
-bodies at once. Short bursts can wait in a queue of up to 64 requests for one
-second. If the queue or input-memory budget is full, the request receives `503`
-with `code: "body_capacity_exhausted"` and `Retry-After: 1` before its workflow
-starts. Increasing execution concurrency does not raise these upload limits.
-An oversized body receives `413`; a stalled upload receives `408`. A network
-failure after execution starts is different and can leave the run outcome
-uncertain, so do not automatically resubmit such a run.
+   <details>
+   <summary>Commands for external storage</summary>
 
-**Settings → CPU and RAM monitoring** shows background resource observations
-for execution and editor/dashboard replicas. Use the **Resource view** switcher
-to choose a role and the period buttons to inspect up to seven days of history.
-Charts show CPU and RAM usage; detail cards show the selected role's monitoring
-sessions and any reported reservations or limits. A server-process restart starts
-a new session, so session counts are not live replica or Kubernetes Pod counts.
-Process-only RSS readings are labelled separately from whole-container memory.
-Monitoring does not change resources or execution concurrency.
-CPU is displayed in millicores: **1000m = 1 CPU core**. Hover over chart points
-to inspect timestamps and values. The selected period only includes observations
-actually retained by the server; choosing seven days does not create older data.
-If historical data cannot be refreshed, the UI keeps available observations and
-shows a warning rather than presenting an incomplete history as complete.
+   ```bash
+   yarn studio-server:staging:external-storage -- \
+     --manifest candidate.json --confirm rivet-staging-external
+   ```
 
-### Move an existing installation
+   ```bash
+   yarn studio-server:prod:external-storage -- \
+     --manifest promoted.json --confirm rivet-prod-external
+   ```
 
-Do not replace a running file/SQLite installation with the new images in place.
-Export or transfer data with its previous working release first. Keep old data
-and encryption keys until the new server is verified.
-The [upgrade instructions](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/server-stack.md#upgrading-older-installations)
-identify the last revision with the offline importer and its verification guide.
+   </details>
 
-Old file/SQLite Compose, bare-host and tunnel server launch commands are retired. Existing
-running containers are not stopped or deleted by this change.
+3. Check readiness and sign in on the host. Docker listens on loopback.
+   Before allowing remote access, configure an [authenticated HTTPS gateway](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/access-and-routing.md)
+   and keep the database, object store and internal API private. To use
+   [OAuth](./user-guide/server-settings.md#sign-in-with-oauth), set up administrator access first.
 
-## Schedule useful work
+To stop staging or production, replace `--manifest` and its filename with
+`--stop`. Keep the same `--confirm` value.
 
-Open **Scheduled runs** (calendar icon, just above **Settings**) at the bottom of
-the project sidebar and choose **+ Add scheduled run** to open its separate editor.
-The sidebar shows how many schedules are enabled; paused or completed one-time
-schedules are not counted, and no badge is shown when none are enabled.
-Give it a name, optionally describe it, select a project and
-choose **Saved latest** or **Published**. Rivet runs that version's **Main Graph**:
-latest means its saved state at execution time, not unsaved editor changes.
-Publishing is not required for Saved latest. Project moves/renames retain the
-schedule's project identity; deleting the project or its main graph makes runs fail.
-The project picker works like the Subgraph node's **Other projects** picker:
-expand folders to browse nested projects, or type a project name or folder path
-to find projects even in collapsed folders. Dropdown project rows show their paths;
-the selected field shows the project name on one line, with its path on hover.
-Select a project with the mouse or arrow keys and Enter. Folder rows only expand
-or collapse and cannot become a run target. The details section places Name beside
-Project and Description beside Version; these fields stack on narrow screens.
-The footer stays visible while the form scrolls: Preview is on the left and the
-blue **Save** button on the right. Use the header's close button to discard changes.
-**Save** becomes available only after you change the form; reverting all edits
-disables it again. Previewing does not count as a change.
-Saving or closing returns to the run list; editing an existing schedule also
-opens the separate editor.
-New schedules start enabled. Use **Pause** or **Unpause** in the scheduled runs
-list to control automatic execution; editing a paused schedule does not enable it.
-Paused schedules have a darker, dashed-border card and a status pill; enabled
-schedules have no status pill. The non-overlap hint appears under Execution.
-If an older schedule shows **Unavailable project** despite the project still
-existing, edit the schedule and reselect its project before saving.
+## Move an existing installation
 
-Choose once, interval, daily, weekly or monthly, with an IANA time zone such as
-`Europe/London`. **Preview next runs** shows the calculated times. Intervals use
-elapsed minutes from an explicit UTC/offset anchor. Missing daylight-saving times
-and monthly dates are skipped; a repeated daylight-saving time runs once. A
-one-time date that is ambiguous or nonexistent must be changed.
+Existing PostgreSQL and S3 installations use the built-in schema migration.
+Back up PostgreSQL and the corresponding objects together. Preserve `.env`,
+encryption keys and private deployment state. Check the [upgrade requirements](https://github.com/valerypopoff/rivet2.0/blob/main/deploy/studio-server/README.md#production-docker)
+before changing images. If startup fails, [recover the same installation](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/server-stack.md#ownership-startup-and-recovery).
+Schema changes do not roll back automatically.
 
-The optional input must be a JSON object passed to the graph's `input` port.
-Leave it blank to preserve Graph Input defaults; `{}` explicitly passes an empty
-object. Inputs can contain secrets, so protect your server and its backups. Turn
-**Record these runs** on to retain replays; the server's recording setting must
-also be enabled. Root and called-project recordings are linked in Run recordings.
-Run history remains available even when recording is off or fails.
+**Older file or SQLite installations** require an [offline transfer](https://github.com/valerypopoff/rivet2.0/blob/main/developer-docs/studio-server/server-stack.md#upgrading-older-installations)
+using the importer revision in the upgrade guide. Work from a frozen copy and
+keep the originals until you have verified the new server.
 
-The server must stay online, but your browser can be closed. Missed runs are
-skipped by default; **Catch up latest only** starts only the newest missed run.
-Rivet avoids ordinary overlap for a schedule and defaults to one scheduled run
-at a time across the server. A run waiting for capacity is skipped after 15 minutes
-in the queue, including catch-up runs; downtime before catch-up is queued does
-not count toward that limit. Scheduling continues to track due work while other
-runs are busy. Rivet supports a **Maximum run duration (minutes)** of 1–1,440
-minutes, including preparation.
-At that limit, the server cancels the run; it cannot undo external side effects.
-Provider credentials, runtime libraries and other server execution settings
-still apply. Interactive User Input nodes
-cannot wait for a browser and fail in scheduled runs.
+## After installation
 
-Use **Pause**, **Edit**, **Run now** or the trash icon in the card's top right
-as needed. **Recent runs** shows the available history count and starts collapsed;
-expand it to inspect runs and use the **Open recording** link for a replay.
-Choose **10**, **20**, **50** or **100** runs per page and use **Previous** / **Next**
-to browse the available history (up to 300 runs).
-Active runs appear before completed history, so long-delayed work remains easy
-to find and cancel.
-Deleting a schedule cancels pending work but does not stop an already-running
-graph; use **Cancel run**
-for that. A failed/interrupted execution is not retried automatically: external
-side effects may already have happened. Inspect it before choosing **Retry run**,
-which uses that run's input/settings snapshot and warns about repeated effects.
-Even with cancellation, external side effects cannot be undone.
-If execution finishes but its outcome cannot be stored, history eventually marks
-it interrupted, not failed. Its external work may have succeeded; check side
-effects before retrying.
-
-If an action times out or loses its response, retrying the unchanged action in
-the same page (including closing/reopening this modal) reuses its request identity
-instead of submitting another run. After a full page reload, review the refreshed
-schedules/history first. Do not retry an uncertain action more than 24 hours later.
-If the action was accepted but the list could not refresh, wait for reconnection;
-do not repeat it.
-
-Keep schedules and history in coordinated storage backups. Restoring local data
-under a different control identity pauses schedules until reviewed and enabled.
-A full clone containing the same control identity is indistinguishable from the
-original: keep test clones offline or pause their schedules before starting them.
-
-## Publish a workflow endpoint
-
-Open a saved project in the browser editor, select its **Main Graph**, then open
-**Project settings → Endpoint**. Choose an endpoint name and click **Publish**.
-The published route, `/workflows/<name>` by default, runs the saved project
-version captured by that publish. Saving more changes does not silently update
-it: use **Update** after reviewing the new draft.
-
-A captured endpoint release also retains the dependency revisions selected when
-you publish, including **Saved latest** dependencies. Later edits, republishing,
-or deletion of a dependency's working project do not change that release.
-Older history entries marked **Project only** lack this protection; update the
-endpoint after reviewing its dependencies to create a captured release.
-
-**Published endpoint revision history** lets you preview or restore an earlier
-endpoint revision. Restoring a captured revision reactivates its retained
-dependencies for execution. It does not restore deleted projects into the project
-tree, overwrite saved drafts, or change the separately published web apps.
-History preview opens captured projects read-only; use **Exit history preview**
-to return to the ordinary project tree. **Unpublish** closes the endpoint routes
-without deleting the saved project.
-
-The project summary and settings distinguish changes in the project itself from
-changes in referenced projects. Select the referenced-project count to open
-**Changes in referenced projects**. The [relationship links and connections map](./user-guide/working-with-projects.md#project-status-and-relationships-in-studio-server)
-also help you inspect which published endpoints or web apps use a project.
-
-To delete a project, open **Project settings → Danger zone**. Unpublish its endpoint and all web apps first. Deletion is permanent and also removes its saved datasets, published version history, and run recordings, so download a backup before confirming. Other projects or schedules that use it may stop working.
-
-Danger zone checks which other projects directly reference this project. When connections exist, it shows the
-project names and folder paths, whether each connection belongs to a saved draft, published endpoint, or published
-web app, and whether it uses this project's **Saved latest**, **Published**, or a legacy project reference.
-An incomplete check is clearly marked and can be retried. This is a read-only warning, not a deletion block;
-it excludes unsaved edits, archived version history, indirect dependencies, and scheduled runs.
-
-While the project is published, `/workflows-latest/<draft-name>` runs the latest _saved_ draft. The draft name can differ from the published endpoint name until you click **Update**. The settings dialog shows the latest route when there are unpublished changes. It is useful for testing, but it can change whenever the project is saved; use the published route for clients that need a reviewed version. The route prefixes can be changed in **App Settings → Workflow endpoints → Routes**, so use the paths displayed by your server.
-
-For a published endpoint, **Endpoint access** controls where _both_ the published and latest routes can be reached. **External** is the default, including for projects published before this control was added. **Internal network only** removes those routes from the external entry point; callers inside the server network can use the internal addresses shown in Project settings. For example, Docker Compose uses `http://api/internal/workflows/<name>` and `http://api/internal/workflows-latest/<draft-name>`; Kubernetes uses service-specific internal addresses instead. This setting takes effect immediately and does not publish draft changes. “External” describes network reachability, **not** anonymous access: the separate bearer-key requirement is under **App Settings → Workflow endpoints → Access control**. Keep that requirement enabled unless another trusted layer protects the routes.
-
-If someone saves the project after you open Project settings, a Publish, Update, or restore action that would capture executable content is rejected as stale. If someone changes its publication settings, any publication or access action from the older view is rejected. Nothing changes because of a rejected action. Refresh and review the current state, then explicitly try again if you still want the change. This prevents accidentally publishing a colleague's new draft. Moving or renaming a project in the editor keeps its published endpoint name and access policy; changing the endpoint name with **Update** changes its URL.
-
-### Follow an endpoint across projects
-
-Open **Run statistics** in the footer and select **Endpoints**. For example,
-if you unpublish `orders` from Project 1 and publish `orders` from Project 2,
-selecting `orders` shows retained runs from both projects. Choose a date range
-that spans the switch. The default view covers successful published runs
-from the last seven days.
-
-To compare the projects separately, switch to **Projects** or open **Run
-statistics** from a project's context menu. This view follows the project
-even if you rename its endpoint.
-
-Keep the old project unpublished if you need its history. Deleting the
-project removes its recordings, and the server's retention rules still apply.
-
-## Maintenance handover during server updates
-
-On servers configured for overlapping developer-backend upgrades, editing and
-debugging can continue while the replacement starts. An existing editor run stays
-on its original backend until it finishes; it is not automatically restarted.
-
-One backend handles bundle preparation. If you see **Maintenance handover in
-progress**, wait for the handover to finish. If a request lost its response,
-check the existing operation before retrying.
-
-This configuration protects planned backend updates, not node failure or every
-part of the developer UI. The single web server is a separate availability limit.
-
-## Publish a web app
-
-[Build a form or chat assistant](./user-guide/rivet-web-apps.md) and save the
-project. Each web app has its own URL, access settings, and published version.
-You can publish it independently of the project's workflow endpoint.
-
-1. Open **Project settings → Web apps** and find the app by name.
-2. Enter a unique URL name such as `chat-with-a-book`. Use letters, numbers, and hyphens. Names are case-insensitive and `auth` is reserved.
-3. If the server uses OAuth, [choose who can open the app](#choose-who-can-open-the-app).
-4. Click **Publish** and open the link shown below the app. Test it as a visitor before sharing it.
-
-The default published link is `/apps/chat-with-a-book`. To add it to a website,
-use that link as the iframe's `src`. Add `?storageScope=story-42` to give each
-story its own conversation and browser-backed Stored Values. See
-[embedding a web app in an iframe](./user-guide/rivet-web-apps.md#keeping-separate-chats-per-page)
-for a working example and instructions for switching pages. To request
-data from the embedding page during a workflow, use
-[`callParent` and a parent-page message listener](./user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
-
-### Choose who can open the app
-
-The server administrator selects the web app authentication mode in **Server
-Settings → Web apps → Auth**. In **Key** mode visitors enter the Rivet key.
-**No gate** leaves web app routes open at the server and is intended for use
-behind another access-control layer.
-
-In **OAuth** mode, each app has its own controls in **Project settings → Web apps**.
-
-- **Allowed emails** lets the listed visitors sign in. Enter one address per line. An empty private list denies all signed-in OAuth visitors.
-- **Allow public access** lets anyone with the published link open the app and run its actions without signing in. The checkbox hides the email list and preserves its addresses. Clear the checkbox to restore the restrictions.
-- For an existing publication, click **Save access** to apply access changes immediately without publishing any draft changes. For a new app, click **Publish**.
-
-Public access applies only to that app's published URL. Its latest saved draft
-still requires an allowed email under OAuth. Other web apps, the workflow
-endpoint, and the server dashboard keep their own access rules.
-
-Before making an app public, review the data it displays, progress messages,
-response inspection details, and actions it can perform. Anyone with the link
-can trigger those actions, including paid model calls, even outside the
-embedding website. The iframe and `storageScope` add no access restrictions.
-
-### Test, update, or unpublish
-
-| App status | What to do |
-| --- | --- |
-| **Not published** | Choose a URL and access settings, then click **Publish**. |
-| **Published** | Visitors use the version captured by the last **Publish** or **Update**. |
-| **Unpublished changes** | Save your work, open the latest draft link if available, test it, and click **Update** when ready. |
-
-The latest draft link defaults to `/apps-latest/chat-with-a-book`. It follows
-saved changes and has its own browser history. The dialog shows this link
-when the app has unpublished changes and still exists in the saved project.
-Use the links in the dialog if your administrator customized the route prefixes
-under **Server Settings → Web apps → Routes**. If another editor changed the
-project or publication, refresh and review the new version before retrying.
-
-Publishing captures the app's own project revision. Cross-project **Saved latest**
-references still follow later saves, and **Published** references follow the
-other project's publication. Changes to those dependencies can affect a live
-app even inside a bundle. Rolling back a workflow endpoint leaves web apps
-unchanged.
-
-Use **Unpublish** to remove the app's routes while keeping its design in the
-project. Deleting the design from the draft alone leaves the published version
-live. You can still change its access or unpublish it. Restore the design to
-update its URL or publish a new version.
-
-When a visitor loses access or the app is unpublished, the server blocks new
-starts, cancellations, and reconnects from that page. Already accepted work
-can finish. If you update the same app, ask visitors to reload to pick up the
-new version.
+- [Create a project](./user-guide/working-with-projects.md#creating-a-project)
+  and [run your first workflow](./getting-started/first-ai-agent.md).
+- <span id="upload-a-project-bundle">[Upload a project bundle](./user-guide/project-bundles.md#uploading-your-edited-bundle-back-to-studio-server)</span> or
+  <span id="follow-a-bundle-run-across-editor-tabs">[follow a run across tabs](./user-guide/project-bundles.md#follow-a-bundle-run-across-editor-tabs)</span>.
+- <span id="publish-a-workflow-endpoint">[Publish a workflow endpoint](./user-guide/workflow-endpoints.md)</span> or
+  <span id="schedule-useful-work">[schedule runs](./user-guide/scheduled-runs.md)</span>.
+- <span id="publish-a-web-app">[Publish a web app](./user-guide/rivet-web-apps.md#publishing-on-rivet-studio-server)</span>,
+  <span id="choose-who-can-open-the-app">[choose who can open it](./user-guide/rivet-web-apps.md#choose-who-can-open-the-app)</span> or
+  <span id="test-update-or-unpublish">[update it](./user-guide/rivet-web-apps.md#test-update-or-unpublish)</span>.
+- <span id="follow-an-endpoint-across-projects">[View run statistics](./user-guide/run-statistics.md)</span>,
+  <span id="record-structured-workflow-events">[record workflow events](./user-guide/workflow-events.md)</span> or
+  <span id="build-an-entity-report">[build an entity report](./user-guide/workflow-events.md#build-an-entity-report)</span>.
+- [Manage server settings](./user-guide/server-settings.md) and
+  <span id="maintenance-handover-during-server-updates">[handle updates](./user-guide/server-settings.md#maintenance-handover-during-server-updates)</span>.

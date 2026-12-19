@@ -1,20 +1,28 @@
 ---
-sidebar_position: 1
+title: Evaluations
+sidebar_label: Choose a test
 ---
 
-# Evaluations
+An evaluation tests a graph against a collection of examples. Use it to
+check whether a change to a prompt, model or graph improves the results.
 
-Evaluations run complete Rivet graphs against reusable, typed datasets. A suite maps dataset fields to a target graph, runs every enabled case for one or more trials, and then judges the resulting outputs with deterministic checks or ordinary Rivet evaluator graphs.
+A **dataset** contains test cases. A **suite** maps them to a target graph
+and describes how to judge its outputs. A **trial** runs one case once.
+A **baseline** is a result you keep for comparison.
 
-Suites, datasets, compact baselines, run history, historical dataset snapshots, and replayable recordings live in Rivet's application-local Evaluations database. They remain available when projects close or change and are not written into `.rivet-project` or `.rivet-data` files. Desktop and standalone browser Rivet use IndexedDB in separate profiles. [Desktop upgrades](./user-guide/features/evaluations.md#where-evaluations-are-stored) automatically import your existing library and history. Open a project when you need to select or execute its target and evaluator graphs; historical evidence stays scoped to the project that produced it.
+## Choose a test
 
-A suite has one of two quality modes:
+| Goal | Choose |
+| --- | --- |
+| Require an exact answer or meet an acceptance threshold | **Pass/fail** with deterministic checks, evaluator verdicts or thresholds |
+| Compare the quality of several acceptable answers | **Scoring** with an [evaluator graph](./user-guide/evaluator-graphs.md) that assigns 0–100 |
+| Measure outputs, time and cost without judging quality | **Run execution benchmark** |
 
-- **Pass/fail** combines required deterministic checks, required evaluator verdicts, and aggregate thresholds.
-- **Scoring** combines evaluator scores on a user-facing `0` to `100` scale, averages repeated trials per case, and gives each case equal weight in the overall score.
+Start with a [small evaluation that needs no API key](./user-guide/evaluations-getting-started.md).
+Then [compare runs](./user-guide/evaluations.md) or
+[export a suite for automation](./user-guide/evaluations-library.md).
 
-Rivet reports execution, quality, and accounting separately. Execution can complete, error, or be canceled. Quality can **Pass**, **Fail**, be **Scored**, be **Not evaluated**, or be **Unable to evaluate**. Accounting is **Complete** or **Partial** depending on whether all requested provider usage and cost information was available.
-
-Use **Run evaluation** when the suite has an effective quality criterion. Use **Run execution benchmark** to inspect outputs, latency, usage, tools, cost, and recordings without making a quality claim. A benchmark deliberately reports quality as **Not evaluated**.
-
-See the [Evaluations workspace](user-guide/features/evaluations.md), [Getting started](user-guide/evaluations-getting-started.md), [evaluator graphs](user-guide/evaluator-graphs.md), and the [library and CLI](user-guide/evaluations-library.md).
+Evaluation datasets are separate from the tables graphs read in
+[Data Studio](./user-guide/features/data-studio.md). See
+[where evaluations are stored](./user-guide/features/evaluations.md#where-evaluations-are-stored)
+before moving to another machine.

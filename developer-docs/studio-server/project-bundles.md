@@ -195,7 +195,7 @@ immutable references have an eight-entry/64 MiB serialized-size cache. This need
 no schema migration, indexing, backfill or background job. See the
 [editor bridge](editor-bridge.md) for the ownership contract.
 The user-facing matching, editing and navigation guide is
-[Comparing Studio Server bundles](../../packages/docs/docs/user-guide/working-with-projects.md#comparing-studio-server-bundles).
+[Comparing Studio Server bundles](../../packages/docs/docs/user-guide/project-bundles.md#comparing-studio-server-bundles).
 
 ### Merging saved project changes
 
@@ -1650,10 +1650,12 @@ version is 1; loader capability is 4 for explicit membership and 3 for older
 bundle-wide version selection. `exportingRuntimeVersion` records the installed Node
 runtime version independently of the loader capability. Bundles are not a trust boundary:
 executing a bundle can execute its Code nodes and network requests.
-The generated `README.txt` describes the actual bundle-wide policy; legacy API
-exports retain the authored per-call version explanation. Keep the user guide's
-Working with Projects, Subgraphs and Node `loadProjectBundle` reference aligned
-with these version, editable-file and desktop execution contracts.
+The generated `README.txt` describes the bundle-wide version policy. Legacy API
+exports retain the per-call version explanation. Keep the
+[bundle walkthrough](../../packages/docs/docs/user-guide/project-bundles.md),
+[Subgraphs guide](../../packages/docs/docs/user-guide/subgraphs.md) and
+[Node loader reference](../../packages/docs/docs/api-reference/node/loadProjectBundle.mdx)
+aligned with the version, editable-file and desktop execution contracts.
 
 ### Editable extracted files and compatibility
 

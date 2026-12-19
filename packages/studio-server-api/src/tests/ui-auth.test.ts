@@ -1,14 +1,14 @@
 import express, { type Request } from 'express';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
-import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
+import { listenTestServer } from './helpers/http-server-harness.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
+import { oauthCookie } from './helpers/oauth-http-fixture.js';
+import { withScopedEnv } from './helpers/runtime-library-harness.js';
 
 import { getExpectedProxyAuthToken, getExpectedUiSessionToken } from '../auth.js';
+import { readSignedOAuthPayload } from '../oauth-browser-state.js';
 import { requireOperatorAuth } from '../middleware/auth.js';
 import { appSettingsRouter } from '../routes/app-settings.js';
 import { uiAuthRouter } from '../routes/ui-auth.js';
@@ -19,70 +19,30 @@ import { writeWebAppAuthSettings } from '../web-app-auth-settings.js';
 import { createWebAppOAuthAuthorizationRedirect } from '../web-app-oauth.js';
 
 const SERVER_UI_AUTH_ENV_KEYS = [
+  'RIVET_LOCAL_DEV_SERVER',
   'RIVET_ENABLE_DEVELOPMENT_AUTH',
   'RIVET_DEVELOPMENT_AUTH_CLIENTS',
   'RIVET_KEY',
-  'RIVET_APP_DATA_ROOT',
   'RIVET_REQUIRE_UI_GATE_KEY',
   'RIVET_SERVER_UI_AUTH_MODE',
-  'RIVET_VM_MIGRATION_EDITOR_CONTROL',
-  'RIVET_LOCAL_METADATA_CONTROL_ROOT',
-  'RIVET_DEPLOYMENT_TOPOLOGY',
-] as const;
-
-type ServerUiAuthEnv = Partial<Record<(typeof SERVER_UI_AUTH_ENV_KEYS)[number], string | undefined>>;
-
-const RETIRED_SERVER_UI_OAUTH_ENV_KEYS = [
   'RIVET_SERVER_UI_OAUTH_PROVIDER',
-  'RIVET_SERVER_UI_OAUTH_DUMMY_EMAIL',
-  'RIVET_SERVER_UI_OAUTH_DUMMY_ALLOW_NON_LOCALHOST',
-  'RIVET_SERVER_UI_OAUTH_AUTHORIZE_URL',
-  'RIVET_SERVER_UI_OAUTH_TOKEN_URL',
-  'RIVET_SERVER_UI_OAUTH_USER_URL',
-  'RIVET_SERVER_UI_OAUTH_CLIENT_ID',
-  'RIVET_SERVER_UI_OAUTH_CLIENT_SECRET',
-  'RIVET_SERVER_UI_OAUTH_CALLBACK_URL',
-  'RIVET_SERVER_UI_OAUTH_SCOPES',
-  'RIVET_SERVER_UI_OAUTH_EMAIL_CLAIM',
-  'RIVET_SERVER_UI_OAUTH_SESSION_SECRET',
-  'RIVET_SERVER_UI_OAUTH_SESSION_TTL_SECONDS',
-  'RIVET_SERVER_UI_OAUTH_CLIENT_AUTH_METHOD',
-  'RIVET_SERVER_UI_OAUTH_DEBUG_LOG_PROFILE',
   'RIVET_SERVER_UI_OAUTH_ADMIN_EMAILS',
+  'RIVET_SERVER_UI_OAUTH_SESSION_SECRET',
 ] as const;
 
-async function withServerUiAuthEnv(values: ServerUiAuthEnv, run: () => Promise<void> | void): Promise<void> {
-  const previous = new Map<string, string | undefined>();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rivet-server-ui-auth-'));
-  for (const key of [...SERVER_UI_AUTH_ENV_KEYS, ...RETIRED_SERVER_UI_OAUTH_ENV_KEYS]) {
-    previous.set(key, process.env[key]);
-    delete process.env[key];
-  }
-
-  try {
-    process.env.RIVET_KEY = 'server-ui-auth-test-key';
-    process.env.RIVET_ENABLE_DEVELOPMENT_AUTH = 'true';
-    process.env.RIVET_DEVELOPMENT_AUTH_CLIENTS = '127.0.0.1';
-    process.env.RIVET_APP_DATA_ROOT = path.join(tempRoot, 'app-data');
-    for (const [key, value] of Object.entries(values)) {
-      if (value == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-
-    await withMemoryAppSettings(async () => run());
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true });
-    for (const [key, value] of previous) {
-      if (value == null) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-  }
+function withServerUiAuthEnv(
+  values: Partial<Record<(typeof SERVER_UI_AUTH_ENV_KEYS)[number], string>>,
+  run: () => Promise<void>,
+) {
+  return withScopedEnv(
+    SERVER_UI_AUTH_ENV_KEYS,
+    {
+      RIVET_KEY: 'server-ui-auth-test-key',
+      RIVET_LOCAL_DEV_SERVER: 'true',
+      ...values,
+    },
+    () => withMemoryAppSettings(run),
+  );
 }
 
 async function writeDummyServerUiOAuthSettings(adminEmails: string[]): Promise<void> {
@@ -97,21 +57,14 @@ async function writeDummyServerUiOAuthSettings(adminEmails: string[]): Promise<v
 
 async function withUiAuthServer(run: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = express();
-  app.use(express.urlencoded({ extended: false }));
-  app.use(express.json());
+  app.set('env', 'test');
   app.use('/api/app-settings', requireOperatorAuth, appSettingsRouter);
   app.use('/', uiAuthRouter);
-  const server = http.createServer(app);
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
+  const server = await listenTestServer(http.createServer(app));
   try {
-    await run(`http://127.0.0.1:${address.port}`);
+    await run(server.baseUrl);
   } finally {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
+    await server.close();
   }
 }
 
@@ -123,12 +76,6 @@ function trustedProxyHeaders(extra: Record<string, string> = {}): Record<string,
     'x-forwarded-host': '127.0.0.1',
     'x-forwarded-proto': 'http',
   };
-}
-
-function getCookieValue(setCookieHeader: string, name: string): string {
-  const match = setCookieHeader.match(new RegExp(`${name}=([^;]+)`));
-  assert.ok(match, `Expected ${name} cookie`);
-  return match[1]!;
 }
 
 test('UI auth return paths preserve local app routes', () => {
@@ -172,40 +119,21 @@ test('UI auth retry links strip stale auth_error from return paths', () => {
   assert.equal(removeUiAuthErrorFromReturnTo('https://evil.test/?auth_error=invalid'), '/');
 });
 
-test('server UI auth mode defaults to legacy key env when explicit mode is unset', async () => {
-  await withServerUiAuthEnv({}, () => {
+test('explicit UI auth mode takes precedence over the legacy key flag', async () => {
+  await withScopedEnv(['RIVET_REQUIRE_UI_GATE_KEY', 'RIVET_SERVER_UI_AUTH_MODE'], {}, () => {
     assert.equal(getServerUiAuthMode(), 'none');
-  });
-  await withServerUiAuthEnv({ RIVET_REQUIRE_UI_GATE_KEY: 'true' }, () => {
+    process.env.RIVET_REQUIRE_UI_GATE_KEY = 'true';
     assert.equal(getServerUiAuthMode(), 'key');
-  });
-  await withServerUiAuthEnv({ RIVET_REQUIRE_UI_GATE_KEY: 'true', RIVET_SERVER_UI_AUTH_MODE: 'oauth' }, () => {
+    process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
     assert.equal(getServerUiAuthMode(), 'oauth');
   });
 });
 
-test('server UI auth check accepts the Rivet key session in key mode', async () => {
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
-    await withUiAuthServer(async (baseUrl) => {
-      const anonymous = await fetch(`${baseUrl}/ui-auth/check`, {
-        headers: trustedProxyHeaders(),
-      });
-      assert.equal(anonymous.status, 401);
-
-      const authorized = await fetch(`${baseUrl}/ui-auth/check`, {
-        headers: trustedProxyHeaders({
-          cookie: `rivet_ui_token=${getExpectedUiSessionToken()}`,
-        }),
-      });
-      assert.equal(authorized.status, 204);
-    });
-  });
-});
-
 test('switching to OAuth rejects a previous key session even when provider setup is incomplete', async () => {
-  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key', RIVET_ENABLE_DEVELOPMENT_AUTH: 'false' }, async () => {
+  await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     await writeWebAppAuthSettings({ provider: 'external', serverUiAdminEmails: [] });
     await withUiAuthServer(async (baseUrl) => {
+      assert.equal((await fetch(baseUrl + '/ui-auth/check', { headers: trustedProxyHeaders() })).status, 401);
       const headers = trustedProxyHeaders({ cookie: `rivet_ui_token=${getExpectedUiSessionToken()}` });
       assert.equal((await fetch(`${baseUrl}/ui-auth/check`, { headers })).status, 204);
       process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
@@ -221,50 +149,36 @@ test('switching to OAuth rejects a previous key session even when provider setup
   });
 });
 
-test('server UI prompts keep the error message but retry against a clean return path', async () => {
+test('key and OAuth prompts display the error and retry with a clean return path', async () => {
   await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     await withUiAuthServer(async (baseUrl) => {
-      const response = await fetch(`${baseUrl}/ui-auth/prompt`, {
-        headers: trustedProxyHeaders({
-          'x-rivet-ui-return-to': '/apps/example?auth_error=invalid',
-        }),
-      });
-      const html = await response.text();
-      assert.equal(response.status, 200);
-      assert.match(html, /Access key was rejected/);
-      assert.match(html, /name="return_to" type="hidden" value="\/apps\/example"/);
-      assert.doesNotMatch(html, /name="return_to" type="hidden" value="\/apps\/example\?auth_error=invalid"/);
+      const prompt = async (error: string) => {
+        const response = await fetch(baseUrl + '/ui-auth/prompt', {
+          headers: trustedProxyHeaders({ 'x-rivet-ui-return-to': '/apps/example?auth_error=' + error }),
+        });
+        assert.equal(response.status, 200);
+        return response.text();
+      };
+
+      const key = await prompt('invalid');
+      assert.match(key, /Access key was rejected/);
+      assert.match(key, /name="return_to" type="hidden" value="\/apps\/example"/);
+      assert.doesNotMatch(key, /auth_error=invalid/);
+
+      process.env.RIVET_SERVER_UI_AUTH_MODE = 'oauth';
+      await writeDummyServerUiOAuthSettings(['admin@example.test']);
+      const oauth = await prompt('oauth_denied');
+      assert.match(oauth, /OAuth provider rejected/);
+      assert.match(oauth, /\/__rivet_auth\/oauth\/start\?return_to=%2Fapps%2Fexample"/);
+      assert.doesNotMatch(oauth, /auth_error=oauth_denied/);
     });
   });
-
-  await withServerUiAuthEnv(
-    {
-      RIVET_SERVER_UI_AUTH_MODE: 'oauth',
-    },
-    async () => {
-      await writeDummyServerUiOAuthSettings(['admin@example.test']);
-      await withUiAuthServer(async (baseUrl) => {
-        const response = await fetch(`${baseUrl}/ui-auth/prompt`, {
-          headers: trustedProxyHeaders({
-            'x-rivet-ui-return-to': '/apps/example?auth_error=oauth_denied',
-          }),
-        });
-        const html = await response.text();
-        assert.equal(response.status, 200);
-        assert.match(html, /OAuth provider rejected/);
-        assert.match(html, /\/__rivet_auth\/oauth\/start\?return_to=%2Fapps%2Fexample"/);
-        assert.doesNotMatch(html, /auth_error=oauth_denied/);
-      });
-    },
-  );
 });
 
 test('OAuth signing-secret precedence preserves the UI-only key fallback', async () => {
   const assertStateSignature = (redirect: { location: string }, secret: string) => {
     const state = new URL(redirect.location).searchParams.get('state');
-    assert.ok(state);
-    const [payload, signature] = state.split('.');
-    assert.equal(signature, createHmac('sha256', secret).update(payload!).digest('base64url'));
+    assert.ok(readSignedOAuthPayload(state, () => secret));
   };
   for (const { settings, secret, visitorAllowed } of [
     {
@@ -285,14 +199,17 @@ test('OAuth signing-secret precedence preserves the UI-only key fallback', async
         clientId: 'signing-policy-test',
         ...settings,
       });
-      const headers = trustedProxyHeaders({ host: '127.0.0.1' });
+      const headers = trustedProxyHeaders();
+      headers['x-forwarded-proto'] = 'https, http';
       const req = {
         get: (name: string) => headers[name.toLowerCase()],
         headers,
         protocol: 'http',
         socket: { remoteAddress: '127.0.0.1' },
       } as unknown as Request;
-      assertStateSignature(createServerUiOAuthAuthorizationRedirect(req, '/projects'), secret);
+      const ui = createServerUiOAuthAuthorizationRedirect(req, '/projects');
+      assertStateSignature(ui, secret);
+      assert.match(ui.cookies[0]!, /; Secure$/);
       if (visitorAllowed) {
         assertStateSignature(createWebAppOAuthAuthorizationRedirect(req, '/apps/tool'), secret);
       } else {
@@ -305,125 +222,88 @@ test('OAuth signing-secret precedence preserves the UI-only key fallback', async
   }
 });
 
-test('server UI dummy OAuth creates an admin session and rejects non-admin email', async () => {
+async function signInDummyAdmin(baseUrl: string, email: string) {
+  const headers = trustedProxyHeaders();
+  const start = await fetch(baseUrl + '/ui-auth/oauth/start?return_to=%2Fprojects', { headers, redirect: 'manual' });
+  assert.equal(start.status, 302);
+  const provider = new URL(start.headers.get('location')!);
+  assert.equal(provider.pathname, '/__rivet_auth/oauth/dummy');
+  const state = provider.searchParams.get('state');
+  assert.ok(state);
+  const dummy = await fetch(baseUrl + '/ui-auth/oauth/dummy', {
+    method: 'POST',
+    headers,
+    body: new URLSearchParams({ state, email }),
+    redirect: 'manual',
+  });
+  assert.equal(dummy.status, 303);
+  const location = dummy.headers.get('location')!;
+  assert.match(location, /^\/__rivet_auth\/oauth\/callback\?/);
+  const cookie = oauthCookie(start.headers.getSetCookie(), 'rivet_ui_oauth_state');
+  const callback = await fetch(baseUrl + location.replace('/__rivet_auth', '/ui-auth'), {
+    headers: { ...headers, cookie },
+    redirect: 'manual',
+  });
+  assert.equal(callback.status, 303);
+  return callback;
+}
+
+test('dummy UI OAuth uses saved admins, clears cookies on logout and revokes access on removal', async () => {
   await withServerUiAuthEnv(
     {
       RIVET_SERVER_UI_AUTH_MODE: 'oauth',
+      RIVET_SERVER_UI_OAUTH_PROVIDER: 'external',
+      RIVET_SERVER_UI_OAUTH_ADMIN_EMAILS: 'other@example.test',
+      RIVET_SERVER_UI_OAUTH_SESSION_SECRET: 'retired-secret',
     },
     async () => {
       await writeDummyServerUiOAuthSettings(['admin@example.test']);
       await withUiAuthServer(async (baseUrl) => {
-        const start = await fetch(`${baseUrl}/ui-auth/oauth/start?return_to=%2Fprojects`, {
-          redirect: 'manual',
-          headers: trustedProxyHeaders({ host: '127.0.0.1' }),
-        });
-        assert.equal(start.status, 302);
-        const stateCookie = getCookieValue(start.headers.get('set-cookie') ?? '', 'rivet_ui_oauth_state');
-        const state = new URL(start.headers.get('location') ?? '').searchParams.get('state');
-        assert.ok(state);
+        const denied = await signInDummyAdmin(baseUrl, 'other@example.test');
+        assert.equal(denied.headers.get('location'), '/projects?auth_error=oauth_forbidden');
+        assert.doesNotMatch(denied.headers.get('set-cookie') ?? '', /rivet_ui_oauth_session=/);
 
-        const deniedDummy = await fetch(`${baseUrl}/ui-auth/oauth/dummy`, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: {
-            ...trustedProxyHeaders({ host: '127.0.0.1' }),
-            'content-type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams({ state, email: 'other@example.test' }),
-        });
-        const deniedCallbackPath = deniedDummy.headers.get('location') ?? '';
-        const deniedCallback = await fetch(`${baseUrl}${deniedCallbackPath.replace('/__rivet_auth', '/ui-auth')}`, {
-          redirect: 'manual',
-          headers: trustedProxyHeaders({
-            host: '127.0.0.1',
-            cookie: `rivet_ui_oauth_state=${stateCookie}`,
-          }),
-        });
-        assert.equal(deniedCallback.status, 303);
-        assert.equal(deniedCallback.headers.get('location'), '/projects?auth_error=oauth_forbidden');
-        assert.doesNotMatch(deniedCallback.headers.get('set-cookie') ?? '', /rivet_ui_oauth_session=/);
+        const allowed = await signInDummyAdmin(baseUrl, 'admin@example.test');
+        assert.equal(allowed.headers.get('location'), '/projects');
+        const cookie = oauthCookie(allowed.headers.getSetCookie(), 'rivet_ui_oauth_session');
+        const headers = trustedProxyHeaders({ cookie });
+        const check = baseUrl + '/ui-auth/check';
+        const sessionUrl = baseUrl + '/api/app-settings/server-ui-session';
+        assert.equal((await fetch(check, { headers })).status, 204);
 
-        const allowedDummy = await fetch(`${baseUrl}/ui-auth/oauth/dummy`, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: {
-            ...trustedProxyHeaders({ host: '127.0.0.1' }),
-            'content-type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams({ state, email: 'admin@example.test' }),
-        });
-        const allowedCallbackPath = allowedDummy.headers.get('location') ?? '';
-        const allowedCallback = await fetch(`${baseUrl}${allowedCallbackPath.replace('/__rivet_auth', '/ui-auth')}`, {
-          redirect: 'manual',
-          headers: trustedProxyHeaders({
-            host: '127.0.0.1',
-            cookie: `rivet_ui_oauth_state=${stateCookie}`,
-          }),
-        });
-        assert.equal(allowedCallback.status, 303);
-        assert.equal(allowedCallback.headers.get('location'), '/projects');
-        const sessionCookie = getCookieValue(allowedCallback.headers.get('set-cookie') ?? '', 'rivet_ui_oauth_session');
-
-        const authorized = await fetch(`${baseUrl}/ui-auth/check`, {
-          headers: trustedProxyHeaders({
-            cookie: `rivet_ui_oauth_session=${sessionCookie}`,
-          }),
-        });
-        assert.equal(authorized.status, 204);
-
-        const session = await fetch(`${baseUrl}/api/app-settings/server-ui-session`, {
-          headers: trustedProxyHeaders({ cookie: `rivet_ui_oauth_session=${sessionCookie}` }),
-        });
+        const session = await fetch(sessionUrl, { headers });
         assert.equal(session.status, 200);
         assert.equal(session.headers.get('cache-control'), 'no-store');
         assert.deepEqual(await session.json(), { mode: 'oauth', email: 'admin@example.test' });
-        const migrationStatus = await fetch(`${baseUrl}/api/app-settings/vm-migration`, {
-          headers: trustedProxyHeaders({ cookie: `rivet_ui_oauth_session=${sessionCookie}` }),
-        });
-        assert.equal(migrationStatus.status, 404);
-
-        const logout = await fetch(`${baseUrl}/ui-auth/logout?return_to=%2F`, {
-          redirect: 'manual',
-          headers: trustedProxyHeaders({ cookie: `rivet_ui_oauth_session=${sessionCookie}` }),
-        });
+        const logout = await fetch(baseUrl + '/ui-auth/logout?return_to=%2F', { headers, redirect: 'manual' });
         assert.equal(logout.status, 303);
         assert.equal(logout.headers.get('location'), '/');
         for (const name of ['rivet_ui_oauth_session', 'rivet_ui_oauth_state', 'rivet_ui_token']) {
           assert.ok(
-            logout.headers
-              .getSetCookie()
-              .some((cookie) => cookie.startsWith(`${name}=`) && cookie.includes('Max-Age=0')),
+            logout.headers.getSetCookie().some((value) => value.startsWith(name + '=;') && value.includes('Max-Age=0')),
+            name,
           );
         }
-        const signedOut = await fetch(`${baseUrl}/api/app-settings/server-ui-session`, {
-          headers: trustedProxyHeaders(),
-        });
-        assert.equal(signedOut.status, 403);
+        assert.equal((await fetch(sessionUrl, { headers: trustedProxyHeaders() })).status, 403);
 
         await writeDummyServerUiOAuthSettings(['someone-else@example.test']);
-        const stale = await fetch(`${baseUrl}/ui-auth/check`, {
-          headers: trustedProxyHeaders({
-            cookie: `rivet_ui_oauth_session=${sessionCookie}`,
-          }),
-        });
-        assert.equal(stale.status, 401);
+        assert.equal((await fetch(check, { headers })).status, 401);
         await writeTrustedClientSettings({ trustedClients: ['127.0.0.1'] });
-        const bypassWithStaleSession = await fetch(`${baseUrl}/api/app-settings/server-ui-session`, {
-          headers: trustedProxyHeaders({ cookie: `rivet_ui_oauth_session=${sessionCookie}` }),
-        });
-        assert.equal(bypassWithStaleSession.status, 200);
-        assert.deepEqual(await bypassWithStaleSession.json(), { mode: 'oauth', email: null });
+        const bypass = await fetch(sessionUrl, { headers });
+        assert.equal(bypass.status, 200);
+        assert.deepEqual(await bypass.json(), { mode: 'oauth', email: null });
       });
     },
   );
 });
 
 test('server UI session projection does not mistake trusted-client bypass or key login for OAuth', async () => {
-  for (const mode of ['none', 'key', 'oauth'] as const) {
-    await withServerUiAuthEnv({ RIVET_SERVER_UI_AUTH_MODE: mode }, async () => {
-      await writeDummyServerUiOAuthSettings(['admin@example.test']);
-      await writeTrustedClientSettings({ trustedClients: ['127.0.0.1'] });
-      await withUiAuthServer(async (baseUrl) => {
+  await withServerUiAuthEnv({}, async () => {
+    await writeDummyServerUiOAuthSettings(['admin@example.test']);
+    await writeTrustedClientSettings({ trustedClients: ['127.0.0.1'] });
+    await withUiAuthServer(async (baseUrl) => {
+      for (const mode of ['none', 'key', 'oauth'] as const) {
+        process.env.RIVET_SERVER_UI_AUTH_MODE = mode;
         const response = await fetch(`${baseUrl}/api/app-settings/server-ui-session`, {
           headers: trustedProxyHeaders({ cookie: 'rivet_ui_oauth_session=forged' }),
         });
@@ -441,30 +321,7 @@ test('server UI session projection does not mistake trusted-client bypass or key
         }
         const untrusted = await fetch(`${baseUrl}/api/app-settings/server-ui-session`);
         assert.equal(untrusted.status, 403);
-      });
+      }
     });
-  }
-});
-
-test('server UI OAuth uses saved app settings instead of retired server OAuth env', async () => {
-  await withServerUiAuthEnv(
-    {
-      RIVET_SERVER_UI_AUTH_MODE: 'oauth',
-    },
-    async () => {
-      process.env.RIVET_SERVER_UI_OAUTH_PROVIDER = 'external';
-      process.env.RIVET_SERVER_UI_OAUTH_ADMIN_EMAILS = 'other@example.test';
-      process.env.RIVET_SERVER_UI_OAUTH_SESSION_SECRET = 'retired-secret';
-      await writeDummyServerUiOAuthSettings(['admin@example.test']);
-
-      await withUiAuthServer(async (baseUrl) => {
-        const start = await fetch(`${baseUrl}/ui-auth/oauth/start?return_to=%2Fprojects`, {
-          redirect: 'manual',
-          headers: trustedProxyHeaders({ host: '127.0.0.1' }),
-        });
-        assert.equal(start.status, 302);
-        assert.match(start.headers.get('location') ?? '', /\/__rivet_auth\/oauth\/dummy\?/);
-      });
-    },
-  );
+  });
 });

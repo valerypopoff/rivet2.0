@@ -1,4 +1,9 @@
-import { WEB_APP_PUBLIC_ACCESS } from '../../studio-server-shared/workflow-types';
+import {
+  isWebAppEmail,
+  normalizeWebAppAllowedEmails,
+  WEB_APP_AUTH_SLUG,
+  WEB_APP_PUBLIC_ACCESS,
+} from '../../studio-server-shared/workflow-types';
 import type { WorkflowProjectItem, WorkflowProjectStatus, WorkflowProjectWebAppSummary } from './types';
 
 export const ENDPOINT_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
@@ -53,20 +58,55 @@ export function formatLastPublishedAtLabel(
   }).format(publishedAtDate)}`;
 }
 
-export function parseWebAppAllowedEmailDraft(value: string): string[] {
-  const seen = new Set<string>();
-  const emails: string[] = [];
-  for (const rawEmail of value.split(/[\n,;]/)) {
-    const email = rawEmail.trim().toLowerCase();
-    if (!email || seen.has(email)) {
-      continue;
-    }
+type WebAppSlugSource = Pick<WorkflowProjectWebAppSummary, 'uiGraphId' | 'name' | 'publishedSlug'>;
 
-    seen.add(email);
-    emails.push(email);
+function slugify(value: string): string {
+  return value
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+}
+
+export function createInitialWebAppSlugDrafts(webApps: readonly WebAppSlugSource[]): Record<string, string> {
+  // Allocate suggestions only after reserving every saved URL, regardless of row order.
+  const taken = new Set([WEB_APP_AUTH_SLUG]);
+  for (const app of webApps) {
+    if (app.publishedSlug) taken.add(app.publishedSlug.toLowerCase());
   }
+  return Object.fromEntries(
+    webApps.map(({ uiGraphId, name, publishedSlug }) => {
+      if (publishedSlug) return [uiGraphId, publishedSlug];
+      const base = slugify(name) || slugify(uiGraphId) || 'web-app';
+      let slug = base;
+      for (let suffix = 2; taken.has(slug); suffix += 1) slug = `${base}-${suffix}`;
+      taken.add(slug);
+      return [uiGraphId, slug];
+    }),
+  );
+}
 
-  return emails;
+export function validateWebAppSlugs(
+  webApps: readonly WorkflowProjectWebAppSummary[],
+  drafts: Record<string, string>,
+): Record<string, string> {
+  const errors: Record<string, string> = Object.create(null);
+  const owners = new Map<string, WorkflowProjectWebAppSummary>();
+  for (const app of webApps) {
+    if (app.publishedSlug) owners.set(app.publishedSlug.toLowerCase(), app);
+  }
+  for (const app of webApps) {
+    if (app.isMissingFromProject) continue;
+    const id = app.uiGraphId;
+    const slug = (drafts[id] ?? '').trim().toLowerCase();
+    const owner = owners.get(slug);
+    if (!slug) errors[id] = 'Web app URL slug is required.';
+    else if (!ENDPOINT_NAME_PATTERN.test(slug))
+      errors[id] = 'URL slug must contain only letters, numbers, and hyphens.';
+    else if (slug === WEB_APP_AUTH_SLUG) errors[id] = 'The URL slug "auth" is reserved for sign-in.';
+    else if (owner && owner.uiGraphId !== id) errors[id] = `URL slug is already used by ${owner.name}.`;
+    else owners.set(slug, app);
+  }
+  return errors;
 }
 
 export function webAppAccessFields(allowedEmails: readonly string[] = []) {
@@ -78,11 +118,14 @@ export function webAppAccessFields(allowedEmails: readonly string[] = []) {
 
 export function webAppAccessForm(webApp: WorkflowProjectWebAppSummary, emails: string, publicAccess: boolean) {
   const saved = webAppAccessFields(webApp.allowedEmails);
-  const parsed = parseWebAppAllowedEmailDraft(emails);
-  const invalid = parsed.find((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
-  const error = invalid === WEB_APP_PUBLIC_ACCESS
-    ? 'Remove *@* and use the Allow public access checkbox instead.'
-    : invalid ? `Invalid email: ${invalid}` : null;
+  const parsed = normalizeWebAppAllowedEmails(emails);
+  const invalid = parsed.find((email) => !isWebAppEmail(email));
+  const error =
+    invalid === WEB_APP_PUBLIC_ACCESS
+      ? 'Remove *@* and use the Allow public access checkbox instead.'
+      : invalid
+        ? `Invalid email: ${invalid}`
+        : null;
   return {
     emails,
     publicAccess,
@@ -102,7 +145,9 @@ export function carryEditedWebAppDrafts<T extends string | boolean>(
     Object.entries(nextServerValues).map(([id, value]) => [
       id,
       // Carry only values the user edited, including an unchecked public access box.
-      Object.hasOwn(previousServerValues, id) && Object.hasOwn(drafts, id) && normalize(drafts[id]!) !== previousServerValues[id]
+      Object.hasOwn(previousServerValues, id) &&
+      Object.hasOwn(drafts, id) &&
+      normalize(drafts[id]!) !== previousServerValues[id]
         ? drafts[id]!
         : value,
     ]),

@@ -2,7 +2,6 @@ import {
   WEB_APP_OAUTH_AUTH_ACTION_QUERY,
   WEB_APP_OAUTH_LOGIN_ACTION,
   WEB_APP_OAUTH_PROMPT_QUERY,
-  escapeHtml,
   getWebAppAuthRetryPath,
   getWebAppCleanReturnTo,
   getWebAppCurrentLogoutPath,
@@ -40,15 +39,14 @@ import {
   createManagedCodeRunnerTelemetry,
   type ManagedCodeRunnerTelemetry,
 } from '../../runtime-libraries/managed-code-runner.js';
-import { isTrustedProxyRequest, isTrustedClientRequest } from '../../auth.js';
+import { escapeHtml } from '../../ui-auth-utils.js';
+import { hasSameRequestOrigin } from '../../public-request-origin.js';
 import { getRequestCorrelationId } from '../../request-correlation.js';
-import { isServerUiAuthRequestAllowed } from '../../server-ui-auth.js';
 import {
   createWebAppOAuthAuthorizationRedirect,
   ensurePublicWebAppVisitor,
   getWebAppAuthMode,
   readWebAppOAuthSession,
-  resolveWebAppOAuthAccess,
   WEB_APP_OAUTH_SELECT_ACCOUNT_PROMPT,
 } from '../../web-app-oauth.js';
 import { readRuntimeLimitSettingsSync } from '../../runtime-limit-settings.js';
@@ -57,6 +55,14 @@ import type { WorkflowRecordingExecutionIdentity } from '@valerypopoff/rivet-stu
 import { ExecutionSession } from './execution-session.js';
 import { webAppHttpResult, type WebAppHttpAction } from './web-app-http-result.js';
 import { resolveWebAppAccessPolicy } from './execution-storage.js';
+import {
+  readWebAppIdentity,
+  recheckWebAppAccess,
+  resolveWebAppForRequest,
+  type ResolvedWebApp,
+  type WebAppIdentity,
+  type WebAppRouteKind,
+} from './web-app-access.js';
 import type { HostedExecutionRuntime } from '../../hosted-execution/runtime.js';
 import type { ExecutionReservation } from '../../hosted-execution/supervisor.js';
 import { runIsolatedWebAppHttp } from '../../hosted-execution/web-app.js';
@@ -64,11 +70,8 @@ import { HostedExecutionCapacityError } from '../../hosted-execution/capacity-er
 import { executionRunEvidenceInput, beginRunEvidence } from './run-evidence.js';
 import {
   type WorkflowExecutionProject,
-  resolveWebAppExecutionDefinition,
-  matchesWebAppBinding,
   isJsonObjectRecord,
   getWorkflowErrorMessage,
-  type WebAppRouteKind,
   getWebAppBasePath,
   resolveWebAppUiGraph,
   type WorkflowExecutionRecordingSnapshot,
@@ -89,14 +92,6 @@ import {
 const MAX_CONCURRENT_WEB_APP_ACTION_PREFLIGHTS = 16;
 
 let activeWebAppActionPreflights = 0;
-
-function requirePublishedWebAppUiGate(req: Request): void {
-  if (isServerUiAuthRequestAllowed(req)) {
-    return;
-  }
-
-  throw createHttpError(401, 'Unauthorized');
-}
 
 type WebAppRequestKind = 'html' | 'json' | 'action';
 
@@ -144,40 +139,8 @@ function isWebAppOAuthLoginRequest(req: Request): boolean {
   return req.query[WEB_APP_OAUTH_AUTH_ACTION_QUERY] === WEB_APP_OAUTH_LOGIN_ACTION;
 }
 
-function getForwardedRequestProtocol(req: Request): string {
-  if (!isTrustedProxyRequest(req)) {
-    return req.protocol || 'http';
-  }
-
-  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim();
-  return forwardedProto?.toLowerCase() || req.protocol || 'http';
-}
-
-function getForwardedRequestHost(req: Request): string {
-  if (!isTrustedProxyRequest(req)) {
-    return req.get('host') || '';
-  }
-
-  return req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || '';
-}
-
 function isWebAppBrowserRequestOriginAllowed(req: Request, requestKind: WebAppRequestKind): boolean {
-  const originHeader = req.get('origin')?.trim();
-  if (originHeader) {
-    try {
-      const requestHost = getForwardedRequestHost(req);
-      if (!requestHost) {
-        return false;
-      }
-
-      const requestOrigin = new URL(`${getForwardedRequestProtocol(req)}://${requestHost}`);
-      const providedOrigin = new URL(originHeader);
-      return providedOrigin.origin === requestOrigin.origin;
-    } catch {
-      return false;
-    }
-  }
-
+  if (req.headers.origin != null) return hasSameRequestOrigin(req);
   const fetchSite = req.get('sec-fetch-site')?.trim().toLowerCase();
   return requestKind === 'html' || fetchSite !== 'cross-site';
 }
@@ -193,13 +156,10 @@ function authorizeWebAppRequestBeforeResolve(
   res: Response,
   requestStartedAt: number,
   requestKind: WebAppRequestKind,
-): boolean {
+): WebAppIdentity | null {
   const mode = getWebAppAuthMode();
-  if (mode === 'none') {
-    return true;
-  }
-
-  if (!isWebAppBrowserRequestOriginAllowed(req, requestKind)) {
+  // Trusted clients still need a valid browser origin on protected routes.
+  if (mode !== 'none' && !isWebAppBrowserRequestOriginAllowed(req, requestKind)) {
     if (requestKind === 'html') {
       sendHtmlWithDuration(res, 403, renderWebAppOriginDeniedHtml(req), requestStartedAt);
     } else {
@@ -207,34 +167,18 @@ function authorizeWebAppRequestBeforeResolve(
         sendWebAppAuthJsonError(res, requestStartedAt, 403, 'Cross-origin web app request denied', 'origin_forbidden'),
       );
     }
-    return false;
+    return null;
   }
 
-  // Network trust bypasses authentication, not the protected browser surface's
-  // origin checks. The explicitly public mode above keeps its existing policy.
-  if (isTrustedClientRequest(req)) return true;
-
-  if (mode === 'ui-gate') {
-    try {
-      requirePublishedWebAppUiGate(req);
-      return true;
-    } catch (error) {
-      if (requestKind === 'html' && (error as { status?: unknown }).status === 401) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        sendHtmlWithDuration(res, 401, renderWebAppUiGatePromptHtml(req), requestStartedAt);
-        return false;
-      }
-
-      // The action route has not admitted its JSON body yet. Let the shared
-      // error formatter keep this legacy error response, but first make the
-      // connection non-reusable so the client cannot continue that body.
-      if (requestKind === 'action') closeResponseConnectionAfterFlush(res, req);
-      throw error;
-    }
+  const identity = readWebAppIdentity(req, mode);
+  if (identity) return identity;
+  if (requestKind === 'html') {
+    sendHtmlWithDuration(res, 401, renderWebAppUiGatePromptHtml(req), requestStartedAt);
+    return null;
   }
-
-  return true;
+  // The parser has not consumed the rejected action body.
+  if (requestKind === 'action') closeResponseConnectionAfterFlush(res, req);
+  throw createHttpError(401, 'Unauthorized');
 }
 
 function sendWebAppOAuthRejection(
@@ -253,7 +197,12 @@ function sendWebAppOAuthRejection(
   }
 
   if (email) {
-    sendHtmlWithDuration(res, 403, renderWebAppAccessDeniedHtml(email, getWebAppCurrentLogoutPath(req)), requestStartedAt);
+    sendHtmlWithDuration(
+      res,
+      403,
+      renderWebAppAccessDeniedHtml(email, getWebAppCurrentLogoutPath(req)),
+      requestStartedAt,
+    );
     return;
   }
 
@@ -484,57 +433,28 @@ async function runRecordedWebAppAction(
   };
 }
 
-type ResolvedWebApp = {
-  slug: string;
-  executionProject: WorkflowExecutionProject;
-  oauthAccess: ReturnType<typeof resolveWebAppOAuthAccess>;
-  signedIn: boolean;
-};
-
 async function resolveWebAppExecutionProject(
   req: Request,
   requestStartedAt: number,
   res: Response,
   routeKind: WebAppRouteKind,
   requestKind: WebAppRequestKind,
-  options?: { abortSignal?: AbortSignal; initialAuthorizationAlreadyChecked?: boolean },
+  identity: WebAppIdentity,
+  signal?: AbortSignal,
 ): Promise<ResolvedWebApp | null> {
-  if (options?.abortSignal?.aborted) {
-    return null;
-  }
-
-  if (
-    !options?.initialAuthorizationAlreadyChecked &&
-    !authorizeWebAppRequestBeforeResolve(req, res, requestStartedAt, requestKind)
-  ) {
-    return null;
-  }
-
+  if (signal?.aborted) return null;
   const slug = normalizeStoredEndpointName(String(req.params.slug ?? ''));
   if (!slug) {
     throw badRequest('Web app slug is required');
   }
 
-  // Read the live policy before loading project data. Cached execution pointers
-  // can outlive an access change while invalidation is in flight.
-  const oauth = getWebAppAuthMode() === 'oauth';
-  const checkOAuthPolicy = oauth && !isTrustedClientRequest(req);
-  const session = oauth ? readWebAppOAuthSession(req) : null;
-  const policy = checkOAuthPolicy && (session || routeKind === 'published') ? await resolveWebAppAccessPolicy(slug) : null;
-  if (options?.abortSignal?.aborted) return null;
-  // Only signed-in visitors can distinguish a missing slug from a private app.
-  const missing = checkOAuthPolicy && session != null && !policy;
-  const oauthAccess = checkOAuthPolicy ? resolveWebAppOAuthAccess(routeKind, session, policy?.allowedEmails) : null;
-  if (checkOAuthPolicy && !missing && !oauthAccess) {
-    sendWebAppOAuthRejection(req, res, requestStartedAt, requestKind, session?.email);
+  const resolved = await resolveWebAppForRequest(identity, routeKind, slug, resolveWebAppAccessPolicy, signal);
+  if (signal?.aborted) return null;
+  if (resolved === 'denied') {
+    sendWebAppOAuthRejection(req, res, requestStartedAt, requestKind, identity.session?.email);
     return null;
   }
-
-  const executionProject = missing ? null : await resolveWebAppExecutionDefinition(routeKind, slug);
-  if (options?.abortSignal?.aborted) {
-    return null;
-  }
-  if (!executionProject || (checkOAuthPolicy && !matchesWebAppBinding(policy, executionProject, routeKind))) {
+  if (resolved === 'missing') {
     sendWebAppRejection(req, res, requestKind, () =>
       sendJsonWithDuration(
         res,
@@ -546,7 +466,7 @@ async function resolveWebAppExecutionProject(
     return null;
   }
 
-  return { slug, executionProject, oauthAccess, signedIn: session != null };
+  return resolved;
 }
 
 type PreparedWebAppAction = {
@@ -581,18 +501,19 @@ async function runWebAppActionPreflight<T>(
 
   activeWebAppActionPreflights += 1;
   // The underlying read owns the slot even if the client times out.
-  const pending = Promise.resolve().then(operation).finally(() => {
-    activeWebAppActionPreflights -= 1;
-  });
+  const pending = Promise.resolve()
+    .then(operation)
+    .finally(() => {
+      activeWebAppActionPreflights -= 1;
+    });
   return awaitWebAppActionPreflight(pending, controller);
 }
 
 function prepareWebAppActionBeforeBody(routeKind: WebAppRouteKind) {
   return asyncHandler(async (req, res, next) => {
     const requestStartedAt = performance.now();
-    if (!authorizeWebAppRequestBeforeResolve(req, res, requestStartedAt, 'action')) {
-      return;
-    }
+    const identity = authorizeWebAppRequestBeforeResolve(req, res, requestStartedAt, 'action');
+    if (!identity) return;
 
     // Capture the setting before project resolution and reuse it for parsing.
     // An action must not be authorized against one request snapshot and parsed
@@ -609,10 +530,16 @@ function prepareWebAppActionBeforeBody(routeKind: WebAppRouteKind) {
 
     try {
       const resolved = await runWebAppActionPreflight(
-        () => resolveWebAppExecutionProject(req, requestStartedAt, res, routeKind, 'action', {
-          initialAuthorizationAlreadyChecked: true,
-          abortSignal: preflightAbortController.signal,
-        }),
+        () =>
+          resolveWebAppExecutionProject(
+            req,
+            requestStartedAt,
+            res,
+            routeKind,
+            'action',
+            identity,
+            preflightAbortController.signal,
+          ),
         preflightAbortController,
       );
       if (responseClosed || res.destroyed) {
@@ -653,7 +580,7 @@ function prepareWebAppActionBeforeBody(routeKind: WebAppRouteKind) {
 
 function resolveBrowserUiGraph(resolved: ResolvedWebApp): UiGraph | null {
   const graph = resolveWebAppUiGraph(resolved.executionProject);
-  if (!graph || resolved.oauthAccess !== 'public') return graph;
+  if (!graph || !resolved.publicAccess) return graph;
   // Literal inputs are supplied by the server. The renderer only reads state bindings.
   return {
     ...graph,
@@ -678,7 +605,9 @@ async function handleWebAppPageRequest(
   res.set('Cache-Control', 'no-store');
 
   try {
-    const resolved = await resolveWebAppExecutionProject(req, requestStartedAt, res, routeKind, format);
+    const identity = authorizeWebAppRequestBeforeResolve(req, res, requestStartedAt, format);
+    if (!identity) return;
+    const resolved = await resolveWebAppExecutionProject(req, requestStartedAt, res, routeKind, format, identity);
     if (!resolved) return;
 
     const uiGraph = resolveBrowserUiGraph(resolved);
@@ -703,11 +632,14 @@ async function handleWebAppPageRequest(
       },
       revisionKey: resolved.executionProject.revisionKey,
     });
-    if (resolved.oauthAccess === 'public' && !resolved.signedIn) ensurePublicWebAppVisitor(req, res);
+    const signedIn =
+      !!identity.session ||
+      (identity.kind === 'trusted' && getWebAppAuthMode() === 'oauth' && readWebAppOAuthSession(req) != null);
+    if (resolved.publicAccess && !signedIn) ensurePublicWebAppVisitor(req, res);
     sendHtmlWithDuration(
       res,
       200,
-      resolved.signedIn ? addWebAppOAuthLogoutLink(html, getWebAppCurrentLogoutPath(req)) : html,
+      signedIn ? addWebAppOAuthLogoutLink(html, getWebAppCurrentLogoutPath(req)) : html,
       requestStartedAt,
     );
   } catch (error) {
@@ -718,7 +650,6 @@ async function handleWebAppPageRequest(
 async function handleWebAppActionRequest(
   req: Request,
   res: Response,
-  routeKind: WebAppRouteKind,
   executionRuntime?: HostedExecutionRuntime,
 ): Promise<void> {
   const prepared = preparedWebAppActions.get(req);
@@ -729,20 +660,25 @@ async function handleWebAppActionRequest(
   const { resolved, uiGraph } = prepared;
   // An upload can outlive the grant that admitted it. Check again before
   // allocating an execution slot, without reloading the project or body.
-  let publicAccess = resolved.oauthAccess === 'public';
-  if (resolved.oauthAccess) {
-    const policy = await runWebAppActionPreflight(() => resolveWebAppAccessPolicy(resolved.slug));
-    if (res.destroyed) return;
-    const { current, email } = runOutsideAppSettingsSnapshot(() => {
-      const session = readWebAppOAuthSession(req);
-      return { current: resolveWebAppOAuthAccess(routeKind, session, policy?.allowedEmails), email: session?.email };
-    });
-    if (!current || !matchesWebAppBinding(policy, resolved.executionProject, routeKind)) {
-      sendWebAppOAuthRejection(req, res, requestStartedAt, 'json', email);
-      return;
-    }
-    publicAccess ||= current === 'public';
+  const { identity, routeKind, slug } = resolved;
+  const policy = await runWebAppActionPreflight(() => resolveWebAppAccessPolicy(slug));
+  if (res.destroyed) return;
+  const permission = runOutsideAppSettingsSnapshot(() => recheckWebAppAccess(req, resolved, policy, 'opening'));
+  if (permission === 'revoked') {
+    if (identity.kind === 'oauth') sendWebAppOAuthRejection(req, res, requestStartedAt, 'json');
+    else
+      sendWebAppAuthJsonError(res, requestStartedAt, 401, 'Web app access changed. Reload the app.', 'access_revoked');
+    return;
   }
+  if (permission === 'policy-revoked') {
+    if (identity.kind === 'oauth') {
+      sendWebAppOAuthRejection(req, res, requestStartedAt, 'json', identity.session?.email);
+    } else {
+      sendJsonWithDuration(res, 404, { error: 'Rivet web app not found' }, requestStartedAt);
+    }
+    return;
+  }
+  const publicAccess = resolved.publicAccess || permission === 'public';
   let codeRunnerTelemetry: ManagedCodeRunnerTelemetry | null = null;
 
   try {
@@ -815,7 +751,7 @@ function mountWebAppRoutes(router: Router, kind: WebAppRouteKind, runtime?: Host
     prepareWebAppActionBeforeBody(kind),
     createJsonBodyParser(getPreparedWebAppActionBodyLimit),
     asyncHandler(async (req, res) => {
-      await handleWebAppActionRequest(req, res, kind, runtime);
+      await handleWebAppActionRequest(req, res, runtime);
     }),
   );
   router.get(

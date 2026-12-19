@@ -69,6 +69,11 @@ test('publication identity and version policy keep normalized endpoints and exac
 test('web app access keeps the distinction between omitted, empty and normalized email lists', () => {
   const draft = { uiGraphId: 'main', slug: 'home' };
   assert.equal(normalizeWebAppPublicationDrafts([draft])[0]!.allowedEmails, undefined);
+  assert.equal(normalizeWebAppPublicationDrafts([{ ...draft, allowedEmails: undefined }])[0]!.allowedEmails, undefined);
+  assert.throws(() => normalizeWebAppPublicationDrafts([{ ...draft, slug: 'Auth' }]), { status: 400 });
+  for (const allowedEmails of [undefined, null, 0, ['member@example.com', false]]) {
+    assert.throws(() => normalizeWebAppAccessDrafts([{ ...draft, allowedEmails }]), { status: 400 });
+  }
   assert.deepEqual(normalizeWebAppPublicationDrafts([{ ...draft, allowedEmails: [] }])[0]!.allowedEmails, []);
   const expected = ['first@example.com', '*@*', 'second@example.com'];
   const emails = ' First@Example.com ; *@*;second@example.com,\nFIRST@example.com ; *@*';

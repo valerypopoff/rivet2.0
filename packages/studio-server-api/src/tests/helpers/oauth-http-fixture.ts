@@ -21,11 +21,14 @@ export type OAuthStatus = {
 };
 
 /** One disposable API/provider process, also used by the real-cookie browser journey. */
-export async function startOAuthHttpFixture(
+export function startOAuthHttpFixture(
   mode = process.env.RIVET_API_TEST_RUNTIME || 'source',
   { uiAuthMode = 'oauth' }: { uiAuthMode?: 'oauth' | 'key' } = {},
 ) {
-  const entry = runtimeTestEntry('tests/helpers/oauth-http-server.js', mode);
+  return startOAuthFixtureProcess(runtimeTestEntry('tests/helpers/oauth-http-server.js', mode), uiAuthMode);
+}
+
+export async function startOAuthFixtureProcess(entry: string[], uiAuthMode: 'oauth' | 'key' = 'oauth') {
   const temporaryDirectory = await fs.realpath(os.tmpdir());
   const rootPrefix = `rivet-oauth-${process.pid}-`;
   const root = await fs.mkdtemp(path.join(temporaryDirectory, rootPrefix));
@@ -40,7 +43,7 @@ export async function startOAuthHttpFixture(
     RIVET_RUNTIME_LIBRARIES_ROOT: path.join(root, 'libraries'),
     RIVET_KEY: 'oauth-fixture-key',
     RIVET_SERVER_UI_AUTH_MODE: uiAuthMode,
-    RIVET_ENABLE_DEVELOPMENT_AUTH: 'false',
+    RIVET_LOCAL_DEV_SERVER: 'true',
     DOTENV_CONFIG_PATH: path.join(root, 'absent.env'),
     NODE_USE_ENV_PROXY: '0',
   });
@@ -126,8 +129,10 @@ export async function startOAuthHttpFixture(
       if (path.dirname(root) !== temporaryDirectory || !path.basename(root).startsWith(rootPrefix))
         throw Error('Unexpected fixture root');
       await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-      if (ready && (child.exitCode !== 0 || child.signalCode !== null))
-        shutdownError ??= new Error(`OAuth fixture exited abnormally after shutdown\n${logs}`);
+      if (ready && (child.exitCode !== 0 || child.signalCode !== null)) {
+        const reason = child.signalCode ?? `exit code ${child.exitCode}`;
+        shutdownError ??= new Error(`OAuth fixture exited abnormally after shutdown (${reason})\n${logs}`);
+      }
       if (shutdownError) throw shutdownError;
     })());
   }
@@ -161,9 +166,10 @@ export async function startOAuthHttpFixture(
 
 export function oauthCookie(header: string | string[], name: string): string {
   const values = typeof header === 'string' ? [header] : header;
-  const value = values.map((cookie) => cookie.match(new RegExp(`(?:^|, )${name}=([^;]+)`))?.[1]).find(Boolean);
-  if (!value) throw new Error(`Missing fixture cookie ${name}`);
-  return `${name}=${value}`;
+  const cookie = values.find((value) => value.startsWith(name + '='));
+  const pair = cookie?.split(';', 1)[0];
+  if (!pair || pair === name + '=') throw new Error(`Missing fixture cookie ${name}`);
+  return pair;
 }
 
 export function oauthCallback(

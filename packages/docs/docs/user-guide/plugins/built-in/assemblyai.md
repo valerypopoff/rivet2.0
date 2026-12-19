@@ -1,43 +1,35 @@
 ---
+title: AssemblyAI plugin
 sidebar_label: AssemblyAI
 ---
 
-# AssemblyAI Plugin
+[Install the plugin](../../plugins.md). For server runs, provide
+[`ASSEMBLYAI_API_KEY`](../../server-settings.md#environment-variables).
+For the editor, you can also set **AssemblyAI API Key** in **Rivet settings →
+Plugins settings**. Use audio you have permission to send to the service.
 
-## Nodes
+## Transcribe Audio Node
 
-### Transcribe Audio Node
+Connect audio data or a supported URL to **Audio**. Run the graph and inspect
+**Transcript text** for the words, **Transcript ID** to reuse the transcription,
+or **Transcript object** for the full result.
 
-The Transcribe Audio node transcribes audio using the [AssemblyAI](https://www.assemblyai.com/?utm_source=rivet) API. It will return a transcript of the given audio source.
+## LeMUR nodes
 
-![Transcribe Audio Node](./assets/transcribe-audio-node.png)
+Supply transcript IDs or input text, then select the task you need.
 
-### LeMUR Nodes
+### LeMUR Summary Node
 
-AssemblyAI's LeMUR (Leveraging Large Language Models to Understand Recognized Speech) is a framework to process audio files with an LLM.
-The AssemblyAI plugin has a dedicated node for each LeMUR endpoint.
-Each node accepts Transcript IDs or Input Text as input which you can get from the Transcribe Audio Node. Additional parameters are available as inputs and as node configuration. For more information what these parameters do, [check out the LeMUR API reference](https://www.assemblyai.com/docs/api-reference/lemur?utm_source=lemur).
+Use the summary node for a concise account of a recording.
 
-#### LeMUR Summary Node
+### LeMUR Q&A {#lemur-qa}
 
-The LeMUR Summary node uses LeMUR to summarize a given transcript.
+Supply questions about the transcript to extract specific answers.
 
-![LeMUR Summary Node](./assets/lemur-summary-node.png)
+### LeMUR Custom Task {#lemur-custom-task}
 
-#### LeMUR Q&A Node
+Provide instructions for your own analysis, such as grouping feedback by topic.
 
-Given a transcript and questions, LeMUR can generate answers.
+### LeMUR Action Items {#lemur-action-items}
 
-![LeMUR Question & Answer Node](./assets/lemur-qna-node.png)
-
-#### LeMUR Custom Task Node
-
-Given a transcript and prompt, LeMUR can will generate a response from the prompt and transcript.
-
-![LeMUR Custom Task Node](./assets/lemur-task-node.png)
-
-#### LeMUR Action Items Node
-
-Given a transcript of a meeting, the LeMUR Action Items node will return a list of action items from the meeting.
-
-![LeMUR Action Items Node](./assets/lemur-action-items-node.png)
+Use this node to extract follow-up tasks from a meeting.

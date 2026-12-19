@@ -6,8 +6,17 @@ import {
   publicationSnapshotFieldsAgree,
   publicationSnapshotFromProject,
 } from '../dashboard/projectPublicationReview';
-import { carryEditedWebAppDrafts, parseWebAppAllowedEmailDraft } from '../dashboard/projectSettingsForm';
-import type { WorkflowProjectItem, WorkflowProjectWebAppsResponse } from '../dashboard/types';
+import {
+  carryEditedWebAppDrafts,
+  createInitialWebAppSlugDrafts,
+  validateWebAppSlugs,
+  webAppAccessForm,
+} from '../dashboard/projectSettingsForm';
+import type {
+  WorkflowProjectItem,
+  WorkflowProjectWebAppSummary,
+  WorkflowProjectWebAppsResponse,
+} from '../dashboard/types';
 
 function project(): WorkflowProjectItem {
   return {
@@ -93,12 +102,41 @@ void test('returned settings publications keep the owner, require a draft and ad
   }
 });
 
-void test('email drafts normalize separators, case and duplicates while retaining invalid entries for validation', () => {
-  assert.deepEqual(
-    parseWebAppAllowedEmailDraft(' First@Example.com; SECOND@example.com,first@example.com\n\n invalid value ; '),
-    ['first@example.com', 'second@example.com', 'invalid value'],
-  );
-  assert.deepEqual(parseWebAppAllowedEmailDraft(' ;,\n '), []);
+const reader: WorkflowProjectWebAppSummary = {
+  uiGraphId: 'reader',
+  name: 'Reader',
+  publishedSlug: 'Reader',
+  publishedAt: '2026-04-08T10:25:00.000Z',
+  status: 'published',
+  isMissingFromProject: false,
+  allowedEmails: ['first@example.com', '*@*', 'second@example.com'],
+};
+
+void test('equivalent email edits leave published access untouched and invalid entries block saving', () => {
+  const emails = ' First@Example.com; SECOND@example.com,first@example.com\n\n';
+  assert.equal(webAppAccessForm(reader, emails, true).changed, false);
+  const restricted = webAppAccessForm(reader, emails, false);
+  assert.equal(restricted.changed, true);
+  assert.deepEqual(restricted.update.allowedEmails, ['first@example.com', 'second@example.com']);
+  assert.deepEqual(webAppAccessForm(reader, ' ;,\n ', false).update.allowedEmails, []);
+  assert.match(webAppAccessForm(reader, emails + 'invalid value', false).error ?? '', /invalid value/);
+});
+
+void test('web app slug suggestions and validation reserve saved links before resolving drafts', () => {
+  const draft = { ...reader, uiGraphId: 'new', publishedSlug: null, publishedAt: null, status: 'unpublished' as const };
+  const login = { ...draft, uiGraphId: 'login', name: 'Auth' };
+  const expected = { new: 'reader-2', reader: 'Reader', login: 'auth-2' };
+  for (const apps of [
+    [draft, reader, login],
+    [reader, draft, login],
+  ]) {
+    assert.deepEqual(createInitialWebAppSlugDrafts(apps), expected);
+    assert.deepEqual(Object.keys(validateWebAppSlugs(apps, expected)), []);
+    const conflict = validateWebAppSlugs(apps, { ...expected, new: '  READER ' });
+    assert.deepEqual(Object.keys(conflict), ['new']);
+  }
+  const duplicate = validateWebAppSlugs([draft, login], { new: 'draft', login: 'DRAFT' });
+  assert.deepEqual(Object.keys(duplicate), ['login']);
 });
 
 void test('draft reconciliation carries edits only for surviving previously known fields', () => {

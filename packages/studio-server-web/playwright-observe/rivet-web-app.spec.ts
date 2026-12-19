@@ -180,13 +180,6 @@ async function mockChatReplies(context: BrowserContext) {
   return snapshots;
 }
 
-function createLogoutControlHtml(): string {
-  return `<style>
-  .rivet-web-app-auth-logout { position: fixed; top: 12px; right: 12px; z-index: 2147483647; display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px; background: rgb(20 20 24 / 0.82); color: #f4f4f5; }
-</style>
-<a class="rivet-web-app-auth-logout" href="/apps/auth/logout?return_to=%2Fapps%2Ftest&amp;select_account=1">Sign out</a>`;
-}
-
 test('Rivet web app client turns revision mismatches into a reload modal', async ({ page }) => {
   let htmlRequestCount = 0;
   let actionRequestBody: unknown;
@@ -479,16 +472,16 @@ test('Rivet web app inspector groups profile attempts and retains classifier dia
   await expect(inspector).not.toBeVisible();
 });
 
-test('Rivet web app client does not reconnect or fall back after access is revoked over WebSocket', async ({
-  page,
-}) => {
+test('Rivet web app keeps sign-out available and stops retries after WebSocket revocation', async ({ page }) => {
   let actionStarts = 0;
   let httpActionRequests = 0;
   let webSocketConnections = 0;
+  const logout = '<a class="rivet-web-app-auth-logout" href="/apps/auth/logout">Sign out</a>';
 
+  await page.clock.install();
   await page.route('http://example.test/revoked-websocket-app', async (route) => {
     await route.fulfill({
-      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '', {
+      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, logout, {
         actionTransport: { socketPath: 'http://example.test/actions/ws', type: 'websocket' },
       }),
       contentType: 'text/html',
@@ -515,31 +508,14 @@ test('Rivet web app client does not reconnect or fall back after access is revok
   await page.goto('http://example.test/revoked-websocket-app');
   await page.getByRole('button', { name: 'Run' }).click();
   await expect(page.locator('.rivet-web-app-error')).toContainText('Web app access was revoked');
-  // A close code 1008 is permanent policy denial. Give the normal retry
-  // window time to elapse, then prove this client neither reconnects nor
-  // retries the action through its HTTP endpoint.
-  await page.waitForTimeout(700);
+  // Advance beyond the maximum reconnect delay without sleeping in the browser.
+  await page.clock.runFor(12_000);
+  await expect(page.getByRole('link', { name: 'Sign out' })).toBeVisible();
+  await expect(page.locator('.rivet-web-app-markdown strong')).toHaveText('Rendered markdown');
 
   expect(actionStarts).toBe(1);
   expect(httpActionRequests).toBe(0);
   expect(webSocketConnections).toBe(1);
-});
-
-test('Rivet web app client keeps the wrapper OAuth logout control visible', async ({ page }) => {
-  await page.route('http://example.test/oauth-app', async (route) => {
-    await route.fulfill({
-      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, createLogoutControlHtml()),
-      contentType: 'text/html',
-      status: 200,
-    });
-  });
-
-  await page.goto('http://example.test/oauth-app');
-
-  const logout = page.getByRole('link', { name: 'Sign out' });
-  await expect(logout).toBeVisible();
-  await expect(logout).toHaveAttribute('href', '/apps/auth/logout?return_to=%2Fapps%2Ftest&select_account=1');
-  await expect(page.locator('.rivet-web-app-markdown strong')).toHaveText('Rendered markdown');
 });
 
 test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it across tabs', async ({

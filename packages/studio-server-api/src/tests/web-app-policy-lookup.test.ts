@@ -1,21 +1,12 @@
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
 
-import { matchesWebAppBinding } from '../routes/workflows/web-app-execution.js';
+import { matchesWebAppBinding } from '../routes/workflows/web-app-access.js';
 import {
   createWebAppSocketPolicyLookupCoordinator,
   createWebAppSocketPolicyRecheckScheduler,
 } from '../web-app-action-websocket.js';
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((nextResolve, nextReject) => {
-    resolve = nextResolve;
-    reject = nextReject;
-  });
-  return { promise, reject, resolve };
-}
+import { createDeferred } from './helpers/managed-backend-harness.js';
 
 test('republishing cannot grant new visitors access to a previous revision cached under the same app ID', () => {
   const policy = {
@@ -37,9 +28,11 @@ test('republishing cannot grant new visitors access to a previous revision cache
   assert.equal(matchesWebAppBinding({ ...policy, bindingId: 'app-2' }, cached, 'pinned'), false);
 });
 
-test('web-app socket policy lookups share background reads but never reuse them for fresh commands', async () => {
+test('web-app socket policy lookups share background reads but never reuse them for fresh commands', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const lookups = createWebAppSocketPolicyLookupCoordinator(1, 100);
-  const first = deferred<string>();
+  t.after(() => lookups.dispose());
+  const first = createDeferred<string>();
   let reads = 0;
 
   const background = lookups.read('app', async () => {
@@ -58,14 +51,13 @@ test('web-app socket policy lookups share background reads but never reuse them 
   first.resolve('current');
   assert.equal(await background, 'current');
   assert.equal(await lookups.read('app', async () => 'fresh', { fresh: true }), 'fresh');
-  lookups.dispose();
 });
 
 test('timed-out policy lookups retain their slot until the underlying read settles', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const lookups = createWebAppSocketPolicyLookupCoordinator(1, 10);
   t.after(() => lookups.dispose());
-  const first = deferred<string>();
+  const first = createDeferred<string>();
   const pending = lookups.read('app', () => first.promise);
 
   const timedOut = assert.rejects(() => pending, /timed out/);
@@ -81,60 +73,27 @@ test('timed-out policy lookups retain their slot until the underlying read settl
   first.resolve('late');
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(await lookups.read('other-app', async () => 'available', { fresh: true }), 'available');
-  lookups.dispose();
 });
 
-test('one recheck scheduler serves every subscribed socket and stops when they leave', (t) => {
+test('rechecks survive a failing subscriber and stop as sockets unsubscribe', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const scheduler = createWebAppSocketPolicyRecheckScheduler(5);
-  let first = 0;
-  let second = 0;
-  const unsubscribeFirst = scheduler.subscribe(() => {
-    first += 1;
-  });
-  const unsubscribeSecond = scheduler.subscribe(() => {
-    second += 1;
-  });
-  t.after(unsubscribeFirst);
-  t.after(unsubscribeSecond);
-
-  t.mock.timers.tick(4);
-  assert.equal(first, 0);
-  assert.equal(second, 0);
-  t.mock.timers.tick(1);
-  assert.equal(first, 1);
-  assert.equal(second, 1);
-
-  unsubscribeFirst();
-  t.mock.timers.tick(5);
-  assert.equal(first, 1, 'The departed subscriber is not rechecked.');
-  assert.equal(second, 2, 'Remaining subscribers still share the next tick.');
-  unsubscribeSecond();
-  const settledFirst = first;
-  const settledSecond = second;
-  t.mock.timers.tick(10_000);
-  assert.equal(first, settledFirst);
-  assert.equal(second, settledSecond);
-});
-
-test('one failing recheck subscriber does not prevent the remaining sockets from being checked', (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const scheduler = createWebAppSocketPolicyRecheckScheduler(5);
-  let healthyChecks = 0;
-  const stopFailing = scheduler.subscribe(() => {
+  const failing = t.mock.fn(() => {
     throw new Error('simulated socket failure');
   });
-  const stopHealthy = scheduler.subscribe(() => {
-    healthyChecks += 1;
-  });
-  t.after(stopFailing);
-  t.after(stopHealthy);
+  const healthy = t.mock.fn();
+  const stopFailing = scheduler.subscribe(failing);
+  const stopHealthy = scheduler.subscribe(healthy);
+  const counts = () => [failing.mock.callCount(), healthy.mock.callCount()];
 
-  t.mock.timers.tick(5);
-  assert.equal(healthyChecks, 1);
-  t.mock.timers.tick(5);
-  assert.equal(healthyChecks, 2, 'A failed subscriber cannot stop later ticks either.');
-
+  t.mock.timers.tick(4);
+  assert.deepEqual(counts(), [0, 0]);
+  t.mock.timers.tick(6);
+  assert.deepEqual(counts(), [2, 2]);
   stopFailing();
+  t.mock.timers.tick(5);
+  assert.deepEqual(counts(), [2, 3]);
   stopHealthy();
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(counts(), [2, 3]);
 });

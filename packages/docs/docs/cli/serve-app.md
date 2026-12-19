@@ -69,7 +69,7 @@ Type a draft in the first Chat. The second tab should stay empty. Reload the
 first tab to check that your draft returns. Leave off `storageScope` to use the
 original history. This optional query parameter goes on the page URL. It
 requires no CLI flag or additional server process. See the
-[iframe example](../user-guide/rivet-web-apps.md#keeping-separate-chats-per-page).
+[iframe example](../user-guide/embed-web-apps.md#set-storagescope-on-an-iframe).
 
 ## Web App Selection
 

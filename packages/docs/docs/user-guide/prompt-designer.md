@@ -1,9 +1,7 @@
 ---
-title: Prompt Designer
+title: Try a different prompt
 ---
 
-Prompt Designer lets you test prompts with different inputs and settings from
-an LLM Chat or legacy Chat node. Open it from the node's flask icon.
-
-See the [Prompt Designer guide](./features/prompt-designer.md) for the current
-workflow, comparison controls, and how changes are applied back to the node.
+Open the flask on an inline **LLM Chat** node to try a change in
+[Prompt Designer](./features/prompt-designer.md). For a repeatable comparison
+across several examples, [run an evaluation](./evaluations-getting-started.md).
