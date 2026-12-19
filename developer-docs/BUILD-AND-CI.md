@@ -1650,6 +1650,11 @@ dependencies. A new Decision AI provider in Core can also give Desktop and
 App Executor new capabilities.
 
 Use a patch for compatible fixes and a minor bump for compatible features.
+Check public subpath exports as well as the main entrypoint. Adding a helper
+to Core's `web-app-runtime` API warrants a public npm minor release even when
+Desktop uses it only to fix initial keyboard focus in a preview. That fix
+can ship as a Desktop patch and leaves the execution sidecar unchanged.
+
 Assess what each host exposes. For example, `callParent` adds a capability to
 the Node WebSocket host and Studio Server. Desktop previews and the App
 Executor can ship fixes from the same changeset without offering iframe
