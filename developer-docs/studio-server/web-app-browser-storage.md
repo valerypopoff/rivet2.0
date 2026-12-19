@@ -8,7 +8,7 @@ Rivet groups browser data by the app's origin, normalized pathname and UI graph 
 
 For a separate conversation per story, load the iframe with a URL such as `/apps/chat-with-a-book?storageScope=story-42`. The renderer reads the first URL-decoded, case-sensitive value once at mount. The parent URL, unrelated query parameters and fragments have no effect. Navigate the iframe to switch scopes.
 
-The [embedding guide](../../packages/docs/docs/user-guide/rivet-web-apps.md#keeping-separate-chats-per-page) includes static and dynamic iframe examples. Keep both renderers on the shared `UiGraphBrowserPersistence` adapter. It captures the scope once so queued writes and legacy imports still target the original story during navigation.
+The [embedding guide](../../packages/docs/docs/user-guide/embed-web-apps.md#set-storagescope-on-an-iframe) includes static and dynamic iframe examples. Keep both renderers on the shared `UiGraphBrowserPersistence` adapter. It captures the scope once so queued writes and legacy imports still target the original story during navigation.
 
 Each nonempty value adds a separately encoded key segment for Chat messages, drafts, pins, response traces and browser Stored Values. New scopes start empty. Stored Value snapshots, focus checks and legacy migration cleanup query only the current scope's IndexedDB key range.
 

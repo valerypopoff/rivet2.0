@@ -1,38 +1,25 @@
 ---
+title: Autoevals plugin
 sidebar_label: Autoevals
 ---
 
-# Autoevals Plugin
+Use **Autoevals** to score one response inside a graph. Use
+[Evaluations](../../../evaluations.md) to run a suite of examples and
+compare versions of a workflow.
 
-The Autoevals plugin provides a node that can automatically evaluate the performance of an LLM response using a battle-tested set of prompts.
+## Autoevals node
 
-For more information on autoevals, see [its documentation](https://github.com/braintrustdata/autoevals).
-
-## Nodes
-
-### Autoevals Node
-
-![Autoevals Node](./assets/autoevals-node.png)
-
-#### Inputs
-
-The inputs to the Autoevals node depend on the configured evaluation being performed. All types will have an
-`output` port - This is the LLM response that will be evaluated. For other ports, see the table below.
-
-#### Outputs
-
-| Title     | Data Type | Description                                                                                                                                      | Notes |
-| --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
-| Score     | `number`  | The score that has been given to the response, from 0 to 1. A 0 indicates complete failure, and a 1 indicates a complete pass.                   |       |
-| Rationale | `string`  | The rationale for the score that has been given to the response.                                                                                 |       |
-| Metadata  | `object`  | The complete metadata associated with the autoevals evaluation, including the rationale and any other information specific to the type selected. |
-
-#### Editor Settings
-
-| Setting   | Description                                         | Default Value | Use Input Toggle | Input Data Type |
-| --------- | --------------------------------------------------- | ------------- | ---------------- | --------------- |
-| Evaluator | The evaluation that will be performed on the input. | Factuality    | No               | N/A             |
+1. [Install Autoevals](../../plugins.md). Model-based checks use the executor's
+   OpenAI key, such as [`OPENAI_API_KEY` on Studio Server](../../server-settings.md#environment-variables).
+   The plugin doesn't inherit the profile of the node being tested.
+2. Add **Autoevals** and choose the check you need, such as factuality.
+3. Connect the answer to **Output**. Supply **Expected** and other inputs
+   requested by the chosen check, then run the graph.
+4. Inspect **Score**. Check the explanation before treating the score as
+   a reliable measure of quality.
 
 ## Evaluations
 
-The Autoevals node returns its provider score from `0` to `1`. Rivet evaluator graphs expose `result.score` on a `0` to `100` scale, so multiply the node score by `100` before returning it from an evaluator graph. See [Evaluator graphs](../../evaluator-graphs.md) for the complete contract and the [autoevals documentation](https://github.com/braintrustdata/autoevals) for evaluator-specific behavior.
+The node's score is between 0 and 1. To use it in a
+[scoring evaluator](../../evaluator-graphs.md), multiply by 100 and expose
+the result as `result.score`. A node score of `0.87` becomes `87`.

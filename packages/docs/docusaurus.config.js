@@ -45,6 +45,7 @@ const config = {
   projectName: 'rivet2.0',
 
   onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
   markdown: {
     hooks: {
       onBrokenMarkdownLinks: 'warn',

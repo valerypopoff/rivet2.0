@@ -1,25 +1,19 @@
-# Prompt Designer
+---
+title: Prompt Designer
+---
 
-The Prompt Designer gives you a UI to tune an inline LLM Chat node and make one-off requests while you are designing a prompt.
+Use Prompt Designer to try a prompt without rerunning the entire graph.
 
-![Prompt Designer](./assets/prompt-designer.png)
+1. Run a graph with an inline [LLM Chat](../../node-reference/llm-chat.mdx)
+   node so you have example inputs. Click the node's flask icon.
+2. Inspect the messages and the previous response. Edit one instruction or
+   change a generation setting, such as temperature.
+3. Choose **Run** to send a new request. Compare the response with the original.
+   Each preview makes a model call.
 
-It is opened from a chat node's flask icon. When the Prompt Designer is open, Rivet shows a Prompt Designer tab in the top bar; when it is closed, that tab is hidden.
+## Test a change on more examples
 
-When you click the flask icon, the node's input messages, output, and compatible generation settings are copied into the Prompt Designer automatically.
-
-## Messages
-
-The left side of the Prompt Designer contains the list of messages that will be sent to the model. You can add, remove, and edit messages here.
-
-## Response
-
-The middle of the Prompt Designer contains the model response.
-
-## Parameters
-
-The right side of the Prompt Designer contains tweakable model parameters, such as temperature and max tokens.
-
-For repeatable testing, open **Evaluations** from the Prompt Designer. Evaluations owns datasets, complete-graph runs, assertions, evaluator graphs, trial counts, costs, baselines, and retained results. It deliberately does not turn a one-off prompt response into expected truth: choose the expected fields and checks explicitly.
-
-Once you have tweaked your prompt and settings, use **Run** at the bottom left for a one-off preview. For repeatable checks and comparisons, use **Open in Evaluations**.
+Choose **Open in Evaluations** to try the candidate settings with a
+[dataset](../evaluations-getting-started.md). Check the target graph and
+bindings before running. Opening Evaluations doesn't save the candidate to
+your project. Make the changes you want to keep in the graph and save it.

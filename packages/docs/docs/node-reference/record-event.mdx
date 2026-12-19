@@ -64,27 +64,11 @@ cycles are rejected. Event names contain 1–128 characters.
 
 ## Explore events
 
-Open **Workflow events** below the Server project tree. Choose a date range,
-optionally filter by project, source, event name and data fields, then select
-**Run query**. **Events** lists matching records; **Summary** counts events or
-distinct scalar values and can group by up to two fields.
+Open **Workflow events** below the Studio Server project tree. Choose a period,
+filter by event name and select **Run query**. **Events** lists individual
+records. **Summary** counts events or distinct values.
 
-Field suggestions come from a small sample. Add a field manually when it does not
-appear; a JSON path such as `["a.b"]` addresses a literal key containing a dot.
-Comparisons distinguish numbers from strings. Missing and null are different;
-negative comparisons exclude missing, null and incompatible types. Text matching
-is case-sensitive. Counts cover stored events, not every attempted log write.
-Set **Days retained** in **Settings → Workflow events** to keep events for
-1–3650 days (default 30). The setting and recording switch survive restarts;
-select **Save** to apply them without restarting. Disabling recording stops new events;
-previously stored events remain available until their retention period expires.
-
-Use **Save query** to return to a filter later, **Columns** to choose table fields,
-and **Download CSV** to export the complete matching result within the export limits.
-
-**Run result** and **Run time** are automatic fields. After the root run finishes,
-its events (including Subgraph events) can show Successful, Failed or No final
-result, together with the same elapsed time shown in Run Activity. Until confirmed,
-they show Not available yet. Refresh with **Run query** to see late results.
-Duration conditions and CSV use milliseconds. Saving an event does not wait for
-these fields, and a failure to store them does not fail the workflow.
+See [Workflow events](../user-guide/workflow-events.md) to set retention, filter
+by run result or duration, combine events, build reports and export CSV.
+The workflow can finish before run results become available. A failure to
+store those results does not fail the workflow.

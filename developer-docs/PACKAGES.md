@@ -670,17 +670,17 @@ PnP compatibility requirement, not a second docs dependency owner.
 
 ### Current content contract
 
-The docs package is not an archival copy of the pre-fork Rivet docs. It should
-describe the current Rivet 2 surface:
+Document the current Rivet 2 UI and runtime. Follow the
+[guide maintenance checks](../packages/docs/README.md#keeping-user-guides-current)
+when moving content or adding a feature.
 
-- User Guide pages, especially `docs/introduction.md`, are for normal desktop-app users first; the introduction should position Rivet as a visual low-code tool for AI and non-AI workflows, quick experiments, production workflows, and the optional self-hosted web-app form through Rivet Studio Server, while runtime package, CLI, source-checkout, and wrapper embedding details belong in API Reference pages instead of the User Guide introduction
-- Tutorial pages must use current app-facing labels rather than old internal names. In particular, the old `Splitting` tutorial URL is kept for link stability, but the visible tutorial is `Running Many Items` and should describe the current node run-mode control: `Run once`, `Many parallel runs`, and `Many sequential runs`
-- Tutorial pages for YAML and Subgraphs should stay as practical desktop-app walkthroughs, not placeholders. They should explain the current Extract YAML / To YAML and Graph Input / Graph Output / Subgraph node flows before sending readers to the node reference
+- The [User Guide](../packages/docs/docs/introduction.md) starts with building workflows and agents in Studio Server. Cover desktop experiments separately and show how to select provider credentials on AI nodes and profiles.
+- Check [Deploy Studio Server](../packages/docs/docs/studio-server.mdx) against the [server stack](studio-server/server-stack.md). Keep installation, verification, access and upgrades together at `/studio-server`.
+- Tutorials should work from the [sample project](../packages/docs/docs/tutorial/00-installing-getting-started.md) on Studio Server and desktop. Walk through Extract YAML / To YAML and Graph Input / Graph Output / Subgraph before linking to the node reference.
 - API Reference pages under both core and node are source-backed reference pages, not empty stubs. Keep `GraphProcessor`, `DataValue`, `NodeGraph`, `Project`, `Settings`, `DebuggerEvents`, `LooseDataValue`, `RivetDebuggerServer`, and `RunGraphOptions` aligned with the current TypeScript definitions
-- public packages under `@valerypopoff`: `rivet2-core`, `rivet2-node`, `evaluations`, and `rivet2-cli`
+- public packages under `@valerypopoff` include `rivet2-core`, `rivet2-node`, `rivet2-evaluations`, and `rivet2-cli`
 - app package names and root workspace scripts from the current manifests
-- LLM Chat as the recommended chat node for new graphs, with legacy Chat called out as legacy
-- Getting Started, User Guide, and Node Reference pages should teach `LLM Chat` as the default chat node for new workflows. Legacy `Chat` examples are acceptable only when the page is explicitly documenting old project/tutorial content or the legacy node itself
+- Teach `LLM Chat` for new workflows. Label `Chat` as legacy when explaining older project files or the legacy node itself.
 - Node Reference must keep one checked-in page for every built-in node type exposed by `createBuiltInRegistry()`. The app's node-settings footer links use [`packages/app/src/utils/nodeDocumentation.ts`](../packages/app/src/utils/nodeDocumentation.ts), so when adding, renaming, or removing a built-in node, update that mapping, the corresponding `packages/docs/docs/node-reference/*.mdx` page, `all-nodes.mdx`, and `sidebars.js` together.
   The mapping is exhaustive for public built-in node types. Root `yarn test:style` also runs the existing registry/page/index/sidebar coverage after building Core, so new-node documentation omissions fail the early gate. Keep the visible node-link browser check when changing how the editor exposes those links.
 - User-facing docs should use `Running Many Items`, `Run once`, `Many parallel runs`, and `Many sequential runs` for node run modes. The old `Splitting` URL may remain for link stability, but new prose should avoid presenting "Split node" as the current UI label

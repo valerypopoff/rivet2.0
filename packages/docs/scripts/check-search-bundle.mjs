@@ -24,13 +24,15 @@ const searchIndex = JSON.parse(await readFile(resolve(buildDirectory, searchInde
 const indexedDocuments = searchIndex.flatMap((entry) => entry.documents ?? []);
 
 assert.ok(indexedDocuments.length > 0, 'The local-search index must contain documentation entries.');
-assert.ok(
-  indexedDocuments.some((document) => document.u === `${normalizedBaseUrl}node-reference/subgraph`),
-  'The local-search index must include root-routed documentation pages under the configured site base URL.',
-);
+// The editor opens these help pages directly, outside the site's own link graph.
+for (const route of ['user-guide', 'user-guide/evaluations', 'node-reference/subgraph']) {
+  const url = `${normalizedBaseUrl}${route}`;
+  assert.ok(
+    indexedDocuments.some((document) => document.u === url),
+    `Missing documentation search entry for ${url}`,
+  );
+}
 
 await readFile(resolve(buildDirectory, 'search.html'));
 
-console.log(
-  `Docs search bundle is valid: ${indexedDocuments.length} indexed entries in ${searchIndexFilenames[0]}.`,
-);
+console.log(`Docs search bundle is valid: ${indexedDocuments.length} indexed entries in ${searchIndexFilenames[0]}.`);

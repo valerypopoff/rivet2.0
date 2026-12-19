@@ -1,82 +1,44 @@
 ---
 slug: /user-guide
+title: Rivet User Guide
+sidebar_label: Start here
+description: Build, debug and publish AI workflows and agents in Rivet Studio Server.
 ---
 
-# Introduction to Rivet
+Rivet lets you build **AI workflows and agents** visually. Use Rivet Studio Server
+in your browser to test them locally or run them in production. You can also
+automate tasks that don't need an AI model.
 
-Welcome to the Rivet User Guide. Rivet 2 is a desktop app for building, debugging, testing, and running AI workflows visually.
+A **project** holds one or more
+**graphs**. Each **node** in a graph does one job. Wires carry the result of one
+node to the next. You can build a workflow without code or add JavaScript where
+you need it.
 
-You create `.rivet-project` files by placing nodes on a canvas, connecting them with wires, configuring each node, and running the graph while Rivet shows you the data moving through it.
+## Build your first workflow
 
-Rivet is built for creating AI workflows, but non-AI workflows work well too. You can build workflows without writing code at all, or use special code nodes when a particular operation is easier to express in JavaScript. That makes Rivet a low-code tool: visual by default, code-friendly when you want it.
+1. [Open Rivet in your browser](./getting-started/installation.md) or try the desktop app.
+2. [Connect a model provider](./getting-started/setup.md) for AI tasks.
+3. [Build a two-node graph](./getting-started/first-ai-agent.md) and inspect the answer.
 
-Rivet can be used for quick experiments and for production-ready workflows that power high-load products and features. It can also run as a self-hosted web app through [Rivet Studio Server](https://github.com/valerypopoff/rivet2.0/tree/develop/deploy/studio-server).
+For a first run without a model or an API key, follow the **Text** step in
+[the walkthrough](./getting-started/first-ai-agent.md#run-a-text-node).
 
-This guide covers the Rivet editor, with Studio Server features called out
-separately. Start with [Deploy Studio Server](/studio-server) for its browser
-workspace, publishing, scheduled runs, and server settings. If you are integrating
-Rivet into another application, start with the [Rivet API Reference](/api-reference).
+## Find a task
 
-## Search The Documentation
+| I want to… | Start here |
+| --- | --- |
+| Find my way around | [Editor](./user-guide/overview-of-interface.md) · [Projects](./user-guide/working-with-projects.md) · [Graphs](./user-guide/working-with-graphs.md) |
+| Transform data | [Connect nodes](./user-guide/adding-connecting-nodes.md) · [Use variables](./user-guide/variables.md) · [Process a list](./user-guide/splitting.md) |
+| Reuse logic | [Subgraphs](./user-guide/subgraphs.md) · [Node library](./user-guide/adding-connecting-nodes.md#reusing-nodes-with-the-node-library) |
+| Use AI | [Chat and decisions](./user-guide/ai-workflows.md) · [Build an agent](./user-guide/ai-workflows.md#let-a-model-call-a-tool) · [Knowledge sources](./user-guide/knowledge-sources.md) |
+| Find a problem | [Inspect a run](./user-guide/live-debugging.md) · [Run Activity](./user-guide/features/run-activity.md) · [Replay a recording](./user-guide/recordings.md) |
+| Check whether a change helped | [Compare prompts](./user-guide/features/prompt-designer.md) · [Evaluations](./evaluations.md) |
+| Share a workflow | [Build a form or chat](./user-guide/rivet-web-apps.md) · [Publish an endpoint](./user-guide/workflow-endpoints.md) · [Schedule a run](./user-guide/scheduled-runs.md) |
+| Monitor production | [Run statistics](./user-guide/run-statistics.md) · [Workflow events](./user-guide/workflow-events.md) |
+| Host Rivet | [Deploy Studio Server](./studio-server.mdx) · [Manage access](./user-guide/server-settings.md) |
 
-Use **Search** in the top navigation to find pages, headings, and relevant text across the User Guide, tutorials, API Reference, Node Reference, CLI, and site pages. Press **Ctrl+K** on Windows/Linux or **Cmd+K** on macOS to focus it, then use the arrow keys and **Enter** to open a result. Rivet highlights the searched words on the destination page. On a narrow screen, select the magnifying-glass button in the top bar to open the same search field.
+## Look up a specific node or API
 
-## What You Can Do In The App
-
-### Build Graphs Visually
-
-Rivet's node-based editor helps you create AI workflows without hiding the flow of data. You can inspect every node, follow each wire, and see intermediate values while a graph is running.
-
-Start with the [overview of the interface](/user-guide/overview-of-interface), then learn how to [add and connect nodes](/user-guide/adding-connecting-nodes).
-
-### Use Built-In Nodes
-
-Rivet includes built-in nodes for text, LLM chat, HTTP calls, JSON and YAML extraction, loops, matching, subgraphs, datasets, files, MCP tools, and code. These nodes can be combined into larger workflows and reused across projects.
-
-Documentation for every built-in node is available in the [Node Reference](/node-reference).
-
-### Run And Debug Workflows
-
-You can run graphs directly from the desktop app in Browser or Node executor mode. Browser mode is convenient for simple workflows. Node mode is better for serious local workflows that need local files, MCP, package-backed code, or fewer browser limitations.
-
-Rivet also gives you live run data, node outputs, run history, and debugging views so you can see what happened at each step.
-
-### Share a Form or Chat Assistant
-
-Build a [Rivet web app](./user-guide/rivet-web-apps.md) around a graph and
-[publish it on Studio Server](./studio-server.mdx#publish-a-web-app). If the
-same assistant appears on several pages, use
-[`storageScope` in the iframe URL](./user-guide/rivet-web-apps.md#keeping-separate-chats-per-page)
-to give each page its own conversation.
-
-### Work With Projects
-
-Rivet projects can contain multiple graphs, datasets, plugin usage, and app-specific workflow settings. The graph tree, project sidebar, and workspace tools help you organize larger projects without leaving the app.
-
-See [working with projects](/user-guide/working-with-projects), [working with graphs](/user-guide/working-with-graphs), and [executing workflows](/user-guide/executing-ai-chains).
-
-Use [project-wide search](/user-guide/working-with-graphs#searching-a-project) to
-find node IDs, complete Code or Object text, and the project/graph names targeted
-by Subgraph nodes. In Studio Server, [project relationships and bundle maps](/user-guide/working-with-projects#project-status-and-relationships-in-studio-server)
-show dependencies, callers, and their publication status.
-
-### Inspect Complete Runs
-
-The desktop app includes Prompt Designer, Data Studio, the Evaluations workspace, and a
-run-level [Run Activity](/user-guide/features/run-activity) drawer. Run Activity
-keeps the graph canvas available while you follow activity across the root
-graph, subgraphs, LLM calls, delegated tools, and errors.
-
-### Extend Rivet With Plugins
-
-Plugins add node types to the desktop app. You install plugins in Settings > Plugins, then add their nodes to any graph. Rivet tracks which plugin nodes a project actually uses when the project is saved.
-
-See [Plugins](/user-guide/plugins) for more information.
-
-## Get Started
-
-1. [Install Rivet](/getting-started/installation)
-2. [Set up providers and app settings](/getting-started/setup)
-3. [Build your first AI workflow](/getting-started/first-ai-agent)
-4. [Learn the interface](/user-guide/overview-of-interface)
-5. [Browse the node library](/node-reference)
+Use the [Node Reference](/node-reference) for ports and settings, the
+[Tutorial](/tutorial) for a longer example, or the [API Reference](/api-reference)
+to run graphs from your application. Press **Ctrl+K** or **Cmd+K** to search the docs.

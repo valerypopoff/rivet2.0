@@ -479,7 +479,7 @@ repeat a parent operation, even if its result was lost.
 The target origin is `*`. Neither user authentication nor `storageScope`
 verifies the embedding site. Only send data suitable for any parent, and
 treat replies as untrusted JSON. See the
-[parent listener example](../packages/docs/docs/user-guide/rivet-web-apps.md#request-data-from-the-parent-website).
+[parent listener example](../packages/docs/docs/user-guide/embed-web-apps.md#reply-from-the-parent-page).
 Use the [local iframe check](studio-server/development.md#check-callparent-against-local-studio-server)
 to verify that a published workflow receives the reply across domains.
 

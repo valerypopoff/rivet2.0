@@ -1,30 +1,47 @@
 ---
-title: First AI Workflow
-sidebar_label: First AI Workflow
+title: Build your first workflow
+sidebar_label: First workflow
 ---
 
-When you first open a project in Rivet, you work on a canvas. This is where you can create your first AI workflow.
+Ask a model to rewrite a sentence. The first step works without an API key,
+so you can try the editor before connecting a provider.
 
-![Rivet blank canvas](assets/rivet-blank-canvas.png)
+## Run a Text node
 
-Right click, or press Space, to open the **Add** menu. Search for **LLM Chat** and select the [LLM Chat Node](../node-reference/llm-chat). This creates a chat node where you clicked.
+1. [Create a project](../user-guide/working-with-projects.md#creating-a-project) or select an empty graph in an existing project.
+2. Right-click the canvas or press **Space**. Search for **Text** and select it.
+3. Click the node's gear. Replace the default text with the sentence below, then click the canvas to close settings.
 
-Add a [Text Node](../node-reference/text) to the left of the LLM Chat node. You can find it by searching for **Text** in the same Add menu.
+   ```text
+   Rewrite this as a friendly reminder: Your library books are due on Friday.
+   ```
 
-Drag from the **Output** port of the Text node to the **Prompt** port of the LLM Chat node. This connects the text value to the model prompt.
+4. Click **Run**. The node displays the text exactly as you entered it.
 
-Open the Text node settings and change the text to:
+## Ask a model
 
-```text
-Hello, AI!
-```
+1. Add [LLM Chat](../node-reference/llm-chat.mdx) to the right of **Text**.
+2. Open its settings and [choose a provider, model and API key source](./setup.md#set-up-one-node).
+   The next run can incur provider charges.
+3. Drag from **Output** on Text to **Prompt** on LLM Chat.
 
-Open the LLM Chat node settings and make sure the **Model** section has a provider and model selected. If you are using OpenAI from app settings, the default OpenAI provider is enough after you add your API key in Settings > LLM.
+   ```text
+   Text                 LLM Chat
+     Output ──────────► Prompt
+                        Response
+   ```
 
-Finally, click **Run** in the top right of the Canvas workspace. The Text node sends `Hello, AI!` into the LLM Chat prompt, and the LLM Chat node sends the request to the selected provider.
+4. Click **Run** again. Inspect **Response** on LLM Chat. You might see
+   “Just a reminder to return your books by Friday!”
 
-The response is visible in the LLM Chat node output. You can connect the **Response** output to another node, parse text responses with JSON/YAML/regex extractors, use structured response formats to output parsed objects directly, or send it to a [Graph Output Node](../node-reference/graph-output) if this graph is meant to return a value.
+If you see only the original sentence, check the wire and inspect the chat
+node for errors. For an authentication error, verify that your key matches
+the selected provider.
 
-Congratulations. You have created your first Rivet workflow. There is a lot more you can build from here: add structured outputs, run many inputs, use Code nodes for custom logic, or move repeated logic into subgraphs.
+## Save and reuse the result
 
-Next, you can go through the [tutorial](../tutorial) to learn more about what nodes are available and how to assemble them into a larger workflow, or you can continue with the [user guide](../user-guide/overview-of-interface) to learn more about Rivet's features in depth.
+Press **Ctrl+S** or **Cmd+S**. To return the answer to another graph, connect
+**Response** to a [Graph Output](../node-reference/graph-output.mdx) named `answer`.
+
+Next, [replace the fixed sentence with an input](../user-guide/variables.md)
+or [explore the editor](../user-guide/overview-of-interface.md).
