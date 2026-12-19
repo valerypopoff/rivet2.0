@@ -16,6 +16,7 @@ import {
   type UiGraphId,
 } from '@valerypopoff/rivet2-core';
 import { enhanceUiGraphChatJsonCodeBlocks } from '@valerypopoff/rivet2-core/web-app-runtime';
+import { enableReactInputFocus } from './rendererTestDom.js';
 import { RivetWebAppRenderer, type RivetWebAppActionResult } from './RivetWebAppRenderer.js';
 
 test('fenced JSON controls reserve a scrollbar inset only for vertically overflowing code', () => {
@@ -223,7 +224,7 @@ test('React and hosted Chat renderers submit scoped conversation and mapped page
     url: 'https://example.test/app',
   });
   const restoreGlobals = installDomGlobals(reactDom);
-  enableLegacyReactInputFocus(reactDom);
+  enableReactInputFocus(reactDom);
   const uiGraph = makeChatUiGraph();
   const reactAction = deferred<RivetWebAppActionResult>();
   const hostedAction = deferred<Response>();
@@ -249,6 +250,9 @@ test('React and hosted Chat renderers submit scoped conversation and mapped page
       return hostedAction.promise;
     });
 
+    // This app also has a Tone input, so neither renderer should choose the chat for the user.
+    assert.equal(isChatComposerFocused(reactDom.window.document), false);
+    assert.equal(isChatComposerFocused(hostedDom.window.document), false);
     for (const root of [reactRootElement, hostedDom.window.document]) {
       assert.equal(root.querySelector('.rivet-web-app-chat-empty')?.textContent, 'Start a conversation');
       assert.equal(root.querySelector('.rivet-web-app-chat-search-button'), null);
@@ -268,7 +272,7 @@ test('React and hosted Chat renderers submit scoped conversation and mapped page
       Simulate.change(textarea);
     });
     setTextareaValue(hostedDom.window.document, '**Hello**', hostedDom);
-    focusReactControl(reactRootElement.querySelector<HTMLTextAreaElement>('.rivet-web-app-chat-composer textarea')!);
+    reactRootElement.querySelector<HTMLTextAreaElement>('.rivet-web-app-chat-composer textarea')!.focus();
     hostedDom.window.document.querySelector<HTMLTextAreaElement>('.rivet-web-app-chat-composer textarea')?.focus();
     await act(async () => reactRootElement.querySelector<HTMLButtonElement>('.rivet-web-app-chat-send')?.click());
     hostedDom.window.document.querySelector<HTMLButtonElement>('.rivet-web-app-chat-send')?.click();
@@ -896,25 +900,6 @@ function readChatSearchState(root: ParentNode): { activeCount: number; count: st
 
 function isChatComposerFocused(document: Document): boolean {
   return document.activeElement?.matches('.rivet-web-app-chat-composer textarea') ?? false;
-}
-
-function focusReactControl(element: HTMLElement): void {
-  const legacyFocusElement = element as HTMLElement & {
-    attachEvent?: () => void;
-    detachEvent?: () => void;
-  };
-  legacyFocusElement.attachEvent ??= () => undefined;
-  legacyFocusElement.detachEvent ??= () => undefined;
-  element.focus();
-}
-
-function enableLegacyReactInputFocus(dom: JSDOM): void {
-  const prototype = dom.window.HTMLInputElement.prototype as HTMLInputElement & {
-    attachEvent?: () => void;
-    detachEvent?: () => void;
-  };
-  prototype.attachEvent ??= () => undefined;
-  prototype.detachEvent ??= () => undefined;
 }
 
 function readButtonStates(root: ParentNode): Array<{ disabled: boolean; hasSpinner: boolean; text: string | null }> {

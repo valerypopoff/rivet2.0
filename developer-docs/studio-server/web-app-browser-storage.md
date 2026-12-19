@@ -2,6 +2,12 @@
 
 Published and latest Rivet web apps persist Chat-owned state and Stored Values in a dedicated IndexedDB database named `rivet-web-app-browser-storage`. This is browser-local application state. It is not a workflow artifact, a recording, an Evaluation dataset, or server-managed storage.
 
+## Chat focus on load
+
+When Chat is the only UI component, the hosted app and standalone preview focus the message field after restoring browser state. Typing continues at the end of a saved draft. Apply this once on initial load or reload, leaving focus alone if another control already has it. Mixed layouts and subsequent updates such as cross-tab sync do not request focus.
+
+Skip initial focus when the editor handles component selection. Focusing the composer there would also select the component.
+
 ## Scope and privacy boundary
 
 Rivet groups browser data by the app's origin, normalized pathname and UI graph ID. Published and latest-draft paths stay independent. **Omitting `storageScope` or passing an empty value preserves the original keys** in IndexedDB and legacy `localStorage`. Existing data requires no conversion.

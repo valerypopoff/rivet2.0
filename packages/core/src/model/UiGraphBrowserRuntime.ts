@@ -808,6 +808,15 @@ export function clearUiGraphChatSearchMatches(messagesElement: HTMLElement): voi
   messagesElement.normalize();
 }
 
+/** Called once when a single-component app finishes restoring its browser state. */
+export function focusUiGraphChatComposer(root: HTMLElement | null): void {
+  if (!root || root.ownerDocument.activeElement !== root.ownerDocument.body) return;
+  const composer = root.querySelector<HTMLTextAreaElement>('.rivet-web-app-chat-composer textarea');
+  if (!composer) return;
+  composer.focus({ preventScroll: true });
+  composer.setSelectionRange(composer.value.length, composer.value.length);
+}
+
 /** Reveals a rendered message or search match inside the chat's own scroll region. */
 export function revealUiGraphChatElement(
   messagesElement: HTMLElement,

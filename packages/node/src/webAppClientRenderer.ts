@@ -15,6 +15,7 @@ import {
   createUiGraphInteractionController,
   downloadUiGraphJsonOutput,
   enhanceUiGraphChatJsonCodeBlocks,
+  focusUiGraphChatComposer,
   getUiGraphComponentRenderModel,
   getUiGraphChatDraftStateKey,
   getUiGraphChatMessagePresentations,
@@ -1792,6 +1793,7 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     render();
   });
   render();
+  if (config.uiGraph.components.length === 1) focusUiGraphChatComposer(root);
 }
 
 export function readEmbeddedConfig(root: HTMLElement | null): WebAppClientConfig | undefined {

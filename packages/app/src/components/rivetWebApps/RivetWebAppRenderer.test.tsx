@@ -15,6 +15,7 @@ import {
   type UiGraphId,
 } from '@valerypopoff/rivet2-core';
 import { getUiGraphChatStorageKey } from '@valerypopoff/rivet2-core/web-app-runtime';
+import { enableReactInputFocus } from './rendererTestDom.js';
 import { RivetWebAppRenderer, type RivetWebAppActionResult } from './RivetWebAppRenderer.js';
 
 test('React web app actions keep independent loading, reject stale patches, and reset after cancellation', async () => {
@@ -359,6 +360,23 @@ test('editor component frames expose multi-selection modifier clicks without cha
       frames[1]?.dispatchEvent(new dom.window.FocusEvent('focusin', { bubbles: true }));
     });
     assert.deepEqual(selectionChanges, [[secondComponentId, 'replace']]);
+
+    selectionChanges.length = 0;
+    const chat: UiGraph = {
+      ...uiGraph,
+      components: [{ id: firstComponentId, type: 'chat', action: { type: 'runGraph' } }],
+    };
+    await act(async () => {
+      root.render(
+        <RivetWebAppRenderer
+          uiGraph={chat}
+          onComponentSelectionChange={(id, mode) => selectionChanges.push([id, mode])}
+          onRunAction={async () => ({ outputs: {} })}
+        />,
+      );
+    });
+    assert.ok(rootElement.querySelector('.rivet-web-app-chat-composer textarea'));
+    assert.deepEqual(selectionChanges, []);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();
@@ -553,8 +571,9 @@ test('Chat restores browser state, preserves it through Reset, and flushes only 
   }
 });
 
-test('Chat renders browser-local timestamps and date separators only across multiple dates', async () => {
+test('a standalone chat gets initial focus and renders browser-local timestamps across dates', async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/app' });
+  enableReactInputFocus(dom);
   const previousGlobals = {
     document: globalThis.document,
     HTMLElement: globalThis.HTMLElement,
@@ -598,6 +617,8 @@ test('Chat renders browser-local timestamps and date separators only across mult
       );
     });
 
+    const composer = rootElement.querySelector<HTMLTextAreaElement>('.rivet-web-app-chat-composer textarea')!;
+    assert.equal(dom.window.document.activeElement, composer);
     const messageTimes = rootElement.querySelectorAll<HTMLTimeElement>('.rivet-web-app-chat-message-time');
     assert.equal(messageTimes.length, 3);
     for (const messageTime of messageTimes) {
