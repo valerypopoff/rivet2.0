@@ -1,3 +1,4 @@
+import { buffer } from 'node:stream/consumers';
 import { test, expect, type Page, type Download, type Locator } from '@playwright/test';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { CombineQuery } from '../../studio-server-shared/workflow-events-combine';
@@ -27,27 +28,40 @@ const result = (rows: WorkflowEventRow[] = [row]) => ({
   nextCursor: null,
   truncated: false,
 });
-async function downloadBytes(download: Download) {
-  const stream = await download.createReadStream();
-  if (!stream) throw Error('CSV download has no stream');
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return Buffer.concat(chunks);
-}
-
 async function csvRows(download: Download) {
-  return parseCsv((await downloadBytes(download)).toString('utf8'), { bom: true });
+  const csv = await buffer(await download.createReadStream());
+  return parseCsv(csv.toString('utf8'), { bom: true });
 }
 
-async function downloadChart(page: Page, chart: Locator, name: string) {
-  const pending = page.waitForEvent('download');
+// Count painted marks in one vertical slice of the PNG. Use the live mark's
+// position and color so this works across themes and export resolutions.
+async function chartPngBands(chart: Locator, mark: Locator) {
+  const pending = chart.page().waitForEvent('download');
   await chart.getByRole('button', { name: 'Download chart as PNG' }).click();
   const download = await pending;
-  expect(download.suggestedFilename()).toMatch(/\.png$/);
-  await download.saveAs(test.info().outputPath(name + '.png'));
-  const png = await downloadBytes(download);
+  expect(download.suggestedFilename()).toBe('workflow-events-chart.png');
+  const png = await buffer(await download.createReadStream());
   expect(png.subarray(0, 8)).toEqual(Buffer.from('89504e470d0a1a0a', 'hex'));
-  return png;
+
+  return mark.evaluate(async (el, data) => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + data;
+    await image.decode();
+    const block = el.closest('.event-chart')!.getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const x = (rect.left + rect.width / 2 - block.left) / block.width;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = image.height;
+    const ctx = canvas.getContext('2d')!;
+    const style = getComputedStyle(el);
+    ctx.fillStyle = el instanceof SVGElement ? style.fill : style.backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const [color] = new Uint32Array(ctx.getImageData(0, 0, 1, 1).data.buffer);
+    ctx.drawImage(image, -Math.floor(image.width * x), 0);
+    const pixels = new Uint32Array(ctx.getImageData(0, 0, 1, image.height).data.buffer);
+    return pixels.reduce((n, pixel, i) => n + Number(pixel === color && pixels[i - 1] !== color), 0);
+  }, png.toString('base64'));
 }
 
 async function setup(page: Page, { combine = false, rows = [row], analytics = false } = {}) {
@@ -379,11 +393,10 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(chart.locator('.recharts-line-curve')).toHaveCount(1);
   const labels = chart.locator('.chart-value-label');
   await expect(labels).toHaveText(counts.map(String));
-  await downloadChart(page, chart, 'timeline');
+  expect(await chartPngBands(chart, chart.locator('.recharts-line-dot').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
-  await expect(chart.locator('.recharts-bar-rectangle').first()).toBeAttached();
   await expect(labels).toHaveText(counts.map(String));
-  await downloadChart(page, chart, 'columns');
+  expect(await chartPngBands(chart, chart.locator('.recharts-bar-rectangle path').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Reset series' }).click();
   await expect(labels).toHaveText([...counts, ...completions.filter((n) => n != null)].map(String));
   await page.setViewportSize({ width: 520, height: 760 });
@@ -400,7 +413,7 @@ test('dense timelines keep values in the tooltip without labeling every point', 
   const groups = Array.from({ length: 200 }, (_, hour) => ({
     keys: [],
     bucketStart: new Date(Date.UTC(2026, 11, 1, hour)).toISOString(),
-    count: String(1000 + hour),
+    count: String(100 + hour),
   }));
   await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: { ...result([]), groups } }));
   await page.getByRole('button', { name: 'Summary', exact: true }).click();
@@ -408,10 +421,13 @@ test('dense timelines keep values in the tooltip without labeling every point', 
   await submitQuery(page);
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
-  await expect(chart.locator('.recharts-line-dot')).toHaveCount(groups.length);
+  const plot = chart.locator('.recharts-surface').first();
+  const reading = chart.locator('.event-chart-tooltip .event-chart-reading strong');
+  await plot.focus();
+  await expect(reading).toHaveText(groups[0]!.count);
+  await plot.press('ArrowRight');
+  await expect(reading).toHaveText(groups[1]!.count);
   await expect(chart.locator('.chart-value-label')).toHaveCount(0);
-  await chart.locator('.recharts-surface').first().press('ArrowRight');
-  await expect(chart.locator('.event-chart-reading')).toBeVisible();
 });
 
 async function openStoryReport(page: Page) {
@@ -449,29 +465,10 @@ test('chart PNG includes all filtered groups without moving the scrolled ranking
     return el.scrollTop;
   });
   expect(scrollTop).toBeGreaterThan(0);
-  const png = await downloadChart(page, chart, 'ranking');
+  // Every bar crosses the center of the shortest (last) bar.
+  const shortest = ranking.locator('.event-chart-track i:not(.event-chart-zero)').last();
+  expect(await chartPngBands(chart, shortest)).toBe(rows.length - 1);
   expect(await ranking.evaluate((el) => el.scrollTop)).toBe(scrollTop);
-  // Scan through the colored part of every bar, including those above the scroll position.
-  const bars = await page.evaluate(async (data) => {
-    const image = new Image();
-    image.src = 'data:image/png;base64,' + data;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = image.height;
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(image, -Math.floor(image.width * 0.38), 0);
-    const pixels = ctx.getImageData(0, 0, 1, image.height).data;
-    let count = 0;
-    let inside = false;
-    for (let i = 0; i < pixels.length; i += 4) {
-      const blue = pixels[i + 2]! - pixels[i]! > 100;
-      if (blue && !inside) count++;
-      inside = blue;
-    }
-    return count;
-  }, png.toString('base64'));
-  expect(bars).toBe(rows.length - 1);
 });
 
 test('the chart keeps the same six stories when comparing results with contributor counts', async ({ page }) => {

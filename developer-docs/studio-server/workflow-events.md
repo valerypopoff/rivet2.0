@@ -954,6 +954,12 @@ average a price from an optional source, then rerun with no matches from
 that source. Verify the chart keeps the average selected and reports the
 omitted rows. Switching to row counts should include the unmatched rows.
 
+For chart exports, decode the downloaded PNG and check the plotted marks.
+Use the live chart to locate the series and its color. In a filtered ranking,
+scroll to the bottom before downloading and count every matching bar in the
+image. The live list should keep its scroll position. For dense timelines,
+use the keyboard to read a bucket value even when point labels are hidden.
+
 Advance a fixed browser clock between pages of a rolling query. Verify the
 next page keeps the first request's bounds and a fresh export advances both
 bounds. Round-trip the amount and unit through all three settings collections.
