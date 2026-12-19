@@ -26,6 +26,7 @@ import type {
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { getWorkflowRunStatisticsTargetKey } from './types';
 import { fetchWorkflowRunStatistics, fetchWorkflowRunStatisticsCatalog } from './workflowApi';
+import { chartValueLabels } from './chartValueLabels';
 import './RunStatisticsModal.css';
 
 type PeriodPreset = '24h' | '7d' | '30d' | '90d' | 'custom';
@@ -91,6 +92,14 @@ const timeAxisProps = {
 // Green, yellow, and red are reserved for run outcomes in this modal.
 const CHART_MEDIAN_COLOR = '#5aa9ff';
 const CHART_P95_COLOR = '#c58aff';
+const durationLines = [
+  { dataKey: 'medianDurationMs', name: 'Median', stroke: CHART_MEDIAN_COLOR },
+  { dataKey: 'p95DurationMs', name: 'P95', stroke: CHART_P95_COLOR },
+] as const;
+const costLines = [
+  { dataKey: 'knownCostUsd', name: 'Known subtotal', stroke: CHART_MEDIAN_COLOR, yAxisId: 'subtotal' },
+  { dataKey: 'averageCompleteCostUsd', name: 'Average per complete run', stroke: CHART_P95_COLOR, yAxisId: 'average' },
+] as const;
 const costFormatter = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumSignificantDigits: 6 });
 
 function formatCost(value: number | null | undefined): string {
@@ -393,6 +402,8 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
 
   if (!isOpen) return null;
 
+  const durationLabels = chartValueLabels(statistics?.buckets ?? [], durationLines, formatDuration);
+  const costLabels = chartValueLabels(statistics?.costBuckets ?? [], costLines, formatCost);
   const currentStatusTotal = statistics ? getStatusTotal(statistics.currentStatusCounts) : 0;
   const includedStatusTotal = statistics?.current.runCount ?? 0;
   const incompleteRuns = statisticsReady ? statistics?.incompleteRuns ?? 0 : 0;
@@ -555,14 +566,15 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
                                 </div>
                                 <div className="run-statistics-chart">
                                   <ResponsiveContainer width="100%" height="100%">
-                                    <LineChart data={statistics.buckets} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                                    <LineChart data={statistics.buckets} margin={{ top: durationLabels.length ? 24 : 8, right: 12, left: 0, bottom: 0 }}>
                                       <CartesianGrid stroke="rgba(255, 255, 255, 0.08)" vertical={false} />
                                       <XAxis {...timeAxisProps} />
                                       <YAxis tickFormatter={formatAxisDuration} tick={{ fill: 'var(--grey-light)', fontSize: 11 }} tickLine={false} axisLine={false} width={52} />
                                       <Tooltip labelFormatter={formatChartTimestamp} formatter={(value) => formatDuration(typeof value === 'number' ? value : null)} contentStyle={{ background: '#1f2228', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6 }} labelStyle={{ color: '#dfe1e6' }} />
                                       <Legend wrapperStyle={{ fontSize: 12 }} />
-                                      <Line type="monotone" dataKey="medianDurationMs" name="Median" stroke={CHART_MEDIAN_COLOR} strokeWidth={2} dot={false} connectNulls />
-                                      <Line type="monotone" dataKey="p95DurationMs" name="P95" stroke={CHART_P95_COLOR} strokeWidth={2} dot={false} connectNulls />
+                                      {durationLines.map((line, i) => (
+                                        <Line key={line.dataKey} {...line} label={durationLabels[i]} type="monotone" strokeWidth={2} dot={false} connectNulls />
+                                      ))}
                                     </LineChart>
                                   </ResponsiveContainer>
                                 </div>
@@ -590,7 +602,7 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
                                     ) : null}
                                     <div className="run-statistics-chart">
                                       <ResponsiveContainer width="100%" height="100%">
-                                        <LineChart data={statistics.costBuckets} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                                        <LineChart data={statistics.costBuckets} margin={{ top: costLabels.length ? 24 : 8, right: 12, left: 0, bottom: 0 }}>
                                           <CartesianGrid stroke="rgba(255, 255, 255, 0.08)" vertical={false} />
                                           <XAxis {...timeAxisProps} />
                                           <YAxis
@@ -613,8 +625,9 @@ export const RunStatisticsModal: FC<RunStatisticsModalProps> = ({ isOpen, initia
                                           />
                                           <Tooltip labelFormatter={formatChartTimestamp} formatter={(value) => formatCost(typeof value === 'number' ? value : null)} contentStyle={{ background: '#1f2228', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6 }} labelStyle={{ color: '#dfe1e6' }} />
                                           <Legend wrapperStyle={{ fontSize: 12 }} />
-                                          <Line yAxisId="subtotal" type="linear" dataKey="knownCostUsd" name="Known subtotal" stroke={CHART_MEDIAN_COLOR} strokeWidth={2} connectNulls={false} />
-                                          <Line yAxisId="average" type="linear" dataKey="averageCompleteCostUsd" name="Average per complete run" stroke={CHART_P95_COLOR} strokeWidth={2} connectNulls={false} />
+                                          {costLines.map((line, i) => (
+                                            <Line key={line.dataKey} {...line} label={costLabels[i]} type="linear" strokeWidth={2} connectNulls={false} />
+                                          ))}
                                         </LineChart>
                                       </ResponsiveContainer>
                                     </div>

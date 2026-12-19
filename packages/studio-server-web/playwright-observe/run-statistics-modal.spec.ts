@@ -5,6 +5,20 @@ import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady 
 
 type CostMode = 'available' | 'partial' | 'unknown' | 'none';
 
+async function openStatistics(page: Page) {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
+  await waitForDashboardReady(page);
+  await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
+  return page.getByTestId('run-statistics-modal');
+}
+
+async function expectTimeCharts(modal: Locator) {
+  for (const region of ['Timing statistics', 'Cost statistics']) {
+    await expectTimeChartLayout(modal.getByRole('region', { name: region }).locator('.run-statistics-chart-card'));
+  }
+}
+
 async function expectTimeChartLayout(chart: Locator) {
   await expect.poll(() => chart.evaluate((card) => {
     const header = card.querySelector('.run-statistics-chart-header')!;
@@ -12,7 +26,17 @@ async function expectTimeChartLayout(chart: Locator) {
     const legend = card.querySelector('.recharts-legend-wrapper')!.getBoundingClientRect();
     const labels = [...card.querySelectorAll<SVGTextElement>('.recharts-xAxis-tick-labels text[aria-label]')];
     const marks = [...card.querySelectorAll('.recharts-xAxis-tick-lines .recharts-cartesian-axis-tick-line')];
+    const values = [...card.querySelectorAll<SVGTextElement>('.chart-value-label')];
+    const boxes = values.map((value) => value.getBoundingClientRect());
     return {
+      valuesInside: values.every((value, i) => {
+        const svg = value.ownerSVGElement!.getBoundingClientRect();
+        const box = boxes[i]!;
+        return box.left >= svg.left && box.top >= svg.top && box.right <= svg.right && box.bottom <= svg.bottom;
+      }),
+      valuesFit: boxes.every((a, i) => boxes.slice(i + 1).every((b) =>
+        a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+      )),
       rightAligned: Math.abs(header.getBoundingClientRect().right - control.getBoundingClientRect().right) < 1,
       twoLines: labels.length > 0 && labels.every((label) => {
         const lines = [...label.querySelectorAll('tspan')];
@@ -29,7 +53,7 @@ async function expectTimeChartLayout(chart: Locator) {
         return label.left >= svg.left - 1 && label.right <= svg.right + 1 && label.bottom <= legend.top;
       }),
     };
-  })).toEqual({ rightAligned: true, twoLines: true, marked: true, labelsFit: true });
+  })).toEqual({ rightAligned: true, twoLines: true, marked: true, labelsFit: true, valuesInside: true, valuesFit: true });
 }
 
 function getStatisticsResponse(request: StatisticsRequest, costMode: CostMode = 'none') {
@@ -292,11 +316,7 @@ test.describe('Run statistics modal', () => {
 
   test('endpoint names span projects and each view keeps its own selection with shared filters', async ({ page }) => {
     const { catalogRequests, statisticsRequests } = await installRunStatisticsRoutes(page);
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     const selected = modal.locator('.run-statistics-target-select__single-value');
     await expect(selected).toHaveText('Reports');
     await expect(modal.locator('.run-statistics-selected-project-path')).toHaveCount(0);
@@ -346,10 +366,7 @@ test.describe('Run statistics modal', () => {
       (url) => url.searchParams.get('groupBy') === 'endpoint',
       (route) => route.fulfill({ json: { surface: 'endpoint', targets: [] } }),
     );
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     await expect(modal.locator('.run-statistics-empty-state')).toHaveText(['No retained recorded runs.']);
     await expect(modal.getByRole('combobox')).toHaveCount(0);
     expect(statisticsRequests).toHaveLength(0);
@@ -376,11 +393,7 @@ test.describe('Run statistics modal', () => {
           },
         }),
     );
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     await expect(modal.getByText(/does not support statistics by endpoint/)).toBeVisible();
     expect(statisticsRequests).toHaveLength(0);
     await modal.getByRole('button', { name: 'Projects' }).click();
@@ -401,11 +414,7 @@ test.describe('Run statistics modal', () => {
         await new Promise<void>((resolve) => { releaseQuery = resolve; });
       }
     });
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     await expect(modal.locator('.run-statistics-metric-card').first()).toContainText('1.25 s');
     await modal.getByRole('button', { name: 'Custom', exact: true }).click();
     let expectedPeriod = { ...statisticsRequests.at(-1)!.period };
@@ -493,21 +502,15 @@ test.describe('Run statistics modal', () => {
         buckets: response.buckets.map((bucket) => ({ ...bucket, ...durations })),
       } });
     });
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     const timing = modal.getByRole('region', { name: 'Timing statistics' });
     await expect(timing.locator('.run-statistics-metric-value')).toHaveText([
       '2 m 0 s', '5 m 0 s', '3 m 0 s', '1 m 0 s', '10 m 0 s',
     ]);
     await timing.getByRole('group', { name: 'Duration chart grouping' })
       .getByRole('button', { name: 'By week' }).click();
-    await expect(timing.locator('.recharts-line-dot')).toHaveCount(2);
-    await expect(timing.locator('.recharts-line-dot').first()).toBeVisible();
-    await expect(timing.locator('.recharts-line-dot').nth(1)).toBeVisible();
-    await timing.screenshot({ path: test.info().outputPath('single-bucket-duration.png') });
+    await expect(timing.locator('.recharts-line-dot:visible')).toHaveCount(2);
+    await expect(timing.locator('.chart-value-label')).toHaveText(['2 m 0 s', '5 m 0 s']);
   });
 
   test('regroups in place, recovers failed reads, and hides results when filters change', async ({ page }) => {
@@ -518,11 +521,7 @@ test.describe('Run statistics modal', () => {
         await new Promise<void>((resolve) => { releaseQuery = resolve; });
       }
     });
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     const details = modal.locator('.run-statistics-details');
     const panels = modal.locator('.run-statistics-section');
     await expect(panels).toHaveCount(2);
@@ -591,55 +590,55 @@ test.describe('Run statistics modal', () => {
   });
 
   for (const costMode of ['available', 'partial', 'unknown', 'none'] as const) {
-    test(`shows ${costMode} cost estimates with shared outcome filters`, async ({ page }) => {
+    test(`shows ${costMode} cost estimates`, async ({ page }) => {
       await installRunStatisticsRoutes(page, costMode);
-      await page.goto('/', { waitUntil: 'domcontentloaded' });
-      await authenticateIfNeeded(page);
-      await waitForDashboardReady(page);
-      await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-      const modal = page.getByTestId('run-statistics-modal');
+      const modal = await openStatistics(page);
       const cost = modal.getByRole('region', { name: 'Cost statistics' });
       await expect(cost).toBeVisible();
       await expect(modal.locator('.run-statistics-period-label')).toHaveText(/^3 runs, .+ to .+$/);
       await expect(modal.getByText(/^\d+ (complete|partial|unknown)/)).toHaveCount(0);
-      if (costMode === 'available') {
-        await expect(cost).toContainText('Known subtotal');
-        await expect(cost).toContainText('Cost over time');
-        await expect(cost).toContainText(/0[.,]0009/);
-        await expect(cost.getByRole('group', { name: 'Cost chart metric' })).toHaveCount(0);
-        await expect(cost.locator('.recharts-legend-item-text')).toHaveText(['Average per complete run', 'Known subtotal']);
-        await expect(cost.locator('.recharts-line')).toHaveCount(2);
-        const axes = cost.locator('.recharts-yAxis');
-        await expect(axes).toHaveCount(2);
-        const ticksForLine = async (lineIndex: number) => {
-          const line = cost.locator('.recharts-line').nth(lineIndex).locator('.recharts-line-curve');
-          const stroke = await line.getAttribute('stroke');
-          const ticks = cost.locator(`.recharts-cartesian-axis-tick-value[fill="${stroke}"]`);
-          await expect(ticks.first()).toHaveCSS('fill', await line.evaluate((path) => getComputedStyle(path).stroke));
-          return ticks;
-        };
-        const averageTicks = await ticksForLine(1);
-        const subtotalTicks = await ticksForLine(0);
-        const leftAxis = await averageTicks.first().boundingBox();
-        const rightAxis = await subtotalTicks.first().boundingBox();
-        expect(leftAxis!.x + leftAxis!.width).toBeLessThan(rightAxis!.x);
-        const maximumTick = async (ticks: Locator) => Math.max(...(await ticks.allTextContents())
-          .map((tick) => Number(tick.replace(',', '.').replace(/[^\d.]/g, ''))));
-        expect(await maximumTick(averageTicks)).toBeLessThan(await maximumTick(subtotalTicks));
-        for (const region of ['Timing statistics', 'Cost statistics']) {
-          await expectTimeChartLayout(modal.getByRole('region', { name: region }).locator('.run-statistics-chart-card'));
-        }
-      } else if (costMode === 'partial') {
-        await expect(cost).toContainText('No complete cost estimates to average');
-        await expect(cost.locator('.recharts-line').first().locator('.recharts-line-curve')).toHaveAttribute('d', /\S/);
-        await expect(cost.locator('.recharts-line').nth(1).locator('.recharts-line-curve')).toHaveCount(0);
-      } else if (costMode === 'unknown') {
-        await expect(cost).toContainText('No known cost estimates');
-        await expect(cost).not.toContainText('Cost over time');
-      } else {
+      const labels = cost.locator('.chart-value-label');
+      if (costMode === 'none') {
         await expect(cost).toContainText('Cost statistics are not available from this server yet.');
         await expect(modal.getByTestId('cost-coverage')).toHaveCount(0);
+        return;
       }
+      if (costMode === 'unknown') {
+        await expect(cost).toContainText('No known cost estimates');
+        await expect(cost).not.toContainText('Cost over time');
+        return;
+      }
+      if (costMode === 'partial') {
+        await expect(cost).toContainText('No complete cost estimates to average');
+        await expect(labels).toHaveText([/0[.,]0009/, /0[.,]0009/]);
+        await expect(cost.locator('.recharts-line-curve')).toHaveCount(1);
+        return;
+      }
+
+      await expect(cost).toContainText('Cost over time');
+      await expect(cost.getByRole('group', { name: 'Cost chart metric' })).toHaveCount(0);
+      await expect(cost.locator('.recharts-legend-item-text')).toHaveText(['Average per complete run', 'Known subtotal']);
+      await expect(cost.locator('.recharts-line')).toHaveCount(2);
+      await expect(labels).toHaveText([/0[.,]0009/, /0[.,]0009/, /0[.,]0003/, /0[.,]0003/]);
+      const axes = cost.locator('.recharts-yAxis');
+      await expect(axes).toHaveCount(2);
+      const ticksForLine = async (lineIndex: number) => {
+        const line = cost.locator('.recharts-line').nth(lineIndex).locator('.recharts-line-curve');
+        const stroke = await line.getAttribute('stroke');
+        const ticks = cost.locator(`.recharts-cartesian-axis-tick-value[fill="${stroke}"]`);
+        await expect(ticks.first()).toHaveCSS('fill', await line.evaluate((path) => getComputedStyle(path).stroke));
+        return ticks;
+      };
+      const averageTicks = await ticksForLine(1);
+      const subtotalTicks = await ticksForLine(0);
+      const leftAxis = await averageTicks.first().boundingBox();
+      const rightAxis = await subtotalTicks.first().boundingBox();
+      expect(leftAxis!.x + leftAxis!.width).toBeLessThan(rightAxis!.x);
+      const maximumTick = async (ticks: Locator) => Math.max(...(await ticks.allTextContents())
+        .map((tick) => Number(tick.replace(',', '.').replace(/[^\d.]/g, ''))));
+      expect(await maximumTick(averageTicks)).toBeLessThan(await maximumTick(subtotalTicks));
+      await expectTimeCharts(modal);
+
       const included = modal.getByRole('group', { name: 'Included runs', exact: true });
       await included.getByLabel('Include failed runs').check();
       await expect(modal.getByRole('region', { name: 'Timing statistics' }).getByLabel('Include failed runs')).toHaveCount(0);
@@ -647,46 +646,40 @@ test.describe('Run statistics modal', () => {
       await expect(modal.locator('.run-statistics-period-label')).toHaveText(/^4 runs, .+ to .+$/);
       await expect(modal.getByText(/^\d+ (complete|partial|unknown)/)).toHaveCount(0);
       await expect(modal.getByText(/\d+ included runs\./)).toHaveCount(0);
-      if (costMode === 'available') {
-        // Cost adds a second chart: wheel scrolling must still reach its controls
-        // on smaller windows, without relying on programmatic scrollIntoView.
-        for (const width of [850, 390]) {
-          await page.setViewportSize({ width, height: 700 });
-          await modal.locator('.run-statistics-details').evaluate((panel) => { panel.scrollTop = 0; });
-          await modal.locator('.run-statistics-details').hover();
-          const grouping = cost.getByRole('button', { name: 'By week' });
-          await expect.poll(async () => {
-            await page.mouse.wheel(0, 120);
-            return grouping.evaluate((button) => new Promise<boolean>((resolve) => {
-              const observer = new IntersectionObserver(([entry]) => {
-                observer.disconnect();
-                resolve((entry?.intersectionRatio ?? 0) >= 0.99);
-              });
-              observer.observe(button);
-            }));
-          }, { timeout: 10_000, intervals: [75] }).toBe(true);
-          await expect.poll(() => cost.getByRole('group', { name: 'Cost chart grouping' }).evaluate((group) =>
-            Array.from(group.querySelectorAll('button')).every((button) => button.scrollWidth <= button.clientWidth),
-          )).toBe(true);
-          await modal.locator('.run-statistics-details').evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
-          for (const label of ['Known subtotal', 'Average per complete run']) {
-            await expect(cost.locator('.recharts-legend-item-text').filter({ hasText: label })).toBeInViewport();
-          }
-          for (const region of ['Timing statistics', 'Cost statistics']) {
-            await expectTimeChartLayout(modal.getByRole('region', { name: region }).locator('.run-statistics-chart-card'));
-          }
-          await modal.screenshot({ path: test.info().outputPath(`run-statistics-${width}.png`) });
+      await expect(labels).toHaveText([/0[.,]0012/, /0[.,]0012/, /0[.,]0003/, /0[.,]0003/]);
+
+      // Cost adds a second chart: wheel scrolling must still reach its controls
+      // on smaller windows, without relying on programmatic scrollIntoView.
+      for (const width of [850, 390]) {
+        await page.setViewportSize({ width, height: 700 });
+        await modal.locator('.run-statistics-details').evaluate((panel) => { panel.scrollTop = 0; });
+        await modal.locator('.run-statistics-details').hover();
+        const grouping = cost.getByRole('button', { name: 'By week' });
+        await expect.poll(async () => {
+          await page.mouse.wheel(0, 120);
+          return grouping.evaluate((button) => new Promise<boolean>((resolve) => {
+            const observer = new IntersectionObserver(([entry]) => {
+              observer.disconnect();
+              resolve((entry?.intersectionRatio ?? 0) >= 0.99);
+            });
+            observer.observe(button);
+          }));
+        }, { timeout: 10_000, intervals: [75] }).toBe(true);
+        await expect.poll(() => cost.getByRole('group', { name: 'Cost chart grouping' }).evaluate((group) =>
+          Array.from(group.querySelectorAll('button')).every((button) => button.scrollWidth <= button.clientWidth),
+        )).toBe(true);
+        await modal.locator('.run-statistics-details').evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
+        for (const label of ['Known subtotal', 'Average per complete run']) {
+          await expect(cost.locator('.recharts-legend-item-text').filter({ hasText: label })).toBeInViewport();
         }
+        await expectTimeCharts(modal);
       }
     });
   }
 
   test('explains incomplete attempts even when there are no completed runs', async ({ page }) => {
     await installRunStatisticsRoutes(page, 'partial', 2);
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await waitForDashboardReady(page);
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     const warning = modal
       .getByRole('status')
       .filter({ hasText: 'Excluded 2 run attempts with incomplete execution telemetry.' });
@@ -702,12 +695,7 @@ test.describe('Run statistics modal', () => {
 
   test('shows only enabled outcome cards and centers shared filters beside the switchers', async ({ page }) => {
     const { catalogRequests, releaseArchiveStatistics, releaseWebAppCatalog, statisticsRequests } = await installRunStatisticsRoutes(page, 'available');
-    await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await authenticateIfNeeded(page);
-    await waitForDashboardReady(page);
-
-    await page.getByRole('button', { name: 'Run statistics', exact: true }).click();
-    const modal = page.getByTestId('run-statistics-modal');
+    const modal = await openStatistics(page);
     await expect(modal).toBeVisible();
     await expect(page.getByTestId('run-statistics-modal--blanket')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.56)');
     await expect(modal).toHaveCSS('background-color', 'rgb(31, 31, 34)');
@@ -782,10 +770,7 @@ test.describe('Run statistics modal', () => {
     const durationBox = await timingStatistics.boundingBox();
     const costBox = await cost.boundingBox();
     expect(includedBox!.y + includedBox!.height).toBeLessThan(durationBox!.y);
-    await expect(timingStatistics.getByTestId('cost-coverage')).toHaveCount(0);
-    await expect(cost.getByTestId('cost-coverage')).toHaveCount(0);
     expect(durationBox!.y + durationBox!.height).toBeLessThan(costBox!.y);
-    await modal.screenshot({ path: test.info().outputPath('run-statistics-panels.png') });
     await expect(modal.locator('.recharts-line-curve').nth(0)).toHaveAttribute('stroke', '#5aa9ff');
     await expect(modal.locator('.recharts-line-curve').nth(1)).toHaveAttribute('stroke', '#c58aff');
     expect(catalogRequests[0]?.searchParams.get('surface')).toBe('endpoint');
@@ -849,9 +834,6 @@ test.describe('Run statistics modal', () => {
     expect(chartControls!.x).toBeGreaterThan(chartTitle!.x + chartTitle!.width);
     expect(Math.abs(chartControls!.y - chartTitle!.y)).toBeLessThan(12);
     await expect(modal.getByTestId('cost-coverage')).toHaveCount(0);
-    await expect(cost.getByTestId('cost-coverage')).toHaveCount(0);
-    await chartHeader.scrollIntoViewIfNeeded();
-    await modal.screenshot({ path: test.info().outputPath('run-statistics-cost-header.png') });
 
     for (const [failed, warnings, percentages] of [
       [false, false, [null, null, null]],

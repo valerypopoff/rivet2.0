@@ -26,10 +26,55 @@
 .event-chart-heading strong {
   font-size: 15px;
 }
+.event-chart-heading .segmented-control-button {
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .event-chart-heading .segmented-control,
+.event-chart-heading > :is(strong, span) + .event-chart-export,
 .event-chart-tools > .segmented-control:last-child:not(:first-child),
 .event-chart-single > span:last-child {
   margin-left: auto;
+}
+.event-chart-export,
+.event-chart-export button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.event-chart-export button {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #424b57;
+  border-radius: 7px;
+  background: #303640;
+  color: var(--grey-lightest);
+  font-weight: 600;
+  cursor: pointer;
+}
+.event-chart-export button:hover {
+  background: #3b4552;
+}
+.event-chart-export button:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+.event-chart-export svg {
+  width: 16px;
+  height: 16px;
+}
+/* Measure and paint the same local font, even if the dashboard loaded a remote web font. */
+.event-chart-snapshot,
+.event-chart-snapshot * {
+  font-family: system-ui, sans-serif !important;
+  text-rendering: geometricPrecision;
+}
+.event-chart-snapshot .event-chart-ranking {
+  max-height: none;
+  overflow: visible;
 }
 .event-chart-heading > span,
 .event-chart-tools,

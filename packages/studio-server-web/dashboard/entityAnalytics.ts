@@ -221,7 +221,14 @@ export function analysisSummary({
     .join(' · ');
 }
 
-export function analysisPresentation(query: AnalysisQuery) {
+// Keep the displayed contributor tied to the query that produced these results.
+export type AnalysisReport = {
+  query: AnalysisQuery;
+  result: AnalysisResult;
+  entityName?: string;
+};
+
+export function analysisPresentation(query: AnalysisQuery, entityName?: string) {
   const { kind, label, unit } = propertyInfo(query.property, query.input?.type);
   const statistic = query.statistic;
   const distribution = statistic === 'distribution';
@@ -236,7 +243,11 @@ export function analysisPresentation(query: AnalysisQuery) {
     labels: {
       group: query.breakdown ? rawEventColumnLabel(query.breakdown) : '',
       value: heading,
-      count: unit === 'entity' ? 'Entities' : unit === 'interval' ? 'Intervals' : 'Events',
+      count: {
+        entity: entityName ? `${entityName}s` : 'Entities',
+        interval: 'Intervals',
+        event: 'Events',
+      }[unit],
     },
   };
 }

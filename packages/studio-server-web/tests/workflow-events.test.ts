@@ -387,17 +387,21 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
     ],
   };
   assert.deepEqual(
-    analysisChart(query, result).points.map((p) => p.value),
+    analysisChart({ query, result }).points.map((p) => p.value),
     [-2, -2],
   );
   assert.deepEqual(
-    analysisChart(query, result, true).points.map((p) => p.value),
+    analysisChart({ query, result }, true).points.map((p) => p.value),
     [7, 5],
   );
-  const distribution = analysisChart(
-    { ...query, statistic: 'distribution' },
-    { ...result, rows: [...result.rows, { group: 'B', value: 0, count: '4' }] },
-  );
+  const distribution = analysisChart({
+    query: { ...query, statistic: 'distribution' },
+    result: { ...result, rows: [...result.rows, { group: 'B', value: 0, count: '4' }] },
+    entityName: 'Story',
+  });
+  assert.equal(distribution.metric, 'Storys');
+  const intervals = analysisChart({ query: { ...query, property: 'difference' }, result, entityName: 'Story' }, true);
+  assert.equal(intervals.metric, 'Intervals');
   assert.deepEqual(
     distribution.points.map((p) => [p.label, p.value]),
     [
@@ -406,10 +410,19 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
       ['B / 0', 4],
     ],
   );
-  const times = analysisChart(
-    { mode: 'analytics', source: csvQuery, property: 'time', statistic: 'distribution', breakdown: query.breakdown },
-    { ...result, rows: result.rows.map((row, i) => ({ ...row, group: 'A', value: `2026-12-01T10:00:0${i}Z` })) },
-  );
+  const times = analysisChart({
+    query: {
+      mode: 'analytics',
+      source: csvQuery,
+      property: 'time',
+      statistic: 'distribution',
+      breakdown: query.breakdown,
+    },
+    result: {
+      ...result,
+      rows: result.rows.map((row, i) => ({ ...row, group: 'A', value: `2026-12-01T10:00:0${i}Z` })),
+    },
+  });
   assert.notEqual(times.points[0]!.label, times.points[1]!.label);
 });
 

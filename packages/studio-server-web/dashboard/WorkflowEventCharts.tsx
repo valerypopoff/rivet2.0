@@ -1,7 +1,8 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AnalysisQuery, AnalysisResult } from '../../studio-server-shared/workflow-events-analytics';
+import ArrowDownIcon from 'majesticons/line/arrow-down-line.svg?react';
 import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
 import type { WorkflowEventQuery, WorkflowEventQueryResult } from '../../studio-server-shared/workflow-events-types';
+import type { AnalysisReport } from './entityAnalytics';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect, type WorkflowEventOption } from './WorkflowEventSelect';
 import { EventTimeline } from './EventTimeline';
@@ -15,6 +16,8 @@ import {
   type EventChart,
 } from './workflowEventChartData';
 import { workflowEventsRequest } from './workflowEventsApi';
+import { triggerBrowserDownload } from './workflowApi';
+import { workflowEventChartPng } from './workflowEventChartPng';
 import { decodeEventField, encodeEventField, rawEventColumnLabel } from './workflowEventsQuery';
 import './WorkflowEventCharts.css';
 
@@ -115,15 +118,9 @@ export const SummaryChart = memo(function SummaryChart({ query, result }: QueryP
   return <Chart chart={summaryChart(query, result)} />;
 });
 
-export const AnalyticsChart = memo(function AnalyticsChart({
-  query,
-  result,
-}: {
-  query: AnalysisQuery;
-  result: AnalysisResult;
-}) {
+export const AnalyticsChart = memo(function AnalyticsChart(report: AnalysisReport) {
   const [contributions, setContributions] = useState(false);
-  const chart = analysisChart(query, result, contributions);
+  const chart = analysisChart(report, contributions);
   return (
     <Chart chart={chart}>
       {chart.contributorLabel && (
@@ -163,6 +160,39 @@ export const CombineChart = memo(function CombineChart({
   );
 });
 
+function DownloadChart() {
+  const [status, setStatus] = useState<'idle' | 'saving' | 'failed'>('idle');
+  const saving = status === 'saving';
+  return (
+    <div className="event-chart-export">
+      {status === 'failed' && <span role="alert">Could not save the chart. Try fewer groups.</span>}
+      <button
+        type="button"
+        title="Download chart as PNG"
+        aria-label="Download chart as PNG"
+        aria-busy={saving}
+        disabled={saving}
+        onClick={async (event) => {
+          const button = event.currentTarget;
+          const chart = button.closest<HTMLElement>('.event-chart');
+          if (!chart) return;
+          setStatus('saving');
+          try {
+            const blob = await workflowEventChartPng(chart);
+            if (button.isConnected) triggerBrowserDownload(blob, 'workflow-events-chart.png');
+            setStatus('idle');
+          } catch {
+            setStatus('failed');
+          }
+        }}
+      >
+        <ArrowDownIcon aria-hidden="true" />
+        {saving ? 'Saving…' : 'PNG'}
+      </button>
+    </div>
+  );
+}
+
 function Chart({ chart, children }: { chart: EventChart; children?: ReactNode }) {
   const { metric, dimension, points, bucket, dates, note } = chart;
   const only = points[0];
@@ -180,6 +210,7 @@ function Chart({ chart, children }: { chart: EventChart; children?: ReactNode })
         <strong>{metric}</strong>
         {dimension && <span>by {dimension}</span>}
         {children}
+        <DownloadChart />
       </div>
       {bucket ? (
         <EventTimeline key={dimension} chart={chart} bucket={bucket} />

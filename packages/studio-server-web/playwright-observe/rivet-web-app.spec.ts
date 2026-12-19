@@ -545,9 +545,10 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
     await route.fulfill({ body: createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS), contentType: 'text/html', status: 200 });
   });
 
-  const firstComposer = page.locator('.rivet-web-app-chat-composer textarea');
+  const firstComposer = page.getByLabel('Message', { exact: true });
   await page.goto(`${appUrl}?storageScope=first-story`);
   await expect(firstComposer).toHaveValue('');
+  await expect(firstComposer).toBeFocused();
   await expect(page.locator('.rivet-web-app-chat-message')).toHaveCount(0);
 
   await page.goto(appUrl);
@@ -561,29 +562,30 @@ test('Rivet web app migrates legacy Chat state to IndexedDB and synchronizes it 
   );
 
   await page.evaluate((key) => localStorage.removeItem(key), legacyKey!);
+
+  const secondPage = await context.newPage();
+  await secondPage.goto(`${appUrl}?view=other&storageScope=`);
+  const secondComposer = secondPage.getByLabel('Message', { exact: true });
+  await expect(secondComposer).toHaveValue('Migrated draft');
+  await secondComposer.blur();
+
   await page.reload();
-  await expect(page.locator('.rivet-web-app-chat-composer textarea')).toHaveValue('Migrated draft');
+  await expect(firstComposer).toBeFocused();
+  await page.keyboard.type('!');
+  await expect(secondComposer).toHaveValue('Migrated draft!');
   await expect(page.getByText('Migrated answer', { exact: true })).toBeVisible();
   await expect(page.locator('.rivet-web-app-chat-title')).toHaveText('New chat');
   const pinnedResponsesButton = page.getByRole('button', { name: 'Show 1 pinned response' });
   await expect(pinnedResponsesButton).toBeVisible();
 
-  const secondPage = await context.newPage();
-  await secondPage.goto(`${appUrl}?view=other&storageScope=`);
-  const secondComposer = secondPage.locator('.rivet-web-app-chat-composer textarea');
-  await expect(secondComposer).toHaveValue('Migrated draft');
-
-  const newChatButton = page.getByRole('button', { name: 'New chat' });
-  await expect(newChatButton).toBeVisible();
-  await newChatButton.click();
+  await page.getByRole('button', { name: 'New chat' }).click();
   await expect(page.locator('.rivet-web-app-chat-message')).toHaveCount(0);
   await expect(pinnedResponsesButton).toHaveCount(0);
-  await expect(firstComposer).toHaveValue('Migrated draft');
+  await expect(firstComposer).toHaveValue('Migrated draft!');
   await expect(secondPage.locator('.rivet-web-app-chat-message')).toHaveCount(0);
-  await expect(secondComposer).toHaveValue('Migrated draft');
+  await expect(secondComposer).toHaveValue('Migrated draft!');
+  await expect(secondComposer).not.toBeFocused();
 
-  await page.locator('.rivet-web-app-chat-composer textarea').fill('Updated in the first tab');
-  await expect(secondComposer).toHaveValue('Updated in the first tab');
   await secondPage.close();
 });
 
@@ -912,4 +914,22 @@ test('Rivet web app warns when IndexedDB is unavailable', async ({ browser }) =>
   } finally {
     await context.close();
   }
+});
+
+test('a chat-only app accepts typing after a cross-site iframe reload without a click', async ({ page }) => {
+  const app = 'http://example.test/apps/chat';
+  const host = 'http://parent.test/story';
+  await page.route(app, (route) =>
+    route.fulfill({ contentType: 'text/html', body: createChatWebAppHtml(RIVET_WEB_APP_CLIENT_JS) }),
+  );
+  await page.route(host, (route) =>
+    route.fulfill({ contentType: 'text/html', body: `<iframe id="app" src="${app}"></iframe>` }),
+  );
+  const field = page.frameLocator('#app').getByLabel('Message', { exact: true });
+  await page.goto(host);
+  await expect(field).toBeVisible();
+  await page.reload();
+  await expect(field).toBeFocused();
+  await page.keyboard.type('Hello');
+  await expect(field).toHaveValue('Hello');
 });

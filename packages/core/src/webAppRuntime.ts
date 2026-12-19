@@ -126,6 +126,7 @@ export {
   clearUiGraphChatSearchMatches,
   downloadUiGraphJsonOutput,
   enhanceUiGraphChatJsonCodeBlocks,
+  focusUiGraphChatComposer,
   hasUiGraphChatPersistentStateChanged,
   getUiGraphChatPersistentState,
   getUiGraphChatMessagePresentations,

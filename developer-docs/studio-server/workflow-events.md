@@ -695,6 +695,19 @@ result peaks. Switching to contributor counts keeps the same groups and
 colors so the two measurements can be compared directly.
 The series picker can replace any of them.
 
+Entity analytics charts use the contributor name from the last report run,
+with a literal `s` appended. For example, `User` appears as **Users** in
+the metric switch, counts and PNG. Editing the draft leaves the displayed
+result unchanged. Event and interval counts remain **Events** and **Intervals**.
+
+Numeric timelines show values above points and columns, including explicit
+zeros. Missing observations and timestamp measurements have no numeric
+label. `dashboard/chartValueLabels.tsx` considers up to 24 time slots and
+32 slots across all visible series. Each label must fit between the
+midpoints to the adjacent buckets and stay clear of nearby readings.
+Hover or use the arrow keys on the chart to inspect a bucket even when
+labels are hidden.
+
 Keep result mapping in `dashboard/workflowEventChartData.ts`. Group on
 typed keys and index buckets by their start instant. Two timestamp strings
 can name the same instant, and a repeated local hour can contain two
@@ -706,6 +719,22 @@ precision in distributions when different instants share a minute label.
 Summary request. `dashboard/EventTimeline.tsx` renders split results.
 Keep the measurement and its contributor count separate in both the
 ranked bars and the timeline tooltip.
+
+### Download a chart as PNG
+
+Use **PNG** in a result chart's heading to save the entire block as
+`workflow-events-chart.png`. The image includes the heading, controls,
+notes and current chart. Rankings include every row matching the chart
+filter in the selected order, even when scrolled. Timelines retain the
+selected series and chart type. The download button, transient tooltips
+and surrounding report form stay out of the image.
+
+`dashboard/workflowEventChartPng.ts` captures a temporary, non-interactive
+copy at the displayed width. Expand the ranking only in that copy so the
+live modal keeps its layout and scroll position. Rendering is local and
+uses a system font. The export uses up to two pixels per CSS pixel and
+scales down to fit the 16-megapixel budget and browser canvas limits.
+No query runs during export. Use CSV for the underlying data.
 
 ## CSV export
 
@@ -924,6 +953,12 @@ group. Check the keyboard tooltip and chart type on split data. In Combine,
 average a price from an optional source, then rerun with no matches from
 that source. Verify the chart keeps the average selected and reports the
 omitted rows. Switching to row counts should include the unmatched rows.
+
+For chart exports, decode the downloaded PNG and check the plotted marks.
+Use the live chart to locate the series and its color. In a filtered ranking,
+scroll to the bottom before downloading and count every matching bar in the
+image. The live list should keep its scroll position. For dense timelines,
+use the keyboard to read a bucket value even when point labels are hidden.
 
 Advance a fixed browser clock between pages of a rolling query. Verify the
 next page keeps the first request's bounds and a fresh export advances both

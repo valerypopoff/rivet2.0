@@ -48,6 +48,7 @@ import {
   copyUiGraphText,
   downloadUiGraphJsonOutput,
   enhanceUiGraphChatJsonCodeBlocks,
+  focusUiGraphChatComposer,
   getUiGraphChatPersistentState,
   hasUiGraphChatPersistentStateChanged,
   getUiGraphChatMessagePresentations,
@@ -295,7 +296,14 @@ export const RivetWebAppRenderer: FC<RivetWebAppRendererProps> = ({
   return (
     <div ref={rootRef} className="rivet-web-app-root" onPointerDownCapture={onRootPointerDownCapture}>
       <style>{RIVET_WEB_APP_RENDERER_CSS}</style>
-      <main className="rivet-web-app-surface">
+      <main
+        className="rivet-web-app-surface"
+        ref={
+          !onComponentSelectionChange && normalizedUiGraph.components.length === 1
+            ? focusUiGraphChatComposer
+            : undefined
+        }
+      >
         <div className="rivet-web-app-toolbar">
           <button
             type="button"

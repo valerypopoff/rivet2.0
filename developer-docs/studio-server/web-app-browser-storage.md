@@ -2,6 +2,12 @@
 
 Published and latest Rivet web apps persist Chat-owned state and Stored Values in a dedicated IndexedDB database named `rivet-web-app-browser-storage`. This is browser-local application state. It is not a workflow artifact, a recording, an Evaluation dataset, or server-managed storage.
 
+## Chat focus on load
+
+When Chat is the only UI component, the hosted app and standalone preview focus the message field after restoring browser state. Typing continues at the end of a saved draft. Apply this once on initial load or reload, leaving focus alone if another control already has it. Mixed layouts and subsequent updates such as cross-tab sync do not request focus.
+
+Skip initial focus when the editor handles component selection. Focusing the composer there would also select the component.
+
 ## Scope and privacy boundary
 
 Rivet groups browser data by the app's origin, normalized pathname and UI graph ID. Published and latest-draft paths stay independent. **Omitting `storageScope` or passing an empty value preserves the original keys** in IndexedDB and legacy `localStorage`. Existing data requires no conversion.
@@ -169,9 +175,11 @@ Relevant local gates include:
 yarn workspace @valerypopoff/rivet2-core run test:files test/model/WebAppBrowserStorage.test.ts test/model/UiGraphRuntimeModel.test.ts test/model/WebAppBrowserStorageRpc.test.ts test/model/UiGraphActionProtocol.test.ts
 yarn workspace @valerypopoff/rivet2-node exec tsx --test test/webAppBrowserStorageRpc.test.ts test/webAppClientStorageRpc.test.ts test/webAppClientTransport.test.ts test/webAppSocketGateway.test.ts test/webAppHandler.test.ts
 yarn workspace @valerypopoff/rivet-studio-server-api run test:files src/tests/browser-storage-deployment-contract.test.ts src/tests/metrics.test.ts
-yarn workspace @valerypopoff/rivet-app run test:files src/components/rivetWebApps/RivetWebAppRenderer.test.tsx
+yarn workspace @valerypopoff/rivet-app run test:files src/components/rivetWebApps/RivetWebAppRenderer.test.tsx src/components/rivetWebApps/RivetWebAppRenderer.parity.test.tsx
 ```
 
-The JSDOM web-app handler suite waits for the asynchronously hydrated surface to remain stable before interacting with it; browser persistence initialization must never silently restore a synchronous-mount test assumption. The harness supplies standard text codecs that browsers provide but JSDOM omits.
+The renderer parity suite checks initial focus in standalone and mixed layouts against both React and the generated hosted client. Wait for the hydrated surface before interacting with either renderer. The JSDOM harness supplies the text codecs that browsers provide.
+
+In Playwright, reload with a saved draft and type through the page keyboard without clicking the composer. The second tab should receive the appended text while its own composer stays blurred. Check keyboard input after a cross-site iframe reload with a single embedded app so two frames cannot compete for focus.
 
 After changing the browser runtime, regenerate the hosted client with `yarn workspace @valerypopoff/rivet2-node build:web-app-client`. Run `yarn studio-server:ui:observe rivet-web-app.spec.ts` with `PLAYWRIGHT_HEADLESS=1` and `PLAYWRIGHT_SLOW_MO=0` to check iframe scope switching, parent calls, overlapping writes, migration and cross-tab synchronization. A release touching the public WebSocket/proxy path should complete the managed Kubernetes rehearsal before promotion.

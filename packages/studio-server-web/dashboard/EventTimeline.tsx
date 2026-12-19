@@ -5,6 +5,7 @@ import {
   CartesianGrid,
   ComposedChart,
   Line,
+  Rectangle,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -12,6 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { EventTimeBucket } from '../../studio-server-shared/workflow-events-types';
+import { chartValueLabels } from './chartValueLabels';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventPicker, type WorkflowEventOption } from './WorkflowEventSelect';
 import { chartTimeline, chartValue, type EventChart } from './workflowEventChartData';
@@ -44,10 +46,12 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
   const axisColor = 'var(--grey-light)';
   const dates = chart.dates;
   // Fixed internal keys keep property paths and untrusted group names out of Recharts accessors.
-  const data = rows.map(({ label, values }) => ({
+  const lines = visible.map((s, i) => ({ dataKey: 'v' + i, stroke: palette[i]!, name: s.label || chart.metric }));
+  const data: Record<string, string | number | null>[] = rows.map(({ label, values }) => ({
     label,
-    ...Object.fromEntries(visible.map((s, i) => ['v' + i, values.get(s.value)?.value ?? null])),
+    ...Object.fromEntries(visible.map((s, i) => [lines[i]!.dataKey, values.get(s.value)?.value ?? null])),
   }));
+  const labels = dates ? [] : chartValueLabels(data, lines, chartValue, bars);
   return (
     <>
       <div className="event-chart-tools">
@@ -95,7 +99,11 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
       )}
       <div className="event-chart-plot">
         <ResponsiveContainer width="100%" height={255} minWidth={0}>
-          <ComposedChart data={data} margin={{ top: 12, right: 14, bottom: 4, left: 0 }} accessibilityLayer>
+          <ComposedChart
+            data={data}
+            margin={{ top: labels.length ? 24 : 12, right: 14, bottom: 4, left: 0 }}
+            accessibilityLayer
+          >
             <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.1)" strokeDasharray="4 4" />
             <XAxis
               dataKey="label"
@@ -143,25 +151,27 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
                 );
               }}
             />
-            {visible.map((s, i) =>
+            {lines.map((line, i) =>
               bars ? (
                 <Bar
-                  key={s.value}
-                  dataKey={'v' + i}
-                  name={s.label || chart.metric}
-                  fill={palette[i]}
+                  key={line.dataKey}
+                  dataKey={line.dataKey}
+                  name={line.name}
+                  fill={line.stroke}
+                  // Recharts discards zero-height bars before labeling unless given an explicit shape.
+                  shape={labels[i] && <Rectangle />}
+                  label={labels[i]}
                   maxBarSize={48}
                   radius={3}
                   isAnimationActive={false}
                 />
               ) : (
                 <Line
-                  key={s.value}
-                  dataKey={'v' + i}
-                  name={s.label || chart.metric}
-                  stroke={palette[i]}
+                  key={line.dataKey}
+                  {...line}
+                  label={labels[i]}
                   strokeWidth={2}
-                  dot={{ r: rows.length > 80 ? 1.3 : 3, fill: palette[i], strokeWidth: 0 }}
+                  dot={{ r: rows.length > 80 ? 1.3 : 3, fill: line.stroke, strokeWidth: 0 }}
                   activeDot={{ r: 5 }}
                   connectNulls={false}
                   isAnimationActive={false}
