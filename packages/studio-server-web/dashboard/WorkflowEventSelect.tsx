@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useId, useRef } from 'react';
 import Select, { components, type SelectProps } from '@atlaskit/select';
-import Button from '@atlaskit/button';
-import { toFlatOptionArray, type ActionProps, type ValueSelectorProps } from 'react-querybuilder';
 
+// Portaled options need to inherit the same theme as the web app card.
+export const WorkflowEventSelectPortal = createContext<HTMLElement | null>(null);
 export const WorkflowEventSelectMenuContext = createContext<(open: boolean) => void>(() => {});
 
 export type WorkflowEventOption = { value: string; label: string; isDisabled?: boolean };
@@ -13,6 +13,7 @@ export function WorkflowEventPicker<Multi extends boolean = false>({
   ...props
 }: SelectProps<WorkflowEventOption, Multi> & { menuMinWidth?: number }) {
   const id = useId();
+  const portal = useContext(WorkflowEventSelectPortal);
   const onMenuChange = useContext(WorkflowEventSelectMenuContext);
   const open = useRef(false);
   const setOpen = (value: boolean) => {
@@ -32,7 +33,7 @@ export function WorkflowEventPicker<Multi extends boolean = false>({
       {...props}
       classNamePrefix="workflow-event-select"
       components={{ Input: components.Input, ...props.components }}
-      menuPortalTarget={document.body}
+      menuPortalTarget={portal ?? document.body}
       menuPosition="fixed"
       styles={{
         menuPortal: (base, { rect }) => {
@@ -83,64 +84,5 @@ export function WorkflowEventSelect({
       isDisabled={disabled}
       isSearchable={searchable}
     />
-  );
-}
-
-/** Keep query-builder selectors on the same control as the explorer's own fields. */
-export function WorkflowEventQuerySelector(props: ValueSelectorProps) {
-  const options = toFlatOptionArray(props.options).map((option) => ({
-    value: option.name,
-    label: option.label,
-    isDisabled: option.disabled,
-  }));
-  if (props.multiple) {
-    const selected = Array.isArray(props.value) ? props.value : String(props.value ?? '').split(',');
-    return (
-      <WorkflowEventPicker<true>
-        aria-label={props.title ?? 'Choose option'}
-        isMulti
-        closeMenuOnSelect={false}
-        className={`workflow-event-select ${props.className ?? ''}`}
-        options={options}
-        value={options.filter((option) => selected.includes(option.value))}
-        onChange={(values) => props.handleOnChange(values.map((value) => value.value))}
-        isDisabled={props.disabled}
-      />
-    );
-  }
-  return (
-    <WorkflowEventSelect
-      label={props.title ?? 'Choose option'}
-      value={props.value ?? ''}
-      options={options}
-      onChange={props.handleOnChange}
-      disabled={props.disabled}
-      searchable
-      className={props.className}
-    />
-  );
-}
-
-/** Keep all query-builder actions on the same button as the rest of the explorer. */
-export function WorkflowEventQueryAction({
-  className,
-  disabled,
-  disabledTranslation,
-  handleOnClick,
-  label,
-  testID,
-  title,
-}: ActionProps) {
-  const translation = disabled && disabledTranslation ? disabledTranslation : { label, title };
-  return (
-    <Button
-      className={className}
-      isDisabled={disabled && !disabledTranslation}
-      onClick={(event) => handleOnClick(event)}
-      testId={testID}
-      title={translation.title}
-    >
-      {translation.label}
-    </Button>
   );
 }

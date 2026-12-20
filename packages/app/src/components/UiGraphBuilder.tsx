@@ -1,3 +1,4 @@
+import { EventSourceProvider } from './uiGraphBuilder/EventSourceProvider.js';
 import { UiGraphBrowserPersistence } from '@valerypopoff/rivet2-core/web-app-runtime';
 import { runWithPreviewStorage } from './rivetWebApps/RivetWebAppRenderer.js';
 import { css } from '@emotion/react';
@@ -740,7 +741,9 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
             </div>
             <div className="ui-graph-builder-palette">
               <div className="ui-graph-builder-palette-title">Components</div>
-              {UI_GRAPH_COMPONENT_PALETTE_GROUPS.map((group) => (
+              {UI_GRAPH_COMPONENT_PALETTE_GROUPS.filter(
+                (group) => group.label !== 'Workflow events' || hostUiConfig.workflowEventDashboard?.path,
+              ).map((group) => (
                 <section key={group.label} className="ui-graph-builder-palette-group" aria-label={group.label}>
                   <div className="ui-graph-builder-palette-group-title">{group.label}</div>
                   <div className="ui-graph-builder-add">
@@ -759,20 +762,28 @@ export const UiGraphBuilder: FC<{ runGraph: EditorGraphRun }> = ({ runGraph }) =
                 </section>
               ))}
             </div>
-            <div className="ui-graph-components">
-              {uiGraph.components.map((component) => (
-                <UiGraphComponentEditor
-                  key={component.id}
-                  component={component}
-                  dataKeyUsages={dataKeyUsages}
-                  project={project}
-                  onActivate={activateSettingsComponent}
-                  onDelete={() => requestDeleteComponents([component.id])}
-                  onUpdate={(updater) => updateComponent(component.id, updater)}
-                  selectedComponentIds={selectedComponentIdSet}
-                />
-              ))}
-            </div>
+            <EventSourceProvider
+              path={
+                uiGraph.components.some((c) => c.type === 'eventTable' || c.type === 'eventChart')
+                  ? hostUiConfig.workflowEventDashboard?.path
+                  : undefined
+              }
+            >
+              <div className="ui-graph-components">
+                {uiGraph.components.map((component) => (
+                  <UiGraphComponentEditor
+                    key={component.id}
+                    component={component}
+                    dataKeyUsages={dataKeyUsages}
+                    project={project}
+                    onActivate={activateSettingsComponent}
+                    onDelete={() => requestDeleteComponents([component.id])}
+                    onUpdate={(updater) => updateComponent(component.id, updater)}
+                    selectedComponentIds={selectedComponentIdSet}
+                  />
+                ))}
+              </div>
+            </EventSourceProvider>
           </div>
         </section>
         <section className="ui-graph-builder-preview">

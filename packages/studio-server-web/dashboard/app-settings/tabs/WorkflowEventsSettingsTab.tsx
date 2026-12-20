@@ -21,8 +21,8 @@ export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeo
             </ModeButton>
           </ModeGroup>
           <span className="app-settings-field-help">
-            Allow Record event nodes in Server-executed workflows to save structured events. Save to apply this setting
-            across the server without restarting.
+            Allow Record workflow event nodes in Server-executed workflows to save structured events. Save to apply this
+            setting across the server without restarting.
           </span>
           <span className="app-settings-field-help">
             Disabling stops new events. Previously stored events remain available in Workflow events until their

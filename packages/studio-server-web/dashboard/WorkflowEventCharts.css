@@ -39,13 +39,13 @@
   margin-left: auto;
 }
 .event-chart-export,
-.event-chart-export button {
+.event-chart-export-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
 }
-.event-chart-export button {
+.event-chart-export-button {
   height: 34px;
   padding: 0 10px;
   border: 1px solid #424b57;
@@ -55,10 +55,10 @@
   font-weight: 600;
   cursor: pointer;
 }
-.event-chart-export button:hover {
+.event-chart-export-button:hover {
   background: #3b4552;
 }
-.event-chart-export button:disabled {
+.event-chart-export-button:disabled {
   opacity: 0.7;
   cursor: progress;
 }
@@ -122,7 +122,14 @@
   background: rgba(255, 255, 255, 0.05);
 }
 .event-chart-reading {
+  display: grid;
+  gap: 2px;
+  line-height: 1.2;
   text-align: right;
+}
+.event-chart .event-chart-reading > * {
+  margin: 0;
+  line-height: inherit;
 }
 .event-chart small {
   display: block;

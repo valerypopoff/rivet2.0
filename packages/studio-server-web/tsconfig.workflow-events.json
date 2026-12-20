@@ -6,13 +6,17 @@
   "files": [
     "svgr.d.ts",
     "dashboard/WorkflowEventsModal.tsx",
+    "dashboard/WorkflowEventQueryBuilder.tsx",
+    "dashboard/workflowEventDashboardClient.tsx",
     "dashboard/AppSettingsModal.tsx",
     "dashboard/useWorkflowEventsController.ts",
     "dashboard/workflowEventsApi.ts",
     "dashboard/workflowEventsQuery.ts",
     "dashboard/app-settings/useWorkflowEventSettingsForm.ts",
     "dashboard/app-settings/tabs/WorkflowEventsSettingsTab.tsx",
+    "playwright-observe/graph-call-path-node.spec.ts",
     "playwright-observe/workflow-events.spec.ts",
+    "playwright-observe/workflow-event-dashboard.spec.ts",
     "tests/workflow-events.test.ts"
   ]
 }

@@ -2,6 +2,7 @@ import { type CustomEditorDefinition, type ChartNode } from '@valerypopoff/rivet
 import { type FC } from 'react';
 import { type SharedEditorProps } from './SharedEditorProps';
 import { match } from 'ts-pattern';
+import { WorkflowEventFiltersEditor } from './WorkflowEventFiltersEditor';
 import { CodeNodeAIAssistEditor } from './custom/CodeNodeAIAssistEditor';
 import { ToolCallHandlersEditor } from './custom/ToolCallHandlersEditor';
 import { ExtractRegexNodeAiAssistEditor } from './custom/ExtractRegexNodeAiAssistEditor';
@@ -28,6 +29,7 @@ export const CustomEditor: FC<
   }
 > = ({ editor, ...props }) => {
   return match(editor.customEditorId)
+    .with('WorkflowEventFilters', () => <WorkflowEventFiltersEditor {...props} />)
     .with('CodeNodeAIAssist', () => <CodeNodeAIAssistEditor {...props} editor={editor} />)
     .with('ToolCallHandlers', () => <ToolCallHandlersEditor {...props} editor={editor} />)
     .with('ExtractRegexNodeAiAssist', () => <ExtractRegexNodeAiAssistEditor {...props} editor={editor} />)

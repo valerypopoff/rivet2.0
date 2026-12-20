@@ -1,11 +1,13 @@
 import type { RuleGroupType } from 'react-querybuilder';
-import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
+export {
+  type AnalysisReport,
+  analysisPresentation,
+  analysisTable,
+} from '../../studio-server-shared/workflow-events-presentation';
 import {
   allowedStatistics,
-  analysisColumns,
   properties,
   propertyInfo,
-  statistics,
   validAnalysisColumns,
   type AnalysisColumn,
   type AnalysisLibrary,
@@ -17,14 +19,12 @@ import {
   type TypedField,
 } from '../../studio-server-shared/workflow-events-analytics';
 import {
-  rawEventColumnLabel,
   workflowEventFields,
   conditionFields,
   scopedEventConditions,
   selectedDataFields,
   decodeEventField,
   encodeEventField,
-  eventTimeMinute,
   resolveEventPeriod,
   type EventPeriod,
   restoreEventFilter,
@@ -219,72 +219,4 @@ export function analysisSummary({
   ]
     .filter(Boolean)
     .join(' · ');
-}
-
-// Keep the displayed contributor tied to the query that produced these results.
-export type AnalysisReport = {
-  query: AnalysisQuery;
-  result: AnalysisResult;
-  entityName?: string;
-};
-
-export function analysisPresentation(query: AnalysisQuery, entityName?: string) {
-  const { kind, label, unit } = propertyInfo(query.property, query.input?.type);
-  const statistic = query.statistic;
-  const distribution = statistic === 'distribution';
-  const measuring = statistic !== 'count' && statistic !== 'distinct';
-  const input = query.input?.field;
-  const caption = label + (input ? ` · ${rawEventColumnLabel(input)}` : '');
-  const heading =
-    (distribution || query.property === 'events' ? caption : `${statistics[statistic]} · ${caption}`) +
-    (measuring && kind === 'seconds' ? ' (s)' : '');
-  return {
-    dateValue: measuring && kind === 'time',
-    labels: {
-      group: query.breakdown ? rawEventColumnLabel(query.breakdown) : '',
-      value: heading,
-      count: {
-        entity: entityName ? `${entityName}s` : 'Entities',
-        interval: 'Intervals',
-        event: 'Events',
-      }[unit],
-    },
-  };
-}
-
-export function analysisTable(
-  query: AnalysisQuery,
-  result: AnalysisResult,
-  {
-    columns: selection,
-    display = false,
-  }: {
-    columns?: AnalysisColumn[];
-    display?: boolean;
-  } = {},
-) {
-  const { labels, dateValue } = analysisPresentation(query);
-  const option = (value: AnalysisColumn) => ({ value, label: labels[value] });
-  const keys = analysisColumns(query);
-  const columns = (selection ?? keys).map(option);
-  // The split is a fixed leading column, independent of the user's measurement layout.
-  const bucket = timeBucketColumn(query.timeBucket);
-  const output = bucket ? [{ value: 'period' as const, ...bucket }, ...columns] : columns;
-  const format = display ? workflowEventCellText : JSON.stringify;
-  const cells = result.rows.map((row) =>
-    output.map((column) => {
-      if (column.value === 'period') return column.format(row.bucketStart!);
-      if (column.value === 'group') return format(row.group);
-      if (column.value === 'count') return row.count;
-      if (dateValue) return display ? eventTimeMinute(String(row.value)) : String(row.value);
-      return typeof row.value === 'number' ? row.value : format(row.value);
-    }),
-  );
-  return {
-    options: keys.map(option),
-    columns,
-    cells,
-    headers: output.map((column) => column.label),
-    countIndex: output.findIndex((column) => column.value === 'count'),
-  };
 }

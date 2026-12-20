@@ -1,0 +1,99 @@
+---
+id: query-workflow-events
+title: Query Workflow Events Node
+sidebar_label: Query Workflow Events
+---
+
+## Overview
+
+**Query workflow events** returns matching events as an array of objects, newest first.
+Use it for custom analytics in a Code node. Choose **Add node → Debug → Query workflow events**
+in the Rivet Server editor and run with **Node**. Retained events remain readable
+when event recording is off.
+
+## Build a query
+
+1. Open the node and choose **Build query**. Pick a time range and optionally
+   narrow by source, event name and project ID.
+2. Choose **Find fields** to sample recent matching data or add a typed field
+   manually. Use **Conditions** to combine rules. The JSON preview updates
+   as you edit.
+3. Choose **Apply query** to put the JSON in the node's **Query** editor.
+   **Cancel** leaves the previous JSON intact.
+
+The canvas shows a syntax-highlighted preview of the first 15 lines, just
+like the Object node. Open the editor to see the full query.
+
+A query can use an exact range (`from` inclusive and `to`
+exclusive, ISO timestamps with offsets) or a rolling `last` period in hours,
+days, weeks or months. The default is the last 24 hours.
+
+```json
+{
+  "eventName": "order_created",
+  "last": { "amount": 7, "unit": "days" },
+  "filter": {
+    "field": { "kind": "data", "path": ["order", "total"] },
+    "operator": "gte",
+    "value": 50
+  }
+}
+```
+
+Use `source` and `projectId` to narrow the search further. Omit either field
+to leave it unrestricted. A blank value stops the node so an empty variable
+cannot accidentally include other projects or sources. Filters support the
+same nested AND/OR groups, typed values and metadata conditions as Events.
+A time split adds `bucketStart`. Set `includeRunMetadata` to true to request run
+result and duration. Summary, Combine and Entity analytics are separate views.
+
+## Use variables
+
+In the JSON editor, replace `50` with `{{minimum}}` to create a numeric input
+for the comparison above. Use quotes for text, as in `"eventName": "{{name}}"`.
+Rivet escapes connected text values. You can also turn on the **Query** input
+to supply the complete object from another node.
+
+The builder reopens queries it can represent. For a template with unquoted
+variables or a pagination cursor, edit the JSON directly. **Start new query**
+lets you draft a replacement without changing the node until you apply it.
+
+## Outputs
+
+- **Events** (`object[]`) includes `eventId`, `recordedAt`, `eventName`, `source`,
+  `projectId`, `operationId`, `metadata` and the original `data`. No matches gives
+  an empty array.
+- **Has more** is true when additional events match. The node automatically
+  reads pages up to `limit` (1–10,000, default 10,000) or the batch size budget.
+  Check this flag before treating a total as final.
+- **Next query** is an object for the next batch with the time range and cursor
+  fixed. It is excluded when finished. Use it promptly, since run result snapshots
+  expire after five minutes.
+- **Query error** (`string`) appears when **Catch all query failures** is on.
+  Only a failed query sends a message to this output.
+
+## Error behavior
+
+By default, a query failure stops the node. To handle failures in your graph,
+open **Error behavior**, turn on **Catch all query failures** and connect
+**Query error** to your recovery branch. A failed query skips **Events**, **Has more**
+and **Next query**. A successful query skips **Query error**, even with zero matches.
+Cancelling the run still stops execution.
+
+For example, if the second page times out, the message identifies page 2
+and suggests narrowing the time range. Earlier pages are discarded. Restart
+the original query to get a complete batch.
+
+## Example
+
+Connect **Events** to the `events` port created by this Code node to sum the
+matching order totals in the current batch.
+
+```js
+const orders = {{events}};
+return orders.reduce((sum, event) => sum + event.data.order.total, 0);
+```
+
+The node has server-wide read access. For published graphs, build the query
+from trusted fields, validate any viewer-supplied values and return only the
+results viewers should see. Raw payloads may also appear in run recordings.

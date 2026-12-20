@@ -38,6 +38,10 @@ const UI_GRAPH_PROGRESSIVE_JSON_OUTPUT_CHUNK_CHARS = 16 * 1024;
 
 export type UiGraphComponentRenderModel =
   | {
+      component: Extract<UiGraphComponent, { type: 'eventTable' | 'eventChart' }>;
+      type: 'eventTable' | 'eventChart';
+    }
+  | {
       component: Extract<UiGraphComponent, { type: 'text' }>;
       text: string;
       type: 'text';
@@ -675,6 +679,9 @@ export function getUiGraphComponentRenderModel(
     }
     case 'button':
       return { component, label: component.label, type: 'button' };
+    case 'eventTable':
+    case 'eventChart':
+      return { type: component.type, component };
     case 'chat':
       return {
         component,

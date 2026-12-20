@@ -1,6 +1,10 @@
+import Button from '@atlaskit/button';
 import { useMemo, useState } from 'react';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import {
+  toFlatOptionArray,
+  type ActionProps,
+  type ValueSelectorProps,
   prepareRuleGroup,
   QueryBuilder,
   ValueEditor,
@@ -8,7 +12,7 @@ import {
   type Field,
   type ValueEditorProps,
 } from 'react-querybuilder';
-import { WorkflowEventQueryAction, WorkflowEventQuerySelector } from './WorkflowEventSelect';
+import { WorkflowEventPicker, WorkflowEventSelect } from './WorkflowEventSelect';
 import { eventFilterListText, eventFilterValues, supportsEventOperator } from './workflowEventsQuery';
 
 const runOutcomes = Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label }));
@@ -97,5 +101,64 @@ export function EventConditions({
         return multiple ? 'textarea' : 'text';
       }}
     />
+  );
+}
+
+/** Keep query-builder selectors on the same control as the explorer's own fields. */
+function WorkflowEventQuerySelector(props: ValueSelectorProps) {
+  const options = toFlatOptionArray(props.options).map((option) => ({
+    value: option.name,
+    label: option.label,
+    isDisabled: option.disabled,
+  }));
+  if (props.multiple) {
+    const selected = Array.isArray(props.value) ? props.value : String(props.value ?? '').split(',');
+    return (
+      <WorkflowEventPicker<true>
+        aria-label={props.title ?? 'Choose option'}
+        isMulti
+        closeMenuOnSelect={false}
+        className={`workflow-event-select ${props.className ?? ''}`}
+        options={options}
+        value={options.filter((option) => selected.includes(option.value))}
+        onChange={(values) => props.handleOnChange(values.map((value) => value.value))}
+        isDisabled={props.disabled}
+      />
+    );
+  }
+  return (
+    <WorkflowEventSelect
+      label={props.title ?? 'Choose option'}
+      value={props.value ?? ''}
+      options={options}
+      onChange={props.handleOnChange}
+      disabled={props.disabled}
+      searchable
+      className={props.className}
+    />
+  );
+}
+
+/** Keep all query-builder actions on the same button as the rest of the explorer. */
+function WorkflowEventQueryAction({
+  className,
+  disabled,
+  disabledTranslation,
+  handleOnClick,
+  label,
+  testID,
+  title,
+}: ActionProps) {
+  const translation = disabled && disabledTranslation ? disabledTranslation : { label, title };
+  return (
+    <Button
+      className={className}
+      isDisabled={disabled && !disabledTranslation}
+      onClick={(event) => handleOnClick(event)}
+      testId={testID}
+      title={translation.title}
+    >
+      {translation.label}
+    </Button>
   );
 }

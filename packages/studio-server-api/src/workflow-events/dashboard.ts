@@ -1,0 +1,204 @@
+import type { UiGraph } from '@valerypopoff/rivet2-core';
+import { z } from 'zod';
+import {
+  eventLookbackStart,
+  isWorkflowEventRange,
+  isWorkflowEventRunField,
+  type EventLookback,
+} from '../../../studio-server-shared/workflow-events-types.js';
+import {
+  analysisChart,
+  combineChart,
+  eventChartQuery,
+  defaultEventChartGroup,
+  supportedChartValues,
+  summaryChart,
+  type EventChart,
+  type EventViewResult,
+} from '../../../studio-server-shared/workflow-events-charts.js';
+import {
+  analysisTable,
+  rawEventColumnLabel,
+  summaryTable,
+  timeBucketColumn,
+  workflowEventCellText,
+  workflowEventColumnValue,
+} from '../../../studio-server-shared/workflow-events-presentation.js';
+import { createHttpError } from '../utils/httpError.js';
+import { analysisRepository } from './analytics-settings.js';
+import { getSavedCombineRepository } from './combine-settings.js';
+import { COMBINE_QUALIFIED } from './combine-release.js';
+import { savedLookback } from './query.js';
+import { executableSavedQuery, readSavedWorkflowEventQueries } from './saved-queries.js';
+import type { WorkflowEventStore } from './store.js';
+
+const instant = z.string().max(64).datetime({ offset: true });
+const bounds = z.strictObject({ from: instant, to: instant }).refine(({ from, to }) => isWorkflowEventRange(from, to));
+const options = {
+  period: z.union([bounds, z.strictObject({ last: savedLookback.unwrap() })]).optional(),
+  cursor: z.string().min(1).max(4096).optional(),
+};
+const preview = z.strictObject({
+  type: z.enum(['eventTable', 'eventChart']),
+  saved: z.strictObject({ kind: z.enum(['query', 'combine', 'report']), id: z.string().uuid() }),
+  ...options,
+});
+const viewer = z.strictObject({ componentId: z.string().min(1), revisionKey: z.string().min(1), ...options });
+type Selection = z.infer<typeof preview>;
+
+// Only the authenticated editor can choose a definition. For apps, bind both
+// the source and the output shape to the same authorized project revision.
+export function dashboardSelection(body: unknown, graph: UiGraph, revisionKey: string): Selection {
+  const request = viewer.safeParse(body);
+  if (!request.success) throw createHttpError(400, 'Invalid dashboard request.');
+  const { componentId, revisionKey: expected, ...filters } = request.data;
+  if (expected !== revisionKey) throw createHttpError(409, 'Reload the app to see the latest version.');
+  const item = graph.components.find((c) => c.id === componentId);
+  if (!item || (item.type !== 'eventTable' && item.type !== 'eventChart') || !item.saved)
+    throw createHttpError(404, 'Dashboard component not found.');
+  return { type: item.type, saved: item.saved, ...filters };
+}
+
+export function previewSelection(body: unknown): Selection {
+  const parsed = preview.safeParse(body);
+  if (!parsed.success) throw createHttpError(400, 'Invalid dashboard preview.');
+  return parsed.data;
+}
+
+async function combinations() {
+  return COMBINE_QUALIFIED ? (await getSavedCombineRepository().read()).value.queries : [];
+}
+
+export async function dashboardCatalog(combineEnabled: boolean) {
+  const [{ queries }, combined, library] = await Promise.all([
+    readSavedWorkflowEventQueries(),
+    combineEnabled ? combinations() : [],
+    analysisRepository.read(),
+  ]);
+  return [
+    ...queries.map(({ id, name }) => ({ kind: 'query', id, name })),
+    ...combined.map(({ id, name }) => ({ kind: 'combine', id, name })),
+    ...library.value.reports.map(({ id, name }) => ({ kind: 'report', id, name })),
+  ];
+}
+
+function periodFor(
+  defaults: { from: string; to: string },
+  last: EventLookback | undefined,
+  period: Selection['period'],
+) {
+  if (period && 'from' in period) return { range: period };
+  const rolling = period?.last ?? last;
+  if (!rolling) return { range: { from: defaults.from, to: defaults.to } };
+  const now = Date.now();
+  const start = eventLookbackStart(rolling, now);
+  if (!start) throw createHttpError(400, 'Invalid time period.');
+  return { range: { from: start.toISOString(), to: new Date(now).toISOString() }, last: rolling };
+}
+
+// Group keys may contain typed source values. Only send opaque series IDs
+// alongside the display labels and measurements used by the shared chart.
+function projectChart(chart: EventChart): EventChart {
+  if (!supportedChartValues(chart.points))
+    return { ...chart, points: [], note: 'A value is outside the supported chart range.' };
+  const ids = new Map<string, string>();
+  const points = chart.points.map(({ key, ...point }) => {
+    if (!ids.has(key)) ids.set(key, String(ids.size));
+    return { ...point, key: ids.get(key)! };
+  });
+  return { ...chart, points };
+}
+
+function requireItem<T>(item: T | undefined): T {
+  if (!item) throw createHttpError(404, 'Saved query or report is unavailable.');
+  return item;
+}
+
+export async function readDashboard(
+  { type, saved, period, cursor }: Selection,
+  store: Pick<WorkflowEventStore, 'query' | 'analyze' | 'combine'>,
+  signal: AbortSignal,
+  verifyAvailable: () => void,
+): Promise<EventViewResult> {
+  const graph = type === 'eventChart';
+  if (cursor && (graph || saved.kind !== 'query' || !period || !('from' in period)))
+    throw createHttpError(400, 'Invalid dashboard page.');
+  if (saved.kind === 'report') {
+    const {
+      value: { reports, entities },
+    } = await analysisRepository.read();
+    const item = requireItem(reports.find((r) => r.id === saved.id));
+    const dates = periodFor(item.query.source, item.last, period);
+    const query = { ...item.query, source: { ...item.query.source, ...dates.range } };
+    const entityName = entities.find((e) => JSON.stringify(e.field) === JSON.stringify(query.entity))?.name;
+    const result = await store.analyze(query, signal, verifyAvailable);
+    const base = {
+      name: item.name,
+      ...dates,
+      warning:
+        Number(result.invalidKeys) || Number(result.excluded)
+          ? 'Some IDs, groups or measurements were missing or invalid and were excluded.'
+          : undefined,
+    };
+    if (graph) return { ...base, chart: projectChart(analysisChart({ query, result, entityName })) };
+    const { headers, cells } = analysisTable(query, result, { columns: item.columns, display: true, entityName });
+    return { ...base, table: { headers, cells } };
+  }
+  if (saved.kind === 'combine') {
+    const item = requireItem((await combinations()).find((r) => r.id === saved.id));
+    const dates = periodFor(item.definition, item.last, period);
+    const query = { ...item.definition, ...dates.range };
+    const result = await store.combine(query, signal, verifyAvailable);
+    const base = {
+      name: item.name,
+      ...dates,
+      warning: result.invalidKeys.some(Boolean)
+        ? 'Events with missing or invalid match keys were excluded.'
+        : undefined,
+    };
+    if (graph)
+      return { ...base, chart: projectChart(combineChart(query, result, query.timeBucket ? '' : 'matches', '')) };
+    const bucket = timeBucketColumn(query.timeBucket);
+    const indexes = query.columns.map((c) => query.sources.findIndex((s) => s.id === c.alias));
+    const headers = [...(bucket ? [bucket.label] : []), ...query.columns.map((c) => c.label)];
+    const cells = result.rows.map((row) => [
+      ...(bucket ? [bucket.format(row.bucketStart!)] : []),
+      ...row.cells.map((cell, i) =>
+        !row.counts[indexes[i]!] && query.columns[i]!.field.kind !== 'matchCount'
+          ? 'No match'
+          : cell.length
+            ? workflowEventCellText(cell[0])
+            : 'Missing',
+      ),
+    ]);
+    return { ...base, table: { headers, cells } };
+  }
+  const item = requireItem((await readSavedWorkflowEventQueries()).queries.find((r) => r.id === saved.id));
+  const base = { name: item.name, ...periodFor(item.definition.query, item.last, period) };
+  const query = { ...executableSavedQuery(item.definition), ...base.range };
+  const { columns } = item.definition;
+  if (query.mode === 'events' && !graph) {
+    const includeRunMetadata = columns.some((c) => typeof c !== 'string' && isWorkflowEventRunField(c));
+    const { rows, nextCursor } = await store.query({ ...query, includeRunMetadata, cursor }, signal, verifyAvailable);
+    const bucket = timeBucketColumn(query.timeBucket);
+    const headers = [...(bucket ? [bucket.label] : []), ...columns.map(rawEventColumnLabel)];
+    const cells = rows.map((row) => [
+      ...(bucket ? [bucket.format(row.bucketStart!)] : []),
+      ...columns.map((c) => workflowEventCellText(workflowEventColumnValue(row, c)) ?? ''),
+    ]);
+    return { ...base, table: { headers, cells, nextCursor } };
+  }
+  if (cursor) throw createHttpError(400, 'Invalid dashboard page.');
+  const summary = query.mode === 'summary' ? query : eventChartQuery(query, defaultEventChartGroup(query));
+  const result = await store.query(summary, signal, verifyAvailable);
+  const warning =
+    Number(result.excludedCount) > 0
+      ? 'Rows with unsupported groups or unusable distinct values were excluded.'
+      : undefined;
+  if (graph) return { ...base, warning, chart: projectChart(summaryChart(summary, result)) };
+  return {
+    ...base,
+    table: summaryTable(summary, result.groups, true),
+    warning: result.truncated ? 'Incomplete summary. Narrow the date range.' : warning,
+  };
+}

@@ -196,6 +196,8 @@ void describe('UI graph normalization', () => {
             type: 'button',
           },
           { id: 'output', label: 42, stateKey: 'result', type: 'output' },
+          { id: 'table', type: 'eventTable', saved: { kind: 'query', id: 'not-a-uuid' } },
+          { id: 'chart', type: 'eventChart', saved: { kind: 'unknown', id: '0bba1266-409f-45c0-989b-82fd3b30ef3b' } },
         ],
         description: false,
         id: 'wrong-types',
@@ -213,6 +215,8 @@ void describe('UI graph normalization', () => {
         'UI graph "wrong-types" component at index 1.action.outputKey',
         'UI graph "wrong-types" component at index 1.action.outputStateKey',
         'UI graph "wrong-types" component at index 2.label',
+        'UI graph "wrong-types" component at index 3.saved.id',
+        'UI graph "wrong-types" component at index 4.saved.kind',
       ],
     );
   });
@@ -427,6 +431,12 @@ function makeUiGraph(): UiGraph {
         id: 'chat' as never,
         placeholder: 'Message...',
         type: 'chat',
+      },
+      { id: 'table' as never, type: 'eventTable' },
+      {
+        id: 'chart' as never,
+        type: 'eventChart',
+        saved: { kind: 'report', id: '0bba1266-409f-45c0-989b-82fd3b30ef3b' },
       },
       { id: 'output' as never, label: 'Result', renderAs: 'markdown', stateKey: 'result', type: 'output' },
     ],

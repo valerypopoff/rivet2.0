@@ -23,7 +23,7 @@ export class RecordWorkflowEventNodeImpl extends NodeImpl<RecordWorkflowEventNod
     return {
       id: nanoid() as NodeId,
       type: 'recordWorkflowEvent',
-      title: 'Record event',
+      title: 'Record workflow event',
       visualData: { x: 0, y: 0, width: 230 },
       data: { eventName: 'workflow_event' },
     };
@@ -60,8 +60,8 @@ export class RecordWorkflowEventNodeImpl extends NodeImpl<RecordWorkflowEventNod
   }
   static getUIData(): NodeUIData {
     return {
-      contextMenuTitle: 'Record event',
-      infoBoxTitle: 'Record event',
+      contextMenuTitle: 'Record workflow event',
+      infoBoxTitle: 'Record workflow event',
       group: ['Debug'],
       infoBoxBody:
         'Appends structured JSON to Rivet Server workflow events. Logging failures return recorded=false and do not stop the workflow. Browser execution is unsupported.',
@@ -73,7 +73,7 @@ export class RecordWorkflowEventNodeImpl extends NodeImpl<RecordWorkflowEventNod
     let result: WorkflowEventResult = workflowEventFailure(
       null,
       'unsupported-executor',
-      'Record event requires the Rivet Server Node executor.',
+      'Record workflow event requires the Rivet Server Node executor.',
     );
     if (context.executor !== 'browser' && context.workflowEventSink) {
       const rootProjectId = context.workflowEventRootProjectId ?? context.project.metadata.id;
@@ -126,4 +126,4 @@ export class RecordWorkflowEventNodeImpl extends NodeImpl<RecordWorkflowEventNod
     return outputs;
   }
 }
-export const recordWorkflowEventNode = nodeDefinition(RecordWorkflowEventNodeImpl, 'Record event');
+export const recordWorkflowEventNode = nodeDefinition(RecordWorkflowEventNodeImpl, 'Record workflow event');

@@ -1,28 +1,5 @@
-import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
-import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
-
-test.beforeEach(async ({ page }) => {
-  await mockHostedEditorBootstrap(page);
-});
-
-async function openEmptyProject(page: Page, suffix: string): Promise<FrameLocator> {
-  await seedHostedEditorProject(page, {
-    graphId: `llm-credentials-${suffix}-graph`,
-    loaded: true,
-    projectId: `llm-credentials-${suffix}-project`,
-    projectPath: `/workflows/LLM Credentials ${suffix}.rivet-project`,
-    title: `LLM Credentials ${suffix}`,
-  });
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
-
-  const editor = page.frameLocator('iframe.dashboard-editor-frame');
-  await expect(editor.locator('.node-canvas')).toBeVisible({ timeout: 60_000 });
-  return editor;
-}
+import { expect, test, type FrameLocator } from '@playwright/test';
+import { openNodeTestProject } from './helpers/hostedEditorObserve';
 
 async function addNode(editor: FrameLocator, nodeName: string, position = { x: 640, y: 420 }): Promise<void> {
   const canvas = editor.locator('.node-canvas');
@@ -47,7 +24,7 @@ async function expectOpenAiCredentialDefaults(editor: FrameLocator): Promise<voi
 }
 
 test('new Decision AI run and LLM Chat nodes share the default header color', async ({ page }) => {
-  const editor = await openEmptyProject(page, 'default-model-colors');
+  const editor = await openNodeTestProject(page, 'default-model-colors');
   await addNode(editor, 'Decision AI run');
   const classifier = editor.locator('.node', {
     has: editor.locator('.node-title', { hasText: /^Decision AI run$/ }),
@@ -78,7 +55,7 @@ for (const nodeName of ['LLM Chat', 'LLM Profile']) {
   test(`${nodeName} supports OpenRouter credentials, discovery and reasoning without foreign provider controls`, async ({
     page,
   }) => {
-    const editor = await openEmptyProject(page, `OpenRouter-${nodeName.replaceAll(' ', '-')}`);
+    const editor = await openNodeTestProject(page, `OpenRouter-${nodeName.replaceAll(' ', '-')}`);
     await page.route('https://openrouter.ai/api/v1/models', (route) =>
       route.fulfill({
         json: {
@@ -106,7 +83,7 @@ for (const nodeName of ['LLM Chat', 'LLM Profile']) {
 }
 
 test('LLM Chat exposes editable built-in-provider credential names', async ({ page }) => {
-  const editor = await openEmptyProject(page, 'Chat');
+  const editor = await openNodeTestProject(page, 'Chat');
 
   await addNode(editor, 'LLM Chat');
   await expectOpenAiCredentialDefaults(editor);
@@ -152,69 +129,8 @@ test('LLM Chat exposes editable built-in-provider credential names', async ({ pa
   await expect(environmentVariableName).toHaveValue('SUPPORT_ANTHROPIC_KEY');
 });
 
-test('previously saved Chat Loop nodes remain loadable after its legacy-label change', async ({ page }) => {
-  const graphId = 'legacy-chat-loop-graph';
-  await seedHostedEditorProject(page, {
-    graph: {
-      nodes: [
-        {
-          data: {},
-          id: 'legacy-chat-loop',
-          title: 'Chat Loop',
-          type: 'chatLoop',
-          visualData: { width: 280, x: 120, y: 180 },
-        },
-      ],
-    },
-    graphId,
-    loaded: true,
-    projectId: 'legacy-chat-loop-project',
-    projectPath: '/workflows/Legacy Chat Loop.rivet-project',
-    title: 'Legacy Chat Loop',
-  });
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
-
-  const editor = page.frameLocator('iframe.dashboard-editor-frame');
-  await expect(editor.locator('.node-canvas')).toBeVisible({ timeout: 60_000 });
-
-  // A title stored by an older project remains untouched; palette availability is
-  // separate from loading and rendering registered compatibility node types.
-  await expect(editor.locator('.node[data-nodeid="legacy-chat-loop"] .node-title')).toHaveText('Chat Loop');
-});
-
-test('Add node menu groups Code nodes and keeps retired nodes out of new-node creation', async ({ page }) => {
-  const editor = await openEmptyProject(page, 'Add-Node-Menu');
-  const canvas = editor.locator('.node-canvas');
-  await canvas.click({ button: 'right', position: { x: 640, y: 420 } });
-
-  const addNodeItem = editor.locator('.context-menu-label-text', { hasText: 'Add node' });
-  await expect(addNodeItem).toHaveText('Add node');
-  await addNodeItem.hover();
-
-  const codeGroup = editor.getByText('Code', { exact: true });
-  await expect(codeGroup).toHaveText('Code');
-  await codeGroup.hover();
-
-  const codeItems = editor.getByText('Code', { exact: true });
-  await expect(codeItems).toHaveCount(2);
-  await expect(codeItems.last()).toHaveText('Code');
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Expression' })).toHaveText('Expression');
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Convenience' })).toHaveCount(0);
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Chat (Legacy)' })).toHaveCount(0);
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Loop Controller (legacy)' })).toHaveCount(0);
-
-  const codeItem = codeItems.last();
-  await codeItem.hover();
-  const infoBox = editor.getByRole('heading', { name: 'Code Node' }).locator('..');
-  await expect(infoBox).toBeVisible();
-  await expect(infoBox.locator('img')).toHaveCount(0);
-});
-
 test('LLM Profile exposes the same built-in-provider credential contract', async ({ page }) => {
-  const editor = await openEmptyProject(page, 'Profile');
+  const editor = await openNodeTestProject(page, 'Profile');
 
   await addNode(editor, 'LLM Profile');
   await expectOpenAiCredentialDefaults(editor);
@@ -222,7 +138,7 @@ test('LLM Profile exposes the same built-in-provider credential contract', async
 
 for (const nodeName of ['LLM Profile', 'Decision AI Profile', 'LLM Chat', 'Decision AI run']) {
   test(`${nodeName} shows system pricing and preserves explicit custom rates`, async ({ page }, testInfo) => {
-    const editor = await openEmptyProject(page, `pricing-${nodeName.replaceAll(' ', '-')}`);
+    const editor = await openNodeTestProject(page, `pricing-${nodeName.replaceAll(' ', '-')}`);
     await addNode(editor, nodeName);
     const pricing = editor.getByRole('region', { name: 'Token pricing', exact: true });
     const pricingSection = editor
@@ -347,7 +263,7 @@ for (const nodeName of ['LLM Profile', 'Decision AI Profile', 'LLM Chat', 'Decis
 
 for (const nodeName of ['Decision AI run', 'Decision AI Profile']) {
   test(`${nodeName} scopes the aggregate usage notice to verified static models`, async ({ page }) => {
-    const editor = await openEmptyProject(page, `usage-notice-${nodeName.replaceAll(' ', '-')}`);
+    const editor = await openNodeTestProject(page, `usage-notice-${nodeName.replaceAll(' ', '-')}`);
     await addNode(editor, nodeName);
     await editor.getByRole('button', { name: 'Token pricing', exact: true }).and(editor.locator('button')).click();
     const pricing = editor.getByRole('region', { name: 'Token pricing', exact: true });

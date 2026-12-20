@@ -78,6 +78,16 @@ const inputComponentFields = {
 export const UI_GRAPH_COMPONENT_SCHEMA = z.discriminatedUnion(
   'type',
   [
+    z.object(
+      {
+        id: componentId,
+        type: z.enum(['eventTable', 'eventChart']),
+        saved: z
+          .object({ kind: z.enum(['query', 'combine', 'report']), id: z.string().uuid() }, objectOptions)
+          .optional(),
+      },
+      objectOptions,
+    ),
     z.object({ id: componentId, type: z.literal('text'), text: requiredString }, objectOptions),
     z.object({ id: componentId, type: z.literal('markdown'), markdown: requiredString }, objectOptions),
     z.object(

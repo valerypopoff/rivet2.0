@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
+import { seedHostedEditorProject } from './hostedEditorStorage';
 
 type ActiveElementDescriptor = {
   tag: string | null;
@@ -197,6 +198,52 @@ export async function openHostedDashboardFixture(page: Page): Promise<void> {
   } finally {
     page.off('requestfailed', onRequestFailed);
   }
+}
+
+export async function openNodeTestProject(
+  page: Page,
+  name: string,
+  nodes: unknown[] = [],
+  options: { workflowEvents?: boolean } = {},
+) {
+  const projectId = name + '-project';
+  const fileName = name + '.rivet-project';
+  const projectPath = '/workflows/' + fileName;
+  await page.route('**/api/**', (route) => route.fulfill({ status: 404, json: { error: 'Isolated editor fixture' } }));
+  await mockHostedEditorBootstrap(page, options);
+  // Run project resolves the seeded tab against the dashboard tree.
+  await page.route('**/api/workflows/tree', (route) =>
+    route.fulfill({
+      json: {
+        root: '/workflows',
+        sync: { epoch: name, revision: 0 },
+        folders: [],
+        projects: [
+          {
+            id: projectId,
+            name,
+            fileName,
+            relativePath: fileName,
+            absolutePath: projectPath,
+            updatedAt: '2026-09-15T00:00:00.000Z',
+            settings: { status: 'unpublished', endpointName: '', lastPublishedAt: null, publishedWebApps: [] },
+          },
+        ],
+      },
+    }),
+  );
+  await seedHostedEditorProject(page, {
+    graph: { nodes },
+    graphId: name + '-graph',
+    loaded: true,
+    projectId,
+    projectPath,
+    title: name,
+  });
+  await openHostedDashboardFixture(page);
+  const editor = page.frameLocator('iframe.dashboard-editor-frame');
+  await expect(editor.locator('.node-canvas')).toBeVisible();
+  return editor;
 }
 
 export async function describeActiveElement(page: Page): Promise<ActiveElementDescriptor> {

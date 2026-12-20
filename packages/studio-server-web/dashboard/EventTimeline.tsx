@@ -1,3 +1,4 @@
+import { useEventChartPreference } from './useEventChartPreference';
 import { useMemo, useState } from 'react';
 import { components, type MultiValueProps } from '@atlaskit/select';
 import {
@@ -37,9 +38,10 @@ function SeriesLabel(props: MultiValueProps<WorkflowEventOption, true>) {
 
 export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: EventTimeBucket }) {
   const { series, rows, axis, compressed } = useMemo(() => chartTimeline(chart.points, bucket), [chart.points, bucket]);
-  const [pick, setPick] = useState<string[]>();
-  const [columns, setColumns] = useState(false);
-  const selected = pick?.map((id) => series.find((s) => s.value === id)).filter((s) => s !== undefined);
+  const [pick, setPick] = useState<readonly WorkflowEventOption[]>();
+  const [columns, setColumns] = useEventChartPreference('columns', false);
+  // A dashboard refresh can reuse an ordinal series ID for a different group.
+  const selected = pick?.filter((p) => series.some((s) => s.value === p.value && s.label === p.label));
   const visible = selected?.length ? selected : series.slice(0, palette.length);
   const canUseColumns = !chart.dates && rows.length > 1;
   const bars = canUseColumns && columns;
@@ -82,7 +84,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
             value={visible}
             isOptionDisabled={() => visible.length >= palette.length}
             components={{ MultiValue: SeriesLabel }}
-            onChange={(next) => setPick(next.map((s) => s.value))}
+            onChange={setPick}
           />
           {series.length > visible.length && (
             <span>

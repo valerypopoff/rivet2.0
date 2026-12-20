@@ -137,6 +137,24 @@ async function setupManaged(page: Page, ...paths: string[]) {
   return queries;
 }
 
+// Exercise the operator projection using definitions saved through the real editor.
+async function dashboardPreview(
+  page: Page,
+  name: string,
+  kind: 'query' | 'report' | 'combine',
+  type: 'eventChart' | 'eventTable',
+) {
+  const url = process.env.WORKFLOW_EVENTS_TEST_API + '/api/workflow-events/dashboard';
+  const response = await page.request.get(url);
+  await expect(response).toBeOK();
+  const catalog = (await response.json()) as { id: string; kind: string; name: string }[];
+  const selected = catalog.find((item) => item.kind === kind && item.name === name);
+  expect(selected).toBeDefined();
+  const preview = await page.request.post(url, { data: { type, saved: { kind, id: selected!.id } } });
+  await expect(preview).toBeOK();
+  return preview.json();
+}
+
 async function open(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
@@ -363,7 +381,7 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(bars.locator('span')).toHaveText(['generationStart', 'storyComplete']);
   await expect(bars.locator('strong')).toHaveText(['136', '27']);
   expect(requests).toEqual([
-    requests[0],
+    expect.objectContaining({ mode: 'events' }),
     {
       from: requests[0]!.from,
       to: requests[0]!.to,
@@ -395,7 +413,6 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(labels).toHaveText(counts.map(String));
   expect(await chartPngBands(chart, chart.locator('.recharts-line-dot').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
-  await expect(labels).toHaveText(counts.map(String));
   expect(await chartPngBands(chart, chart.locator('.recharts-bar-rectangle path').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Reset series' }).click();
   await expect(labels).toHaveText([...counts, ...completions.filter((n) => n != null)].map(String));
@@ -404,30 +421,54 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect.poll(() => chart.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await toggle.click();
   await expect(chart).toHaveCount(0);
+  await toggle.click();
+  await expect(chart.locator('.recharts-bar-rectangle path').first()).toBeVisible();
   expect(requests.filter((q) => q.mode === 'summary')).toHaveLength(2);
 });
 
-test('dense timelines keep values in the tooltip without labeling every point', async ({ page }) => {
+test('daily lines and columns label all 25 dates, then a dense hourly refresh keeps only the tooltip', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-12-20T12:05:00Z'));
   await setup(page);
   await open(page);
-  const groups = Array.from({ length: 200 }, (_, hour) => ({
-    keys: [],
-    bucketStart: new Date(Date.UTC(2026, 11, 1, hour)).toISOString(),
-    count: String(100 + hour),
-  }));
-  await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: { ...result([]), groups } }));
+  const counts = Array.from({ length: 25 }, (_, day) => (day === 5 ? '7' : day === 7 ? '2' : '0'));
+  await page.route('**/api/workflow-events/query', (route) => {
+    const query: WorkflowEventQuery = route.request().postDataJSON();
+    if (query.mode !== 'summary') return route.fallback();
+    const daily = query.timeBucket?.unit === 'day';
+    const step = (daily ? 24 : 1) * 3600000;
+    const start = Math.floor(Date.parse(query.from) / step) * step;
+    const groups = Array.from({ length: daily ? 25 : 200 }, (_, i) => ({
+      keys: [],
+      bucketStart: new Date(start + i * step).toISOString(),
+      count: daily ? counts[i] : String(100 + i),
+    }));
+    return route.fulfill({ json: { ...result([]), groups } });
+  });
   await page.getByRole('button', { name: 'Summary', exact: true }).click();
-  await chooseEventOption(page, 'Split by time', 'Hour');
+  await chooseLast(page, 24, 'days');
+  await chooseEventOption(page, 'Split by time', 'Day');
   await submitQuery(page);
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
+  const labels = chart.locator('.chart-value-label');
+  await expect(labels).toHaveText(counts);
+  await chart.getByRole('button', { name: 'Columns', exact: true }).click();
+  await expect(chart.locator('.recharts-bar-rectangle path').last()).toBeVisible();
+  await expect(labels).toHaveText(counts);
+
+  await chooseLast(page, 199, 'hours');
+  await chooseEventOption(page, 'Split by time', 'Hour');
+  await submitQuery(page);
+  await expect(chart.getByText(/^Hour \(/)).toBeVisible();
   const plot = chart.locator('.recharts-surface').first();
   const reading = chart.locator('.event-chart-tooltip .event-chart-reading strong');
   await plot.focus();
-  await expect(reading).toHaveText(groups[0]!.count);
+  await expect(reading).toHaveText('100');
   await plot.press('ArrowRight');
-  await expect(reading).toHaveText(groups[1]!.count);
-  await expect(chart.locator('.chart-value-label')).toHaveCount(0);
+  await expect(reading).toHaveText('101');
+  await expect(labels).toHaveCount(0);
 });
 
 async function openStoryReport(page: Page) {
@@ -459,6 +500,16 @@ test('chart PNG includes all filtered groups without moving the scrolled ranking
   await chart.getByRole('searchbox').fill('История');
   await expect(chart.getByRole('listitem')).toHaveCount(rows.length - 1);
   await expect(chart.getByRole('listitem').first().locator('small')).toHaveText('Users · 2');
+  const spacing = await chart
+    .locator('.event-chart-reading')
+    .first()
+    .evaluate((el) => {
+      const value = el.querySelector('strong')!.getBoundingClientRect();
+      const count = el.querySelector('small')!.getBoundingClientRect();
+      return count.top - value.bottom;
+    });
+  expect(spacing).toBeGreaterThanOrEqual(0);
+  expect(spacing).toBeLessThanOrEqual(4);
   const ranking = chart.getByRole('list');
   const scrollTop = await ranking.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
@@ -617,7 +668,7 @@ test('edit a report sentence from an entity measurement to an interval without r
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
   await expectFullWidthColumns(page);
-  const count = page.getByRole('button', { name: 'Reorder Entities' });
+  const count = page.getByRole('button', { name: 'Reorder Threads' });
   await count.press('Space');
   await expect(count).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('ArrowLeft');
@@ -626,7 +677,7 @@ test('edit a report sentence from an entity measurement to an interval without r
   await page.keyboard.press('Enter');
   await expect(results.getByRole('cell')).toHaveText(['1', 'Story A', '9']);
   await expect(results.locator('.analytics-frequency')).toHaveText('1');
-  await page.getByRole('button', { name: 'Remove Entities', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove Threads', exact: true }).click();
   await expect(results.locator('.analytics-frequency')).toHaveCount(0);
   await toggle.click();
   await expect(page.getByRole('combobox', { name: 'Columns', exact: true })).toBeHidden();
@@ -1161,13 +1212,20 @@ test(
     await submitReport(page);
     const table = page.getByRole('table', { name: 'Analytics results' });
     await expect(table.getByRole('cell')).toHaveText(['A', '4', '2']);
-    await toggleColumns(page, ['Entities', 'Data: story › id']);
+    await toggleColumns(page, ['Playthroughs', 'Data: story › id']);
     await toggleColumns(page, ['Data: story › id']);
     await expect(table.getByRole('cell')).toHaveText(['4', 'A']);
     await chooseEventOption(page, 'Split by time', 'Day');
     await page.getByLabel('Report name', { exact: true }).fill('Depth');
     await page.getByRole('button', { name: 'Save report' }).click();
     await expect(page.getByRole('button', { name: 'Update report' })).toBeEnabled();
+    const preview = await dashboardPreview(page, 'Depth', 'report', 'eventTable');
+    expect(preview.table.headers).toEqual([
+      expect.stringMatching(/^Day /),
+      'Average · Highest value · Data: thread › currentScene',
+      'Data: story › id',
+    ]);
+    expect(preview.table.cells[0].slice(1)).toEqual([expect.any(Number), 'A']);
     await open(page);
     await openAnalytics(page);
     await chooseEventOption(page, 'One contribution per', 'Event');
@@ -1538,6 +1596,7 @@ test('hiding all columns retains event details and disables CSV across reopen', 
   await expect(page.locator('th[scope="col"]')).toHaveText(['Data: user_id', 'Data: text']);
   const textCell = page.getByRole('cell', { name: row.data.text, exact: true });
   await expect(textCell).toHaveCSS('vertical-align', 'top');
+  await expect(page.getByRole('columnheader', { name: 'Data: text' })).toHaveCSS('position', 'sticky');
   const resultRow = page.locator('.workflow-events-results tbody tr').first();
   await textCell.hover();
   await expect(resultRow).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -2430,6 +2489,9 @@ test(
     await page.getByLabel('Query name', { exact: true }).fill('Users by workflow');
     await page.getByRole('button', { name: 'Save query', exact: true }).click();
     await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+    const preview = await dashboardPreview(page, 'Users by workflow', 'query', 'eventChart');
+    expect(preview.chart.metric).toContain('Distinct');
+    expect(preview.chart.bucket.unit).toBe('day');
     await open(page);
     await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
     const before = queries.length;
@@ -2496,6 +2558,8 @@ test(
     await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
     await modal.getByRole('button', { name: 'Save query', exact: true }).click();
     await expect(modal.getByText('Saved queries updated.')).toBeVisible();
+    const preview = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventChart');
+    expect(preview.chart.points.reduce((total: number, p: { value: number }) => total + p.value, 0)).toBe(61);
     await modal.getByRole('button', { name: 'Exact dates' }).click();
     await chooseEventOption(page, 'Split by time', 'No split');
     await modal.getByRole('button', { name: 'Close workflow events' }).click();
@@ -2686,8 +2750,9 @@ test('switching event views with an open selector leaves Escape usable after reo
   const modal = page.getByTestId('workflow-events-modal');
   const menu = page.locator('.workflow-event-select__menu');
   await modal.getByRole('button', { name: 'Choose columns' }).click();
-  await modal.getByRole('combobox', { name: 'Columns', exact: true }).click();
-  await expect(menu).toBeVisible();
+  // Keep the menu open without covering the view switcher above it.
+  await modal.getByRole('combobox', { name: 'Columns', exact: true }).fill('operationId');
+  await expect(menu).toHaveText('operationId');
   await modal.getByRole('button', { name: 'Combine events', exact: true }).click();
   await expect(menu).toBeHidden();
   await expect(modal.locator('.workflow-events-saved + .workflow-events-view')).toBeInViewport();

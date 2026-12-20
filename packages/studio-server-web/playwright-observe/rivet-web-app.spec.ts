@@ -933,3 +933,195 @@ test('a chat-only app accepts typing after a cross-site iframe reload without a 
   await page.keyboard.type('Hello');
   await expect(field).toHaveValue('Hello');
 });
+
+// Playwright creates a fresh page for each case. Reuse only the immutable viewer bundle.
+let dashboardScript: string | undefined;
+async function serveDashboard(page: Page) {
+  const url = 'http://example.test/apps/dashboard';
+  const saved = { kind: 'query', id: '00000000-0000-4000-8000-000000000001' };
+  const html = createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '<style>' + RIVET_WEB_APP_RENDERER_CSS + '</style>', {
+    workflowEventDashboardPath: '/apps/dashboard/dashboard',
+    uiGraph: {
+      id: 'app',
+      name: 'Dashboard',
+      components: [
+        { type: 'eventChart', id: 'chart', saved },
+        { type: 'eventTable', id: 'table', saved },
+        { type: 'dropdown', id: 'dropdown', label: 'Dropdown', stateKey: 'choice', items: [] },
+        { type: 'input', id: 'prompt', label: 'Input', stateKey: 'prompt' },
+        { type: 'button', id: 'run', label: 'Run graph', action: { type: 'runGraph', graphId: 'graph' } },
+      ],
+    },
+  });
+  const range = { from: '2026-12-14T12:05:00Z', to: '2026-12-20T12:05:00Z' };
+  await page.route(url, (route) => route.fulfill({ body: html, contentType: 'text/html' }));
+  const { buildDashboard } = await import(
+    new URL('../../studio-server-api/scripts/build-dashboard.mjs', import.meta.url).href
+  );
+  dashboardScript ??= await buildDashboard();
+  await page.route(url + '/dashboard.js', (route) =>
+    route.fulfill({ contentType: 'application/javascript', body: dashboardScript }),
+  );
+  return { url, range };
+}
+
+test('dashboard retries the saved period and clears every card when access changes', async ({ page }) => {
+  const { url, range } = await serveDashboard(page);
+  const denial = Promise.withResolvers<void>();
+  const requests: Record<string, unknown>[] = [];
+  await page.route(url + '/dashboard', async (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.componentId === 'table') {
+      const attempt = requests.filter((read) => read.componentId === 'table').length;
+      if (attempt === 1) return route.fulfill({ status: 429 });
+      if (attempt > 2) {
+        await denial.promise;
+        return route.fulfill({ status: 403 });
+      }
+      return route.fulfill({ json: { name: 'Visits', range, table: { headers: ['Visitor'], cells: [['Blue']] } } });
+    }
+    return route.fulfill({
+      json: {
+        name: 'Count',
+        range,
+        chart: { metric: 'Total', dimension: '', points: [{ key: '0', label: '', value: 7 }] },
+      },
+    });
+  });
+  await page.goto(url);
+  await expect(page.getByRole('alert')).toContainText('busy');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  const table = page.getByRole('region', { name: 'Visits' });
+  await expect(table.getByRole('cell')).toHaveText('Blue');
+  await expect(page.locator('.event-chart-single')).toHaveText('7');
+  const initial = { componentId: 'table', revisionKey: 'old-revision' };
+  expect(requests.filter((read) => read.componentId === 'table')).toEqual([initial, initial]);
+  // A denial must also cancel the other card's queued read before it reaches the server.
+  const chart = page.getByRole('region', { name: 'Count', exact: true });
+  try {
+    const sent = page.waitForRequest(url + '/dashboard');
+    await table.getByRole('button', { name: 'Refresh' }).click();
+    await sent;
+    await chart.getByRole('button', { name: 'Refresh' }).click();
+    await expect(chart).toHaveAttribute('aria-busy', 'true');
+  } finally {
+    denial.resolve();
+  }
+  await expect(page.getByRole('alert')).toHaveText([/Reload the app/, /Reload the app/]);
+  await expect(page.locator('table, .event-chart')).toHaveCount(0);
+  expect(requests.filter((read) => read.componentId === 'chart')).toHaveLength(1);
+});
+
+test('dashboard viewers can change only dates, page results and remember the graph style', async ({ page }) => {
+  const { url, range } = await serveDashboard(page);
+  const reads: Record<string, unknown>[] = [];
+  await page.route(url + '/dashboard', (route) => {
+    const body = route.request().postDataJSON();
+    reads.push(body);
+    const days = body.period?.last?.amount ?? 6;
+    const counts = body.period?.last ? Array.from({ length: days + 1 }, (_, day) => day % 8) : [0, 12];
+    return route.fulfill({
+      json: {
+        range: body.period?.last
+          ? { ...range, from: new Date(Date.parse(range.to) - days * 86400000).toISOString() }
+          : body.period ?? range,
+        last: body.period?.from ? undefined : { amount: days, unit: 'days' },
+        ...(body.componentId === 'chart'
+          ? {
+              name: 'Daily visits',
+              chart: {
+                metric: 'Visitors',
+                dimension: 'Story',
+                bucket: { unit: 'day', timeZone: 'UTC' },
+                points: counts.flatMap((value, index) => {
+                  const period = new Date(Date.UTC(2026, 11, 20 - days + index)).toISOString();
+                  return [
+                    { period, key: '0', label: body.period ? 'Green' : 'Blue', value },
+                    { period, key: '1', label: 'Red', value: 5 },
+                  ];
+                }),
+              },
+            }
+          : {
+              name: 'Visits',
+              table: {
+                headers: ['Visitor'],
+                cells: [[body.cursor ? 'Second' : '<img src=x>']],
+                nextCursor: body.cursor ? null : 'page2',
+              },
+            }),
+      },
+    });
+  });
+  await page.goto(url);
+  const chart = page.getByRole('region', { name: 'Daily visits' });
+  const table = page.getByRole('region', { name: 'Visits', exact: true });
+  await expect(chart.getByRole('spinbutton')).toHaveValue('6');
+  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  await expect(page.getByRole('combobox', { name: 'Split by time' })).toHaveCount(0);
+  expect(reads).toHaveLength(2);
+  expect(reads).toEqual(
+    expect.arrayContaining(['chart', 'table'].map((componentId) => ({ componentId, revisionKey: 'old-revision' }))),
+  );
+  const background = (element: HTMLElement | SVGElement) => getComputedStyle(element).backgroundColor;
+  const actionColor = await page.getByRole('button', { name: 'Run graph' }).evaluate(background);
+  await expect(table.getByRole('button', { name: 'Next page' })).toHaveCSS('background-color', actionColor);
+  await expect(chart.getByRole('button', { name: 'Refresh' })).toHaveCSS('background-color', actionColor);
+  await expect(chart.getByRole('button', { name: 'Download chart as PNG' })).toHaveCSS('background-color', actionColor);
+  await expect(chart.getByRole('spinbutton')).toHaveCSS(
+    'background-color',
+    await page.locator('.rivet-web-app-field input').evaluate(background),
+  );
+  const unit = chart.locator('.workflow-events-lookback .workflow-event-select__control');
+  await expect(unit).toHaveCSS(
+    'background-color',
+    await page.locator('.rivet-web-app-hosted-dropdown-button').evaluate(background),
+  );
+  for (const choice of ['weeks', 'days']) {
+    await unit.click();
+    await chart.locator('.workflow-event-select__menu').getByText(choice, { exact: true }).click();
+    await expect(unit).toContainText(choice);
+  }
+  await table.getByRole('button', { name: 'Next page' }).click();
+  await expect(table.getByRole('cell')).toHaveText('Second');
+  expect(reads.at(-1)).toEqual({ componentId: 'table', revisionKey: 'old-revision', period: range, cursor: 'page2' });
+  const last = chart.getByRole('button', { name: 'Last', exact: true });
+  await expect(last).toHaveCSS('background-color', 'rgb(255, 153, 0)');
+  await expect(chart.getByRole('button', { name: 'Lines' })).toHaveCSS(
+    'background-color',
+    await last.evaluate(background),
+  );
+  await chart.getByRole('button', { name: 'Remove Red' }).click();
+  await expect(chart.locator('.chart-value-label')).toHaveText(['0', '12']);
+  const downloaded = page.waitForEvent('download');
+  await chart.getByRole('button', { name: 'Download chart as PNG' }).click();
+  expect((await downloaded).suggestedFilename()).toBe('workflow-events-chart.png');
+  await chart.getByRole('group', { name: 'Chart type' }).getByRole('button', { name: 'Columns' }).click();
+  await expect(chart.locator('.recharts-bar-rectangle path').last()).toBeVisible();
+  await chart.getByRole('spinbutton').fill('24');
+  await chart.getByRole('button', { name: 'Refresh' }).click();
+  await expect(chart.getByRole('button', { name: 'Remove Green' })).toBeVisible();
+  await chart.getByRole('button', { name: 'Remove Red' }).click();
+  await expect(chart.locator('.chart-value-label')).toHaveText(Array.from({ length: 25 }, (_, i) => String(i % 8)));
+  expect(reads.at(-1)).toEqual({
+    componentId: 'chart',
+    revisionKey: 'old-revision',
+    period: { last: { amount: 24, unit: 'days' } },
+  });
+  await expect(table.getByRole('spinbutton')).toHaveValue('6');
+  await table.getByRole('button', { name: 'Exact dates' }).click();
+  const from = table.getByLabel('From (local time)');
+  const edited = '2026-12-15T09:30';
+  await from.fill(edited);
+  const instant = await page.evaluate((value) => new Date(value).toISOString(), edited);
+  await table.getByRole('button', { name: 'Refresh' }).click();
+  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  expect(reads.at(-1)).toEqual({
+    componentId: 'table',
+    revisionKey: 'old-revision',
+    period: { ...range, from: instant },
+  });
+  await page.reload();
+  await expect(chart.getByRole('button', { name: 'Columns', pressed: true })).toBeVisible();
+});

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { buildNodeQuery, restoreNodeQuery } from '../dashboard/workflowEventNodeQuery';
 import {
   analysisFields,
   analysisSummary,
@@ -54,6 +55,7 @@ import {
 import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
 import {
   analysisChart,
+  contributorChart,
   chartTimeline,
   combineChart,
   eventChartQuery,
@@ -89,6 +91,49 @@ const eventDraft: WorkflowEventQueryDraft = {
   distinct: '',
   filters: { combinator: 'and', rules: [] },
 };
+
+test('editing a node query preserves typed conditions, scope and sub-millisecond dates', () => {
+  const query = {
+    mode: 'events',
+    source: 'editor-server',
+    projectId: 'demo',
+    eventName: 'checkout',
+    from: '2026-10-11T09:00:00.001234Z',
+    to: '2026-11-12T09:00:00Z',
+    timeBucket: { unit: 'day', timeZone: 'Asia/Tbilisi' },
+    includeRunMetadata: true,
+    limit: 150,
+    filter: {
+      combinator: 'or',
+      rules: [
+        { field: { kind: 'data', path: ['price'] }, operator: 'gte', value: 25 },
+        {
+          combinator: 'and',
+          rules: [
+            { field: { kind: 'data', path: ['sale'] }, operator: 'eq', value: false },
+            { field: { kind: 'metadata', name: 'runDurationMs' }, operator: 'gte', value: 50 },
+          ],
+        },
+      ],
+    },
+  };
+  const { draft, fields } = restoreNodeQuery(JSON.stringify(query));
+  const options = workflowEventFields(fields);
+  assert.deepEqual(buildNodeQuery({ ...draft, limit: 500 }, options), { ...query, limit: 500 });
+});
+
+test('the builder refuses unsupported JSON instead of silently dropping restrictions', () => {
+  const last = { amount: 1, unit: 'days' };
+  for (const change of [
+    { mode: 'summary' },
+    { cursor: 'page' },
+    { projectId: '' },
+    { limit: 0 },
+    { from: csvQuery.from },
+    { unknown: true },
+  ])
+    assert.throws(() => restoreNodeQuery(JSON.stringify({ last, ...change })), /JSON editor|limit/);
+});
 
 test('discovery ignores nulls but does not coerce mixed scalar types', () => {
   assert.equal(sampledEventType(['null', 'boolean']), 'boolean');
@@ -386,13 +431,18 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
       { group: 'B', value: -2, count: '5' },
     ],
   };
+  const chart = analysisChart({ query, result, entityName: 'User' });
+  const contributors = contributorChart(chart);
   assert.deepEqual(
-    analysisChart({ query, result }).points.map((p) => p.value),
-    [-2, -2],
+    contributors.points.map(({ value, resultValue }) => [value, resultValue]),
+    [
+      [7, -2],
+      [5, -2],
+    ],
   );
   assert.deepEqual(
-    analysisChart({ query, result }, true).points.map((p) => p.value),
-    [7, 5],
+    chart.points.map(({ value }) => value),
+    [-2, -2],
   );
   const distribution = analysisChart({
     query: { ...query, statistic: 'distribution' },
@@ -400,7 +450,9 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
     entityName: 'Story',
   });
   assert.equal(distribution.metric, 'Storys');
-  const intervals = analysisChart({ query: { ...query, property: 'difference' }, result, entityName: 'Story' }, true);
+  const intervals = contributorChart(
+    analysisChart({ query: { ...query, property: 'difference' }, result, entityName: 'Story' }),
+  );
   assert.equal(intervals.metric, 'Intervals');
   assert.deepEqual(
     distribution.points.map((p) => [p.label, p.value]),

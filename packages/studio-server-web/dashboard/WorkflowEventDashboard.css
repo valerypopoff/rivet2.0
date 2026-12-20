@@ -1,0 +1,114 @@
+.workflow-event-dashboard {
+  --workflow-event-control-height: var(--rivet-web-app-select-height);
+  --grey-light: var(--rivet-web-app-foreground-muted);
+  --grey-lightest: var(--rivet-web-app-foreground);
+  color-scheme: dark;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workflow-event-dashboard > .event-chart:last-child {
+  margin-bottom: 0;
+}
+.workflow-event-dashboard .workflow-events-results {
+  margin-top: 12px;
+}
+.workflow-event-dashboard .event-chart {
+  background: var(--rivet-web-app-control-background);
+  border-color: var(--rivet-web-app-control-border);
+}
+.workflow-event-dashboard .workflow-events-results-bar {
+  align-items: center;
+}
+.workflow-event-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+}
+.workflow-event-dashboard[aria-busy='true'] > :is(.event-chart, .workflow-events-results) {
+  opacity: 0.6;
+}
+
+.workflow-event-dashboard .workflow-events-date-range {
+  flex: 1 1 380px;
+}
+.workflow-event-dashboard .workflow-events-lookback {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.workflow-event-dashboard input:is([type='number'], [type='datetime-local'], [type='search']) {
+  font: inherit;
+  font-size: var(--rivet-web-app-font-size);
+  height: auto;
+  padding: 9px 12px;
+  border: 1px solid var(--rivet-web-app-control-border);
+  border-radius: var(--form-control-radius, 8px);
+  background: var(--rivet-web-app-control-background);
+  color: var(--rivet-web-app-foreground);
+}
+/* Leave room for the native calendar icon even with a full month name. */
+.workflow-event-dashboard .workflow-events-date-range input[type='datetime-local'] {
+  flex: 1 1 188px;
+  min-width: min(100%, 188px);
+  max-width: min(100%, 230px);
+  /* The editor sets a global !important input size in the builder preview. */
+  font-size: 13px !important;
+  padding-inline: 6px;
+}
+.workflow-event-dashboard input:is([type='number'], [type='datetime-local'], [type='search']):hover {
+  background: var(--rivet-web-app-control-hover-background);
+}
+.workflow-event-dashboard input:is([type='number'], [type='datetime-local'], [type='search']):focus {
+  border-color: var(--rivet-web-app-control-focus-border);
+  background: var(--rivet-web-app-control-focus-background);
+  outline: none;
+}
+
+.workflow-event-dashboard .workflow-event-select__control:hover,
+.workflow-event-dashboard .workflow-event-select__option--is-focused {
+  background: var(--rivet-web-app-control-hover-background) !important;
+}
+.workflow-event-dashboard .workflow-event-select__control--is-focused {
+  background: var(--rivet-web-app-control-focus-background) !important;
+}
+.workflow-event-dashboard .workflow-event-select__option {
+  font: inherit;
+  min-height: var(--rivet-web-app-select-option-min-height);
+  padding: var(--rivet-web-app-select-option-padding-block) var(--rivet-web-app-select-option-padding-inline);
+}
+.workflow-event-dashboard .workflow-event-select__option--is-focused.workflow-event-select__option--is-selected {
+  background: var(--rivet-web-app-select-selected-hover-background) !important;
+}
+
+/* Match the editor's Browser / Node control, including the user's Rivet theme. */
+.workflow-event-dashboard .segmented-control {
+  height: auto;
+  min-height: var(--rivet-web-app-button-height);
+  background: var(--segmented-choice-bg, rgba(0, 0, 0, 0.22));
+  border: 0;
+  border-radius: 32px;
+  corner-shape: superellipse(1.15);
+  box-shadow: none;
+  gap: 3px;
+  padding: 3px;
+}
+.workflow-event-dashboard .segmented-control-button {
+  height: auto;
+  min-height: calc(24px * var(--ui-font-scale, 1));
+  border-radius: 24px;
+  corner-shape: superellipse(1.15);
+  padding: 4px 12px;
+  font-size: var(--ui-font-size-compact, 13px);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--grey-lightish, var(--rivet-web-app-foreground-muted));
+}
+.workflow-event-dashboard .segmented-control-button.is-selected {
+  background: var(--primary, #ff9900);
+  color: var(--foreground-on-primary, #000);
+  box-shadow: none;
+}
+.workflow-event-dashboard .segmented-control-button:focus-visible {
+  outline-color: var(--primary, #ff9900);
+}

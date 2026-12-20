@@ -1,3 +1,7 @@
+import { readWorkflowEventPage } from './node-reader.js';
+import { EventQueryError, nodeQueryRequestLimit } from './query.js';
+import { dashboardCatalog, previewSelection, readDashboard } from './dashboard.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
 import { createHttpError } from '../utils/httpError.js';
 import { Router, json } from 'express';
@@ -21,7 +25,13 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       retentionDays: settings.retentionDays,
     });
   });
-  for (const operation of ['query', 'fields'] as const)
+  router.get(
+    '/dashboard',
+    asyncHandler(async (_req, res) => {
+      res.set('Cache-Control', 'no-store').json(await dashboardCatalog(combineEnabled));
+    }),
+  );
+  for (const operation of ['query', 'fields', 'dashboard'] as const)
     router.post(`/${operation}`, json({ limit: '64kb', strict: true }), (req, res, next) => {
       const controller = new AbortController();
       const abort = () => {
@@ -31,11 +41,14 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       Promise.resolve()
         .then(async () => {
           const combine = req.body?.mode === 'combine';
-          if (combine && !combineEnabled) throw createHttpError(400, 'Combine events is unavailable on this server.');
+          if (!combineEnabled && (combine || (operation === 'dashboard' && req.body?.saved?.kind === 'combine')))
+            throw createHttpError(400, 'Combine events is unavailable on this server.');
           const store = readStore();
           const verifyAvailable = () => {
             if (readStore() !== store) throw createHttpError(503, 'Workflow event storage changed.');
           };
+          if (operation === 'dashboard')
+            return readDashboard(previewSelection(req.body), store, controller.signal, verifyAvailable);
           if (operation === 'query' && req.body?.mode === 'analytics')
             return store.analyze(req.body, controller.signal, verifyAvailable);
           if (combine) {
@@ -68,6 +81,23 @@ export function createInternalWorkflowEventsRouter(append = createServerWorkflow
     }
     next();
   });
+  router.post(
+    '/query',
+    json({ limit: nodeQueryRequestLimit, strict: true }),
+    asyncHandler(async (req, res) => {
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      res.set('Cache-Control', 'no-store');
+      try {
+        const page = await readWorkflowEventPage(req.body, controller.signal);
+        if (!controller.signal.aborted) res.json(page);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (!(error instanceof EventQueryError)) throw error;
+        res.status(error.status).json({ message: error.message });
+      }
+    }),
+  );
   router.post('/complete', json({ limit: '16kb', strict: true }), (req, res, next) => {
     const owner = new AbortController();
     const closed = () => {

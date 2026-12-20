@@ -1,4 +1,9 @@
-/** Portable workflow event contract. Only a Server host supplies the sink. */
+/** Reads are a separate host capability. Each page carries its fixed continuation. */
+export type WorkflowEventReader = (
+  query: Record<string, unknown>,
+  signal: AbortSignal,
+) => Promise<{ rows: Record<string, unknown>[]; nextQuery: Record<string, unknown> | null }>;
+
 export type WorkflowEventMetadata = {
   rootRunId: string;
   graphRunId: string;

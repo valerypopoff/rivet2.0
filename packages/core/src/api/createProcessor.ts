@@ -22,7 +22,6 @@ import type { RivetEventStreamFilterSpec } from './streaming.js';
 import type { Settings } from '../model/Settings.js';
 import { globalRivetNodeRegistry } from '../model/Nodes.js';
 import { getProcessorEvents, getProcessorSSEStream, getSingleNodeStream } from './streaming.js';
-// eslint-disable-next-line import/no-cycle -- GraphProcessor depends on CodeRunner, which exposes the package export surface.
 import { GraphProcessor } from '../model/GraphProcessor.js';
 import { deserializeProject } from '../utils/serialization/serialization.js';
 import { normalizeClassifierProject } from '../model/classifier/migration.js';
@@ -38,6 +37,7 @@ import type { RivetLLMProfileHealthStore } from '../model/chat-v2/llmProfileHeal
 
 export type RunGraphOptions = {
   allowUserInput?: ProcessContext['allowUserInput'];
+  workflowEventReader?: ProcessContext['workflowEventReader'];
   workflowEventSink?: ProcessContext['workflowEventSink'];
   graph?: string;
   inputs?: Record<string, LooseDataValue>;
@@ -267,6 +267,7 @@ export function coreCreateProcessor(
           projectReferenceLoader: options.projectReferenceLoader,
           subgraphProjectLoader: options.subgraphProjectLoader,
           onSubgraphProjectRun: options.onSubgraphProjectRun,
+          workflowEventReader: options.workflowEventReader,
           workflowEventSink: options.workflowEventSink,
           subgraphRecordingOptions: options.subgraphRecordingOptions,
           editorExecutionCache: options.editorExecutionCache,

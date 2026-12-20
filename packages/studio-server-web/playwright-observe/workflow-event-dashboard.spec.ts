@@ -1,0 +1,105 @@
+import { expect, test } from '@playwright/test';
+import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
+import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
+
+test('Workflow events offers independent graph and table components with live preview', async ({ page }) => {
+  await seedHostedEditorProject(page, {
+    graphId: 'graph',
+    projectId: 'dashboard',
+    projectPath: '/dashboard.rivet-project',
+    title: 'Dashboard',
+    loaded: true,
+    graph: { nodes: [] },
+    uiGraphs: { app: { id: 'app', name: 'Dashboard', components: [] } },
+  });
+  await mockHostedEditorBootstrap(page, { workflowEvents: true });
+  const query = { kind: 'query', id: '00000000-0000-4000-8000-000000000001' };
+  const report = { kind: 'report', id: '00000000-0000-4000-8000-000000000002' };
+  const otherReport = { kind: 'report', id: '00000000-0000-4000-8000-000000000003' };
+  let catalogs = 0;
+  const reads: unknown[] = [];
+  await page.route('**/api/workflow-events/dashboard', (route) => {
+    if (route.request().method() === 'GET') {
+      catalogs++;
+      return route.fulfill({
+        json: [
+          { ...query, name: 'Visits' },
+          { ...report, name: 'Depth' },
+          { ...otherReport, name: 'Reach' },
+        ],
+      });
+    }
+    const body = route.request().postDataJSON();
+    reads.push(body);
+    return route.fulfill({
+      json: {
+        range: { from: '2026-12-01T10:00:00Z', to: '2026-12-03T10:00:00Z' },
+        ...(body.type === 'eventChart'
+          ? {
+              name: body.saved.id === report.id ? 'Depth' : 'Reach',
+              chart: {
+                metric: 'Average',
+                dimension: 'Story',
+                contributorLabel: 'Users',
+                points: [
+                  { key: '0', label: 'Red', value: 7.5, contributors: 4, detail: 'Users · 4' },
+                  { key: '1', label: 'Yellow', value: 2, contributors: 7, detail: 'Users · 7' },
+                ],
+              },
+            }
+          : { name: 'Visits', table: { headers: ['Visitors'], cells: [['112']] } }),
+      },
+    });
+  });
+  await page.goto('/?editor', { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-uigraphid="app"]').click();
+  const palette = page.locator('.ui-graph-builder-palette');
+  const preview = page.locator('.ui-graph-builder-preview');
+  const pickers = page.getByRole('combobox', { name: 'Saved query or report' });
+  async function selectSource(index: number, source: string) {
+    await pickers.nth(index).click();
+    await page.getByText(source, { exact: true }).click();
+  }
+  await palette.getByRole('button', { name: 'Graph', exact: true }).click();
+  await selectSource(0, 'Entity analytics · Depth');
+  await palette.getByRole('button', { name: 'Table', exact: true }).click();
+  await selectSource(1, 'Events · Visits');
+  await expect(preview.getByRole('cell')).toHaveText('112');
+  const chart = preview.getByRole('region', { name: 'Depth' });
+  const first = chart.getByRole('listitem').first();
+  await expect(first.locator('small')).toHaveText('Users · 4');
+
+  const centers = await chart
+    .locator('form input[type=datetime-local], form button[type=submit]')
+    .evaluateAll((controls) =>
+      controls.map((control) => {
+        const { y, height } = control.getBoundingClientRect();
+        return y + height / 2;
+      }),
+    );
+  expect(centers).toHaveLength(3);
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+  await expect(preview.getByRole('columnheader')).toHaveCSS('position', 'sticky');
+  await chart.getByRole('button', { name: 'Users', exact: true }).click();
+  await expect(first.locator('span')).toHaveText('Yellow');
+  await chart.getByRole('button', { name: 'By label' }).click();
+
+  // Recreate the preview with a different source and return to the saved report.
+  await selectSource(0, 'Entity analytics · Reach');
+  const other = preview.getByRole('region', { name: 'Reach' });
+  await expect(other.getByRole('button', { name: 'Result', pressed: true })).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Highest first', pressed: true })).toBeVisible();
+  await selectSource(0, 'Entity analytics · Depth');
+  await expect(chart.getByRole('button', { name: 'Users', pressed: true })).toBeVisible();
+  await expect(chart.getByRole('button', { name: 'By label', pressed: true })).toBeVisible();
+  await expect(first.locator('span')).toHaveText('Red');
+  await expect(first.locator('strong')).toHaveText('4');
+  await expect(first.locator('small')).toHaveCount(0);
+  expect(reads).toEqual([
+    { type: 'eventChart', saved: report },
+    { type: 'eventTable', saved: query },
+    { type: 'eventChart', saved: otherReport },
+    { type: 'eventChart', saved: report },
+  ]);
+  expect(catalogs).toBe(1);
+});

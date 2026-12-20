@@ -5,14 +5,16 @@ import {
   GraphInputNodeImpl,
   GraphOutputNodeImpl,
   SubGraphNodeImpl,
-  ExecutionRecorder,
-  WarningsPort,
   RecordWorkflowEventNodeImpl,
   createBuiltInRegistry,
   createWorkflowEventSink,
   coreCreateProcessor,
   encodeWorkflowEventPayload,
   workflowEventFailure,
+  workflowEventOperationId,
+  WorkflowEventValidationError,
+  type WorkflowEventResult,
+  type WorkflowEventSink,
   type Project,
   type GraphId,
   type NodeConnection,
@@ -35,7 +37,13 @@ const metadata: WorkflowEventMetadata = {
   nodeId: 'node',
   projectName: 'Project',
   graphName: 'Graph',
-  nodeName: 'Record event',
+  nodeName: 'Record workflow event',
+};
+
+const receipt = {
+  eventId: '12345678-1234-1234-1234-123456789abc',
+  recordedAt: '2026-12-01T00:00:00.000000Z',
+  error: null,
 };
 
 test('event JSON preserves values, arbitrary keys and repeated references without mutation', () => {
@@ -49,11 +57,6 @@ test('event JSON preserves values, arbitrary keys and repeated references withou
 test('event JSON rejects nonportable or oversized data without invoking accessors', () => {
   const cycle: Record<string, unknown> = {};
   cycle.self = cycle;
-  const accessor = {
-    get value() {
-      throw new Error('must not run');
-    },
-  };
   for (const value of [
     null,
     [],
@@ -67,12 +70,18 @@ test('event JSON rejects nonportable or oversized data without invoking accessor
     { value: '\ud800' },
     { '\udc00': 1 },
     cycle,
-    accessor,
-    { value: 'x'.repeat(65537) },
+    { list: Array(1) },
     { list: Array(4097).fill(0) },
   ]) {
-    assert.throws(() => encodeWorkflowEventPayload(value));
+    assert.throws(() => encodeWorkflowEventPayload(value), WorkflowEventValidationError);
   }
+  for (const container of [{}, [1]]) {
+    Object.defineProperty(container, '0', { enumerable: true, get: () => assert.fail('getter must not run') });
+    assert.throws(() => encodeWorkflowEventPayload({ container }), WorkflowEventValidationError);
+  }
+  const exact = 'é'.repeat((65536 - '{"x":""}'.length) / 2);
+  assert.equal(Buffer.byteLength(encodeWorkflowEventPayload({ x: exact })), 65536);
+  assert.throws(() => encodeWorkflowEventPayload({ x: exact + 'a' }), /64 KiB/);
 });
 
 function makeGraph() {
@@ -99,32 +108,37 @@ function makeGraph() {
     metadata: { id: 'project' as ProjectId, title: 'Unsaved project', description: '', mainGraphId: id },
     graphs: { [id]: { metadata: { id, name: 'Main' }, nodes: [input, event, result, recorded], connections } },
   };
-  return { project, id };
+  return { project, id, input, event, graph: project.graphs[id]! };
 }
 
-test('real processor continues downstream on unsupported and rejected logging outcomes', async () => {
+test('unavailable, invalid and rejected writes return the specific failure downstream', async (t) => {
   const { project, id } = makeGraph();
   const processor = new GraphProcessor(project, id, createBuiltInRegistry());
-  for (const sink of [
-    undefined,
-    createWorkflowEventSink(async (event) => workflowEventFailure(event.operationId, 'busy', 'Events are busy.')),
-  ]) {
-    const recorder = new ExecutionRecorder();
-    const finish = recorder.record(processor);
+  const send = t.mock.fn(async ({ operationId }: { operationId: string }) =>
+    workflowEventFailure(operationId, 'busy', 'Events are busy.'),
+  );
+  const sink = createWorkflowEventSink(send);
+  async function expectFailure(
+    code: string,
+    workflowEventSink?: WorkflowEventSink,
+    data: Record<string, unknown> = {},
+  ) {
     const outputs = await processor.processGraph(
-      { ...testProcessContext(), workflowEventSink: sink },
-      { data: { type: 'object', value: { user_id: 123 } } },
+      { ...testProcessContext(), workflowEventSink },
+      { data: { type: 'object', value: data } },
     );
     assert.equal(outputs.recorded!.value, false);
     assert.equal(outputs.result!.type, 'object');
-    assert.ok((outputs.result!.value as { error: unknown }).error);
-    finish();
-    const replay = ExecutionRecorder.deserializeFromString(recorder.serialize());
-    const warning = replay.events
-      .filter((event) => event.type === 'nodeFinish')
-      .flatMap((event) => event.data.outputs[WarningsPort]?.value ?? []);
-    assert.ok(warning.some((value) => typeof value === 'string' && value.startsWith('Event not confirmed:')));
+    assert.equal((outputs.result!.value as WorkflowEventResult).error?.code, code);
   }
+
+  await expectFailure('unsupported-executor');
+  await expectFailure('invalid-event', sink, { invalid: undefined });
+  assert.equal(send.mock.callCount(), 0);
+  await expectFailure('busy', sink);
+  processor.executor = 'browser';
+  await expectFailure('unsupported-executor', sink);
+  assert.equal(send.mock.callCount(), 1);
 });
 
 test('reused processors bind fresh run identities and return confirmed receipts', async () => {
@@ -132,12 +146,7 @@ test('reused processors bind fresh run identities and return confirmed receipts'
   const seen: WorkflowEventMetadata[] = [];
   const sink = createWorkflowEventSink(async (event) => {
     seen.push(event.metadata);
-    return {
-      operationId: event.operationId,
-      eventId: '12345678-1234-1234-1234-123456789abc',
-      recordedAt: '2026-12-01T00:00:00.000000Z',
-      error: null,
-    };
+    return { ...receipt, operationId: event.operationId };
   });
   const processor = new GraphProcessor(project, id, createBuiltInRegistry());
   for (let i = 0; i < 2; i++) {
@@ -151,22 +160,6 @@ test('reused processors bind fresh run identities and return confirmed receipts'
   assert.notEqual(seen[0]!.rootRunId, seen[1]!.rootRunId);
   assert.equal(seen[0]!.projectName, 'Unsaved project');
   assert.equal(seen[0]!.rootProjectId, 'project');
-});
-
-test('invalid event data completes downstream without sending a write', async () => {
-  const { project, id } = makeGraph();
-  const sink = createWorkflowEventSink(async () => {
-    assert.fail('Invalid data must not be dispatched.');
-  });
-  const processor = new GraphProcessor(project, id, createBuiltInRegistry());
-  for (const value of [{ invalid: undefined }, { large: 'x'.repeat(65537) }]) {
-    const outputs = await processor.processGraph(
-      { ...testProcessContext(), workflowEventSink: sink },
-      { data: { type: 'object', value } },
-    );
-    assert.equal(outputs.recorded!.value, false);
-    assert.equal((outputs.result!.value as { error: { code: string } }).error.code, 'invalid-event');
-  }
 });
 
 test('an unexpected sink failure stays nonfatal and does not expose private error text', async () => {
@@ -183,20 +176,17 @@ test('an unexpected sink failure stays nonfatal and does not expose private erro
       { data: { type: 'object', value: {} } },
     );
     assert.equal(outputs.recorded!.value, false);
-    const result = outputs.result!.value as { operationId: string | null; error: { outcome: string } };
+    const result = outputs.result!.value as WorkflowEventResult;
     assert.ok(result.operationId);
-    assert.equal(result.error.outcome, 'unknown');
+    assert.equal(result.error?.outcome, 'unknown');
     assert.ok(!JSON.stringify(outputs).includes('private transport details'));
   }
 });
 
-test('the node failure boundary preserves explicit workflow cancellation', async () => {
+test('the node failure boundary preserves explicit workflow cancellation', { timeout: 5000 }, async () => {
   const { project, id } = makeGraph();
   const controller = new AbortController();
-  let started!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    started = resolve;
-  });
+  const started = Promise.withResolvers<AbortSignal>();
   const processor = coreCreateProcessor(project, {
     graph: id,
     abortSignal: controller.signal,
@@ -205,40 +195,30 @@ test('the node failure boundary preserves explicit workflow cancellation', async
       append: (_name, _data, _metadata, signal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-          started();
+          started.resolve(signal);
         }),
     },
   });
-  const failed = assert.rejects(processor.run());
-  await entered;
-  controller.abort(new Error('Stopped by user'));
-  await failed;
-  processor.dispose();
+  try {
+    const failed = assert.rejects(processor.run());
+    const signal = await started.promise;
+    controller.abort(new Error('Stopped by user'));
+    await failed;
+    assert.ok(signal.aborted, 'The active write must receive the graph cancellation');
+  } finally {
+    processor.dispose();
+  }
 });
 
-test('the exact payload byte limit is accepted and malformed receipts never report success', async () => {
-  assert.equal(new TextEncoder().encode(encodeWorkflowEventPayload({ x: 'a'.repeat(65528) })).length, 65536);
-  assert.throws(() => encodeWorkflowEventPayload({ x: 'a'.repeat(65529) }));
-  const array = [1];
-  Object.defineProperty(array, '0', {
-    get() {
-      throw new Error('getter must not run');
-    },
-  });
-  assert.throws(() => encodeWorkflowEventPayload({ array }), /accessors/);
-  assert.throws(() => encodeWorkflowEventPayload({ array: Array(1) }), /holes/);
-  for (const receipt of [
+test('a mismatched operation or malformed receipt never confirms a write', async () => {
+  const valid = { ...receipt, operationId: workflowEventOperationId(metadata) };
+  for (const invalid of [
     null,
-    {},
-    { operationId: 'different', error: null },
-    {
-      operationId: JSON.stringify(['root', 'graph-run', 'process', 0]),
-      eventId: 'bad',
-      recordedAt: 'bad',
-      error: null,
-    },
+    { ...valid, operationId: 'different' },
+    { ...valid, eventId: 'bad' },
+    { ...valid, recordedAt: 'bad' },
   ]) {
-    const result = await createWorkflowEventSink(async () => receipt as never).append(
+    const result = await createWorkflowEventSink(async () => invalid as WorkflowEventResult).append(
       'event',
       {},
       metadata,
@@ -250,15 +230,12 @@ test('the exact payload byte limit is accepted and malformed receipts never repo
 });
 
 test('producer bounds dispatch before encoding and cancellation keeps its meaning', async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
   let calls = 0;
   const controller = new AbortController();
   const sink = createWorkflowEventSink(async (event) => {
     calls++;
-    await gate;
+    await gate.promise;
     return workflowEventFailure(event.operationId, 'test', 'Rejected.');
   });
   const pending = Array.from({ length: 11 }, (_, i) =>
@@ -268,9 +245,12 @@ test('producer bounds dispatch before encoding and cancellation keeps its meanin
   assert.equal((await pending[10]!).error?.code, 'busy');
   assert.equal(calls, 2);
   controller.abort(new Error('Stopped'));
-  release();
-  const result = await all;
-  assert.equal(result.filter((item) => item.status === 'rejected').length, 10);
+  gate.resolve();
+  for (const item of (await all).slice(0, 10)) {
+    assert.equal(item.status, 'rejected');
+    assert.equal(item.reason, controller.signal.reason);
+  }
+  assert.equal(calls, 2);
 });
 
 test('preloaded and frozen event outputs do not emit again, while an unconnected event still runs', async () => {
@@ -279,8 +259,7 @@ test('preloaded and frozen event outputs do not emit again, while an unconnected
     writes++;
     return workflowEventFailure(event.operationId, 'test', 'Rejected.');
   });
-  const { project, id } = makeGraph();
-  const node = project.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
+  const { project, id, event: node, graph } = makeGraph();
   const outputs = {
     recorded: { type: 'boolean' as const, value: true },
     result: { type: 'object' as const, value: {} },
@@ -295,9 +274,7 @@ test('preloaded and frozen event outputs do not emit again, while an unconnected
     );
   }
   assert.equal(writes, 0);
-  project.graphs[id]!.connections = project.graphs[id]!.connections.filter(
-    (connection) => connection.outputNodeId !== node.id,
-  );
+  graph.connections = graph.connections.filter((connection) => connection.outputNodeId !== node.id);
   await new GraphProcessor(project, id, createBuiltInRegistry()).processGraph(
     { ...testProcessContext(), workflowEventSink: sink },
     { data: { type: 'object', value: {} } },
@@ -310,14 +287,12 @@ test('called projects retain their own names and their root execution identity',
     child = makeGraph();
   root.project.metadata.id = 'root-project' as ProjectId;
   child.project.metadata.title = 'Called project';
-  const previous = root.project.graphs[root.id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
+
   const call = SubGraphNodeImpl.create();
-  call.id = previous.id;
+  call.id = root.event.id;
   call.data.graphId = child.id;
   call.data.targetProjectId = child.project.metadata.id;
-  root.project.graphs[root.id]!.nodes = root.project.graphs[root.id]!.nodes.map((node) =>
-    node === previous ? call : node,
-  );
+  root.graph.nodes = root.graph.nodes.map((node) => (node === root.event ? call : node));
   const seen: WorkflowEventMetadata[] = [];
   await Promise.all(
     Array.from({ length: 2 }, async (_, index) => {
@@ -359,11 +334,10 @@ test('called projects retain their own names and their root execution identity',
 });
 
 test('library instances in a same-project subgraph keep separate split operation identities', async () => {
-  const { project, id } = makeGraph();
-  const child = makeGraph().project.graphs.main!;
+  const { project, id, graph: main, event } = makeGraph();
+  const { graph: child, event: source, input } = makeGraph();
   const childId = 'child' as GraphId;
   child.metadata!.id = childId;
-  const source = child.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
   source.isSplitRun = true;
   const prefabId = 'event-library-node' as NodePrefabId;
   project.nodePrefabs = { [prefabId]: { id: prefabId, sourceNode: source } };
@@ -375,14 +349,13 @@ test('library instances in a same-project subgraph keep separate split operation
   };
   child.nodes = child.nodes.map((node) => (node === source ? instance : node));
   child.nodes.push(second);
-  const input = child.nodes.find((node) => node.type === 'graphInput')!;
   child.connections.push({
     outputNodeId: input.id,
     outputId: 'data' as PortId,
     inputNodeId: second.id,
     inputId: 'data' as PortId,
   });
-  for (const graph of [project.graphs[id]!, child]) {
+  for (const graph of [main, child]) {
     for (const node of graph.nodes) {
       if (node.type === 'graphInput') (node.data as { dataType: string }).dataType = 'object[]';
       if (node.type === 'graphOutput') {
@@ -392,11 +365,10 @@ test('library instances in a same-project subgraph keep separate split operation
     }
   }
   project.graphs[childId] = child;
-  const previous = project.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
   const call = SubGraphNodeImpl.create();
-  call.id = previous.id;
+  call.id = event.id;
   call.data.graphId = childId;
-  project.graphs[id]!.nodes = project.graphs[id]!.nodes.map((node) => (node === previous ? call : node));
+  main.nodes = main.nodes.map((node) => (node === event ? call : node));
   const seen: Array<{ operationId: string; metadata: WorkflowEventMetadata }> = [];
   await new GraphProcessor(project, id, createBuiltInRegistry()).processGraph(
     {
@@ -425,23 +397,4 @@ test('library instances in a same-project subgraph keep separate split operation
       (event) => event.metadata.graphId === childId && event.metadata.projectPath === '/projects/Root.rivet-project',
     ),
   );
-});
-
-test('Browser mode never calls a supplied server sink', async () => {
-  const { project, id } = makeGraph();
-  const processor = new GraphProcessor(project, id, createBuiltInRegistry());
-  processor.executor = 'browser';
-  const outputs = await processor.processGraph(
-    {
-      ...testProcessContext(),
-      workflowEventSink: {
-        append: async () => {
-          throw new Error('Browser must not send events');
-        },
-      },
-    },
-    { data: { type: 'object', value: {} } },
-  );
-  assert.equal(outputs.recorded!.value, false);
-  assert.equal((outputs.result!.value as { error: { code: string } }).error.code, 'unsupported-executor');
 });

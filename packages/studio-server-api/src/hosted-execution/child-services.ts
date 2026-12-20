@@ -9,6 +9,7 @@ export function childRuntimeServices(
 ): Pick<
   NodeCreateProcessorOptions,
   | 'datasetProvider'
+  | 'workflowEventReader'
   | 'workflowEventSink'
   | 'storedValueStore'
   | 'externalFunctions'
@@ -32,6 +33,7 @@ export function childRuntimeServices(
   });
   const providers = new WeakMap<Project, DatasetProvider>();
   return {
+    ...(caps.workflowEventReads ? { workflowEventReader: (query) => call('events.query', [query]) } : {}),
     ...(caps.workflowEvents
       ? {
           workflowEventSink: createWorkflowEventSink((event, remainingMs) =>

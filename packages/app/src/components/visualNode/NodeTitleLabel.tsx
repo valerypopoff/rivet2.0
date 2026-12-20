@@ -72,7 +72,8 @@ export const NodeTitleLabel: FC<{ node: Pick<ChartNode, 'title' | 'type'> }> = (
     node.type === 'graphCallPath' ||
     node.type === 'projectName' ||
     node.type === 'aiCost' ||
-    node.type === 'recordWorkflowEvent';
+    node.type === 'recordWorkflowEvent' ||
+    node.type === 'queryWorkflowEvents';
   const hasToolCallContinuationIcon = node.type === 'delegateFunctionCall';
 
   return (

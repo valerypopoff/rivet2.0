@@ -4,12 +4,17 @@ import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   type SavedWorkflowEventQueries,
-  type WorkflowEventFilter,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
-import { compileEventQuery, eventFieldSchema, parseEventQueryDefinition, savedLookback } from './query.js';
+import {
+  compileEventQuery,
+  eventFieldSchema,
+  parseEventQueryDefinition,
+  savedLookback,
+  scopeEventQuery,
+} from './query.js';
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -37,6 +42,10 @@ const collectionSchema = z.strictObject({
     .max(50),
 });
 
+export function executableSavedQuery(definition: SavedWorkflowEventQueries['queries'][number]['definition']) {
+  return scopeEventQuery(definition.query, definition);
+}
+
 function parseCollection(input: unknown): SavedWorkflowEventQueries {
   if (Buffer.byteLength(JSON.stringify(input) ?? '') > 256 * 1024) throw new Error('Saved queries exceed 256 KiB.');
   const collection = collectionSchema.parse(input);
@@ -58,26 +67,7 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
       query.includeRunMetadata !== undefined
     )
       throw new Error('Save a query without pagination or transient outcome views.');
-    const controls: WorkflowEventFilter[] = [];
-    for (const name of ['source', 'projectId'] as const)
-      if (item.definition[name])
-        controls.push({ field: { kind: 'metadata', name }, operator: 'eq', value: item.definition[name] });
-    const executable = controls.length
-      ? {
-          ...query,
-          filter: {
-            combinator: 'and' as const,
-            rules: [
-              ...(query.filter
-                ? 'rules' in query.filter && query.filter.combinator === 'and'
-                  ? query.filter.rules
-                  : [query.filter]
-                : []),
-              ...controls,
-            ],
-          },
-        }
-      : query;
+    const executable = executableSavedQuery({ ...item.definition, query });
     if (Buffer.byteLength(JSON.stringify(executable)) > 64 * 1024)
       throw new Error('Saved query exceeds the query request limit.');
     compileEventQuery(parseEventQueryDefinition(executable), { snapshot: '0:0:', epoch: '1970-01-01T00:00:00Z' }); // Validate only; never execute this placeholder view.

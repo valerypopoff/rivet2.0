@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
+import { getRuntimeLibrariesBackend } from '../runtime-libraries/backend.js';
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,10 +9,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import express, { type ErrorRequestHandler } from 'express';
 import { Pool } from 'pg';
 import {
+  CodeNewNodeImpl,
+  QueryWorkflowEventsNodeImpl,
   GraphInputNodeImpl,
   GraphOutputNodeImpl,
   RecordWorkflowEventNodeImpl,
   GraphProcessor,
+  GptTokenizerTokenizer,
+  resolveProcessSettings,
   createBuiltInRegistry,
   InMemoryDatasetProvider,
   ExecutionRecorder,
@@ -22,6 +28,7 @@ import {
   type WorkflowEventMetadata,
   type WorkflowEventSender,
 } from '@valerypopoff/rivet2-node';
+import { readWorkflowEventPage } from '../workflow-events/node-reader.js';
 import { WorkflowEventStore } from '../workflow-events/store.js';
 import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
 import {
@@ -36,9 +43,8 @@ import {
 import { createWorkflowEventRetention } from '../workflow-events/retention.js';
 import { workflowEventReaderConfig } from '../workflow-events/config.js';
 import { allocateDistinctTestPorts, listenTestServer } from './helpers/http-server-harness.js';
-import { RunServices } from '../hosted-execution/run-services.js';
+import { RunServices, type HostedRunServices } from '../hosted-execution/run-services.js';
 import { childRuntimeServices } from '../hosted-execution/child-services.js';
-import { GptTokenizerTokenizer, resolveProcessSettings } from '@valerypopoff/rivet2-node';
 import { HostedExecutionSupervisor } from '../hosted-execution/supervisor.js';
 import { runIsolatedSession } from '../hosted-execution/session.js';
 import { recordingMemory } from '../routes/workflows/recording-memory.js';
@@ -79,7 +85,7 @@ const meta: WorkflowEventMetadata = {
   nodeId: 'node',
   projectName: 'Original name',
   graphName: 'Main',
-  nodeName: 'Record event',
+  nodeName: 'Record workflow event',
 };
 const event = (id: string, data: Record<string, unknown> = {}) => ({
   operationId: JSON.stringify(['root', 'graph-run', id, 0]),
@@ -92,11 +98,12 @@ const range = () => ({
   to: new Date(Date.now() + 1000).toISOString(),
   mode: 'events' as const,
 });
-function fixture() {
+function fixture(eventName?: string) {
   const input = GraphInputNodeImpl.create();
   input.data.id = 'data';
   input.data.dataType = 'object';
   const node = RecordWorkflowEventNodeImpl.create();
+  if (eventName) node.data.eventName = eventName;
   const output = GraphOutputNodeImpl.create();
   output.data.id = 'recorded';
   output.data.dataType = 'boolean';
@@ -114,7 +121,7 @@ function fixture() {
       },
     },
   };
-  return { project, id };
+  return { project, id, node, output };
 }
 try {
   process.env.RIVET_WORKFLOW_EVENTS_RETENTION_DAYS = '30';
@@ -220,22 +227,7 @@ try {
     1,
   );
 
-  // Stable pages retain PostgreSQL microseconds, including byte-limited pages.
-  await admin.query(
-    "UPDATE workflow_events SET recorded_at=date_trunc('second',now()) + (row_number * interval '1 microsecond') FROM (SELECT event_id,row_number() OVER(ORDER BY event_id) AS row_number FROM workflow_events) numbered WHERE workflow_events.event_id=numbered.event_id",
-  );
-  const paging = { ...range(), limit: 2 };
-  const ids = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await store.query({ ...paging, cursor });
-    for (const row of page.rows) {
-      assert.ok(!ids.has(row.eventId));
-      ids.add(row.eventId);
-    }
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
-  assert.equal(ids.size, 10);
+  // The byte cap must return a continuation even below the row limit.
   await admin.query(
     `INSERT INTO workflow_events(event_id,event_name,operation_id,source,project_id,root_project_id,metadata,payload) SELECT gen_random_uuid(),'large','large-'||n,'test','p','p','{}',jsonb_build_object('v',repeat('x',65000)) FROM generate_series(1,80) n`,
   );
@@ -244,21 +236,33 @@ try {
   assert.ok(large.nextCursor);
   assert.ok(large.rows.length < 80);
   const rest = await store.query({ ...largeQuery, cursor: large.nextCursor! });
-  assert.equal(large.rows.length + rest.rows.length, 80);
+  assert.equal(rest.nextCursor, null);
+  const largeIds = [...large.rows, ...rest.rows].map((row) => row.eventId);
+  assert.equal(largeIds.length, 80);
+  assert.equal(new Set(largeIds).size, 80);
 
   // Real read locks establish that aborting a client does not prematurely free capacity.
   const lock = await admin.connect();
-  await lock.query('BEGIN');
-  await lock.query('LOCK workflow_events IN ACCESS EXCLUSIVE MODE');
-  const abort = new AbortController();
-  const reading = store.query(range(), abort.signal);
-  const readingFailure = assert.rejects(reading, { name: 'AbortError' });
-  while (store.reads.active !== 1) await delay(5);
-  abort.abort();
-  assert.equal(store.reads.active, 1);
-  await assert.rejects(store.query(range()), /busy/);
-  await lock.query('ROLLBACK');
-  lock.release();
+  let readingFailure: Promise<void>;
+  try {
+    await lock.query('BEGIN');
+    await lock.query('LOCK workflow_events IN ACCESS EXCLUSIVE MODE');
+    const abort = new AbortController();
+    readingFailure = assert.rejects(store.query(range(), abort.signal), { name: 'AbortError' });
+    // Admission alone does not prove the query made it to PostgreSQL.
+    const blocked = "SELECT 1 FROM pg_locks WHERE relation='workflow_events'::regclass AND NOT granted";
+    const deadline = Date.now() + 4000;
+    while (!(await lock.query(blocked)).rowCount) {
+      assert.ok(Date.now() < deadline, 'Expected a reader waiting for the event table lock');
+      await delay(10);
+    }
+    abort.abort();
+    assert.equal(store.reads.active, 1);
+    await assert.rejects(store.query(range()), /busy/);
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
   await readingFailure;
   assert.equal(store.reads.active, 0);
 
@@ -332,28 +336,70 @@ try {
   assert.equal(editorEvents.rows[0]!.metadata.correlationId, context.llmProfileHealthExecutionCorrelationId);
   const editorClient = createEditorWorkflowEventClient(new URL(http.baseUrl), headers);
   const editorRun = editorClient.createRunService();
-  const editorProject = structuredClone(project);
-  (
-    editorProject.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!.data as { eventName: string }
-  ).eventName = 'editor-completion-fixture';
-  const editorProcessor = new GraphProcessor(editorProject, id, createBuiltInRegistry());
+  const editorProject = fixture('editor-completion-fixture');
+  const editorProcessor = new GraphProcessor(editorProject.project, editorProject.id, createBuiltInRegistry());
   editorProcessor.on('rootRunCompleted', editorRun.complete);
   await editorProcessor.processGraph(
     { ...context, workflowEventSink: editorRun.sink },
     { data: { type: 'object', value: {} } },
   );
-  const completionDeadline = Date.now() + 5000;
-  for (;;) {
-    const page = await store.query({ ...range(), eventName: 'editor-completion-fixture', includeRunMetadata: true });
-    if (page.rows[0]?.metadata.runResult === 'successful') {
-      assert.equal(page.rows[0].metadata.runDurationMs, editorProcessor.getRootRunCompletion()!.durationMs);
-      break;
+  async function expectCompletion(source: string, eventName: string, durationMs: number | null | undefined) {
+    assert.ok(durationMs != null, `Missing ${source} completion duration`);
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { rows } = await store.query({
+        ...range(),
+        eventName,
+        includeRunMetadata: true,
+        filter: { field: { kind: 'metadata', name: 'source' }, operator: 'eq', value: source },
+      });
+      if (rows[0]?.metadata.runResult === 'successful') {
+        assert.equal(rows[0].metadata.runDurationMs, durationMs);
+        return;
+      }
+      assert.ok(Date.now() < deadline, `${source} completion did not reach PostgreSQL`);
+      await delay(20);
     }
-    assert.ok(Date.now() < completionDeadline, 'Editor completion did not reach PostgreSQL');
-    await delay(20);
   }
-  await editorClient.close();
-  const beforeDisable = (await store.query({ ...range(), eventName: 'workflow_event' })).rows.length;
+  await expectCompletion(
+    'editor-server',
+    'editor-completion-fixture',
+    editorProcessor.getRootRunCompletion()?.durationMs,
+  );
+
+  // Give the ten fixture rows consecutive microseconds in UUID order. Both pages
+  // must retain the rolling bounds, strict descending order and run snapshot.
+  await admin.query(`UPDATE workflow_events e
+    SET recorded_at=date_trunc('second',now()) - interval '1 minute' + n * interval '1 microsecond'
+    FROM (SELECT event_id, row_number() OVER (ORDER BY event_id) AS n FROM workflow_events WHERE event_name='test') numbered
+    WHERE e.event_id=numbered.event_id`);
+  const signal = new AbortController().signal;
+  const first = await editorRun.read(
+    {
+      last: { amount: 1, unit: 'hours' },
+      eventName: 'test',
+      includeRunMetadata: true,
+      limit: 5,
+    },
+    signal,
+  );
+  assert.ok(first.nextQuery?.from && first.nextQuery.to && !first.nextQuery.last);
+  const second = await editorRun.read(first.nextQuery, signal);
+  assert.deepEqual([first.rows.length, second.rows.length], [5, 5]);
+  assert.equal(second.nextQuery, null);
+  const ids = [...first.rows, ...second.rows].map((row) => row.eventId);
+  assert.equal(new Set(ids).size, 10);
+  assert.deepEqual(ids, [...ids].sort().reverse());
+  await assert.rejects(editorRun.read({ ...first.nextQuery, eventName: 'other' }, signal), /run-result view/);
+
+  // Disabling recording and shortening retention must leave the existing row readable.
+  const query = {
+    last: { amount: 8, unit: 'days' },
+    projectId: project.metadata.id,
+    source: 'editor-server',
+    eventName: 'workflow_event',
+    filter: { field: { kind: 'data', path: ['user_id'] }, operator: 'eq', value: 123 },
+  };
   await writeWorkflowEventSettings(
     { enabled: false, retentionDays: 7 },
     workflowEventSettingsRepository.readSync().revision,
@@ -368,27 +414,10 @@ try {
   assert.equal(capabilities.canCombine, true);
   assert.equal(capabilities.canSplitByTime, true);
   assert.equal(capabilities.retentionDays, 7);
-  // Retention controls deletion, not query eligibility, even after a live settings change.
-  assert.equal(
-    (
-      await store.query({
-        ...range(),
-        eventName: 'workflow_event',
-        from: new Date(Date.now() - 8 * 86400000).toISOString(),
-      })
-    ).rows.length,
-    beforeDisable,
-  );
-  assert.deepEqual(
-    (
-      await store.query({
-        ...range(),
-        from: new Date(Date.now() + 2 * 86400000).toISOString(),
-        to: new Date(Date.now() + 3 * 86400000).toISOString(),
-      })
-    ).rows,
-    [],
-  );
+  const page = await editorRun.read(query, signal);
+  assert.deepEqual(page.rows, editorEvents.rows);
+  assert.equal(page.nextQuery, null);
+  await editorClient.close();
   const blocked = await createServerWorkflowEventService('test').sink.append(
     'workflow_event',
     {},
@@ -396,7 +425,7 @@ try {
     new AbortController().signal,
   );
   assert.equal(blocked.error?.code, 'unavailable');
-  assert.equal((await store.query({ ...range(), eventName: 'workflow_event' })).rows.length, beforeDisable);
+  assert.equal((await store.query({ ...range(), eventName: 'workflow_event' })).rows.length, editorEvents.rows.length);
   await writeWorkflowEventSettings(
     { enabled: true, retentionDays: 30 },
     workflowEventSettingsRepository.readSync().revision,
@@ -406,6 +435,8 @@ try {
     appendWorkflowEvent: (e, ms) => store.append(e, 'published-endpoint', {}, ms),
   });
   const child = childRuntimeServices((method, args) => services.invoke(method, args) as never, services.capabilities);
+  assert.equal(child.workflowEventReader, undefined);
+  await assert.rejects(services.invoke('events.query', [query]), /Unknown execution service/);
   assert.equal(
     (await processor.processGraph({ ...context, ...child }, { data: { type: 'object', value: { user_id: 456 } } }))
       .recorded!.value,
@@ -417,111 +448,107 @@ try {
   const supervisor = new HostedExecutionSupervisor({ size: 1 });
   try {
     await supervisor.prepare();
-    const observed: unknown[] = [];
-    const isolatedEvents = createServerWorkflowEventService('isolated-completion', {}, true);
-    const isolated = await runIsolatedSession({
-      reservation: supervisor.reserve(),
-      definition: { key: 'workflow-events-fixture', project, projectPath: '/fixture.rivet-project' },
-      request: {
-        inputs: { data: { type: 'object', value: { user_id: 789 } } },
-        context: {},
-        environment: {},
-        recording: true,
-        recordingOptions: {},
-        correlationId: 'workflow-events-fixture',
-        requestStartedNs: process.hrtime.bigint(),
-      },
-      runtime: {
-        datasetProvider: new InMemoryDatasetProvider([]),
-        onRootRunCompleted: isolatedEvents.complete,
-        appendWorkflowEvent: async (e, ms) => {
-          const result = await isolatedEvents.append(e, ms);
-          observed.push(result);
-          return result;
-        },
-      },
-      options: { recording: true },
-      signal: AbortSignal.timeout(20000),
-    });
-    assert.equal(isolated.failure, undefined);
-    assert.equal(isolated.status, 'succeeded');
-    assert.ok(isolated.rootRunCompletion?.durationMs != null);
-    const isolatedDeadline = Date.now() + 5000;
-    for (;;) {
-      const page = await store.query({
-        ...range(),
-        includeRunMetadata: true,
-        filter: {
-          field: { kind: 'metadata', name: 'source' },
-          operator: 'eq',
-          value: 'isolated-completion',
-        },
-      });
-      if (page.rows[0]?.metadata.runResult === 'successful') {
-        assert.equal(page.rows[0].metadata.runDurationMs, isolated.rootRunCompletion!.durationMs);
-        break;
-      }
-      assert.ok(Date.now() < isolatedDeadline, 'Isolated completion did not reach PostgreSQL');
-      await delay(20);
-    }
-    assert.equal(observed.length, 1, 'The isolated worker must invoke its event capability.');
-    assert.deepEqual(
-      observed.map((result) => (result as { error: unknown }).error),
-      [null],
-    );
-    if (isolated.encodedRecording) recordingMemory.discard(isolated.encodedRecording);
-
-    // Logging failures must preserve downstream completion, replay and worker reuse.
-    const failingProject = structuredClone(project);
-    const eventNode = failingProject.graphs[id]!.nodes.find((node) => node.type === 'recordWorkflowEvent')!;
-    (eventNode.data as { eventName: string }).eventName = 'workflow_event_failure';
-    const checkNonfatalWrite = async (label: string, append: WorkflowEventSender, expectedOutcome: string) => {
+    async function recordedRun(
+      { project, node }: ReturnType<typeof fixture>,
+      label: string,
+      data: Record<string, unknown>,
+      runtime: HostedRunServices,
+    ) {
       const outcome = await runIsolatedSession({
         reservation: supervisor.reserve(),
-        definition: {
-          key: 'workflow-events-failure-fixture',
-          project: failingProject,
-          projectPath: '/fixture.rivet-project',
-        },
+        // The same fixture reuses its worker definition across failure scenarios.
+        definition: { key: node.id, project, projectPath: '/fixture.rivet-project' },
         request: {
-          inputs: { data: { type: 'object', value: { failure: label } } },
+          inputs: { data: { type: 'object', value: data } },
           context: {},
           environment: {},
           recording: true,
           recordingOptions: {},
-          correlationId: `event-failure-${label}`,
+          correlationId: label,
           requestStartedNs: process.hrtime.bigint(),
         },
-        runtime: { datasetProvider: new InMemoryDatasetProvider([]), appendWorkflowEvent: append },
+        runtime: { datasetProvider: new InMemoryDatasetProvider([]), ...runtime },
         options: { recording: true },
         signal: AbortSignal.timeout(20000),
       });
       const capture = outcome.encodedRecording;
       try {
-        assert.equal(outcome.status, 'succeeded', label);
         assert.equal(outcome.failure, undefined, label);
+        assert.equal(outcome.status, 'succeeded', label);
         assert.ok(capture?.serialized, `${label}: the workflow recording must survive.`);
         const replay = ExecutionRecorder.deserializeFromString(capture.serialized);
-        const outputs = replay.events.filter((e) => e.type === 'nodeFinish').map((e) => e.data.outputs);
-        const eventOutputs = outputs.find((o) => o['recorded' as PortId]);
-        assert.equal(eventOutputs?.['recorded' as PortId]?.value, false, label);
-        assert.equal(
-          (eventOutputs?.['result' as PortId]?.value as { error: { outcome: string } }).error.outcome,
-          expectedOutcome,
-          label,
-        );
-        assert.ok(
-          (eventOutputs?.[WarningsPort]?.value as string[]).some((warning) =>
-            warning.startsWith('Event not confirmed:'),
-          ),
-        );
-        assert.ok(
-          outputs.some((o) => o['valueOutput' as PortId]?.value === false),
-          `${label}: downstream output must complete.`,
-        );
+        const outputs = (nodeId: string) => {
+          const event = replay.events.find((e) => e.type === 'nodeFinish' && e.data.nodeId === nodeId);
+          assert.ok(event?.type === 'nodeFinish', `${label}: node ${nodeId} did not finish`);
+          return event.data.outputs;
+        };
+        return { outputs, durationMs: outcome.rootRunCompletion?.durationMs };
       } finally {
         if (capture) recordingMemory.discard(capture);
       }
+    }
+    const isolatedEvents = createServerWorkflowEventService('isolated-completion', {}, true);
+    // Exercise both outcomes through the isolated worker's real read capability.
+    const analytics = fixture();
+    const graph = analytics.project.graphs[analytics.id]!;
+    function connectQuery(input: object, port: 'events' | 'error', expression: string) {
+      const read = QueryWorkflowEventsNodeImpl.create();
+      read.data = { query: JSON.stringify(input), catchQueryFailures: true };
+      const code = CodeNewNodeImpl.create();
+      code.data.code = expression;
+      graph.nodes.push(read, code);
+      graph.connections.push({
+        outputNodeId: read.id,
+        outputId: port as PortId,
+        inputNodeId: code.id,
+        inputId: new CodeNewNodeImpl(code).getInputDefinitions()[0]!.id,
+      });
+      return code.id;
+    }
+    const total = connectQuery(
+      query,
+      'events',
+      'const rows = {{events}}; return rows.reduce((sum, row) => sum + row.data.user_id, 0);',
+    );
+    const handler = connectQuery({ last: { amount: 0, unit: 'days' } }, 'error', 'return {{failure}};');
+    // The disposable events database has no object store for installed libraries.
+    const libraries = mock.method(getRuntimeLibrariesBackend(), 'prepareForExecution', async () => null);
+    const isolated = await recordedRun(
+      analytics,
+      'workflow-events-fixture',
+      { user_id: 789 },
+      {
+        workflowEventReader: readWorkflowEventPage,
+        onRootRunCompleted: isolatedEvents.complete,
+        appendWorkflowEvent: isolatedEvents.append,
+      },
+    ).finally(() => libraries.mock.restore());
+    assert.equal(isolated.outputs(total)['output' as PortId]?.value, 123);
+    assert.match(String(isolated.outputs(handler)['output' as PortId]?.value), /query failed.*positive whole number/);
+    assert.equal(isolated.outputs(analytics.node.id)['recorded' as PortId]?.value, true);
+    await expectCompletion('isolated-completion', 'workflow_event', isolated.durationMs);
+
+    // Logging failures must preserve downstream completion, replay and worker reuse.
+    const failing = fixture('workflow_event_failure');
+    const checkNonfatalWrite = async (
+      label: string,
+      appendWorkflowEvent: WorkflowEventSender,
+      expectedOutcome: string,
+    ) => {
+      const { outputs } = await recordedRun(failing, label, { failure: label }, { appendWorkflowEvent });
+      const eventOutputs = outputs(failing.node.id);
+      assert.equal(eventOutputs['recorded' as PortId]?.value, false, label);
+      assert.equal(
+        (eventOutputs['result' as PortId]?.value as { error: { outcome: string } }).error.outcome,
+        expectedOutcome,
+        label,
+      );
+      assert.match(String(eventOutputs[WarningsPort]?.value), /^Event not confirmed:/);
+      assert.equal(
+        outputs(failing.output.id)['valueOutput' as PortId]?.value,
+        false,
+        `${label}: downstream output must complete.`,
+      );
     };
     const lock = await admin.connect();
     try {

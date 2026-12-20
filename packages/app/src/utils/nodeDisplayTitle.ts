@@ -5,5 +5,6 @@ export function getNodeDisplayTitle(node: Pick<ChartNode, 'type' | 'title'>): st
   if (node.type === 'classifierEvaluate' && node.title === 'Classifier Evaluate') return 'Decision AI run';
   if (node.type === 'classifierProfile' && node.title === 'Classifier Profile') return 'Decision AI Profile';
   if (node.type === 'classifierQuestion' && node.title === 'Classifier Question') return 'Decision AI Question';
+  if (node.type === 'recordWorkflowEvent' && node.title === 'Record event') return 'Record workflow event';
   return node.title;
 }

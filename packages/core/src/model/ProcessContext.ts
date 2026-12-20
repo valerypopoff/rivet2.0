@@ -1,5 +1,5 @@
 import type { Opaque } from 'type-fest';
-import type { WorkflowEventSink } from './WorkflowEvents.js';
+import type { WorkflowEventReader, WorkflowEventSink } from './WorkflowEvents.js';
 import type { ClassifierFailureKind, ClassifierAttemptUsage } from './classifier/types.js';
 import type { RunCostBreakdown } from './RunCostLedger.js';
 import type {
@@ -224,6 +224,7 @@ export type ProcessContext = {
   /** A host may require a live responder for the lifetime of each prompt. */
   allowUserInput?: boolean | ((processor?: GraphProcessor) => boolean | Promise<boolean>);
   /** Available only when a Server host supplies durable event storage. */
+  workflowEventReader?: WorkflowEventReader;
   workflowEventSink?: WorkflowEventSink;
   workflowEventRootProjectId?: string;
   settings: RuntimeSettings;
