@@ -1661,7 +1661,12 @@ Executor can ship fixes from the same changeset without offering iframe
 parent calls. Cross-site sign-in for private web apps is a Studio Server
 feature, so it bumps the five server workspaces together. Updates to existing
 documentation pages can ship as a Docs patch. A new collection of guides
-with reorganized navigation warrants a Docs minor release.
+with reorganized navigation or a new node reference warrants a Docs minor release.
+
+For server-only nodes, distinguish support for opening saved graphs from
+support for running the node. For example, Core exposes the workflow event
+reader API and Studio Server supplies the reader. Desktop and App Executor
+can recognize the node without gaining access to event storage.
 
 | Release track | What to update and verify |
 | --- | --- |
