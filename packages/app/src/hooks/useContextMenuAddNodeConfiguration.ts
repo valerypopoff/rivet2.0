@@ -122,7 +122,7 @@ export function isAddNodeMenuTypeAllowed(type: string, nodeLibraryOpen: boolean,
   if (type === 'referencedGraphAlias' || type === NODE_PREFAB_INSTANCE_TYPE || !isAddNodeMenuTypeVisible(type)) {
     return false;
   }
-  if (type === 'recordWorkflowEvent' && !workflowEvents) return false;
+  if (!workflowEvents && (type === 'recordWorkflowEvent' || type === 'queryWorkflowEvents')) return false;
 
   return !nodeLibraryOpen || canUseNodeAsPrefabSource({ type } as ChartNode);
 }

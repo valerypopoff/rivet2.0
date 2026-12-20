@@ -1,4 +1,8 @@
-import { eventPeriodUnits, type EventLookback } from '../../studio-server-shared/workflow-events-types';
+import {
+  eventBucketUnits,
+  eventPeriodUnits,
+  type EventLookback,
+} from '../../studio-server-shared/workflow-events-types';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventsQuery';
@@ -62,5 +66,36 @@ export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
         </div>
       )}
     </>
+  );
+}
+
+export function WorkflowEventSplit({
+  period,
+  onChange,
+  canSplitByTime,
+}: PeriodProps & { canSplitByTime: boolean | null }) {
+  return (
+    <WorkflowEventSelect
+      className="workflow-events-split"
+      label="Split by time"
+      disabled={!canSplitByTime && !period.timeBucket}
+      value={period.timeBucket?.unit ?? ''}
+      options={[
+        { value: '', label: 'No split' },
+        ...eventBucketUnits.map((value) => ({
+          value,
+          label: value[0]!.toUpperCase() + value.slice(1),
+          isDisabled: !canSplitByTime,
+        })),
+      ]}
+      formatOptionLabel={({ value, label }, { context }) =>
+        context === 'menu' ? label : value ? 'By ' + value : 'Split by time'
+      }
+      onChange={(value) => {
+        const unit = eventBucketUnits.find((u) => u === value);
+        const timeZone = period.timeBucket?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+        onChange({ timeBucket: unit ? { unit, timeZone } : undefined });
+      }}
+    />
   );
 }

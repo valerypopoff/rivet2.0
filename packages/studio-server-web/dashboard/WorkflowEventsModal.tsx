@@ -9,8 +9,7 @@ import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import Button from '@atlaskit/button';
 import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
-import { EventConditions } from './EventConditions';
-import 'react-querybuilder/dist/query-builder.css';
+import { WorkflowEventFilters } from './WorkflowEventFilters';
 import type {
   WorkflowEventCapabilities,
   WorkflowEventColumn,
@@ -19,7 +18,7 @@ import type {
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
 import { eventTimeMinute, type EventFieldSource } from './workflowEventsQuery';
-import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
+import { useCustomFieldInput } from './WorkflowEventCustomFields';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { EventsChart, SummaryChart } from './WorkflowEventCharts';
 import {
@@ -34,7 +33,6 @@ import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect, WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
 import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './WorkflowEventColumnsSelect';
-import { WorkflowEventsSection } from './WorkflowEventsSection';
 import './WorkflowEventsModal.css';
 
 function eventCell(row: WorkflowEventRow, field: WorkflowEventColumn) {
@@ -270,55 +268,16 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
               ) : (
                 <>
                   <SavedEventQueries saved={saved} canSave={!draft.timeBucket || !!canSplitByTime} />
-                  <WorkflowEventsSection title="Filters">
-                    <div className="workflow-events-controls workflow-events-filters">
-                      <label>
-                        Source
-                        <WorkflowEventSelect
-                          label="Source"
-                          value={draft.source}
-                          onChange={(value) => change('source', value)}
-                          options={[
-                            { value: '', label: 'All sources' },
-                            ...['published-endpoint', 'editor-server', 'web-app-action', 'scheduled', 'evaluation'].map(
-                              (source) => ({ value: source, label: source }),
-                            ),
-                          ]}
-                        />
-                      </label>
-                      <label>
-                        Event name
-                        <input
-                          list="workflow-event-names"
-                          value={draft.eventName}
-                          onChange={(e) => change('eventName', e.target.value)}
-                          placeholder="All events"
-                        />
-                      </label>
-                      <datalist id="workflow-event-names">
-                        {c.eventNames.map((name) => (
-                          <option key={name} value={name} />
-                        ))}
-                      </datalist>
-                      <label>
-                        Project ID
-                        <input
-                          value={draft.projectId}
-                          onChange={(e) => change('projectId', e.target.value)}
-                          placeholder="All projects"
-                        />
-                      </label>
-                    </div>
-                  </WorkflowEventsSection>
-                  <WorkflowEventCustomFields
+                  <WorkflowEventFilters
+                    draft={draft}
+                    change={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+                    options={fields}
+                    eventNames={c.eventNames}
                     input={fieldInput}
                     fields={c.manualFields}
                     setCustomFields={c.setManualFields}
                     removeField={c.removeField}
                   />
-                  <WorkflowEventsSection title="Conditions" className="workflow-events-conditions">
-                    <EventConditions fields={fields} query={draft.filters} onChange={(v) => change('filters', v)} />
-                  </WorkflowEventsSection>
                   {viewPicker}
                   {draft.mode === 'summary' && (
                     <div className="workflow-events-controls">

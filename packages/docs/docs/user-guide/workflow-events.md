@@ -6,11 +6,11 @@ description: Record structured events on Studio Server, query and combine them, 
 Use events to count things your graph observes, such as orders or payments.
 For the duration and cost of complete runs, use [Run statistics](./run-statistics.md).
 
-## Record events
+## Record workflow events
 
 1. In **Settings → Workflow events**, enable **Event recording** and choose
    **Days retained** (1–3650, default 30). Select **Save**.
-2. Add a [Record Event](../node-reference/record-event.mdx) node. Give the event
+2. Add a [Record Workflow Event](../node-reference/record-event.mdx) node. Give the event
    a name such as `order_created` and a JSON object such as `{"orderId":"42","total":15}`.
    To test it in the Studio Server editor, choose [Node](./executors.md#node)
    beside **Run**. The Browser executor can't record events.
@@ -61,6 +61,14 @@ Deleting a query leaves its events intact.
 **Download CSV** exports the matching results, including later pages. Keep
 the explorer open until it finishes. Narrow the query if it exceeds 32 MiB
 or two minutes.
+
+## Use events in a graph
+
+Add **Debug → [Query workflow events](../node-reference/query-workflow-events.mdx)**.
+Choose **Build query**, set the filters and review the JSON preview.
+**Apply query** opens the generated JSON for editing. Replace values with
+`{{variables}}` to create input ports. Connect **Events** to a Code node
+to process the matching event objects. **Last** stays relative to each run.
 
 ## Combine events
 

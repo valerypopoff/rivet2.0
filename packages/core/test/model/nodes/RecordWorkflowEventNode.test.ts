@@ -35,7 +35,7 @@ const metadata: WorkflowEventMetadata = {
   nodeId: 'node',
   projectName: 'Project',
   graphName: 'Graph',
-  nodeName: 'Record event',
+  nodeName: 'Record workflow event',
 };
 
 test('event JSON preserves values, arbitrary keys and repeated references without mutation', () => {

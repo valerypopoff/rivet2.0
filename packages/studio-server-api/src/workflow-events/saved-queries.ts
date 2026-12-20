@@ -4,12 +4,17 @@ import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   type SavedWorkflowEventQueries,
-  type WorkflowEventFilter,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
-import { compileEventQuery, eventFieldSchema, parseEventQueryDefinition, savedLookback } from './query.js';
+import {
+  compileEventQuery,
+  eventFieldSchema,
+  parseEventQueryDefinition,
+  savedLookback,
+  scopeEventQuery,
+} from './query.js';
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -38,15 +43,7 @@ const collectionSchema = z.strictObject({
 });
 
 export function executableSavedQuery(definition: SavedWorkflowEventQueries['queries'][number]['definition']) {
-  const { query } = definition;
-  const controls: WorkflowEventFilter[] = [];
-  for (const name of ['source', 'projectId'] as const)
-    if (definition[name]) controls.push({ field: { kind: 'metadata', name }, operator: 'eq', value: definition[name] });
-  if (!controls.length) return query;
-  // Preserve OR groups and avoid an unnecessary level of nesting for AND.
-  const { filter } = query;
-  const rules = filter && 'rules' in filter && filter.combinator === 'and' ? filter.rules : filter ? [filter] : [];
-  return { ...query, filter: { combinator: 'and' as const, rules: [...rules, ...controls] } };
+  return scopeEventQuery(definition.query, definition);
 }
 
 function parseCollection(input: unknown): SavedWorkflowEventQueries {

@@ -111,6 +111,7 @@ void startAppExecutor({
     const { llmProfileHealthExecutionCorrelationId, recordSubgraphProjectRuns } = context;
     const events = workflowEvents.createRunService();
     return {
+      workflowEventReader: events.read,
       workflowEventSink: events.sink,
       onRootRunCompleted: events.complete,
       executionEnvironment: await readExecutionEnvironment(),

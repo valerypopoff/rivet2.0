@@ -9,6 +9,7 @@ import { readExecutionEnvironmentVariables } from '../../environment-variable-se
 import type { RivetStudioLLMProfileHealthStore } from '../../llm-profile-health/store.js';
 import { ManagedCodeRunner, type ManagedCodeRunnerTelemetry } from '../../runtime-libraries/managed-code-runner.js';
 import { getRootPath } from '../../runtime-libraries/manifest.js';
+import { readWorkflowEventPage } from '../../workflow-events/node-reader.js';
 import { createServerWorkflowEventService } from '../../workflow-events/runtime.js';
 import type { HostedRunServices } from '../../hosted-execution/run-services.js';
 
@@ -58,6 +59,7 @@ export async function createHostedRuntimeOptions(
   );
   return {
     onRootRunCompleted: events.complete,
+    workflowEventReader: readWorkflowEventPage,
     workflowEventSink: events.sink,
     appendWorkflowEvent: events.append,
     abortSignal: signal,

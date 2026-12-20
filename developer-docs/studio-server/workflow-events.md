@@ -424,7 +424,7 @@ Rows older than the configured retention can remain visible until cleanup delete
 them. Reads still recheck the active store and cancellation before returning results.
 Any dispatched SQL and transaction cleanup must settle before the reader's permit
 is released. These checks use in-process state and add no SQL to workflow
-execution or event recording.
+execution or event recording unless a workflow explicitly queries events.
 
 Editing a fixed bound sets it to the start of the selected local minute.
 Restoring a saved period preserves fractional seconds on each untouched bound.
@@ -449,10 +449,74 @@ from a previous opening. Cancel pending reads and exports so late results cannot
 repopulate the table or trigger a download. Preserve draft fields and types, including
 unfinished conditions. A transient export failure preserves the displayed results.
 
+## Query workflow events node
+
+**Debug → Query workflow events** reads raw Events rows on Rivet Server's
+Node executor. **Build query** opens a host-provided editor. It reuses the
+explorer's filter panels, field discovery, period controls and query conversion.
+**Find fields** samples suggestions on request. Editing the form never executes
+an Events query. The preview retains rolling periods and absolute timestamps.
+Apply updates the node's JSON in one edit. Cancel discards the draft.
+
+The canvas shows the authored JSON with the same syntax highlighting and
+preview limits as Object. A connected Query input replaces the preview with
+an input indicator. The JSON template is the single saved representation.
+The node and saved queries share `restoreWorkflowEventDraft`. The node
+infers custom types from comparisons and validates the resulting draft
+with the same fixed metadata types as the form, including numeric run
+duration. The generated query must match the original before editing.
+Unsupported templates and cursor queries stay editable as JSON. The
+node uses the Object node's interpolation rules for inline variables.
+A connected whole-query object bypasses interpolation.
+See the [node reference](../../packages/docs/docs/node-reference/query-workflow-events.mdx)
+for the input format and a Code node example.
+
+The JSON editor and optional Query object port accept the same definition.
+`workflow-events/query.ts` resolves `last` once, adds any `source` and
+`projectId` scope to the filter and rejects summary fields. Omit an
+unused scope. Explicit blank scopes fail so an empty input cannot remove
+a restriction. The normalized definition has a 64 KiB budget independent
+of pagination. The internal request allows another 5 KiB for the cursor
+and page controls. The event store applies validation, read admission,
+deadlines and cursor checks.
+The node follows up to 100 rows per request, stopping at the requested
+`limit` (default and maximum 10,000) or after a page brings serialized rows
+to at least 12 MiB. Each page adds at most 4 MiB of row data. **Has more**
+and **Next query** expose the continuation with fixed bounds and the cursor
+carrying any run snapshot. Each page must contain object rows and either
+a null continuation or a new cursor after at least one row. Omit the cursor
+on the first request. Reject an empty cursor to avoid replaying page one.
+
+**Error behavior → Catch all query failures** (`catchQueryFailures`) defaults
+to false, including when missing on a saved graph. By default the node throws
+and exposes only its three result ports. When enabled, a failure returns a
+string on `error` and excludes all three result ports. Success excludes
+`error`, including empty matches. Preserve cancellation and discard earlier
+pages on failure. Thrown errors and the Error output share the same message,
+including the page number for read failures. Avoid echoing
+interpolated JSON, database diagnostics or stack traces into the graph.
+
+The internal query route forwards safe messages for invalid queries (400),
+busy readers (429), unavailable storage (503) and timeouts (504). The hosted
+worker receives the same messages over its existing read capability.
+
+Reading is independent of the recording switch. Keep the reader separate
+from the append capability. Editor execution uses `POST /internal/workflow-events/query`
+behind both proxy and executor credentials. Hosted execution uses the run's
+`workflowEventReader` directly or through the optional `workflowEventReads`
+worker capability. Neither browser execution nor an append-only host can read.
+An authored workflow can read across projects. Never forward arbitrary public
+request bodies into Query or expose the raw output in a public app. Use
+server-controlled scope and return only the intended analytics. Dashboard
+cards continue to use their own saved-definition and column restrictions.
+
 ## Ownership
 
 - Core `model/WorkflowEvents.ts` owns portable validation, producer admission,
-  operation identity and acknowledgement validation. `RecordWorkflowEventNode`
+  operation identity and acknowledgement validation. **Record workflow event**
+  keeps the serialized type `recordWorkflowEvent`. The editor displays the new
+  name for the previous default title without rewriting saved graphs or
+  historical event metadata. `RecordWorkflowEventNode`
   owns the node's ordinary outputs and nonfatal warning. The node belongs to
   the Debug picker section and uses the shared debug bug icon on its title.
 - Both Core `api/createProcessor.ts` and Node `createNodeProcessContext` forward
@@ -954,14 +1018,21 @@ release workflow and review qualification evidence before enabling writes.
 ## Verification
 
 The maintained gates are Core node tests, API `workflow-events*.test.ts`,
-`test:workflow-events-managed`, web `check:workflow-events` and the
-`workflow-events.spec.ts` editor CI selection. The managed suite owns a disposable
+`test:workflow-events-managed`, web `check:workflow-events` and the editor
+browser checks below. The managed suite owns a disposable
 PostgreSQL container and tests real commits, duplicate/changed reuse, lost
 acknowledgements, typed queries, byte/microsecond pagination, read cancellation,
 the editor adapter, an actual isolated worker, retention fencing and backup data.
 Retention checks cover legacy settings upgrade, invalid/stale saves, independence
 of reads from retention updates, bounded cleanup while recording is disabled, and
 Settings persistence after a browser reload.
+
+For Query workflow events, keep input validation, template substitution,
+UTF-8 batch limits, malformed pages and cancellation in the core and API unit
+suites. The managed suite verifies that authenticated editor reads resume a
+run-result snapshot, retained rows remain readable while recording is off,
+and an isolated worker can pass both events and caught failures to Code. An append-only worker must
+have no read method on either side of the service bridge.
 
 The API tests share a controlled reader fixture for ordinary queries and field
 discovery. They check retention changes, store replacement, and cancellation
@@ -1002,14 +1073,24 @@ applies to event counts. A distinct user can appear on multiple dates.
 
 ### Browser checks
 
-The editor CI shards include `workflow-event-dashboard.spec.ts` for the picker
-and independent previews. The dashboard cases in `rivet-web-app.spec.ts` check
-the generated client's bundled viewer, saved-period retry, access changes,
-paging, date controls, point labels, PNG download and chart preference after reload. Check that date changes cannot transfer
-a series selection to a new group that reuses the previous display ID.
-The published dashboard case in `api-profile.test.ts` covers the server's
-projection, access checks and rejection of client-supplied split, source
-and column changes.
+- `graph-call-path-node.spec.ts` exercises both Debug event nodes. Check the
+  builder's JSON values, canvas highlighting, cancellation and the optional
+  Error port across both query input modes. Use `openNodeTestProject` so
+  the seeded editor tab and the project tree agree when running a graph.
+- `workflow-events.spec.ts` covers the explorer, including its shared filter
+  controls, discovery, charts, access changes and downloads.
+- `workflow-event-dashboard.spec.ts` checks the builder picker, independent
+  graph and table previews, and chart preferences when switching reports.
+- The dashboard cases in `rivet-web-app.spec.ts` use the generated viewer.
+  They check saved-period retry, cancellation of queued reads on access loss,
+  paging, editable dates with a fixed split, labels, PNG download and chart
+  preferences after reload. A new group reusing a display ID must not inherit
+  the previous group's selection.
+- The published dashboard case in `api-profile.test.ts` uses 51 matching events
+  across two days. It checks that the cursor is bound to the date range, chart
+  totals include both pages, and saved filters exclude other projects and
+  sources. It also checks report projection, access and rejection of overrides
+  to the split, source or columns.
 
 Open Chart on a multi-page Events result. Verify one Summary request with
 the applied bounds and filters, including after paging back and adding a run

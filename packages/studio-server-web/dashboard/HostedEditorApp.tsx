@@ -20,6 +20,7 @@ import { hostedRivetProviders } from './hostedRivetProviders';
 import { useReconcileHostedProjectTitleAfterSave } from './useReconcileHostedProjectTitleAfterSave';
 import { subscribeToOtherHostedSurface } from './useHostedSurfaceDismiss';
 
+const WorkflowEventQueryBuilder = lazy(() => import('./WorkflowEventQueryBuilder'));
 const WorkflowEventDashboard = lazy(() => import('./WorkflowEventDashboard'));
 
 const HOSTED_FILE_MENU_VISIBLE_ITEMS = [
@@ -129,6 +130,7 @@ export const HostedEditorApp: FC = () => {
       ui={{
         ...HOSTED_RIVET_UI,
         workflowEvents: RIVET_WORKFLOW_EVENTS_AVAILABLE,
+        WorkflowEventQueryBuilder: RIVET_WORKFLOW_EVENTS_AVAILABLE ? WorkflowEventQueryBuilder : undefined,
         workflowEventDashboard: RIVET_WORKFLOW_EVENTS_AVAILABLE
           ? { path: '/api/workflow-events/dashboard', View: WorkflowEventDashboard }
           : undefined,

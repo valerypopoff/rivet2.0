@@ -95,6 +95,7 @@ export const BUILT_IN_NODE_DOCUMENTATION_SLUGS: Record<DocumentedBuiltInNodeType
   readDirectory: 'read-directory',
   readFile: 'read-file',
   recordWorkflowEvent: 'record-event',
+  queryWorkflowEvents: 'query-workflow-events',
   referencedGraphAlias: 'referenced-graph-alias',
   replaceDataset: 'replace-dataset',
   reportProgress: 'report-progress',

@@ -397,6 +397,7 @@ const sidebars = {
         'node-reference/project-name',
         'node-reference/ai-cost',
         'node-reference/record-event',
+        'node-reference/query-workflow-events',
       ],
     },
   ],

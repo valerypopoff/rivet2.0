@@ -5,13 +5,14 @@ import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { compileEventQuery, parseEventQueryDefinition } from '../workflow-events/query.js';
+import { compileEventQuery, nodeQuery, parseEventQueryDefinition } from '../workflow-events/query.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from '../workflow-events/outcome-view.js';
 import { legacyWorkflowEventRetentionDays } from '../workflow-events/config.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import type { RootRunCompletion } from '@valerypopoff/rivet2-node';
 import type { Pool } from 'pg';
-import { WorkflowEventStore } from '../workflow-events/store.js';
+import { EventBusyError, WorkflowEventStore } from '../workflow-events/store.js';
+import { readWorkflowEventPage } from '../workflow-events/node-reader.js';
 import {
   isWorkflowEventRecordingEnabled,
   readWorkflowEventSettings,
@@ -41,6 +42,31 @@ const base: WorkflowEventQuery = {
   to: new Date(now).toISOString(),
   mode: 'events',
 };
+test('node queries require raw events, one time range and nonempty scope values', () => {
+  for (const change of [{ projectId: '' }, { source: '  ' }])
+    assert.throws(() => nodeQuery({ ...base, ...change }), /source|projectId/);
+  for (const change of [{ mode: 'summary' }, { groupBy: [] }, { metric: 'count' }, { outcomeView: 'snapshot' }])
+    assert.throws(() => nodeQuery({ ...base, ...change }), /raw Events/);
+  assert.throws(() => nodeQuery({}), /from and to.*ISO/);
+  assert.throws(() => nodeQuery({ ...base, cursor: '' }), /Invalid cursor.*Next query/);
+  assert.throws(() => nodeQuery({ ...base, filter: { field: 'secret-value' } }), /Invalid filter.*operator/);
+  assert.throws(() => nodeQuery({ ...base, timeBucket: { unit: 'day' } }), /timeBucket.*timeZone/);
+  const last = { amount: 1, unit: 'hours' };
+  for (const change of [{ from: base.from }, { to: base.to }, { cursor: 'next' }])
+    assert.throws(() => nodeQuery({ last, ...change }), /either last/);
+});
+
+test('node pagination leaves space for the server cursor without enlarging the query budget', () => {
+  const query = {
+    ...base,
+    filter: { field: { kind: 'metadata', name: 'eventName' }, operator: 'in', value: Array(8).fill('a'.repeat(8000)) },
+  };
+  const page = nodeQuery(query);
+  const cursor = 'a'.repeat(4096);
+  assert.deepEqual(nodeQuery({ ...page, cursor }), { ...page, cursor });
+  assert.throws(() => nodeQuery({ ...query, projectId: 'x'.repeat(2000) }), /64 KiB/);
+});
+
 test('analytics limits the source, field types, interval and statistic before execution or save', () => {
   const field = { kind: 'data', path: ['a.b', 'field with spaces'] };
   const query = {
@@ -116,7 +142,11 @@ const event = {
 };
 test('event query rejects invalid ranges, deep or excessive filters and malformed cursors', () => {
   const rule = { field: { kind: 'data', path: ['a'] }, operator: 'eq', value: 1 };
+  const group = (child: unknown) => ({ combinator: 'and', rules: [child] });
+  const deepest = group(group(group(group(rule))));
+  parseEventQueryDefinition({ ...base, filter: deepest });
   for (const input of [
+    { ...base, filter: group(deepest) },
     null,
     { ...base, from: base.to },
     { ...base, from: base.to, to: base.from },
@@ -476,6 +506,30 @@ test('cancelling during database setup cannot start a new event write', async ()
   assert.equal(result.error?.outcome, 'rejected');
   assert.equal(store.writes.active, 0);
   assert.equal(store.writes.bytes, 0);
+});
+
+test('node readers distinguish busy, timed out and unavailable storage without exposing database errors', async (t) => {
+  await withMemoryAppSettings(async () => {
+    const store = getWorkflowEventStore();
+    const signal = new AbortController().signal;
+    for (const [failure, status, guidance] of [
+      [new EventBusyError('private admission details'), 429, /try again/i],
+      [Object.assign(new Error('private SQL'), { code: '57014' }), 504, /shorter time range/],
+      [new Error('private database address'), 503, /administrator/],
+    ] as const) {
+      const read = t.mock.method(store, 'query', async () => {
+        throw failure;
+      });
+      await assert.rejects(readWorkflowEventPage(base, signal), (error) => {
+        assert.ok(error instanceof Error && 'status' in error);
+        assert.equal(error.status, status);
+        assert.match(error.message, guidance);
+        assert.doesNotMatch(error.message, /private/);
+        return true;
+      });
+      read.mock.restore();
+    }
+  });
 });
 
 test('runtime policy failures stay nonfatal and unexpected store failures remain unconfirmed', async (t) => {

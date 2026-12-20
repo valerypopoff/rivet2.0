@@ -104,10 +104,68 @@ const schema = z.strictObject({
   distinctField: eventFieldSchema.optional(),
   groupBy: z.array(eventFieldSchema).max(2).optional(),
   limit: z.number().int().min(1).max(100).optional(),
-  cursor: z.string().max(4096).optional(),
+  cursor: z.string().min(1).max(4096).optional(),
 });
+
+// A continuation adds a cursor (up to 4096 characters) and its JSON envelope.
+export const nodeQueryRequestLimit = 69 * 1024;
+
+export function nodeQuery(input: Record<string, unknown>) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    Buffer.byteLength(JSON.stringify(input)) > nodeQueryRequestLimit
+  )
+    throw new EventQueryError('Provide a workflow event query object of at most 64 KiB.');
+  const { last, projectId, source, mode = 'events', ...query } = input;
+  if (
+    mode !== 'events' ||
+    'metric' in query ||
+    'groupBy' in query ||
+    'distinctField' in query ||
+    'outcomeView' in query
+  )
+    throw new EventQueryError('Query workflow events accepts raw Events queries only.');
+  const validScope = (value: unknown): value is string | undefined =>
+    value === undefined || (typeof value === 'string' && !!value.trim());
+  if (!validScope(projectId) || !validScope(source))
+    throw new EventQueryError('Use nonempty strings for source and projectId or omit them.');
+  if (last !== undefined) {
+    const period = savedLookback.safeParse(last);
+    if (!period.success || !period.data || 'from' in query || 'to' in query || 'cursor' in query)
+      throw new EventQueryError(
+        'Use either last with a positive whole number of hours, days, weeks or months, or fixed from and to dates. A cursor requires fixed dates.',
+      );
+    const now = Date.now();
+    query.from = eventLookbackStart(period.data, now)!.toISOString();
+    query.to = new Date(now).toISOString();
+  }
+  const scoped = scopeEventQuery(parseEventQueryDefinition({ ...query, mode }), { source, projectId });
+  // Check the fixed definition once scoped, independent of page size and cursor.
+  if (Buffer.byteLength(JSON.stringify({ ...scoped, cursor: undefined, limit: undefined })) > 65536)
+    throw new EventQueryError('Workflow event query exceeds 64 KiB.');
+  return scoped;
+}
+
+/** Add the two scope controls without changing the meaning of an OR group. */
+export function scopeEventQuery(query: WorkflowEventQuery, scope: { projectId?: string; source?: string }) {
+  const controls: WorkflowEventFilter[] = [];
+  for (const name of ['source', 'projectId'] as const)
+    if (scope[name]) controls.push({ field: { kind: 'metadata', name }, operator: 'eq', value: scope[name] });
+  if (!controls.length) return query;
+  const { filter } = query;
+  const rules = filter && 'rules' in filter && filter.combinator === 'and' ? filter.rules : filter ? [filter] : [];
+  return { ...query, filter: { combinator: 'and' as const, rules: [...rules, ...controls] } };
+}
+
 export class EventQueryError extends Error {
-  readonly status = 400;
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+  }
 }
 export const utcTimeSql = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 export const eventTimeSql = utcTimeSql('recorded_at');
@@ -174,7 +232,34 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
   };
   if (input && typeof input === 'object' && 'filter' in input && input.filter) walk(input.filter, 0);
   const parsed = schema.safeParse(input);
-  if (!parsed.success) throw new EventQueryError('Invalid event query. Check its fields, operators and values.');
+  if (!parsed.success) {
+    // Give actionable advice without reflecting filter values or raw validation details.
+    const issue = parsed.error.issues[0]!;
+    switch (issue.path[0]) {
+      case 'from':
+      case 'to':
+        throw new EventQueryError(
+          'Provide both from and to as ISO timestamps with a time zone, such as 2026-01-01T00:00:00Z.',
+        );
+      case 'timeBucket':
+        throw new EventQueryError(
+          'Check the timeBucket unit and timeZone. Use a time zone such as UTC or Asia/Tbilisi.',
+        );
+      case 'eventName':
+        throw new EventQueryError('Use an eventName of 1 to 128 characters or omit it to match all events.');
+      case 'filter':
+        throw new EventQueryError(
+          'Invalid filter. Check each field path, operator and value type. For groups, set combinator to "and" or "or" and provide at least one rule.',
+        );
+      case 'cursor':
+        throw new EventQueryError('Invalid cursor. Use the unchanged Next query object or start a new query.');
+      case 'includeRunMetadata':
+        throw new EventQueryError('Set includeRunMetadata to true or false.');
+    }
+    if (issue.code === 'unrecognized_keys')
+      throw new EventQueryError('Unknown query property. Check the names of the top-level query fields.');
+    throw new EventQueryError('Invalid event query. Check its fields, operators and values.');
+  }
   const q = parsed.data;
   const checkRunFields = (item: WorkflowEventFilter): void => {
     if ('rules' in item) {
@@ -206,7 +291,8 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
 }
 
 export function checkEventRange(q: Pick<WorkflowEventQuery, 'from' | 'to'>): void {
-  if (!isWorkflowEventRange(q.from, q.to)) throw new EventQueryError('Choose a valid date range.');
+  if (!isWorkflowEventRange(q.from, q.to))
+    throw new EventQueryError('Choose a valid date range. The from timestamp must be earlier than to.');
 }
 
 export function sqlEventField(f: WorkflowEventField, param: (value: unknown) => string, alias = ''): string {
@@ -308,7 +394,9 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: { sna
       try {
         cursor = cursorSchema.parse(JSON.parse(Buffer.from(q.cursor, 'base64url').toString()));
       } catch {
-        throw new EventQueryError('Invalid or mismatched event cursor.');
+        throw new EventQueryError(
+          'Invalid or mismatched event cursor. Use the unchanged Next query object or start a new query.',
+        );
       }
       filters.push(`(recorded_at,event_id) < (${param(cursor.time)}::timestamptz,${param(cursor.id)}::uuid)`);
     }

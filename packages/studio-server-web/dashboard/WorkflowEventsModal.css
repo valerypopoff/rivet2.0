@@ -376,3 +376,61 @@
 .workflow-event-run-result.no-final-result {
   color: #f4c36d;
 }
+
+[data-testid='workflow-events-modal--body']:has(.event-query-builder) {
+  padding: 0;
+}
+.event-query-builder > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid #ffffff1a;
+}
+.event-query-builder > header h2 {
+  font-size: 22px;
+  margin: 0;
+}
+.event-query-builder > header button {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 24px;
+  cursor: pointer;
+}
+.event-query-builder > header button:hover {
+  background: #ffffff14;
+}
+.event-query-builder .workflow-events-controls:first-child {
+  margin-top: 0;
+}
+.event-query-builder .workflow-events-controls label.query-run-fields {
+  flex-direction: row;
+  align-items: center;
+  min-height: var(--workflow-event-control-height);
+}
+.event-query-builder .query-run-fields input[type='checkbox'] {
+  height: 16px;
+  width: 16px;
+  accent-color: var(--primary);
+}
+.event-query-builder pre {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--grey-dark, #191b20);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.event-query-builder .query-builder-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid #ffffff1a;
+  padding: 12px 18px;
+}

@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "catalogFingerprint": "fnv1a64:2a858e5a9fd391c9",
+  "catalogFingerprint": "fnv1a64:e017e17dfa4b98bd",
   "entries": [
     {
       "authoringChoiceId": "registered:abortGraph",
@@ -1779,6 +1779,21 @@
       }
     },
     {
+      "authoringChoiceId": "registered:queryWorkflowEvents",
+      "nodeType": "queryWorkflowEvents",
+      "displayName": "Query workflow events",
+      "description": "Query workflow events returns matching events as an array of objects, newest first. Use it for custom analytics in a Code node. Choose Add node → Debug → Query workflow events in the Rivet Server editor and run with Node . Retained events remain readable when event recording is off.",
+      "aliases": [],
+      "capabilities": {
+        "createWithDefaults": true,
+        "inspectSafeProjection": false,
+        "resolvePorts": true,
+        "configureSettings": false,
+        "editLinkedPrefabInstance": false
+      },
+      "settings": []
+    },
+    {
       "authoringChoiceId": "registered:raceInputs",
       "nodeType": "raceInputs",
       "displayName": "Race Inputs",
@@ -1871,8 +1886,8 @@
     {
       "authoringChoiceId": "registered:recordWorkflowEvent",
       "nodeType": "recordWorkflowEvent",
-      "displayName": "Record event",
-      "description": "Record event stores a named JSON object in Rivet Server's workflow event history. Use it for lightweight business statistics, such as counting distinct users by workflow type over a date range. You do not need to create tables or primary keys. The node requires Rivet Server with Event recording enabled in Settings → Workflow events (select Save ) and Node execution. It works in server endpoints, web app actions, schedules, evaluations and Server editor runs. Browser and standalone execution return an unsupported environment warning without saving anything.",
+      "displayName": "Record workflow event",
+      "description": "Record workflow event stores a named JSON object in Rivet Server's workflow event history. Use it for lightweight business statistics, such as counting distinct users by workflow type over a date range. You do not need to create tables or primary keys. The node requires Rivet Server with Event recording enabled in Settings → Workflow events (select Save ) and Node execution. It works in server endpoints, web app actions, schedules, evaluations and Server editor runs. Browser and standalone execution return an unsupported environment warning without saving anything.",
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,

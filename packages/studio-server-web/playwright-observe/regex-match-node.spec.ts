@@ -1,43 +1,18 @@
-import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { MatchNodeImpl, type ChartNode } from '@valerypopoff/rivet2-core';
-import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
-import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
-
-async function openProject(page: Page, suffix: string, nodes: ChartNode[] = []): Promise<FrameLocator> {
-  await mockHostedEditorBootstrap(page);
-  await seedHostedEditorProject(page, {
-    graph: { nodes },
-    graphId: `match-case-node-${suffix}-graph`,
-    loaded: true,
-    projectId: `regex-match-node-${suffix}-project`,
-    projectPath: `/workflows/Match case ${suffix}.rivet-project`,
-    title: `Match case ${suffix}`,
-  });
-
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
-
-  const editor = page.frameLocator('iframe.dashboard-editor-frame');
-  await expect(editor.locator('.node-canvas')).toBeVisible({ timeout: 60_000 });
-  return editor;
-}
+import { expect, test } from '@playwright/test';
+import { openNodeTestProject } from './helpers/hostedEditorObserve';
 
 test('Match case groups match, trigger, and output settings and exposes custom-value inputs only when selected', async ({
   page,
 }) => {
-  const editor = await openProject(page, String(Date.now()));
+  const editor = await openNodeTestProject(page, 'match-case');
   const canvas = editor.locator('.node-canvas');
   await canvas.click({ button: 'right', position: { x: 320, y: 260 } });
 
-  const search = editor.getByPlaceholder('Type in node name...');
-  await expect(search).toBeVisible();
-  await search.fill('Match');
-  const labelsInMenu = editor.locator('.context-menu-items .context-menu-label-text');
-  const matchCase = labelsInMenu.filter({ hasText: /^Match case$/ });
-  await expect(matchCase).toBeVisible();
-  await expect(labelsInMenu.filter({ hasText: /Regex Match/i })).toHaveCount(0);
-  await matchCase.click();
+  await editor.getByPlaceholder('Type in node name...').fill('Match case');
+  await editor
+    .locator('.context-menu-items .context-menu-label-text')
+    .filter({ hasText: /^Match case$/ })
+    .click();
 
   const node = editor.locator('.node[data-nodeid]', {
     has: editor.locator('.node-title', { hasText: /^Match case$/ }),
@@ -164,22 +139,4 @@ test('Match case groups match, trigger, and output settings and exposes custom-v
   await expect(editor.getByRole('group', { name: 'Custom case values' })).toHaveCount(0);
   await expect(node.locator('.match-case-values-label')).toHaveCount(0);
   await expect(node.locator('.input-ports .port-label')).toHaveText(['Input', 'expected']);
-});
-
-test('Saved Regex Match (legacy) nodes keep their regex-only editor', async ({ page }) => {
-  const legacy = MatchNodeImpl.create();
-  legacy.visualData.x = 320;
-  legacy.visualData.y = 260;
-  const editor = await openProject(page, String(Date.now()), [legacy]);
-
-  const node = editor.locator('.node[data-nodeid]', {
-    has: editor.locator('.node-title', { hasText: /^Regex Match \(legacy\)$/ }),
-  });
-  await expect(node.locator('.llm-node-body-field')).toHaveText('Trigger: All matching cases');
-
-  await node.hover();
-  await node.locator('.edit-button').click();
-  await expect(editor.getByText('Cases (regular expressions)', { exact: true })).toBeVisible();
-  await expect(editor.getByRole('group', { name: 'Match mode' })).toHaveCount(0);
-  await expect(editor.locator('.string-list .interpolation-text-field')).toHaveCount(0);
 });

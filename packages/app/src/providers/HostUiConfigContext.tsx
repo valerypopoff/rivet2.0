@@ -9,6 +9,7 @@ export type RivetAppHostCapability = 'aiAssist' | 'aiGraphBuilder' | 'recordings
 export type RivetAppHostUiConfig = {
   /** Server-only node availability; event writes still require the server's saved recording setting. */
   workflowEvents?: boolean;
+  WorkflowEventQueryBuilder?: FC<{ query: string; onApply: (query: string) => void; onClose: () => void }>;
   workflowEventDashboard?: {
     path: string;
     View: FC<{ path: string; component: Extract<UiGraphComponent, { type: 'eventTable' | 'eventChart' }> }>;

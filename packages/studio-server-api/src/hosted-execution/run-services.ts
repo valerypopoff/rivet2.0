@@ -46,6 +46,7 @@ export class RunServices {
       health: !!runtime.llmProfileHealthStore,
       references: !!runtime.projectReferenceLoader,
       subgraphs: !!runtime.subgraphProjectLoader,
+      ...(runtime.workflowEventReader ? { workflowEventReads: true } : {}),
       ...(runtime.appendWorkflowEvent ? { workflowEvents: true } : {}),
       ...(runtime.storedValueStore ? { storedValues: true } : {}),
       ...(runtime.callParent ? { parentCalls: true } : {}),
@@ -60,6 +61,11 @@ export class RunServices {
         : {}),
     };
     this.#add('runtime.prepare', prepareRuntimeLibrariesForExecution);
+    const reader = runtime.workflowEventReader;
+    if (reader) {
+      const signal = runtime.abortSignal ?? new AbortController().signal;
+      this.#add('events.query', (query: Record<string, unknown>) => reader(query, signal));
+    }
     if (runtime.appendWorkflowEvent) this.#add('events.append', runtime.appendWorkflowEvent);
     this.#add('capture.begin', (createdAt?: string) => {
       if (!this.#captureOpen) throw new Error('Recording handoff owner is closed.');

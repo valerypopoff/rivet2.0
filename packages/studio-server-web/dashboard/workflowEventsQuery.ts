@@ -423,16 +423,19 @@ export function captureWorkflowEventQuery(
   };
 }
 
-export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['definition']) {
-  const { query } = definition;
+export function restoreWorkflowEventDraft({
+  query,
+  source,
+  projectId,
+}: Pick<SavedWorkflowEventQuery['definition'], 'query' | 'source' | 'projectId'>): WorkflowEventQueryDraft {
   const restored = query.filter ? restoreEventFilter(query.filter, encodeEventField) : undefined;
-  const draft: WorkflowEventQueryDraft & { columns: string[] } = {
+  return {
     from: query.from,
     to: query.to,
     ...(query.timeBucket && { timeBucket: query.timeBucket }),
     eventName: query.eventName ?? '',
-    source: definition.source,
-    projectId: definition.projectId,
+    source,
+    projectId,
     mode: query.mode,
     metric: query.metric ?? 'count',
     distinct: query.distinctField ? encodeEventField(query.distinctField) : '',
@@ -441,6 +444,12 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
       query.groupBy?.[1] ? encodeEventField(query.groupBy[1]) : '',
     ],
     filters: restored && 'rules' in restored ? restored : { combinator: 'and', rules: restored ? [restored] : [] },
+  };
+}
+
+export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['definition']) {
+  const draft = {
+    ...restoreWorkflowEventDraft(definition),
     columns: definition.columns.map(encodeEventColumn),
   };
   const fields = definition.fieldTypes.map(({ field, type }) => {

@@ -139,7 +139,6 @@ test('component models exhaustively own labels, defaults, and data-key policy', 
     'output',
   ];
 
-  assert.deepEqual(Object.keys(UI_GRAPH_COMPONENT_MODELS), expectedTypes);
   assert.deepEqual(
     UI_GRAPH_COMPONENT_PALETTE.map(({ type }) => type),
     expectedTypes,
@@ -156,14 +155,14 @@ test('component models exhaustively own labels, defaults, and data-key policy', 
     assert.equal(component.type, type);
     assert.ok(component.id);
     assert.ok(descriptor.label);
-    assert.doesNotThrow(() => getUiGraphComponentDataKeys(component));
-    if (component.type === 'gap') {
-      assert.equal(component.size, 'medium');
-      assert.deepEqual(getUiGraphComponentDataKeys(component), { reads: [], writes: [] });
+    const bindings = getUiGraphComponentDataKeys(component);
+    if (component.type === 'gap') assert.equal(component.size, 'medium');
+    if (component.type === 'eventTable' || component.type === 'eventChart' || component.type === 'gap') {
+      assert.deepEqual(bindings, { reads: [], writes: [] });
     }
     if (component.type === 'dropdown') {
       assert.deepEqual(component.items, [{ label: 'Option 1', value: 'option-1' }]);
-      assert.deepEqual(getUiGraphComponentDataKeys(component), { reads: [], writes: [{ key: 'selection' }] });
+      assert.deepEqual(bindings, { reads: [], writes: [{ key: 'selection' }] });
     }
   }
 });

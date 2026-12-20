@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 import { WorkflowEventStore } from '../workflow-events/store.js';
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 
-test('internal event writes require both trusted credentials before parsing and retain caller deadline', async () => {
+test('internal event reads and writes require both credentials before parsing, and writes retain the caller deadline', async () => {
   const previous = process.env.RIVET_KEY;
   process.env.RIVET_KEY = 'workflow-events-test-key';
   let calls = 0;
@@ -31,14 +31,15 @@ test('internal event writes require both trusted credentials before parsing and 
       { 'x-rivet-proxy-auth': getExpectedProxyAuthToken() },
       { 'x-rivet-executor-auth': getExpectedExecutorAuthToken() },
     ];
-    for (const headers of unauthorized) {
-      const response = await fetch(`${server.baseUrl}/internal/workflow-events`, {
-        method: 'POST',
-        headers: { ...headers, 'content-type': 'application/json' },
-        body: '{invalid',
-      });
-      assert.equal(response.status, 403);
-    }
+    for (const path of ['', '/query'])
+      for (const headers of unauthorized) {
+        const response = await fetch(`${server.baseUrl}/internal/workflow-events${path}`, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: '{invalid',
+        });
+        assert.equal(response.status, 403);
+      }
     assert.equal(calls, 0);
     const response = await fetch(`${server.baseUrl}/internal/workflow-events`, {
       method: 'POST',
@@ -143,7 +144,7 @@ test('event reads accept historical and future date filters and return empty mat
   }
 });
 
-test('an unqualified release rejects Combine and discovery without opening event storage', async () => {
+test('an unqualified release rejects Combine queries, discovery and dashboard previews before opening storage', async () => {
   const app = express();
   let storeReads = 0;
   app.use(
@@ -155,13 +156,17 @@ test('an unqualified release rejects Combine and discovery without opening event
   );
   const server = await listenTestServer(createServer(app));
   try {
-    for (const name of ['query', 'fields']) {
+    for (const [name, body] of [
+      ['query', { mode: 'combine' }],
+      ['fields', { mode: 'combine' }],
+      ['dashboard', { type: 'eventChart', saved: { kind: 'combine', id: '00000000-0000-4000-8000-000000000001' } }],
+    ] as const) {
       const r = await fetch(server.baseUrl + '/api/workflow-events/' + name, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: 'combine' }),
+        body: JSON.stringify(body),
       });
-      assert.equal(r.status, 400);
+      assert.equal(r.status, 400, name);
     }
     assert.equal(storeReads, 0);
   } finally {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Children, createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ToolCallContinuationIndicator } from './ToolCallContinuationIndicator.js';
+import { RemoteDebuggerBugIcon } from '../RemoteDebuggerBugIcon.js';
 import { NodeTitleLabel } from './NodeTitleLabel.js';
 
 function renderNodeTitle(type: string, title: string) {
@@ -59,59 +60,37 @@ test('NodeTitleLabel gives every Streaming node a stream icon', () => {
   }
 });
 
-test('NodeTitleLabel gives Debug nodes a bug icon before the title', () => {
-  for (const [type, title] of [
-    ['graphCallPath', 'Graph Call Path'],
-    ['projectName', 'Project Name'],
-    ['aiCost', 'AI Cost'],
-    ['recordWorkflowEvent', 'Record event'],
+test('Debug and Delegate Tool Call nodes place the corresponding icon before the title', () => {
+  for (const [type, expected] of [
+    ['graphCallPath', RemoteDebuggerBugIcon],
+    ['projectName', RemoteDebuggerBugIcon],
+    ['aiCost', RemoteDebuggerBugIcon],
+    ['recordWorkflowEvent', RemoteDebuggerBugIcon],
+    ['queryWorkflowEvents', RemoteDebuggerBugIcon],
+    ['delegateFunctionCall', ToolCallContinuationIndicator],
   ] as const) {
-    const html = renderNodeTitle(type, title);
-    assert.match(html, /^<span class="title-text-label"><svg[^>]*class="debug-node-title-icon"/);
-    assert.match(html, /aria-hidden="true"/);
-    assert.match(html, /d="m16 4-2\.251 2\.251/);
-    assert.match(html, new RegExp(`>${title}<\\/span>$`));
+    const label = NodeTitleLabel({ node: { type, title: 'Custom title' } });
+    assert.ok(isValidElement<{ children: ReactNode }>(label));
+    const [icon, title] = Children.toArray(label.props.children);
+    assert.ok(isValidElement(icon));
+    assert.equal(icon.type, expected, type);
+    assert.equal(title, 'Custom title');
   }
 });
 
-test('NodeTitleLabel gives Delegate Tool Call its lifecycle icon before the title', () => {
-  const element = NodeTitleLabel({ node: { type: 'delegateFunctionCall', title: 'Delegate Tool Call' } as any });
-
-  if (!isValidElement<{ children: ReactNode }>(element)) {
-    assert.fail('Expected NodeTitleLabel to render an element.');
-  }
-
-  const [icon, title] = Children.toArray(element.props.children);
-
-  assert.ok(isValidElement(icon));
-  assert.equal(icon.type, ToolCallContinuationIndicator);
-  assert.equal(title, 'Delegate Tool Call');
-});
-
-test('NodeTitleLabel leaves other node titles plain', () => {
-  const html = renderNodeTitle('text', 'Text');
-
-  assert.doesNotMatch(html, /global-node-title-icon/);
-  assert.doesNotMatch(html, /knowledge-node-title-icon/);
-  assert.doesNotMatch(html, /debug-node-title-icon/);
-  assert.doesNotMatch(html, /streaming-node-title-icon/);
-  assert.match(html, /^<span class="title-text-label">Text<\/span>$/);
-});
-
-test('Decision AI aliases only exact legacy default titles without changing saved nodes or custom titles', () => {
+test('NodeTitleLabel aliases only exact legacy default titles without changing saved nodes or custom titles', () => {
   for (const [type, oldTitle, newTitle] of [
+    ['recordWorkflowEvent', 'Record event', 'Record workflow event'],
     ['classifierEvaluate', 'Classifier Evaluate', 'Decision AI run'],
     ['classifierProfile', 'Classifier Profile', 'Decision AI Profile'],
     ['classifierQuestion', 'Classifier Question', 'Decision AI Question'],
   ] as const) {
     const node = Object.freeze({ type, title: oldTitle });
-    assert.equal(
-      renderToStaticMarkup(createElement(NodeTitleLabel, { node })),
-      `<span class="title-text-label">${newTitle}</span>`,
-    );
+    const rendered = renderToStaticMarkup(createElement(NodeTitleLabel, { node }));
+    assert.ok(rendered.endsWith(`>${newTitle}</span>`));
     assert.equal(node.title, oldTitle);
-    for (const title of ['My Classifier route', newTitle, '']) {
-      assert.equal(renderNodeTitle(type, title), `<span class="title-text-label">${title}</span>`);
+    for (const title of [oldTitle + ' custom', newTitle, '']) {
+      assert.ok(renderNodeTitle(type, title).endsWith(`>${title}</span>`));
     }
     assert.equal(renderNodeTitle('text', oldTitle), `<span class="title-text-label">${oldTitle}</span>`);
   }

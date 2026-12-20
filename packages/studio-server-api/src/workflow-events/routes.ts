@@ -1,3 +1,5 @@
+import { readWorkflowEventPage } from './node-reader.js';
+import { EventQueryError, nodeQueryRequestLimit } from './query.js';
 import { dashboardCatalog, previewSelection, readDashboard } from './dashboard.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
@@ -79,6 +81,23 @@ export function createInternalWorkflowEventsRouter(append = createServerWorkflow
     }
     next();
   });
+  router.post(
+    '/query',
+    json({ limit: nodeQueryRequestLimit, strict: true }),
+    asyncHandler(async (req, res) => {
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      res.set('Cache-Control', 'no-store');
+      try {
+        const page = await readWorkflowEventPage(req.body, controller.signal);
+        if (!controller.signal.aborted) res.json(page);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (!(error instanceof EventQueryError)) throw error;
+        res.status(error.status).json({ message: error.message });
+      }
+    }),
+  );
   router.post('/complete', json({ limit: '16kb', strict: true }), (req, res, next) => {
     const owner = new AbortController();
     const closed = () => {

@@ -909,10 +909,16 @@ definition, output type, filters, columns, and time split. Responses are
 App access grants no access to the catalog or the general query API.
 
 The Server editor Node executor writes through `/internal/workflow-events`
-using both existing executor and trusted-proxy credentials, checked before
-body parsing. API-hosted runs use their bound service capability without an
-HTTP round trip. Browser processors have no append capability. Event input
-cannot choose server-owned source/provenance or replace authentication.
+and reads through `/internal/workflow-events/query`. Both require executor
+and trusted-proxy credentials before parsing the body. API-hosted runs use
+separate read and append capabilities without an HTTP round trip. Browser
+processors have neither. Event input cannot choose write provenance.
+
+[Query workflow events](workflow-events.md#query-workflow-events-node) runs
+with the workflow's server access, including events from other projects.
+The workflow author controls what an endpoint or app can retrieve. Keep
+project and source restrictions in trusted graph logic, validate dynamic
+values and return only the intended projection to callers.
 
 ## Workflow execution auth
 

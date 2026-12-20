@@ -24,6 +24,15 @@ export type ObjectNodeData = {
   jsonTemplate: string;
 };
 
+/** Bound canvas rendering without parsing or rewriting interpolation tokens. */
+export function jsonTemplatePreview(template: string): string {
+  return template
+    .split('\n', 15)
+    .map((line) => (line.length > 1000 ? line.slice(0, 1000) + '...' : line))
+    .join('\n')
+    .trim();
+}
+
 const DEFAULT_JSON_TEMPLATE = `{
   "key": "{{input}}"
 }`;

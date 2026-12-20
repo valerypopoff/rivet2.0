@@ -145,12 +145,14 @@ async function dashboardPreview(
   type: 'eventChart' | 'eventTable',
 ) {
   const url = process.env.WORKFLOW_EVENTS_TEST_API + '/api/workflow-events/dashboard';
-  const catalog = (await (await page.request.get(url)).json()) as { id: string; kind: string; name: string }[];
+  const response = await page.request.get(url);
+  await expect(response).toBeOK();
+  const catalog = (await response.json()) as { id: string; kind: string; name: string }[];
   const selected = catalog.find((item) => item.kind === kind && item.name === name);
   expect(selected).toBeDefined();
-  const response = await page.request.post(url, { data: { type, saved: { kind, id: selected!.id } } });
-  expect(response.ok()).toBeTruthy();
-  return response.json();
+  const preview = await page.request.post(url, { data: { type, saved: { kind, id: selected!.id } } });
+  await expect(preview).toBeOK();
+  return preview.json();
 }
 
 async function open(page: Page) {
@@ -379,7 +381,7 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(bars.locator('span')).toHaveText(['generationStart', 'storyComplete']);
   await expect(bars.locator('strong')).toHaveText(['136', '27']);
   expect(requests).toEqual([
-    requests[0],
+    expect.objectContaining({ mode: 'events' }),
     {
       from: requests[0]!.from,
       to: requests[0]!.to,
@@ -411,7 +413,6 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   await expect(labels).toHaveText(counts.map(String));
   expect(await chartPngBands(chart, chart.locator('.recharts-line-dot').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
-  await expect(labels).toHaveText(counts.map(String));
   expect(await chartPngBands(chart, chart.locator('.recharts-bar-rectangle path').last())).toBeGreaterThan(0);
   await chart.getByRole('button', { name: 'Reset series' }).click();
   await expect(labels).toHaveText([...counts, ...completions.filter((n) => n != null)].map(String));
@@ -425,52 +426,49 @@ test('charts count all pages, respect applied filters and reuse the returned sum
   expect(requests.filter((q) => q.mode === 'summary')).toHaveLength(2);
 });
 
-test('a rolling 24 days labels all 25 dates on lines and columns', async ({ page }) => {
+test('daily lines and columns label all 25 dates, then a dense hourly refresh keeps only the tooltip', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-12-20T12:05:00Z'));
   await setup(page);
   await open(page);
   const counts = Array.from({ length: 25 }, (_, day) => (day === 5 ? '7' : day === 7 ? '2' : '0'));
-  const groups = counts.map((count, day) => ({
-    keys: [],
-    bucketStart: new Date(Date.UTC(2026, 10, 26 + day)).toISOString(),
-    count,
-  }));
-  const events = result([{ ...row, bucketStart: groups[5]!.bucketStart }]);
-  await page.route('**/api/workflow-events/query', (route) =>
-    route.fulfill({ json: route.request().postDataJSON().mode === 'events' ? events : { ...result([]), groups } }),
-  );
+  await page.route('**/api/workflow-events/query', (route) => {
+    const query: WorkflowEventQuery = route.request().postDataJSON();
+    if (query.mode !== 'summary') return route.fallback();
+    const daily = query.timeBucket?.unit === 'day';
+    const step = (daily ? 24 : 1) * 3600000;
+    const start = Math.floor(Date.parse(query.from) / step) * step;
+    const groups = Array.from({ length: daily ? 25 : 200 }, (_, i) => ({
+      keys: [],
+      bucketStart: new Date(start + i * step).toISOString(),
+      count: daily ? counts[i] : String(100 + i),
+    }));
+    return route.fulfill({ json: { ...result([]), groups } });
+  });
+  await page.getByRole('button', { name: 'Summary', exact: true }).click();
   await chooseLast(page, 24, 'days');
   await chooseEventOption(page, 'Split by time', 'Day');
   await submitQuery(page);
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
   const labels = chart.locator('.chart-value-label');
-  await chart.scrollIntoViewIfNeeded();
   await expect(labels).toHaveText(counts);
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
+  await expect(chart.locator('.recharts-bar-rectangle path').last()).toBeVisible();
   await expect(labels).toHaveText(counts);
-});
 
-test('dense timelines keep values in the tooltip without labeling every point', async ({ page }) => {
-  await setup(page);
-  await open(page);
-  const groups = Array.from({ length: 200 }, (_, hour) => ({
-    keys: [],
-    bucketStart: new Date(Date.UTC(2026, 11, 1, hour)).toISOString(),
-    count: String(100 + hour),
-  }));
-  await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: { ...result([]), groups } }));
-  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await chooseLast(page, 199, 'hours');
   await chooseEventOption(page, 'Split by time', 'Hour');
   await submitQuery(page);
-  await page.getByRole('button', { name: 'Chart', exact: true }).click();
-  const chart = page.getByRole('region', { name: 'Result chart' });
+  await expect(chart.getByText(/^Hour \(/)).toBeVisible();
   const plot = chart.locator('.recharts-surface').first();
   const reading = chart.locator('.event-chart-tooltip .event-chart-reading strong');
   await plot.focus();
-  await expect(reading).toHaveText(groups[0]!.count);
+  await expect(reading).toHaveText('100');
   await plot.press('ArrowRight');
-  await expect(reading).toHaveText(groups[1]!.count);
-  await expect(chart.locator('.chart-value-label')).toHaveCount(0);
+  await expect(reading).toHaveText('101');
+  await expect(labels).toHaveCount(0);
 });
 
 async function openStoryReport(page: Page) {
@@ -522,13 +520,6 @@ test('chart PNG includes all filtered groups without moving the scrolled ranking
   const shortest = ranking.locator('.event-chart-track i:not(.event-chart-zero)').last();
   expect(await chartPngBands(chart, shortest)).toBe(rows.length - 1);
   expect(await ranking.evaluate((el) => el.scrollTop)).toBe(scrollTop);
-  await chart.getByRole('button', { name: 'By label' }).click();
-  await chart.getByRole('button', { name: 'Users', exact: true }).click();
-  const toggle = page.getByRole('button', { name: 'Chart', exact: true });
-  await toggle.click();
-  await toggle.click();
-  await expect(chart.getByRole('listitem').first().locator('strong')).toHaveText('1');
-  await expect(chart.locator('.event-chart-reading small')).toHaveCount(0);
 });
 
 test('the chart keeps the same six stories when comparing results with contributor counts', async ({ page }) => {

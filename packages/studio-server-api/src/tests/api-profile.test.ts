@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Pool } from 'pg';
-import type { UiComponentId, NodeId } from '@valerypopoff/rivet2-node';
+import type { UiComponentId, UiGraphComponent, NodeId } from '@valerypopoff/rivet2-node';
 import { mutationRequestText } from '../../../studio-server-shared/workflow-mutation-contract.js';
 import type { WorkflowFolderItem } from '../../../studio-server-shared/workflow-types.js';
 import { getActiveHttpExecutionCount } from '../active-http-executions.js';
@@ -1341,12 +1341,19 @@ function enableVisitorOAuth() {
   });
 }
 
-async function saveWebAppProject(name: string, graphs: [string, string][] = [[WEB_APP_TEST_UI_GRAPH_ID, name]]) {
+async function saveWebAppProject(
+  name: string,
+  {
+    graphs = [[WEB_APP_TEST_UI_GRAPH_ID, name]],
+    components,
+  }: { graphs?: [string, string][]; components?: UiGraphComponent[] } = {},
+) {
   const { storage, rivetNode } = managedFixture;
   await storage.initializeWorkflowStorage();
   const item = await storage.createWorkflowProjectItem('', name);
   const loaded = await storage.loadHostedProject(item.absolutePath);
   const project = createWebAppProjectWithUiGraphs(rivetNode, loaded.contents, graphs);
+  if (components) project.uiGraphs![WEB_APP_TEST_UI_GRAPH_ID]!.components = components;
   await storage.saveHostedProject({
     projectPath: item.absolutePath,
     contents: serializeWebAppProject(rivetNode, project),
@@ -1487,10 +1494,12 @@ test('public access opens only the published web app, isolates visitors and revo
   await withApiEnv(env, async () => {
     await enableVisitorOAuth();
     const { storage } = managedFixture;
-    const item = await saveWebAppProject('Public web app', [
-      [WEB_APP_TEST_UI_GRAPH_ID, 'Public'],
-      ['private-graph', 'Private'],
-    ]);
+    const item = await saveWebAppProject('Public web app', {
+      graphs: [
+        [WEB_APP_TEST_UI_GRAPH_ID, 'Public'],
+        ['private-graph', 'Private'],
+      ],
+    });
     const allowedEmails = ['member@example.com'];
     const published = await storage.publishWorkflowProjectWebApps(item.relativePath, [
       { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'open-app', allowedEmails: ['*@*', ...allowedEmails] },
@@ -1645,22 +1654,15 @@ test('public access opens only the published web app, isolates visitors and revo
 test('a published dashboard binds dates to the selected output and protects saved definitions', async () => {
   await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
     await enableVisitorOAuth();
-    const { storage, rivetNode } = managedFixture;
-    await storage.initializeWorkflowStorage();
-    const item = await storage.createWorkflowProjectItem('', 'Event dashboard');
-    const loaded = await storage.loadHostedProject(item.absolutePath);
-    const project = createWebAppProject(rivetNode, loaded.contents, 'Dashboard');
+    const { storage } = managedFixture;
     const saved = { id: randomUUID(), kind: 'query' } as const;
     const report = { id: randomUUID(), kind: 'report' } as const;
-    project.uiGraphs![WEB_APP_TEST_UI_GRAPH_ID]!.components = [
-      { id: 'visits' as UiComponentId, type: 'eventTable', saved },
-      { id: 'trend' as UiComponentId, type: 'eventChart', saved },
-      { id: 'depth' as UiComponentId, type: 'eventChart', saved: report },
-    ];
-    await storage.saveHostedProject({
-      projectPath: item.absolutePath,
-      contents: serializeWebAppProject(rivetNode, project),
-      datasetsContents: loaded.datasetsContents,
+    const item = await saveWebAppProject('Event dashboard', {
+      components: [
+        { id: 'visits' as UiComponentId, type: 'eventTable', saved },
+        { id: 'trend' as UiComponentId, type: 'eventChart', saved },
+        { id: 'depth' as UiComponentId, type: 'eventChart', saved: report },
+      ],
     });
     await storage.publishWorkflowProjectWebApps(item.relativePath, [
       { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'dashboard', allowedEmails: ['*@*'] },
@@ -1712,8 +1714,11 @@ test('a published dashboard binds dates to the selected output and protects save
     try {
       await pool.query(
         `INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
-        SELECT gen_random_uuid(),'2026-09-02T01:00:00Z',$1,gen_random_uuid()::text,src,proj,proj,'{}',jsonb_build_object('story',label,'user','secret-id')
-        FROM (VALUES ('game','published-endpoint','Blue'),('other','published-endpoint','Red'),('game','editor-server','Green'),('other','editor-server',NULL)) fixture(proj,src,label)`,
+        SELECT gen_random_uuid(), '2026-09-02T01:00:00Z'::timestamptz - (n-1)*interval '2 minutes',
+          $1, gen_random_uuid()::text, src, proj, proj, '{}', jsonb_build_object('story',label,'user','secret-id')
+        FROM (VALUES ('game','published-endpoint','Blue',51),('other','published-endpoint','Red',1),
+                     ('game','editor-server','Green',1),('other','editor-server',NULL,1)) fixture(proj,src,label,copies)
+        CROSS JOIN LATERAL generate_series(1,copies) n`,
         [eventName],
       );
       const url = server.baseUrl + '/apps/dashboard';
@@ -1740,30 +1745,48 @@ test('a published dashboard binds dates to the selected output and protects save
         { period: { ...period, to: period.from } },
         { filter: {} },
         { columns: ['user'] },
+        { cursor: 'page', componentId: 'trend' },
+        { cursor: 'page', period: { last: { amount: 1, unit: 'days' } } },
       ]) {
-        assert.equal((await post(override)).status, 400);
+        assert.equal((await post(override)).status, 400, JSON.stringify(override));
       }
-      const response = await post({});
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get('cache-control'), 'no-store');
-      assert.deepEqual(await response.json(), {
+      const read = async (body: Record<string, unknown>) => {
+        const response = await post(body);
+        assert.equal(response.status, 200, JSON.stringify(body));
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        return response.json();
+      };
+      const first = await read({});
+      const cursor = first.table.nextCursor;
+      assert.ok(cursor);
+      assert.equal(first.table.cells.length, 50);
+      assert.equal((await post({ cursor, period: { ...period, from: '2026-09-02T00:00:00Z' } })).status, 400);
+      assert.deepEqual(await read({ cursor }), {
         name: 'Visits',
         range: period,
-        table: { headers: ['Day (UTC)', 'Data: story'], cells: [['2026-09-02', 'Blue']], nextCursor: null },
+        table: { headers: ['Day (UTC)', 'Data: story'], cells: [['2026-09-01', 'Blue']], nextCursor: null },
       });
-      const trend = await (await post({ componentId: 'trend' })).json();
+      const trend = await read({ componentId: 'trend' });
       assert.deepEqual(trend.chart.bucket, { unit: 'day', timeZone: 'UTC' });
-      assert.equal(trend.chart.points[0].key, '0');
-      assert.equal(
-        trend.chart.points.reduce((sum: number, p: { value: number }) => sum + p.value, 0),
-        1,
+      // Both days include only the selected project and source, even beyond the first page.
+      assert.deepEqual(
+        trend.chart.points.map((p: { value: number }) => p.value),
+        [20, 31],
       );
-      const depth = await (await post({ componentId: 'depth', period: undefined })).json();
+      const depth = await read({ componentId: 'depth', period: undefined });
+      const groups: { key: string; label: string; value: number }[] = depth.chart.points;
+      assert.deepEqual(Object.fromEntries(groups.map(({ label, value }) => [label, value])), {
+        Blue: 51,
+        Green: 1,
+        Red: 1,
+      });
+      assert.equal(new Set(groups.map(({ key }) => key)).size, 3);
+      assert.ok(groups.every(({ key, label }) => !key.includes(label)));
       assert.equal(depth.chart.contributorLabel, 'Users');
-      assert.equal(depth.chart.points.length, 3);
       assert.match(depth.warning, /excluded/);
       assert.ok(!JSON.stringify(depth).includes('secret-id'));
-      const rolling = await (await post({ period: undefined })).json();
+      const rolling = await read({ period: undefined });
+      assert.deepEqual(rolling.last, { amount: 2, unit: 'days' });
       assert.equal(Date.parse(rolling.range.to) - Date.parse(rolling.range.from), 2 * 86400000);
       await writeSavedWorkflowEventQueries(
         { queries: [] },
