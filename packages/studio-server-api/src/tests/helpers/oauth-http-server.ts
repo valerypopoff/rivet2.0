@@ -10,6 +10,7 @@ import { getExpectedProxyAuthToken } from '../../auth.js';
 import { captureAppSettingsSnapshot } from '../../middleware/app-settings-snapshot.js';
 import { escapeHtml } from '../../ui-auth-utils.js';
 import {
+  addWebAppOAuthLogoutLink,
   getWebAppCurrentLogoutPath,
   renderWebAppAccessDeniedHtml,
   renderWebAppLoginRequiredHtml,
@@ -164,7 +165,12 @@ edge.get('/fixture/app', (req, res) => {
     res.status(403).send(renderWebAppAccessDeniedHtml(session.email, logout));
     return;
   }
-  res.send(`<h1>Private app</h1><a href="${escapeHtml(logout)}">Sign out</a>`);
+  res.send(
+    addWebAppOAuthLogoutLink(
+      '<!doctype html><body style="margin:0"><div id="app" style="height:100vh;overflow:auto"><h1>Private app</h1></div></body>',
+      logout,
+    ),
+  );
 });
 edge.get('/fixture/status', (req, res) => {
   const ui = readServerUiOAuthSession(req);

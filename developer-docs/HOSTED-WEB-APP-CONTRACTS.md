@@ -708,6 +708,11 @@ page unload, deleting that UI graph, and closing the project still abort its act
 Detached previews and hosted pages own their own controller and therefore start a
 fresh session when they are opened or reloaded.
 
+The web app root owns scrolling. The component surface fills at least the
+viewport and grows with its content so long pages keep the same 48px of
+space below the last component as above the first. This layout is shared by
+the builder preview and hosted pages in `UiGraphRendererStyles.ts`.
+
 The Chat header uses the shared icon-only styling for its overflow, pins, and
 search controls. Their hover and focus states change the icon color without
 adding a button-shaped background, while all three controls keep larger hit

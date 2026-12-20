@@ -21,11 +21,9 @@ type Page = { period?: Range | { last: NonNullable<EventPeriod['last']> }; curso
 const DashboardResult = memo(function DashboardResult({ result, scope }: { result: EventViewResult; scope: string }) {
   if ('chart' in result) {
     return (
-      <section className="event-chart" aria-label="Result chart">
-        <EventChartScope.Provider value={scope}>
-          <WorkflowEventChart chart={result.chart} webApp />
-        </EventChartScope.Provider>
-      </section>
+      <EventChartScope.Provider value={scope}>
+        <WorkflowEventChart chart={result.chart} webApp />
+      </EventChartScope.Provider>
     );
   }
   const { headers, cells } = result.table;

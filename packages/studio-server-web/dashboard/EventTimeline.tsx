@@ -103,7 +103,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
         <ResponsiveContainer width="100%" height={255} minWidth={0}>
           <ComposedChart
             data={data}
-            margin={{ top: labels.length ? 24 : 12, right: 14, bottom: 4, left: 0 }}
+            margin={{ top: labels.length ? 24 : 12, right: 14, bottom: 4, left: dates ? 0 : 16 }}
             accessibilityLayer
           >
             <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.1)" strokeDasharray="4 4" />
@@ -122,7 +122,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
               fontSize={11}
               tickLine={false}
               axisLine={false}
-              width={dates ? 140 : 62}
+              width={dates ? 140 : 'auto'}
               allowDecimals={dates || chart.points.some((point) => !Number.isInteger(point.value))}
               domain={dates ? ['dataMin', 'dataMax'] : ['auto', 'auto']}
               tickFormatter={(v: number) => (dates ? chartValue(v, true) : compact.format(v))}

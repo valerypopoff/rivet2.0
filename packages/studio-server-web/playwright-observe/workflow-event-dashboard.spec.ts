@@ -68,6 +68,11 @@ test('Workflow events offers independent graph and table components with live pr
   const chart = preview.getByRole('region', { name: 'Depth' });
   const first = chart.getByRole('listitem').first();
   await expect(first.locator('small')).toHaveText('Users · 4');
+  await first.click({ button: 'right' });
+  const download = chart.getByRole('menuitem', { name: 'Download PNG' });
+  await expect(download).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(download).toBeHidden();
 
   const centers = await chart
     .locator('form input[type=datetime-local], form button[type=submit]')

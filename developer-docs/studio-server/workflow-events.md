@@ -796,14 +796,21 @@ headers visible while scrolling. Column selection, detailed event payloads
 and analytics frequency shading stay in the explorer.
 Keep the measurement and its contributor count together in a compact
 two-line reading, vertically centered on the corresponding ranked bar.
+Let Recharts measure numeric Y-axis ticks and leave a small gutter on the
+left. Date ticks retain their wider axis for full timestamps.
 
 ### Download a chart as PNG
 
-Use **PNG** in a result chart's heading to save the entire block as
-`workflow-events-chart.png`. The image includes the heading, controls,
-notes and current chart. Rankings include every row matching the chart
-filter in the selected order, even when scrolled. Timelines retain the
-selected series and chart type. The download button, transient tooltips
+In the Workflow events modal, use **PNG** in the chart heading. In a web
+app or builder preview, right-click the graph and choose **Download PNG**.
+Escape returns focus to the graph. The menu also closes on focus loss,
+scrolling or resizing. Chart inputs keep the browser's editing menu.
+
+Both export paths save the entire block as `workflow-events-chart.png`.
+The image includes the heading, controls, notes and current chart.
+Rankings include every row matching the chart filter in the selected
+order, even when scrolled. Timelines retain the
+selected series and chart type. The export controls, transient tooltips
 and surrounding report form stay out of the image.
 
 `dashboard/workflowEventChartPng.ts` captures a temporary, non-interactive
@@ -829,8 +836,8 @@ starts with the saved **Last** or **Exact dates** period. **Refresh** applies
 the viewer's dates to that component. Paging keeps the same absolute bounds.
 The saved time split and its zone stay fixed. Graph switchers are remembered
 per component in that browser. The chart includes the same numeric labels,
-series picker, hover and keyboard details, ranking controls and **PNG**
-download as the explorer when applicable.
+series picker, hover and keyboard details and ranking controls as the explorer
+when applicable.
 
 Web app tables and graphs keep the explorer's result layout. The surrounding
 cards and actions use the same styles as other web app components. The time,

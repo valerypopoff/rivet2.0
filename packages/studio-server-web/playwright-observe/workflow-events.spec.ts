@@ -454,6 +454,12 @@ test('daily lines and columns label all 25 dates, then a dense hourly refresh ke
   const chart = page.getByRole('region', { name: 'Result chart' });
   const labels = chart.locator('.chart-value-label');
   await expect(labels).toHaveText(counts);
+  const gutter = await chart
+    .locator('text[orientation="left"]')
+    .first()
+    .evaluate((tick) => tick.getBoundingClientRect().left - tick.closest('svg')!.getBoundingClientRect().left);
+  expect(gutter).toBeGreaterThanOrEqual(0);
+  expect(gutter).toBeLessThan(30);
   await chart.getByRole('button', { name: 'Columns', exact: true }).click();
   await expect(chart.locator('.recharts-bar-rectangle path').last()).toBeVisible();
   await expect(labels).toHaveText(counts);

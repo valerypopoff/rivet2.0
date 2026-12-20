@@ -1,6 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { startOAuthHttpFixture, type OAuthStatus } from '../../studio-server-api/src/tests/helpers/oauth-http-fixture';
 
+// Headless Chromium hides scrollbars by default, including custom-width ones.
+test.use({
+  launchOptions: async ({ launchOptions }, use) => {
+    await use({ ...launchOptions, ignoreDefaultArgs: ['--hide-scrollbars'] });
+  },
+});
+
 let fixture: Awaited<ReturnType<typeof startOAuthHttpFixture>>;
 test.beforeAll(async () => {
   fixture = await startOAuthHttpFixture();
@@ -16,6 +23,32 @@ async function signIn(page: Page, link: 'Sign in UI' | 'Sign in', email: string)
   await page.getByRole('link', { name: link, exact: true }).click();
   await completeProvider(page, email);
 }
+
+test('Sign out keeps equal insets as the app scrollbar appears and disappears', async ({ page }) => {
+  await page.goto(fixture.baseUrl + '/fixture/app');
+  await signIn(page, 'Sign in', 'visitor@example.test');
+  const link = page.getByRole('link', { name: 'Sign out', exact: true });
+  await page.addStyleTag({
+    content: `
+      #app::-webkit-scrollbar { width: 18px; }
+      @media (min-width: 818px) { #app h1 { height: 200vh; } }
+    `,
+  });
+  // At 818px, the scrollbar takes up the entire increase in viewport width.
+  for (const width of [800, 818, 850, 800]) {
+    await page.setViewportSize({ width, height: 500 });
+    await page.locator('#app').evaluate((root) => (root.scrollTop = root.scrollHeight));
+    await expect
+      .poll(() =>
+        link.evaluate((el) => {
+          const root = document.getElementById('app')!;
+          const { top, right } = el.getBoundingClientRect();
+          return [top, root.clientWidth - right, root.offsetWidth - root.clientWidth];
+        }),
+      )
+      .toEqual([12, 12, width >= 818 ? 18 : 0]);
+  }
+});
 
 test('UI and visitor sign-ins enforce separate email lists and sign out independently', async ({ page, context }) => {
   const app = fixture.baseUrl + '/fixture/app';
