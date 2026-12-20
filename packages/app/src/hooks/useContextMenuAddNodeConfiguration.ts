@@ -103,8 +103,10 @@ const streamingNodeOrder = new Map(
   ]),
 );
 
-export function orderAddNodeMenuItems(groupLabel: string, items: ContextMenuItem[]): ContextMenuItem[] {
-  return orderBy(items, [
+export function getAddNodeMenuItems(groupLabel: string, items: ContextMenuItem[]): ContextMenuItem[] {
+  // Some provider nodes put the marker inside the provider label, e.g. Chat (Google, Legacy).
+  const visible = items.filter((item) => !/\((?:[^()]+,\s*)?legacy\)/i.test(item.label));
+  return orderBy(visible, [
     (item) => (groupLabel === 'Streaming' ? streamingNodeOrder.get(item.id) ?? Number.MAX_SAFE_INTEGER : 0),
     (item) => item.label,
   ]);
@@ -230,7 +232,7 @@ export function useContextMenuAddNodeConfiguration() {
     }
 
     const groups = allGroups.map((group) => {
-      let items =
+      const items =
         group.label === 'Library'
           ? Object.values(project.nodePrefabs ?? {}).map((prefab): ContextMenuItem => {
               const label = getNodePrefabDisplayName(project, prefab.id as NodePrefabId);
@@ -262,9 +264,7 @@ export function useContextMenuAddNodeConfiguration() {
                 };
               });
 
-      items = orderAddNodeMenuItems(group.label, items);
-
-      return { ...group, items };
+      return { ...group, items: getAddNodeMenuItems(group.label, items) };
     });
 
     return groups.filter((group) => group.items.length > 0);

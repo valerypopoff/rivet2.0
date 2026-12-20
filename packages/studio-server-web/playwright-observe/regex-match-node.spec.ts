@@ -1,9 +1,12 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { MatchNodeImpl, type ChartNode } from '@valerypopoff/rivet2-core';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
-async function openEmptyProject(page: Page, suffix: string): Promise<FrameLocator> {
+async function openProject(page: Page, suffix: string, nodes: ChartNode[] = []): Promise<FrameLocator> {
+  await mockHostedEditorBootstrap(page);
   await seedHostedEditorProject(page, {
+    graph: { nodes },
     graphId: `match-case-node-${suffix}-graph`,
     loaded: true,
     projectId: `regex-match-node-${suffix}-project`,
@@ -23,14 +26,18 @@ async function openEmptyProject(page: Page, suffix: string): Promise<FrameLocato
 test('Match case groups match, trigger, and output settings and exposes custom-value inputs only when selected', async ({
   page,
 }) => {
-  const editor = await openEmptyProject(page, String(Date.now()));
+  const editor = await openProject(page, String(Date.now()));
   const canvas = editor.locator('.node-canvas');
   await canvas.click({ button: 'right', position: { x: 320, y: 260 } });
 
   const search = editor.getByPlaceholder('Type in node name...');
   await expect(search).toBeVisible();
-  await search.fill('Match case');
-  await editor.locator('.context-menu-items .context-menu-label-text').filter({ hasText: /^Match case$/ }).click();
+  await search.fill('Match');
+  const labelsInMenu = editor.locator('.context-menu-items .context-menu-label-text');
+  const matchCase = labelsInMenu.filter({ hasText: /^Match case$/ });
+  await expect(matchCase).toBeVisible();
+  await expect(labelsInMenu.filter({ hasText: /Regex Match/i })).toHaveCount(0);
+  await matchCase.click();
 
   const node = editor.locator('.node[data-nodeid]', {
     has: editor.locator('.node-title', { hasText: /^Match case$/ }),
@@ -53,7 +60,9 @@ test('Match case groups match, trigger, and output settings and exposes custom-v
 
   await node.locator('.node-title').click();
   await expect(
-    editor.getByText('Use {{variable}} to add an input. JSONPath and @graphInputs, @context, and @globals are supported.'),
+    editor.getByText(
+      'Use {{variable}} to add an input. JSONPath and @graphInputs, @context, and @globals are supported.',
+    ),
   ).toHaveCount(0);
   const matchingSettings = editor.locator('.inline-editor-row', {
     has: editor.getByRole('group', { name: 'Match mode' }),
@@ -68,10 +77,11 @@ test('Match case groups match, trigger, and output settings and exposes custom-v
   expect(matchModeRowBox).not.toBeNull();
   expect(caseSensitiveRowBox).not.toBeNull();
   expect(caseSensitiveRowBox!.x).toBeGreaterThan(matchModeRowBox!.x);
-  expect(Math.abs(
-    caseSensitiveRowBox!.y + caseSensitiveRowBox!.height / 2 -
-    (matchModeRowBox!.y + matchModeRowBox!.height / 2),
-  )).toBeLessThan(1);
+  expect(
+    Math.abs(
+      caseSensitiveRowBox!.y + caseSensitiveRowBox!.height / 2 - (matchModeRowBox!.y + matchModeRowBox!.height / 2),
+    ),
+  ).toBeLessThan(1);
   await expect(matchingSettings.getByRole('group', { name: 'Match mode' })).toHaveAttribute('data-wrap', 'false');
   const casesPanel = editor.getByRole('group', { name: 'Cases' });
   await expect(casesPanel).toHaveCount(1);
@@ -88,11 +98,13 @@ test('Match case groups match, trigger, and output settings and exposes custom-v
   await expect(firstCase).toHaveCSS('font-family', /Roboto Mono/);
   await expect(firstCase).toHaveCSS('color', 'rgba(0, 0, 0, 0)');
   await firstCase.press('ControlOrMeta+a');
-  expect(await firstCase.evaluate((input) => ({
-    start: input.selectionStart,
-    end: input.selectionEnd,
-    foreground: getComputedStyle(input, '::selection').color,
-  }))).toEqual({ start: 0, end: 'Before {{expected}} after!'.length, foreground: 'rgba(0, 0, 0, 0)' });
+  expect(
+    await firstCase.evaluate((input) => ({
+      start: input.selectionStart,
+      end: input.selectionEnd,
+      foreground: getComputedStyle(input, '::selection').color,
+    })),
+  ).toEqual({ start: 0, end: 'Before {{expected}} after!'.length, foreground: 'rgba(0, 0, 0, 0)' });
   await expect(highlightedCase.locator('.interpolation-text-field-display')).toHaveCSS('font-family', /Roboto Mono/);
   await firstCase.fill(`${'prefix '.repeat(48)}{{expected}}`);
   await firstCase.press('End');
@@ -154,25 +166,20 @@ test('Match case groups match, trigger, and output settings and exposes custom-v
   await expect(node.locator('.input-ports .port-label')).toHaveText(['Input', 'expected']);
 });
 
-test('Regex Match (legacy) remains available as the regex-only compatibility node', async ({ page }) => {
-  const editor = await openEmptyProject(page, `legacy-${Date.now()}`);
-  const canvas = editor.locator('.node-canvas');
-  await canvas.click({ button: 'right', position: { x: 320, y: 260 } });
-
-  const search = editor.getByPlaceholder('Type in node name...');
-  await search.fill('Regex Match (legacy)');
-  await editor
-    .locator('.context-menu-items .context-menu-label-text')
-    .filter({ hasText: /^Regex Match \(legacy\)$/ })
-    .click();
+test('Saved Regex Match (legacy) nodes keep their regex-only editor', async ({ page }) => {
+  const legacy = MatchNodeImpl.create();
+  legacy.visualData.x = 320;
+  legacy.visualData.y = 260;
+  const editor = await openProject(page, String(Date.now()), [legacy]);
 
   const node = editor.locator('.node[data-nodeid]', {
     has: editor.locator('.node-title', { hasText: /^Regex Match \(legacy\)$/ }),
   });
   await expect(node.locator('.llm-node-body-field')).toHaveText('Trigger: All matching cases');
 
-  await node.locator('.node-title').click();
-  await expect(editor.getByRole('group', { name: 'Match mode' })).toHaveCount(0);
+  await node.hover();
+  await node.locator('.edit-button').click();
   await expect(editor.getByText('Cases (regular expressions)', { exact: true })).toBeVisible();
+  await expect(editor.getByRole('group', { name: 'Match mode' })).toHaveCount(0);
   await expect(editor.locator('.string-list .interpolation-text-field')).toHaveCount(0);
 });

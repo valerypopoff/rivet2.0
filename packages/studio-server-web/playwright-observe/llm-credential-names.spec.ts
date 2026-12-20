@@ -203,14 +203,17 @@ test('Add node menu groups Code nodes and keeps retired nodes out of new-node cr
   await expect(codeItems.last()).toHaveText('Code');
   await expect(editor.locator('.context-menu-label-text', { hasText: 'Expression' })).toHaveText('Expression');
   await expect(editor.locator('.context-menu-label-text', { hasText: 'Convenience' })).toHaveCount(0);
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Chat (Legacy)' })).toHaveCount(0);
-  await expect(editor.locator('.context-menu-label-text', { hasText: 'Loop Controller (legacy)' })).toHaveCount(0);
 
   const codeItem = codeItems.last();
   await codeItem.hover();
   const infoBox = editor.getByRole('heading', { name: 'Code Node' }).locator('..');
   await expect(infoBox).toBeVisible();
   await expect(infoBox.locator('img')).toHaveCount(0);
+
+  const labels = editor.locator('.context-menu-label-text');
+  await labels.filter({ hasText: /^Advanced$/ }).hover();
+  await expect(labels.filter({ hasText: /^Comment$/ })).toBeVisible();
+  await expect(labels.filter({ hasText: /\(legacy\)/i })).toHaveCount(0);
 });
 
 test('LLM Profile exposes the same built-in-provider credential contract', async ({ page }) => {

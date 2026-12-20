@@ -1,9 +1,16 @@
-import { expect, test, type FrameLocator, type Page } from '@playwright/test';
-import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { expect, test } from '@playwright/test';
+import { CoalesceNodeImpl } from '@valerypopoff/rivet2-core';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
-async function openEmptyProject(page: Page, suffix: string): Promise<FrameLocator> {
+test('Add node offers only current Coalesce while saved legacy nodes keep their Conditional port', async ({ page }) => {
+  const suffix = Date.now();
+  const legacy = CoalesceNodeImpl.create();
+  legacy.visualData.x = 640;
+  legacy.visualData.y = 180;
+  await mockHostedEditorBootstrap(page);
   await seedHostedEditorProject(page, {
+    graph: { nodes: [legacy] },
     graphId: `coalesce-node-${suffix}-graph`,
     loaded: true,
     projectId: `coalesce-node-${suffix}-project`,
@@ -17,28 +24,18 @@ async function openEmptyProject(page: Page, suffix: string): Promise<FrameLocato
 
   const editor = page.frameLocator('iframe.dashboard-editor-frame');
   await expect(editor.locator('.node-canvas')).toBeVisible({ timeout: 60_000 });
-  return editor;
-}
+  const legacyNode = editor.locator(`.node[data-nodeid="${legacy.id}"]`);
+  await expect(legacyNode.locator('.node-title')).toHaveText('Coalesce (legacy)');
+  await expect(legacyNode.locator('.port-label', { hasText: /^Conditional$/ })).toHaveCount(1);
 
-async function searchAddNode(editor: FrameLocator, nodeName: string, position: { x: number; y: number }): Promise<void> {
-  const canvas = editor.locator('.node-canvas');
-  await canvas.click({ button: 'right', position, timeout: 20_000 });
-
-  const search = editor.getByPlaceholder('Type in node name...');
-  await expect(search).toBeVisible();
-  await search.fill(nodeName);
-}
-
-test('Coalesce is the new no-conditional node while Coalesce (legacy) keeps its port', async ({ page }) => {
-  const editor = await openEmptyProject(page, String(Date.now()));
-
-  await searchAddNode(editor, 'Coalesce', { x: 320, y: 260 });
+  await editor.locator('.node-canvas').click({ button: 'right', position: { x: 320, y: 260 } });
+  await editor.getByPlaceholder('Type in node name...').fill('Coalesce');
   const menuLabels = editor.locator('.context-menu-items .context-menu-label-text');
   const currentMenuItem = menuLabels.filter({ hasText: /^Coalesce$/ });
   const legacyMenuItem = menuLabels.filter({ hasText: /^Coalesce \(legacy\)$/ });
 
   await expect(currentMenuItem).toHaveCount(1);
-  await expect(legacyMenuItem).toHaveCount(1);
+  await expect(legacyMenuItem).toHaveCount(0);
   await currentMenuItem.click();
 
   const currentNode = editor.locator('.node[data-nodeid]', {
@@ -47,13 +44,4 @@ test('Coalesce is the new no-conditional node while Coalesce (legacy) keeps its 
   await expect(currentNode).toHaveCount(1);
   await expect(currentNode.locator('.port-label', { hasText: /^Input 1$/ })).toHaveCount(1);
   await expect(currentNode.locator('.port-label', { hasText: /^Conditional$/ })).toHaveCount(0);
-
-  await searchAddNode(editor, 'Coalesce (legacy)', { x: 500, y: 700 });
-  await legacyMenuItem.click();
-
-  const legacyNode = editor.locator('.node[data-nodeid]', {
-    has: editor.locator('.node-title', { hasText: /^Coalesce \(legacy\)$/ }),
-  });
-  await expect(legacyNode).toHaveCount(1);
-  await expect(legacyNode.locator('.port-label', { hasText: /^Conditional$/ })).toHaveCount(1);
 });

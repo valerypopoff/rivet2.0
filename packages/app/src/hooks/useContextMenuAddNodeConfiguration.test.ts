@@ -3,10 +3,10 @@ import test from 'node:test';
 import {
   addContextMenuGroups,
   createAddNodeMenuInfoBox,
+  getAddNodeMenuItems,
   isAddNodeMenuTypeAllowed,
   isAddNodeMenuGroupVisible,
   isAddNodeMenuTypeVisible,
-  orderAddNodeMenuItems,
 } from './useContextMenuAddNodeConfiguration.js';
 import { NODE_PREFAB_INSTANCE_TYPE } from '@valerypopoff/rivet2-core';
 
@@ -61,6 +61,21 @@ test('Add node menu keeps explicitly retired types and the Convenience category 
   assert.equal('image' in infoBox, false);
 });
 
+test('Add node filters legacy markers from display names without hiding ordinary uses of the word', () => {
+  const items = [
+    'Code (legacy)',
+    'Chat (Legacy)',
+    'Chat (Google, Legacy)',
+    'Old (LEGACY) node',
+    'Legacy data',
+    'Code',
+  ].map((label) => ({ id: label, label }));
+  assert.deepEqual(
+    getAddNodeMenuItems('Custom', items).map((item) => item.label),
+    ['Code', 'Legacy data'],
+  );
+});
+
 test('Streaming menu follows the authored workflow order while other groups remain alphabetical', () => {
   const items = [
     { id: 'add-node:watchStreamingOutput', label: 'Watch streaming' },
@@ -69,7 +84,7 @@ test('Streaming menu follows the authored workflow order while other groups rema
     { id: 'add-node:streamValue', label: 'Stream value' },
   ];
   assert.deepEqual(
-    orderAddNodeMenuItems('Streaming', items).map((item) => item.id),
+    getAddNodeMenuItems('Streaming', items).map((item) => item.id),
     [
       'add-node:streamValue',
       'add-node:catchStreamingChunks',
@@ -78,7 +93,7 @@ test('Streaming menu follows the authored workflow order while other groups rema
     ],
   );
   assert.deepEqual(
-    orderAddNodeMenuItems('Text', items).map((item) => item.label),
+    getAddNodeMenuItems('Text', items).map((item) => item.label),
     ['Catch streaming chunks', 'Stop watching streaming', 'Stream value', 'Watch streaming'],
   );
 });
