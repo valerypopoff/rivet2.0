@@ -92,7 +92,7 @@ const eventDraft: WorkflowEventQueryDraft = {
   filters: { combinator: 'and', rules: [] },
 };
 
-test('node filters round-trip typed groups, precise dates and scope without silently dropping JSON settings', () => {
+test('editing a node query preserves typed conditions, scope and sub-millisecond dates', () => {
   const query = {
     mode: 'events',
     source: 'editor-server',
@@ -118,7 +118,8 @@ test('node filters round-trip typed groups, precise dates and scope without sile
     },
   };
   const { draft, fields } = restoreNodeQuery(JSON.stringify(query));
-  assert.deepEqual(buildNodeQuery(draft, workflowEventFields(fields)), query);
+  const options = workflowEventFields(fields);
+  assert.deepEqual(buildNodeQuery({ ...draft, limit: 500 }, options), { ...query, limit: 500 });
 });
 
 test('the builder refuses unsupported JSON instead of silently dropping restrictions', () => {
@@ -126,6 +127,7 @@ test('the builder refuses unsupported JSON instead of silently dropping restrict
   for (const change of [
     { mode: 'summary' },
     { cursor: 'page' },
+    { projectId: '' },
     { limit: 0 },
     { from: csvQuery.from },
     { unknown: true },

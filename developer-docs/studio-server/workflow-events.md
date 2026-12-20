@@ -487,13 +487,14 @@ carrying any run snapshot. Each page must contain object rows and either
 a null continuation or a new cursor after at least one row. Omit the cursor
 on the first request. Reject an empty cursor to avoid replaying page one.
 
-**Error behavior → Catch all query failures** (`catchQueryFailures`) defaults
-to false, including when missing on a saved graph. By default the node throws
-and exposes only its three result ports. When enabled, a failure returns a
-string on `error` and excludes all three result ports. Success excludes
-`error`, including empty matches. Preserve cancellation and discard earlier
-pages on failure. Thrown errors and the Error output share the same message,
-including the page number for read failures. Avoid echoing
+**Error behavior** shows only the **Catch all query failures** switch.
+`catchQueryFailures` defaults to false, including when missing on a saved graph.
+With the switch off, the node exposes three result ports and throws on failure.
+With it on, a failure sends a string to **Query error** (port ID `error`)
+and skips all three result ports. Success skips **Query error**, including
+when no events match. Preserve cancellation and discard earlier pages on
+failure. Thrown errors and **Query error** share the same message, including
+the page number for read failures. Avoid echoing
 interpolated JSON, database diagnostics or stack traces into the graph.
 
 The internal query route forwards safe messages for invalid queries (400),
@@ -1027,12 +1028,17 @@ Retention checks cover legacy settings upgrade, invalid/stale saves, independenc
 of reads from retention updates, bounded cleanup while recording is disabled, and
 Settings persistence after a browser reload.
 
-For Query workflow events, keep input validation, template substitution,
-UTF-8 batch limits, malformed pages and cancellation in the core and API unit
-suites. The managed suite verifies that authenticated editor reads resume a
-run-result snapshot, retained rows remain readable while recording is off,
-and an isolated worker can pass both events and caught failures to Code. An append-only worker must
-have no read method on either side of the service bridge.
+Use the Core node tests for template substitution, UTF-8 limits, malformed
+pages, cancellation and branch selection. Check write dispatch counts and
+receipt validation there. The API unit tests cover filter scope and safe
+storage errors.
+
+The managed suite pages through events one microsecond apart via the
+authenticated editor reader. Verify descending order, snapshot continuity
+and reads while recording is disabled. For cancellation, wait for PostgreSQL
+to report a blocked read before aborting. Inspect the isolated worker's
+recording for downstream Code results and nonfatal write warnings. An
+append-only worker must have no read method on either side of the bridge.
 
 The API tests share a controlled reader fixture for ordinary queries and field
 discovery. They check retention changes, store replacement, and cancellation
@@ -1075,7 +1081,7 @@ applies to event counts. A distinct user can appear on multiple dates.
 
 - `graph-call-path-node.spec.ts` exercises both Debug event nodes. Check the
   builder's JSON values, canvas highlighting, cancellation and the optional
-  Error port across both query input modes. Use `openNodeTestProject` so
+  **Query error** port across both query input modes. Use `openNodeTestProject` so
   the seeded editor tab and the project tree agree when running a graph.
 - `workflow-events.spec.ts` covers the explorer, including its shared filter
   controls, discovery, charts, access changes and downloads.

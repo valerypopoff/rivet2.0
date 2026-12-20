@@ -68,7 +68,7 @@ export class QueryWorkflowEventsNodeImpl extends NodeImpl<QueryWorkflowEventsNod
       { id: 'hasMore' as PortId, title: 'Has more', dataType: 'boolean' },
       { id: 'nextQuery' as PortId, title: 'Next query', dataType: 'object' },
     ];
-    if (this.data.catchQueryFailures) outputs.push({ id: 'error' as PortId, title: 'Error', dataType: 'string' });
+    if (this.data.catchQueryFailures) outputs.push({ id: 'error' as PortId, title: 'Query error', dataType: 'string' });
     return outputs;
   }
 
@@ -95,8 +95,6 @@ export class QueryWorkflowEventsNodeImpl extends NodeImpl<QueryWorkflowEventsNod
             type: 'toggle',
             label: 'Catch all query failures',
             dataKey: 'catchQueryFailures',
-            helperMessage:
-              'On failure, send a message to Error and skip the result outputs. Cancelling the run still stops it.',
           },
         ],
       },

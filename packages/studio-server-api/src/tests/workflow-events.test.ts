@@ -56,6 +56,18 @@ test('node queries require raw events, one time range and nonempty scope values'
     assert.throws(() => nodeQuery({ last, ...change }), /either last/);
 });
 
+test('project and source restrict every alternative of an OR filter', () => {
+  const eq = (name: string, value: string) => ({ field: { kind: 'metadata', name }, operator: 'eq', value });
+  const alternative = { combinator: 'or', rules: [eq('eventName', 'visit'), eq('eventName', 'purchase')] };
+  const { filter } = nodeQuery({ ...base, projectId: 'demo', source: 'editor-server', filter: alternative });
+  assert.ok(filter && 'rules' in filter);
+  assert.equal(filter.combinator, 'and');
+  assert.deepEqual(
+    new Set(filter.rules),
+    new Set([alternative, eq('projectId', 'demo'), eq('source', 'editor-server')]),
+  );
+});
+
 test('node pagination leaves space for the server cursor without enlarging the query budget', () => {
   const query = {
     ...base,
@@ -510,14 +522,14 @@ test('cancelling during database setup cannot start a new event write', async ()
 
 test('node readers distinguish busy, timed out and unavailable storage without exposing database errors', async (t) => {
   await withMemoryAppSettings(async () => {
-    const store = getWorkflowEventStore();
+    const read = t.mock.method(getWorkflowEventStore(), 'query');
     const signal = new AbortController().signal;
     for (const [failure, status, guidance] of [
       [new EventBusyError('private admission details'), 429, /try again/i],
       [Object.assign(new Error('private SQL'), { code: '57014' }), 504, /shorter time range/],
       [new Error('private database address'), 503, /administrator/],
     ] as const) {
-      const read = t.mock.method(store, 'query', async () => {
+      read.mock.mockImplementation(async () => {
         throw failure;
       });
       await assert.rejects(readWorkflowEventPage(base, signal), (error) => {
@@ -527,7 +539,6 @@ test('node readers distinguish busy, timed out and unavailable storage without e
         assert.doesNotMatch(error.message, /private/);
         return true;
       });
-      read.mock.restore();
     }
   });
 });

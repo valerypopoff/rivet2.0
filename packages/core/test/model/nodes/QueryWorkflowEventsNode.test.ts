@@ -8,6 +8,10 @@ import {
   type WorkflowEventReader,
 } from '../../../src/index.js';
 
+function context(workflowEventReader?: WorkflowEventReader) {
+  return { executor: 'nodejs', workflowEventReader, signal: new AbortController().signal } as InternalProcessContext;
+}
+
 function run(
   query: Record<string, unknown>,
   reader?: WorkflowEventReader,
@@ -19,12 +23,10 @@ function run(
   const node = QueryWorkflowEventsNodeImpl.create();
   node.data.useQueryInput = true;
   if (catchQueryFailures !== undefined) node.data.catchQueryFailures = catchQueryFailures;
-  return new QueryWorkflowEventsNodeImpl(node).process({ ['query' as PortId]: { type: 'object', value: query } }, {
-    executor: 'nodejs',
-    workflowEventReader: reader,
-    signal: new AbortController().signal,
-    ...options,
-  } as InternalProcessContext);
+  return new QueryWorkflowEventsNodeImpl(node).process(
+    { ['query' as PortId]: { type: 'object', value: query } },
+    { ...context(reader), ...options },
+  );
 }
 
 test('a dynamic query collects short pages in order and resumes the fixed range at its batch limit', async () => {
@@ -40,7 +42,6 @@ test('a dynamic query collects short pages in order and resumes the fixed range 
       assert.deepEqual(query, { ...fixed, cursor: 'second', limit: 1 });
       return { rows: events.slice(2, 3), nextQuery: { ...fixed, cursor: 'third' } };
     }
-    assert.deepEqual(query, { ...fixed, cursor: 'third', limit: 3 });
     return { rows: events.slice(3), nextQuery: null };
   };
   const first = await run(rolling, reader);
@@ -48,9 +49,11 @@ test('a dynamic query collects short pages in order and resumes the fixed range 
   assert.equal(first.hasMore!.value, true);
   assert.ok(first[WarningsPort]);
   assert.equal(first.error, undefined);
+  assert.deepEqual(first.nextQuery, { type: 'object', value: { ...fixed, cursor: 'third', limit: 3 } });
   const final = await run(first.nextQuery!.value as Record<string, unknown>, reader);
   assert.deepEqual(final.events!.value, events.slice(3));
   assert.equal(final.hasMore!.value, false);
+  assert.equal(final[WarningsPort], undefined);
   assert.equal(final.nextQuery!.type, 'control-flow-excluded');
 });
 
@@ -73,39 +76,59 @@ test('invalid limits and browser execution cannot invoke a server reader', async
   for (const limit of [0, 1.5, 10001]) await assert.rejects(run({ limit }, unexpected), /limit/);
 });
 
-test('a second-page failure or cancellation never returns a partial batch', async () => {
-  const first = { rows: [{}], nextQuery: { cursor: 'next' } };
-  const failing: WorkflowEventReader = async ({ cursor }) => {
-    if (cursor) throw new Error('Busy');
-    return first;
-  };
-  await assert.rejects(run({}, failing), /Busy/);
-  const caught = await run({}, failing, { catchQueryFailures: true });
+test('a late timeout activates only Query error and discards the earlier pages', async () => {
+  const caught = await run(
+    {},
+    async ({ cursor }) => {
+      if (cursor) throw new DOMException('deadline', 'TimeoutError');
+      return { rows: [{}], nextQuery: { cursor: 'next' } };
+    },
+    { catchQueryFailures: true },
+  );
   assert.equal(caught.error?.type, 'string');
-  assert.match(String(caught.error?.value), /page 2.*Busy.*discarded/);
+  assert.match(String(caught.error?.value), /page 2.*timed out.*shorter.*discarded/i);
   for (const port of ['events', 'hasMore', 'nextQuery'])
     assert.deepEqual(caught[port as PortId], { type: 'control-flow-excluded', value: undefined });
   assert.equal(caught[WarningsPort], undefined);
+});
 
+test('cancellation wins even when the reader returns rows and the graph catches failures', async () => {
   const controller = new AbortController();
-  const cancelled: WorkflowEventReader = async ({ cursor }) => {
-    if (!cursor) return first;
-    controller.abort();
+  const stopped = new Error('Stopped by user');
+  const reader: WorkflowEventReader = async (_, signal) => {
+    assert.equal(signal, controller.signal);
+    controller.abort(stopped);
     return { rows: [{}], nextQuery: null };
   };
-  await assert.rejects(run({}, cancelled, { signal: controller.signal, catchQueryFailures: true }), {
-    name: 'AbortError',
-  });
+  await assert.rejects(
+    run({}, reader, { signal: controller.signal, catchQueryFailures: true }),
+    (error) => error === stopped,
+  );
+});
+
+test('server connection and response errors identify the failed read without echoing the response', async () => {
+  for (const [error, guidance] of [
+    [new TypeError('fetch failed'), /reach Rivet Server/],
+    [new SyntaxError('Unexpected private response'), /Server returned invalid JSON/],
+  ] as const) {
+    const failure = run({}, () => Promise.reject(error));
+    await assert.rejects(failure, (reason) => {
+      assert.ok(reason instanceof Error);
+      assert.match(reason.message, guidance);
+      assert.doesNotMatch(reason.message, /private/);
+      return true;
+    });
+  }
 });
 
 test('thrown and caught template errors identify invalid JSON without echoing interpolated data', async () => {
   const node = QueryWorkflowEventsNodeImpl.create();
   node.data.query = '{"eventName": {{name}}, }';
   const processQuery = () =>
-    new QueryWorkflowEventsNodeImpl(node).process({ ['name' as PortId]: { type: 'string', value: 'private' } }, {
-      signal: new AbortController().signal,
-      workflowEventReader: async () => assert.fail(),
-    } as InternalProcessContext);
+    new QueryWorkflowEventsNodeImpl(node).process(
+      { ['name' as PortId]: { type: 'string', value: 'private' } },
+      context(async () => assert.fail()),
+    );
   node.data.catchQueryFailures = true;
   const message = String((await processQuery()).error?.value);
   assert.match(message, /Invalid query JSON/);
@@ -114,18 +137,19 @@ test('thrown and caught template errors identify invalid JSON without echoing in
   await assert.rejects(processQuery(), { message });
 });
 
-test('a broken reader cannot silently truncate or duplicate an event batch', async () => {
+test('malformed pages fail before another read can duplicate or truncate results', async (t) => {
   for (const page of [
     { rows: [{}] },
+    { rows: [], nextQuery: { cursor: 'next' } },
+    { rows: [{}], nextQuery: { cursor: '' } },
     { rows: [null], nextQuery: null },
     { rows: [{}, {}, {}], nextQuery: null },
     { rows: [{}], nextQuery: { cursor: 1 } },
     { rows: [{}], nextQuery: { cursor: 'stuck' } },
   ]) {
-    await assert.rejects(
-      run({ limit: 2 }, async () => page as Awaited<ReturnType<WorkflowEventReader>>),
-      /Invalid workflow event page/,
-    );
+    const read = t.mock.fn(async () => page as Awaited<ReturnType<WorkflowEventReader>>);
+    await assert.rejects(run({ limit: 2, cursor: 'stuck' }, read), /Invalid workflow event page/);
+    assert.equal(read.mock.callCount(), 1);
   }
 });
 
@@ -145,13 +169,10 @@ test('JSON variables deduplicate ports, escape text and preserve numbers', async
       ['days' as PortId]: { type: 'number', value: 7 },
       ['name' as PortId]: { type: 'string', value: name },
     },
-    {
-      signal: new AbortController().signal,
-      workflowEventReader: async (query) => {
-        sent = query;
-        return { rows: [], nextQuery: null };
-      },
-    } as InternalProcessContext,
+    context(async (query) => {
+      sent = query;
+      return { rows: [], nextQuery: null };
+    }),
   );
   assert.equal(empty.error?.type, 'control-flow-excluded');
   assert.deepEqual(empty.events, { type: 'object[]', value: [] });

@@ -69,11 +69,8 @@ test('Debug nodes expose their ports, documentation and run activity', async ({ 
   await activity.getByRole('button', { name: 'Close Run Activity', exact: true }).click();
   await expect(activity).toBeHidden();
   await canvas.click({ button: 'right', position: { x: 750, y: 600 } });
-  await search.fill('');
-  await labels.filter({ hasText: /^Add node$/ }).click();
-  await labels.filter({ hasText: /^Debug$/ }).click();
-  await labels.filter({ hasText: /^Record workflow event$/ }).click();
-  await editor.locator('.node-title', { hasText: /^Record workflow event$/ }).click();
+  const record = await addByName('Record workflow event');
+  await record.locator('.node-title').click();
   await expect(editor.locator('.node-doc-link')).toHaveAttribute('href', /\/node-reference\/record-event$/);
 });
 
@@ -83,6 +80,7 @@ test('build a workflow event query, reopen its typed filters and parameterize th
   const labels = editor.locator('.context-menu-items .context-menu-label-text');
   await labels.filter({ hasText: /^Add node$/ }).click();
   await labels.filter({ hasText: /^Debug$/ }).click();
+  await expect(labels.filter({ hasText: /^Record workflow event$/ })).toBeVisible();
   await labels.filter({ hasText: /^Query workflow events$/ }).click();
   const reader = editor.locator('.node[data-nodeid]').filter({ hasText: 'Query workflow events' });
   const outputs = reader.locator('.output-ports .port-label');
@@ -119,31 +117,34 @@ test('build a workflow event query, reopen its typed filters and parameterize th
   await dialog.getByLabel('Project ID').fill('  ');
   await expect(apply).toBeDisabled();
   await dialog.getByLabel('Project ID').fill('demo');
+  await dialog.getByLabel('Event limit').fill('150');
+  await dialog.getByLabel('Include run result and time').check();
   await dialog.getByRole('button', { name: 'Find fields' }).click();
   await dialog.getByRole('button', { name: '+ Rule', exact: true }).click();
   await dialog.getByRole('combobox', { name: 'Field', exact: true }).click();
   await editor.locator('.workflow-event-select__menu').getByText('Data: score', { exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Value', exact: true }).fill('42');
   const preview = dialog.getByLabel('Query JSON');
-  await expect
-    .poll(async () => JSON.parse(await preview.innerText()))
-    .toMatchObject({
-      last: { amount: 7, unit: 'hours' },
-      projectId: 'demo',
-      eventName: 'visit',
-      filter: { rules: [{ field: { kind: 'data', path: ['score'] }, value: 42 }] },
-    });
   const json = await preview.innerText();
+  expect(JSON.parse(json)).toMatchObject({
+    limit: 150,
+    includeRunMetadata: true,
+    last: { amount: 7, unit: 'hours' },
+    projectId: 'demo',
+    eventName: 'visit',
+    filter: { rules: [{ field: { kind: 'data', path: ['score'] }, value: 42 }] },
+  });
   await apply.click();
   await expect(body).toContainText('"visit"');
   await build.click();
+  await expect(preview).toHaveText(json);
   await expect(dialog.getByRole('textbox', { name: 'Value', exact: true })).toHaveValue('42');
   await eventName.fill('discard');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(editor.locator('.monaco-editor .view-lines')).toContainText('visit');
   await editor.locator('.monaco-editor textarea').focus();
   await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.insertText(json.replace('42', '{{score}}'));
+  await page.keyboard.insertText(json.replace(/"value":\s*42\b/, '"value": {{score}}'));
   const inputs = reader.locator('.input-ports .port-label');
   await expect(inputs).toHaveText('score');
   await build.click();
@@ -155,10 +156,10 @@ test('build a workflow event query, reopen its typed filters and parameterize th
   await editor.getByRole('button', { name: 'Error behavior', exact: true }).and(editor.locator('button')).click();
   const catchFailures = editor.getByText('Catch all query failures', { exact: true });
   await catchFailures.click();
-  await expect(outputs).toHaveText([...results, 'Error']);
+  await expect(outputs).toHaveText([...results, 'Query error']);
   await editor.locator('.use-input-toggle button').click();
   await expect(inputs).toHaveText('score');
-  await expect(outputs).toHaveText([...results, 'Error']);
+  await expect(outputs).toHaveText([...results, 'Query error']);
   await catchFailures.click();
   await expect(outputs).toHaveText(results);
 });

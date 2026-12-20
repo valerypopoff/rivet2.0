@@ -69,15 +69,15 @@ lets you draft a replacement without changing the node until you apply it.
 - **Next query** is an object for the next batch with the time range and cursor
   fixed. It is excluded when finished. Use it promptly, since run result snapshots
   expire after five minutes.
-- **Error** (`string`) appears when **Catch all query failures** is on.
+- **Query error** (`string`) appears when **Catch all query failures** is on.
   Only a failed query sends a message to this output.
 
 ## Error behavior
 
 By default, a query failure stops the node. To handle failures in your graph,
 open **Error behavior**, turn on **Catch all query failures** and connect
-**Error** to your recovery branch. A failed query skips **Events**, **Has more**
-and **Next query**. A successful query skips **Error**, even with zero matches.
+**Query error** to your recovery branch. A failed query skips **Events**, **Has more**
+and **Next query**. A successful query skips **Query error**, even with zero matches.
 Cancelling the run still stops execution.
 
 For example, if the second page times out, the message identifies page 2
