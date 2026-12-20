@@ -1,3 +1,10 @@
+import { rawEventColumnLabel } from '../../studio-server-shared/workflow-events-presentation';
+export {
+  eventPathLabel,
+  rawEventColumnLabel,
+  eventTimeMinute,
+} from '../../studio-server-shared/workflow-events-presentation';
+
 import type { ScalarType, TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import type { CombineConditions } from '../../studio-server-shared/workflow-events-combine';
 import type { RuleGroupType, RuleType } from 'react-querybuilder';
@@ -15,7 +22,6 @@ import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   eventLookbackStart,
   WORKFLOW_EVENT_METADATA_FIELDS,
-  WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRunField,
   isWorkflowEventRange,
   isWorkflowEventPathSegment,
@@ -66,21 +72,6 @@ export function decodeEventField(value: string): WorkflowEventField {
   )
     throw new Error('Select a valid field.');
   return field;
-}
-
-// A JSON key may itself contain the separator or the quotes used to escape it.
-export function eventPathLabel(path: readonly string[]) {
-  return path.map((key) => (/[›"]/.test(key) || key.trim() !== key ? JSON.stringify(key) : key)).join(' › ');
-}
-
-// Pickers, analytics and exports use raw values. The explorer formats durations separately.
-export function rawEventColumnLabel(column: WorkflowEventColumn): string {
-  if (column === 'time') return 'Time (UTC)';
-  if (column === 'event') return 'Event';
-  if (column === 'project') return 'Project';
-  if (column.kind === 'data') return `Data: ${eventPathLabel(column.path)}`;
-  const { name } = column;
-  return name === 'runDurationMs' || name === 'runResult' ? WORKFLOW_EVENT_RUN_FIELD_LABELS[name] : name;
 }
 
 export function eventScalarType(type?: string): ScalarType {
@@ -474,11 +465,6 @@ export function restoreEventFilter<F>(
   const operator = Object.entries(operators).find(([, v]) => v === filter.operator)?.[0];
   if (!operator) throw new Error('Unsupported saved query operator.');
   return { field: encode(filter.field), operator, value: filter.value ?? '' };
-}
-
-export function eventTimeMinute(value: string) {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : value;
 }
 
 export const localTime = (value: string) => {

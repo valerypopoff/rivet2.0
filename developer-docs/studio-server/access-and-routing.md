@@ -123,6 +123,7 @@ This is the ownership boundary to preserve when adding a body-consuming route. D
 | Published workflow `POST /-/release-echo`                                                                                                            | JSON object                | Shared bearer key required even for trusted clients                                     | `128 bytes`                                       |
 | `/internal/workflows/:endpointName`                                                                                                                  | JSON, including primitives | Network-isolated internal route; no bearer check                                        | `100 MiB`                                         |
 | Published/latest web-app `/:slug/actions/run`                                                                                                        | JSON object                | Gate/session/origin, project resolution, and project OAuth allowlist; bounded preflight | Saved web-app button-data limit (`1 MiB`–`1 GiB`) |
+| Published/latest web-app `/:slug/dashboard` | JSON object | Same origin, session, project and allowlist checks as actions | 8 KiB |
 | `/ui-auth` and dummy OAuth credential posts                                                                                                          | JSON or URL-encoded form   | Intentionally unauthenticated credential exchange                                       | `64 KiB`                                          |
 
 Routes with no body, unknown paths, and unsupported methods never enter these parsers. A body-bearing request whose content type is not accepted by its row is rejected with `415`; a zero-length request continues to normal route validation so established `400` responses remain compatible.
@@ -751,6 +752,8 @@ Published Rivet web apps are published independently from workflow HTTP endpoint
   - returns the published UI graph JSON
 - `POST ${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/actions/run`
   - runs the button action's target graph in the same published project
+- `POST ${RIVET_PUBLISHED_APPS_BASE_PATH:-/apps}/:slug/dashboard`
+  - reads the saved output selected by a component of this published app
 
 Each published web-app slug also exposes a latest-saved-draft route under `${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}`:
 
@@ -760,6 +763,8 @@ Each published web-app slug also exposes a latest-saved-draft route under `${RIV
   - returns the current saved UI graph JSON
 - `POST ${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug/actions/run`
   - runs the button action's target graph against the current saved server-side project
+- `POST ${RIVET_LATEST_APPS_BASE_PATH:-/apps-latest}/:slug/dashboard`
+  - reads the component from the latest saved app
 
 The route prefixes are owned by `Settings` -> `Endpoints` -> `Routes` for workflow endpoints and `Settings` -> `Web apps` -> `Routes` for web apps after an operator saves them. The env names `RIVET_PUBLISHED_WORKFLOWS_BASE_PATH`, `RIVET_LATEST_WORKFLOWS_BASE_PATH`, `RIVET_PUBLISHED_APPS_BASE_PATH`, and `RIVET_LATEST_APPS_BASE_PATH` remain first-run/deployment defaults, and `RIVET_WEB_APPS_BASE_PATH` / `RIVET_LATEST_WEB_APPS_BASE_PATH` remain supported aliases for older deployments until the active repository contains a saved `public-routes` value.
 
@@ -888,9 +893,20 @@ Managed runtime-library sync is part of that execution path too:
 ## Workflow event access
 
 The [Workflow events](workflow-events.md) explorer's
-`/api/workflow-events/{capabilities,fields,query}` routes are mounted only behind
-the control-plane operator authentication boundary. Public endpoint callers
-and published web-app visitors do not receive access to stored events.
+`/api/workflow-events/{capabilities,fields,query}` routes and the builder's
+`GET` catalog and `POST` preview at `/api/workflow-events/dashboard` require
+control-plane operator authentication.
+
+For a [web app dashboard](workflow-events.md#web-app-dashboards), both app
+prefixes serve the same static viewer module at `GET /:slug/dashboard.js`.
+It contains no project, app or result data. All reads use
+`POST /:slug/dashboard`. Check app access before parsing,
+recheck after upload and require the page's revision key. The server resolves
+the component ID against that app and reads its saved definition. The viewer
+can supply a period and an Events table cursor. Reject overrides of the
+definition, output type, filters, columns, and time split. Responses are
+`no-store` and contain only the projected table or chart and display metadata.
+App access grants no access to the catalog or the general query API.
 
 The Server editor Node executor writes through `/internal/workflow-events`
 using both existing executor and trusted-proxy credentials, checked before

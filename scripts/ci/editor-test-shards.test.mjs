@@ -14,6 +14,10 @@ test('measured editor work retains headroom on every hosted shard', () => {
   const estimated = new Map([
     ['backend-restart.spec.ts', 120],
     ['managed-workflow-tree.spec.ts', 60],
+    ['workflow-event-dashboard.spec.ts', 10],
+    ['rivet-web-app.spec.ts', 30],
+    ['coalesce-node.spec.ts', 10],
+    ['regex-match-node.spec.ts', 15],
   ]);
   assert.deepEqual([...timing.specs.map(({ file }) => file), ...estimated.keys()].sort(), [...editorCiSpecs].sort());
   const measured = new Map(

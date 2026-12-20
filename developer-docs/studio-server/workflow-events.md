@@ -40,7 +40,8 @@ one completed result. CSV runs one fresh authorized query and does not replace
 the displayed table. An absent source, a missing payload field and JSON null
 have distinct meanings. Combine payload cells expose the JSON type on hover
 so text such as `false` can be distinguished from a boolean. CSV keeps its text representation
-and formula protection. Only an explicit operator action executes the query.
+and formula protection. The explorer waits for an explicit run. Web app components
+load their selected saved query on mount.
 Field suggestions apply only while their source, date range and custom fields
 remain current. Keep source aliases stable when a source is removed or added.
 Saved query and source IDs must also work on plain-HTTP local dashboards.
@@ -659,8 +660,11 @@ or opening a selector keeps focus. These IDs stay out of saved definitions.
 The **Chart** button between Run and CSV toggles a chart above the table.
 It follows the last successful run, including its time split and applied
 filters. Editing a draft leaves the previous result in place until the next
-run. Chart controls are local to the open view. They leave saved definitions,
-table columns, pagination and CSV output unchanged.
+run. The browser remembers **Lines / Columns**, **Highest first / By label**
+and **Result / contributor count** for each saved query or report. Unsaved
+charts use the current view as their scope. If browser storage is blocked,
+changes still work in the open chart. These presentation choices leave
+saved definitions, table columns, pagination and CSV output unchanged.
 
 | View | What the chart measures |
 | --- | --- |
@@ -695,30 +699,38 @@ result peaks. Switching to contributor counts keeps the same groups and
 colors so the two measurements can be compared directly.
 The series picker can replace any of them.
 
-Entity analytics charts use the contributor name from the last report run,
+Entity analytics charts and tables use the contributor name from the last report run,
 with a literal `s` appended. For example, `User` appears as **Users** in
-the metric switch, counts and PNG. Editing the draft leaves the displayed
+the metric switch, count column and PNG. CSV keeps its stable column names. Editing the draft leaves the displayed
 result unchanged. Event and interval counts remain **Events** and **Intervals**.
 
 Numeric timelines show values above points and columns, including explicit
 zeros. Missing observations and timestamp measurements have no numeric
-label. `dashboard/chartValueLabels.tsx` considers up to 24 time slots and
-32 slots across all visible series. Each label must fit between the
-midpoints to the adjacent buckets and stay clear of nearby readings.
+label. `dashboard/chartValueLabels.tsx` allows up to 32 slots across all
+visible series. A rolling 24 days can span 25 calendar dates. Each label
+needs at least 20 pixels of horizontal spacing and must fit between
+adjacent bucket midpoints without overlapping nearby readings.
 Hover or use the arrow keys on the chart to inspect a bucket even when
 labels are hidden.
 
-Keep result mapping in `dashboard/workflowEventChartData.ts`. Group on
+The explorer and dashboard projections share result mapping in
+`studio-server-shared/workflow-events-charts.ts` and column formatters in
+`studio-server-shared/workflow-events-presentation.ts`. Group on
 typed keys and index buckets by their start instant. Two timestamp strings
 can name the same instant, and a repeated local hour can contain two
 different buckets. Format the axis in the query's time zone using the same
 formatter as the table. Quote ambiguous label parts and keep full timestamp
 precision in distributions when different instants share a minute label.
 
-`dashboard/WorkflowEventCharts.tsx` owns chart controls and the Events
-Summary request. `dashboard/EventTimeline.tsx` renders split results.
-Keep the measurement and its contributor count separate in both the
-ranked bars and the timeline tooltip.
+The explorer owns the Events Summary request and query-specific grouping
+controls in `dashboard/WorkflowEventCharts.tsx`. The explorer, web app builder
+and app viewer render results with `WorkflowEventChart.tsx` and
+`EventTimeline.tsx`. They share the time inputs in `WorkflowEventPeriod.tsx`
+and the controls and table styles in `WorkflowEventResults.css`. Keep table
+headers visible while scrolling. Column selection, detailed event payloads
+and analytics frequency shading stay in the explorer.
+Keep the measurement and its contributor count together in a compact
+two-line reading, vertically centered on the corresponding ranked bar.
 
 ### Download a chart as PNG
 
@@ -735,6 +747,52 @@ live modal keeps its layout and scroll position. Rendering is local and
 uses a system font. The export uses up to two pixels per CSS pixel and
 scales down to fit the 16-megapixel budget and browser canvas limits.
 No query runs during export. Use CSV for the underlying data.
+
+The chart already loads on demand. Keep the `html-to-image` import static
+inside that module. A nested dynamic import can delay initialization of
+shared exports until after the modal reads its analytics property list.
+Check that the modal opens against a production web build as well as in
+the development server.
+
+## Web app dashboards
+
+In the Studio Server web app builder, choose **Components → Workflow events**
+and add a **Table** or **Graph**. Pick a saved Events or Summary query,
+Combine events query, or Entity analytics report. Add two components pointing
+at the same saved item to show both outputs. Each loads independently and
+starts with the saved **Last** or **Exact dates** period. **Refresh** applies
+the viewer's dates to that component. Paging keeps the same absolute bounds.
+The saved time split and its zone stay fixed. Graph switchers are remembered
+per component in that browser. The chart includes the same numeric labels,
+series picker, hover and keyboard details, ranking controls and **PNG**
+download as the explorer when applicable.
+
+Web app tables and graphs keep the explorer's result layout. The surrounding
+cards and actions use the same styles as other web app components. The time,
+metric, sort and chart type switches use the editor's rounded **Browser / Node**
+style. Keep these overrides in `WorkflowEventDashboard.css` so the operator
+modal retains its own controls. The date and series menus mount inside
+their card to inherit the app theme.
+
+A component references a live saved definition by kind and ID. Publishing
+freezes the reference. Updating that definition changes the results on the
+next read, including in published apps. Deleting the item makes the component
+unavailable until the author selects another one. Review saved columns,
+filters, grouping, and the app's audience before sharing. **Every authorized
+viewer can read those results for any retained period**, including visitors to
+a public app. The saved date range sets the initial view.
+
+Tables use the saved column selection where available. Graphs use the default
+grouping and metric from the explorer's chart for the saved result. Events
+graphs count across all pages. The server sends the chosen projection only.
+Chart points use opaque series IDs to preserve groups without exposing
+internal keys. Time buckets use the saved time zone for display.
+Cards flag incomplete summaries and excluded data without exposing underlying
+rows or filters. The browser queues reads from the same page because the server
+has a single Workflow events reader. **Retry** on a failed initial read uses the
+saved period. An access denial or app revision mismatch clears all cards for
+that app and cancels pending reads. See [Workflow event access](access-and-routing.md#workflow-event-access)
+for the editor and viewer request boundaries.
 
 ## CSV export
 
@@ -910,7 +968,7 @@ discovery. They check retention changes, store replacement, and cancellation
 during outcome transaction cleanup.
 
 Web `check:workflow-events` type-checks the dashboard code, unit tests and
-`workflow-events.spec.ts`. Keep scalar inference, list parsing and limits,
+the explorer and builder browser specs. Keep scalar inference, list parsing and limits,
 saved-query round trips, column fallback, response validation, snapshot
 continuity and CSV encoding in the web unit suite. Test local date conversion
 directly through `parseWorkflowEventRange` and `localTime`.
@@ -943,6 +1001,15 @@ applies to event counts. A distinct user can appear on multiple dates.
 | Split a rolling month by week, then export the report. | Summary, Entity analytics and CSV agree on Monday starts and counts. |
 
 ### Browser checks
+
+The editor CI shards include `workflow-event-dashboard.spec.ts` for the picker
+and independent previews. The dashboard cases in `rivet-web-app.spec.ts` check
+the generated client's bundled viewer, saved-period retry, access changes,
+paging, date controls, point labels, PNG download and chart preference after reload. Check that date changes cannot transfer
+a series selection to a new group that reuses the previous display ID.
+The published dashboard case in `api-profile.test.ts` covers the server's
+projection, access checks and rejection of client-supplied split, source
+and column changes.
 
 Open Chart on a multi-page Events result. Verify one Summary request with
 the applied bounds and filters, including after paging back and adding a run
@@ -1070,7 +1137,8 @@ compilation. Runtime imports use relative paths to the emitted sibling modules;
 their exact source/specifier pairs are reviewed in
 `scripts/checks/import-boundary-debt.json`. This includes Combine's
 `combine-read.ts`, `store.ts` and the analytics compiler's runtime imports of
-the outcome helpers and property catalog.
+the outcome helpers and property catalog. The dashboard route also uses the
+shared time range, chart and presentation helpers in the API build.
 Run `yarn check:file-tree` after changing imports. The checker rejects
 unreviewed dependencies and stale or duplicate allowances.
 

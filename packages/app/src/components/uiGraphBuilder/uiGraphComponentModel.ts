@@ -113,6 +113,16 @@ export const UI_GRAPH_COMPONENT_MODELS = {
     },
     label: 'Button',
   },
+  eventTable: {
+    create: ({ id }) => ({ id, type: 'eventTable' }),
+    getDataKeys: noDataKeys,
+    label: 'Table',
+  },
+  eventChart: {
+    create: ({ id }) => ({ id, type: 'eventChart' }),
+    getDataKeys: noDataKeys,
+    label: 'Graph',
+  },
   chat: {
     create: ({ graphId, id }) => ({
       action: { graphId, type: 'runGraph' },
@@ -145,6 +155,7 @@ export const UI_GRAPH_COMPONENT_PALETTE_GROUPS = [
   { label: 'Layout', types: ['text', 'markdown', 'gap'] },
   { label: 'Input', types: ['input', 'textarea', 'dropdown'] },
   { label: 'Action', types: ['button'] },
+  { label: 'Workflow events', types: ['eventTable', 'eventChart'] },
   { label: 'Other', types: ['chat', 'output'] },
 ] as const satisfies readonly { label: string; types: readonly UiGraphComponent['type'][] }[];
 

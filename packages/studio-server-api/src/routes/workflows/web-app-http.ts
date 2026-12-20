@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { dashboardSelection, readDashboard } from '../../workflow-events/dashboard.js';
+import { getWorkflowEventStore } from '../../workflow-events/runtime.js';
 import {
   WEB_APP_OAUTH_AUTH_ACTION_QUERY,
   WEB_APP_OAUTH_LOGIN_ACTION,
@@ -626,6 +629,7 @@ async function handleWebAppPageRequest(
     }
 
     const html = renderRivetWebAppHtml(uiGraph, {
+      workflowEventDashboardPath: `${getWebAppBasePath(routeKind, resolved.slug)}/dashboard`,
       actionTransport: {
         type: 'websocket',
         socketPath: `${getWebAppBasePath(routeKind, resolved.slug)}/actions/ws`,
@@ -647,20 +651,16 @@ async function handleWebAppPageRequest(
   }
 }
 
-async function handleWebAppActionRequest(
-  req: Request,
-  res: Response,
-  executionRuntime?: HostedExecutionRuntime,
-): Promise<void> {
+async function recheckPreparedWebAppRequest(req: Request, res: Response) {
   const prepared = preparedWebAppActions.get(req);
   if (!prepared) {
     throw createHttpError(500, 'Web app action authorization was not prepared.');
   }
   const requestStartedAt = prepared.requestStartedAt;
-  const { resolved, uiGraph } = prepared;
+  const { resolved } = prepared;
   // An upload can outlive the grant that admitted it. Check again before
   // allocating an execution slot, without reloading the project or body.
-  const { identity, routeKind, slug } = resolved;
+  const { identity, slug } = resolved;
   const policy = await runWebAppActionPreflight(() => resolveWebAppAccessPolicy(slug));
   if (res.destroyed) return;
   const permission = runOutsideAppSettingsSnapshot(() => recheckWebAppAccess(req, resolved, policy, 'opening'));
@@ -679,6 +679,45 @@ async function handleWebAppActionRequest(
     return;
   }
   const publicAccess = resolved.publicAccess || permission === 'public';
+  return { ...prepared, publicAccess };
+}
+
+async function handleDashboardRequest(req: Request, res: Response) {
+  res.set('Cache-Control', 'no-store');
+  const checked = await recheckPreparedWebAppRequest(req, res);
+  if (!checked) return;
+  const selection = dashboardSelection(req.body, checked.uiGraph, checked.resolved.executionProject.revisionKey);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  try {
+    const store = getWorkflowEventStore();
+    const result = await readDashboard(selection, store, controller.signal, () => {
+      if (getWorkflowEventStore() !== store) throw createHttpError(503, 'Workflow event storage changed.');
+    });
+    if (!res.destroyed) res.json(result);
+  } catch (error) {
+    // Keep saved filters, database diagnostics and editor-only metadata private.
+    if (!res.destroyed) {
+      const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+      res
+        .status(status === 404 || status === 400 || status === 429 ? status : 503)
+        .json({ error: 'Dashboard results unavailable.' });
+    }
+  } finally {
+    res.off('close', abort);
+  }
+}
+
+async function handleWebAppActionRequest(
+  req: Request,
+  res: Response,
+  executionRuntime?: HostedExecutionRuntime,
+): Promise<void> {
+  const checked = await recheckPreparedWebAppRequest(req, res);
+  if (!checked) return;
+  const { resolved, uiGraph, requestStartedAt, publicAccess } = checked;
+  const { routeKind } = resolved;
   let codeRunnerTelemetry: ManagedCodeRunnerTelemetry | null = null;
 
   try {
@@ -739,12 +778,42 @@ async function handleWebAppActionRequest(
   }
 }
 
+// Source-mode servers have no compiled assets. Keep esbuild out of the built server.
+let dashboardClient: Promise<string> | undefined;
+async function loadDashboardClient(): Promise<string> {
+  if (import.meta.url.endsWith('.ts')) {
+    const { buildDashboard } = await import(new URL('../../../scripts/build-dashboard.mjs', import.meta.url).href);
+    return buildDashboard();
+  }
+  return readFile(new URL('../../workflow-events/dashboard-client.js', import.meta.url), 'utf8');
+}
+
 function mountWebAppRoutes(router: Router, kind: WebAppRouteKind, runtime?: HostedExecutionRuntime): void {
   router.get(
     '/:slug/app.json',
     asyncHandler(async (req, res) => {
       await handleWebAppPageRequest(req, res, kind, 'json');
     }),
+  );
+  router.get(
+    '/:slug/dashboard.js',
+    asyncHandler(async (_req, res) => {
+      // Static code only. Data access always goes through the authorized POST below.
+      dashboardClient ??= loadDashboardClient().catch((error) => {
+        dashboardClient = undefined;
+        throw error;
+      });
+      res
+        .type('application/javascript')
+        .set('Cache-Control', 'no-cache')
+        .send(await dashboardClient);
+    }),
+  );
+  router.post(
+    '/:slug/dashboard',
+    prepareWebAppActionBeforeBody(kind),
+    createJsonBodyParser(() => 8192),
+    asyncHandler(handleDashboardRequest),
   );
   router.post(
     '/:slug/actions/run',

@@ -8,7 +8,7 @@ export function chartValueLabels<T>(
   format: (value: number) => string,
   columns = false,
 ) {
-  if (rows.length > 24 || rows.length * series.length > 32) return [];
+  if (rows.length * series.length > 32) return [];
   return series.map(({ dataKey }, line) => (
     <PointLabel key={dataKey} rows={rows} series={series} format={format} columns={columns} line={line} />
   ));
@@ -33,7 +33,8 @@ function PointLabel<T>({ viewBox, index, value, rows, series, format, columns, l
   // Keep each label on its side of the midpoint between adjacent buckets, even at the plot edges.
   const bucketWidth = plot.width / Math.max(1, columns ? rows.length : rows.length - 1);
   const spacing = columns && series.length > 1 ? viewBox.width + 4 : bucketWidth;
-  if (spacing < 32) return null;
+  // Reserve room for two digits plus padding, then check longer values individually.
+  if (spacing < 20) return null;
   const center = viewBox.x + viewBox.width / 2;
   const text = format(value);
   const halfWidth = (text.length * 7 + 6) / 2;

@@ -133,6 +133,8 @@ test('component models exhaustively own labels, defaults, and data-key policy', 
     'textarea',
     'dropdown',
     'button',
+    'eventTable',
+    'eventChart',
     'chat',
     'output',
   ];

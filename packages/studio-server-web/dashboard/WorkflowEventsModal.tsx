@@ -366,10 +366,11 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                     </div>
                   )}
                   <WorkflowEventResultsBar
+                    chartScope={c.appliedSavedId || applied?.mode || 'events'}
                     canSplitByTime={canSplitByTime}
                     period={draft}
                     onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
-                    onRun={c.submit}
+                    onRun={() => c.submit(saved.selectedId)}
                     onExport={c.downloadCsv}
                     chart={
                       result &&

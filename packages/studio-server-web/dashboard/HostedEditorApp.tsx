@@ -1,4 +1,4 @@
-import { type FC, useCallback, useState } from 'react';
+import { type FC, lazy, useCallback, useState } from 'react';
 import {
   type FileMenuItemId,
   RivetAppHost,
@@ -19,6 +19,8 @@ import { postMessageToDashboard } from '../../studio-server-shared/editor-bridge
 import { hostedRivetProviders } from './hostedRivetProviders';
 import { useReconcileHostedProjectTitleAfterSave } from './useReconcileHostedProjectTitleAfterSave';
 import { subscribeToOtherHostedSurface } from './useHostedSurfaceDismiss';
+
+const WorkflowEventDashboard = lazy(() => import('./WorkflowEventDashboard'));
 
 const HOSTED_FILE_MENU_VISIBLE_ITEMS = [
   'import_graph',
@@ -124,7 +126,13 @@ export const HostedEditorApp: FC = () => {
     <RivetAppHost
       executor={{ internalExecutorUrl: RIVET_EXECUTOR_WS_URL, resolveInternalHostedExecutorUrl }}
       providers={hostedRivetProviders}
-      ui={{ ...HOSTED_RIVET_UI, workflowEvents: RIVET_WORKFLOW_EVENTS_AVAILABLE }}
+      ui={{
+        ...HOSTED_RIVET_UI,
+        workflowEvents: RIVET_WORKFLOW_EVENTS_AVAILABLE,
+        workflowEventDashboard: RIVET_WORKFLOW_EVENTS_AVAILABLE
+          ? { path: '/api/workflow-events/dashboard', View: WorkflowEventDashboard }
+          : undefined,
+      }}
       onActiveProjectChanged={handleActiveProjectChanged}
       onOpenError={handleOpenError}
       onInitializationError={handleInitializationError}

@@ -1,3 +1,4 @@
+import type { UiGraphComponent } from '@valerypopoff/rivet2-core';
 import { createContext, useContext, type FC, type ReactNode } from 'react';
 import type { FileMenuConfig } from '../utils/fileMenuConfiguration.js';
 import type { WorkspaceTabsConfig } from '../utils/workspaceTabs.js';
@@ -8,6 +9,10 @@ export type RivetAppHostCapability = 'aiAssist' | 'aiGraphBuilder' | 'recordings
 export type RivetAppHostUiConfig = {
   /** Server-only node availability; event writes still require the server's saved recording setting. */
   workflowEvents?: boolean;
+  workflowEventDashboard?: {
+    path: string;
+    View: FC<{ path: string; component: Extract<UiGraphComponent, { type: 'eventTable' | 'eventChart' }> }>;
+  };
   /**
    * Optional host-level opt-outs for editor features. Every capability remains
    * enabled unless a host explicitly sets it to false.

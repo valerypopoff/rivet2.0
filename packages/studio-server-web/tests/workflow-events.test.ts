@@ -54,6 +54,7 @@ import {
 import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
 import {
   analysisChart,
+  contributorChart,
   chartTimeline,
   combineChart,
   eventChartQuery,
@@ -391,7 +392,7 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
     [-2, -2],
   );
   assert.deepEqual(
-    analysisChart({ query, result }, true).points.map((p) => p.value),
+    contributorChart(analysisChart({ query, result })).points.map((p) => p.value),
     [7, 5],
   );
   const distribution = analysisChart({
@@ -400,7 +401,9 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
     entityName: 'Story',
   });
   assert.equal(distribution.metric, 'Storys');
-  const intervals = analysisChart({ query: { ...query, property: 'difference' }, result, entityName: 'Story' }, true);
+  const intervals = contributorChart(
+    analysisChart({ query: { ...query, property: 'difference' }, result, entityName: 'Story' }),
+  );
   assert.equal(intervals.metric, 'Intervals');
   assert.deepEqual(
     distribution.points.map((p) => [p.label, p.value]),

@@ -1,3 +1,4 @@
+import { triggerBrowserDownload } from './browserDownload';
 import {
   applyHostedRuntimeConfig,
   normalizeHostedRuntimeConfig,
@@ -229,17 +230,7 @@ function getContentDispositionFileName(contentDisposition: string | null): strin
   return null;
 }
 
-export function triggerBrowserDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+export { triggerBrowserDownload };
 
 export async function fetchWorkflowTree(): Promise<WorkflowTreeResponse> {
   const response = await fetch(`${API}/workflows/tree`, {
@@ -409,10 +400,15 @@ export async function fetchWorkflowRunStatisticsCatalog(
   });
   const catalog = await workflowJsonResponse<WorkflowRunStatisticsCatalogResponse>(response);
   // An older API ignores groupBy and returns projects. Never label a project as a combined history.
-  if (view === 'endpoint' && catalog.targets.some(({ target }) =>
-    target.surface !== 'endpoint' || !target.endpointName || target.workflowId !== undefined
-  )) {
-    throw new Error('This server does not support statistics by endpoint yet. Select Projects to view project statistics.');
+  if (
+    view === 'endpoint' &&
+    catalog.targets.some(
+      ({ target }) => target.surface !== 'endpoint' || !target.endpointName || target.workflowId !== undefined,
+    )
+  ) {
+    throw new Error(
+      'This server does not support statistics by endpoint yet. Select Projects to view project statistics.',
+    );
   }
   return catalog;
 }

@@ -112,6 +112,7 @@ export type RivetWebAppActionTransport =
 type RivetWebAppHtmlBaseOptions = {
   actionPath?: string;
   actionTransport?: RivetWebAppActionTransport;
+  workflowEventDashboardPath?: string;
   cspNonce?: string;
   revisionKey?: string;
 };
@@ -516,6 +517,7 @@ export function renderRivetWebAppHtml(uiGraph: UiGraph, options: RenderRivetWebA
     JSON.stringify({
       actionPath: actionTransport.type === 'http' ? actionTransport.actionPath : options.actionPath,
       actionTransport,
+      workflowEventDashboardPath: options.workflowEventDashboardPath,
       initialState: getUiGraphInitialState(normalizedUiGraph),
       markdownSanitizerPolicy: RIVET_MARKDOWN_SANITIZER_POLICY,
       revisionKey: options.revisionKey,

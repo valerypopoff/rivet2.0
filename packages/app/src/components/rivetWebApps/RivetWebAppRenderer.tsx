@@ -1,3 +1,4 @@
+import { useRivetAppHostUiConfig } from '../../providers/HostUiConfigContext.js';
 import {
   Fragment,
   type FC,
@@ -7,6 +8,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -282,38 +284,34 @@ export const RivetWebAppRenderer: FC<RivetWebAppRendererProps> = ({
     [interactionController, onRunAction, persistence, parentOwnsStorage],
   );
 
-  if (!hydrated) {
-    return (
-      <div ref={rootRef} className="rivet-web-app-root" onPointerDownCapture={onRootPointerDownCapture}>
-        <style>{RIVET_WEB_APP_RENDERER_CSS}</style>
-        <main className="rivet-web-app-surface">
-          <div className="rivet-web-app-loading">Loading saved app data…</div>
-        </main>
-      </div>
-    );
-  }
-
   return (
     <div ref={rootRef} className="rivet-web-app-root" onPointerDownCapture={onRootPointerDownCapture}>
       <style>{RIVET_WEB_APP_RENDERER_CSS}</style>
       <main
         className="rivet-web-app-surface"
         ref={
-          !onComponentSelectionChange && normalizedUiGraph.components.length === 1
+          hydrated && !onComponentSelectionChange && normalizedUiGraph.components.length === 1
             ? focusUiGraphChatComposer
             : undefined
         }
       >
-        <div className="rivet-web-app-toolbar">
-          <button
-            type="button"
-            className="rivet-web-app-reset-button"
-            aria-label="Reset app"
-            title="Reset app"
-            onClick={resetApp}
-          />
-        </div>
+        {hydrated ? (
+          <div className="rivet-web-app-toolbar">
+            <button
+              type="button"
+              className="rivet-web-app-reset-button"
+              aria-label="Reset app"
+              title="Reset app"
+              onClick={resetApp}
+            />
+          </div>
+        ) : (
+          <div className="rivet-web-app-loading">Loading saved app data…</div>
+        )}
         {normalizedUiGraph.components.map((component) => {
+          // Dashboard reads are independent of browser chat storage. Keep them
+          // mounted while editing another component reinitializes persistence.
+          if (!hydrated && component.type !== 'eventTable' && component.type !== 'eventChart') return null;
           const frameProps: RivetWebAppComponentFrameProps = {
             className: `rivet-web-app-component-frame${selectedComponentIds?.has(component.id) ? ' active' : ''}`,
             component,
@@ -438,6 +436,9 @@ const RivetWebAppComponent: FC<{
   const markdownHtml = useMarkdown(markdownText, markdownText != null, { allowHtml: false });
 
   switch (renderModel.type) {
+    case 'eventTable':
+    case 'eventChart':
+      return <EventView component={renderModel.component} />;
     case 'text':
       return <div className="rivet-web-app-text">{renderModel.text}</div>;
     case 'markdown':
@@ -1375,3 +1376,14 @@ const RivetWebAppProgress: FC<{ progress?: GraphProgress }> = ({ progress }) =>
       {progress.percent != null && <progress aria-label="Action progress" max={100} value={progress.percent} />}
     </div>
   ) : null;
+
+function EventView({ component }: { component: Extract<UiGraphComponent, { type: 'eventTable' | 'eventChart' }> }) {
+  const { workflowEventDashboard: dashboard } = useRivetAppHostUiConfig();
+  if (!component.saved) return <div className="rivet-web-app-card">Select a saved query or report.</div>;
+  if (!dashboard) return <div className="rivet-web-app-card">Workflow events require Studio Server.</div>;
+  return (
+    <Suspense fallback="Loading…">
+      <dashboard.View path={dashboard.path} component={component} />
+    </Suspense>
+  );
+}

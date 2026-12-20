@@ -64,6 +64,7 @@ export function useWorkflowEventsController({
   const { source, sample, eventNames } = discovery.lookup(draft, { allowNarrowing: true });
   const [manualFields, setManualFields] = useState<TypedField[]>([]);
   const [snapshot, setSnapshot] = useState<{
+    savedId?: string;
     applied: WorkflowEventQuery;
     page: WorkflowEventQuery;
     result: WorkflowEventQueryResult;
@@ -172,11 +173,13 @@ export function useWorkflowEventsController({
     {
       last,
       pages = [],
+      savedId = snapshot?.savedId,
       discover,
       applied,
     }: {
       last?: EventLookback;
       pages?: WorkflowEventQuery[];
+      savedId?: string;
       discover?: boolean;
       applied?: WorkflowEventQuery;
     },
@@ -192,7 +195,7 @@ export function useWorkflowEventsController({
       const next = await workflowEventsRequest('query', query, owner.signal);
       if (owner.signal.aborted) return;
       const current = { ...query, outcomeView: next.outcomeView };
-      setSnapshot({ applied: applied ?? current, page: current, result: next, pages, last });
+      setSnapshot({ savedId, applied: applied ?? current, page: current, result: next, pages, last });
       if (discover) {
         try {
           await discovery.refresh(query, owner.signal, last);
@@ -260,8 +263,8 @@ export function useWorkflowEventsController({
     }
   });
 
-  function submit() {
-    if (desired.query) void run(freshQuery(desired.query, draft.last), { last: draft.last, discover: true });
+  function submit(savedId: string) {
+    if (desired.query) void run(freshQuery(desired.query, draft.last), { savedId, last: draft.last, discover: true });
     else setError(desired.error);
   }
 
@@ -312,6 +315,7 @@ export function useWorkflowEventsController({
     eventNames,
     result,
     applied: snapshot?.applied,
+    appliedSavedId: snapshot?.savedId,
     onChartError,
     busy: busy || waitingForSplit,
     exporting,

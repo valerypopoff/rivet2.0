@@ -319,6 +319,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
         />
       </WorkflowEventsSection>
       <WorkflowEventResultsBar
+        chartScope={saved.selectedId || 'combine'}
         canSplitByTime={canSplitByTime}
         period={d}
         onChange={modify}

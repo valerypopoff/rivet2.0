@@ -72,7 +72,14 @@ export type UiGraphOutputBinding = {
 
 export type UiGraphAction = UiGraphRunGraphAction;
 
+export type UiGraphEventSource = { kind: 'query' | 'combine' | 'report'; id: string };
+
 export type UiGraphComponent =
+  | {
+      id: UiComponentId;
+      type: 'eventTable' | 'eventChart';
+      saved?: UiGraphEventSource;
+    }
   | {
       id: UiComponentId;
       type: 'text';

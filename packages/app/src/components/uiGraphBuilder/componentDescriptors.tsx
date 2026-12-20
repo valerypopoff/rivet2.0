@@ -1,3 +1,4 @@
+import { useEventSources } from './EventSourceProvider.js';
 import Portal from '@atlaskit/portal';
 import Select from '@atlaskit/select';
 import { type ComponentProps, type FC, type ReactNode, useState } from 'react';
@@ -396,6 +397,42 @@ const ButtonSettings: FC<UiGraphComponentSettingsProps> = ({
           }
         />
       </label>
+    </>
+  );
+};
+
+const EventViewSettings: FC<UiGraphComponentSettingsProps> = ({ component, onUpdate }) => {
+  const { items, message } = useEventSources();
+  if (component.type !== 'eventTable' && component.type !== 'eventChart') return null;
+  const categories = { query: 'Events', combine: 'Combine events', report: 'Entity analytics' };
+  const { saved } = component;
+  return (
+    <>
+      <label className="ui-graph-builder-field">
+        Saved query or report
+        <UiGraphSelect
+          ariaLabel="Saved query or report"
+          options={items.map((item) => ({
+            label: categories[item.kind] + ' · ' + item.name,
+            value: item.kind + ':' + item.id,
+          }))}
+          value={saved && saved.kind + ':' + saved.id}
+          placeholder={message ?? (saved ? 'Saved item unavailable' : 'Select a query or report')}
+          isDisabled={!items.length}
+          onChange={(value) => {
+            const item = items.find((i) => i.kind + ':' + i.id === value);
+            if (item)
+              onUpdate((draft) => {
+                if (draft.type === 'eventTable' || draft.type === 'eventChart')
+                  draft.saved = { kind: item.kind, id: item.id };
+              });
+          }}
+        />
+      </label>
+      <small>
+        Anyone with access to this app can see the selected results for any date range. Changes to the saved query or
+        report apply here too.
+      </small>
     </>
   );
 };
@@ -845,6 +882,8 @@ export const UI_GRAPH_COMPONENT_DESCRIPTORS = {
     ...UI_GRAPH_COMPONENT_MODELS.button,
     Settings: ButtonSettings,
   },
+  eventTable: { ...UI_GRAPH_COMPONENT_MODELS.eventTable, Settings: EventViewSettings },
+  eventChart: { ...UI_GRAPH_COMPONENT_MODELS.eventChart, Settings: EventViewSettings },
   chat: {
     ...UI_GRAPH_COMPONENT_MODELS.chat,
     Settings: ChatSettings,

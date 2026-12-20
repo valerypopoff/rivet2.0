@@ -1,3 +1,5 @@
+import { toBlob } from 'html-to-image';
+
 // Copy only the chart's layout and paint styles. Inlining the entire dashboard theme
 // on every element makes even a few dozen ranked rows expensive to serialize.
 const chartStyles = `
@@ -26,7 +28,6 @@ export async function workflowEventChartPng(chart: HTMLElement): Promise<Blob> {
   host.style.width = chart.offsetWidth + 'px';
   copy.style.margin = '0';
   host.append(copy);
-  const { toBlob } = await import('html-to-image');
   if (!chart.isConnected) throw new Error('Chart closed');
   chart.after(host);
   try {

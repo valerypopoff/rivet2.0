@@ -1,3 +1,9 @@
+import {
+  savedWorkflowEventQueriesRepository,
+  writeSavedWorkflowEventQueries,
+} from '../workflow-events/saved-queries.js';
+import { analysisRepository } from '../workflow-events/analytics-settings.js';
+import { disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -76,6 +82,7 @@ test.before(async () => {
   fixtureStorage = readDeploymentStorageRuntimeSettingsSync();
 });
 test.after(async () => {
+  await disposeWorkflowEvents();
   await managedFixture.cleanupWorkflowSuite();
 });
 
@@ -494,6 +501,8 @@ async function assertProfileBoundaries(
     ['GET', '/ui-auth/oauth/start', control ? 403 : 404],
     ['GET', '/api/app-settings/runtime-limits', control ? 403 : 404],
     ['GET', '/api/workflow-events/capabilities', control ? 403 : 404],
+    ['GET', '/api/workflow-events/dashboard', control ? 403 : 404],
+    ['POST', '/api/workflow-events/dashboard', control ? 403 : 404, '{'],
     ['GET', '/internal/executor-runtime-config', control ? 403 : 404],
     ['POST', '/internal/resource-monitoring', control ? 403 : 404],
     ['POST', '/internal/workflow-events', control ? 403 : 404],
@@ -505,6 +514,8 @@ async function assertProfileBoundaries(
     ['POST', '/workflows/missing', published ? 401 : 404, '{'],
     ['POST', '/workflows-latest/missing', control ? 401 : 404, '{'],
     ['GET', '/apps/missing/app.json', published ? 401 : 404],
+    ['POST', '/apps/missing/dashboard', published ? 401 : 404, '{'],
+    ['POST', '/apps-latest/missing/dashboard', control ? 401 : 404, '{'],
     ['POST', '/apps/missing/actions/run', published ? 401 : 404, '{'],
     ['GET', '/apps-latest/missing/app.json', control ? 401 : 404],
     ['POST', '/apps-latest/missing/actions/run', control ? 401 : 404, '{'],
@@ -1626,6 +1637,141 @@ test('public access opens only the published web app, isolates visitors and revo
       connections.forEach(closeWebSocket);
       await sockets?.dispose();
       await storage.flushWorkflowExecutionRecordingPersistence();
+      await server.close();
+    }
+  });
+});
+
+test('a published dashboard binds dates to the selected output and protects saved definitions', async () => {
+  await withApiEnv({ RIVET_SERVER_UI_AUTH_MODE: 'key' }, async () => {
+    await enableVisitorOAuth();
+    const { storage, rivetNode } = managedFixture;
+    await storage.initializeWorkflowStorage();
+    const item = await storage.createWorkflowProjectItem('', 'Event dashboard');
+    const loaded = await storage.loadHostedProject(item.absolutePath);
+    const project = createWebAppProject(rivetNode, loaded.contents, 'Dashboard');
+    const saved = { id: randomUUID(), kind: 'query' } as const;
+    const report = { id: randomUUID(), kind: 'report' } as const;
+    project.uiGraphs![WEB_APP_TEST_UI_GRAPH_ID]!.components = [
+      { id: 'visits' as UiComponentId, type: 'eventTable', saved },
+      { id: 'trend' as UiComponentId, type: 'eventChart', saved },
+      { id: 'depth' as UiComponentId, type: 'eventChart', saved: report },
+    ];
+    await storage.saveHostedProject({
+      projectPath: item.absolutePath,
+      contents: serializeWebAppProject(rivetNode, project),
+      datasetsContents: loaded.datasetsContents,
+    });
+    await storage.publishWorkflowProjectWebApps(item.relativePath, [
+      { uiGraphId: WEB_APP_TEST_UI_GRAPH_ID, slug: 'dashboard', allowedEmails: ['*@*'] },
+    ]);
+    const period = { from: '2026-09-01T00:00:00Z', to: '2026-09-03T00:00:00Z' };
+    const eventName = 'visit-' + randomUUID();
+    const visible = { kind: 'data' as const, path: ['story'] };
+    const entity = { kind: 'data' as const, path: ['user'] };
+    await writeSavedWorkflowEventQueries(
+      {
+        queries: [
+          {
+            id: saved.id,
+            name: 'Visits',
+            last: { unit: 'days', amount: 2 },
+            definition: {
+              query: { mode: 'events', eventName, timeBucket: { unit: 'day', timeZone: 'UTC' }, ...period },
+              columns: [visible],
+              fieldTypes: [],
+              projectId: 'game',
+              source: 'published-endpoint',
+            },
+          },
+        ],
+      },
+      (await savedWorkflowEventQueriesRepository.read()).revision,
+    );
+    await analysisRepository.update(() => ({
+      entities: [{ name: 'User', field: entity }],
+      reports: [
+        {
+          id: report.id,
+          name: 'Depth',
+          query: {
+            mode: 'analytics',
+            source: { eventName, ...period },
+            entity,
+            property: 'count',
+            statistic: 'average',
+            breakdown: visible,
+          },
+          fields: [{ type: 'string', field: visible }],
+          columns: ['value'],
+        },
+      ],
+    }));
+    const server = await startServer('combined');
+    const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
+    try {
+      await pool.query(
+        `INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+        SELECT gen_random_uuid(),'2026-09-02T01:00:00Z',$1,gen_random_uuid()::text,src,proj,proj,'{}',jsonb_build_object('story',label,'user','secret-id')
+        FROM (VALUES ('game','published-endpoint','Blue'),('other','published-endpoint','Red'),('game','editor-server','Green'),('other','editor-server',NULL)) fixture(proj,src,label)`,
+        [eventName],
+      );
+      const url = server.baseUrl + '/apps/dashboard';
+      const html = await (await fetch(url)).text();
+      const revisionKey = extractWebAppRevisionKey(html);
+      assert.ok(!html.includes(eventName));
+      const script = await fetch(url + '/dashboard.js');
+      assert.equal(script.status, 200);
+      assert.match(script.headers.get('content-type') ?? '', /javascript/);
+      assert.match(await script.text(), /mountDashboard/);
+      const post = (body: Record<string, unknown>, origin = server.baseUrl) =>
+        fetch(url + '/dashboard', {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ revisionKey, componentId: 'visits', period, ...body }),
+        });
+      assert.equal((await post({}, 'https://unrelated.example')).status, 403);
+      assert.equal((await post({ revisionKey: 'old' })).status, 409);
+      assert.equal((await post({ componentId: 'missing' })).status, 404);
+      for (const override of [
+        { saved: report },
+        { type: 'eventChart' },
+        { period: { ...period, timeBucket: null } },
+        { period: { ...period, to: period.from } },
+        { filter: {} },
+        { columns: ['user'] },
+      ]) {
+        assert.equal((await post(override)).status, 400);
+      }
+      const response = await post({});
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await response.json(), {
+        name: 'Visits',
+        range: period,
+        table: { headers: ['Day (UTC)', 'Data: story'], cells: [['2026-09-02', 'Blue']], nextCursor: null },
+      });
+      const trend = await (await post({ componentId: 'trend' })).json();
+      assert.deepEqual(trend.chart.bucket, { unit: 'day', timeZone: 'UTC' });
+      assert.equal(trend.chart.points[0].key, '0');
+      assert.equal(
+        trend.chart.points.reduce((sum: number, p: { value: number }) => sum + p.value, 0),
+        1,
+      );
+      const depth = await (await post({ componentId: 'depth', period: undefined })).json();
+      assert.equal(depth.chart.contributorLabel, 'Users');
+      assert.equal(depth.chart.points.length, 3);
+      assert.match(depth.warning, /excluded/);
+      assert.ok(!JSON.stringify(depth).includes('secret-id'));
+      const rolling = await (await post({ period: undefined })).json();
+      assert.equal(Date.parse(rolling.range.to) - Date.parse(rolling.range.from), 2 * 86400000);
+      await writeSavedWorkflowEventQueries(
+        { queries: [] },
+        (await savedWorkflowEventQueriesRepository.read()).revision,
+      );
+      assert.equal((await post({})).status, 404);
+    } finally {
+      await pool.end();
       await server.close();
     }
   });

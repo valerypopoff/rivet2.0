@@ -428,6 +428,12 @@ function makeUiGraph(): UiGraph {
         placeholder: 'Message...',
         type: 'chat',
       },
+      { id: 'table' as never, type: 'eventTable' },
+      {
+        id: 'chart' as never,
+        type: 'eventChart',
+        saved: { kind: 'report', id: '0bba1266-409f-45c0-989b-82fd3b30ef3b' },
+      },
       { id: 'output' as never, label: 'Result', renderAs: 'markdown', stateKey: 'result', type: 'output' },
     ],
     description: 'Description',

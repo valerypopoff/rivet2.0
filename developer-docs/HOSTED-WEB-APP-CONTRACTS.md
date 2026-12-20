@@ -241,6 +241,33 @@ renderer. Hosted editor project snapshots are normalized before app state is
 updated, and the Node serving APIs normalize direct inputs before rendering or
 dispatch.
 
+### Workflow events dashboard components
+
+Studio Server offers `eventTable` and `eventChart` in the web app builder.
+Each has an independent component ID and a `saved` reference containing the
+source kind (`query`, `combine` or `report`) and UUID. An unfinished component
+shows a selection prompt. A standalone renderer without this capability
+shows an availability message.
+
+The editor host supplies the React preview and catalog path. The generated
+client loads the same `WorkflowEventDashboard` viewer from its app's
+`dashboard.js` only when a card needs it. The API workspace's `build:dashboard`
+step bundles the viewer and its CSS for the API image so apps do not depend
+on the operator site. Source-mode servers build the module on first use.
+Restart the source API after changing the viewer to refresh its cached copy.
+
+Use the web app renderer's card, button and loading indicator classes in
+the dashboard. Inputs and selects use the same `--rivet-web-app-*` variables
+as ordinary fields. The builder and published app share those defaults and
+can inherit the host's Rivet theme.
+
+These components have no workflow actions or state bindings. The preview
+uses operator access. The app client sends the component ID and page
+revision to its own app route.
+Keep unrelated dashboard cards mounted when editing another component or
+rerendering after an action. See [Workflow events dashboards](studio-server/workflow-events.md#web-app-dashboards)
+for sharing rules and the lifecycle of saved definitions.
+
 ## Node Serving API
 
 - `renderRivetWebAppHtml(...)` renders the document/runtime payload.

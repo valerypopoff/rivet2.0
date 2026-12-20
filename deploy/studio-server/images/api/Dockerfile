@@ -96,7 +96,8 @@ RUN YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet2-evaluation
     YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-shared run build && \
     YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-bootstrap run build && \
     YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-executor run build && \
-    YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-api exec tsc -p tsconfig.runtime.json
+    YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-api exec tsc -p tsconfig.runtime.json && \
+    YARN_NODE_LINKER=node-modules yarn workspace @valerypopoff/rivet-studio-server-api run build:dashboard
 # Deployment scripts are not API compiler inputs. Rollout-only repairs retain
 # the expensive application compilation cache; package their runtime leaf below.
 COPY deploy ./deploy

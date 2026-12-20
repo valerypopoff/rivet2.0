@@ -46,6 +46,7 @@ export function EntityAnalyticsPanel(
       c.report &&
       analysisTable(c.report.query, c.report.result, {
         columns: shownColumns,
+        entityName: c.report.entityName,
         display: true,
       }),
     [c.report, shownColumns],
@@ -225,6 +226,7 @@ export function EntityAnalyticsPanel(
         <EntityMeasurements draft={d} fields={c.fields} entities={c.entities} update={c.update} />
       </WorkflowEventsSection>
       <WorkflowEventResultsBar
+        chartScope={d.original?.id ?? 'analytics'}
         report
         canSplitByTime={props.canSplitByTime}
         period={d}
@@ -285,7 +287,7 @@ export function EntityAnalyticsPanel(
                 ) : (
                   table.cells.map((row, i) => (
                     <tr key={i}>
-                      <td aria-hidden="true" />
+                      <td className="workflow-events-details-cell" aria-hidden="true" />
                       {row.map((cell, j) =>
                         highestFrequency && j === table.countIndex ? (
                           <td

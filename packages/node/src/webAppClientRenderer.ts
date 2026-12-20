@@ -171,7 +171,9 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
                         createElement('code', { text: call.model }),
                       ]),
                       createElement('span', {}, [
-                        document.createTextNode(`round ${(call.roundIndex ?? 0) + 1}, attempt ${call.attemptIndex + 1}: `),
+                        document.createTextNode(
+                          `round ${(call.roundIndex ?? 0) + 1}, attempt ${call.attemptIndex + 1}: `,
+                        ),
                         createElement('span', {
                           className: `rivet-agent-response-inspector-outcome-${getAgentModelCallOutcomeTone(call.outcome)}`,
                           text: call.outcome,
@@ -202,7 +204,9 @@ function createResponseInspectorElement(trace: AgentResponseTrace | null, onClos
               ]),
           createTraceDetails(
             'Profile attempts',
-            createProfileAttemptGroups((trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt))),
+            createProfileAttemptGroups(
+              (trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)),
+            ),
             0,
             'No profile fallback or suspension decisions recorded.',
             (trace.profileAttempts ?? []).filter((attempt) => !isClassifierRequest(attempt)).length,
@@ -293,7 +297,12 @@ function createProfileAttemptGroups(attempts: NonNullable<AgentResponseTrace['pr
               ...(event.details ? [document.createTextNode(', ' + event.details)] : []),
               ...(event.error == null
                 ? []
-                : [createElement('div', { className: 'rivet-agent-response-inspector-profile-error', text: event.error })]),
+                : [
+                    createElement('div', {
+                      className: 'rivet-agent-response-inspector-profile-error',
+                      text: event.error,
+                    }),
+                  ]),
             ]),
           ),
         ]),
@@ -688,11 +697,39 @@ async function initializeRivetWebApp(root: HTMLElement, config: WebAppClientConf
     );
   };
 
+  // A chat update or button click can rebuild the surface. Keep each view's dates and in-flight read.
+  const eventViews = new Map<string, HTMLElement>();
   const renderComponent = (component: UiGraphComponent, interaction: UiGraphInteractionSnapshot): HTMLElement => {
     const renderModel = getUiGraphComponentRenderModel(component, interaction.state);
     let content: HTMLElement | undefined;
 
     switch (renderModel.type) {
+      case 'eventTable':
+      case 'eventChart': {
+        const existing = eventViews.get(component.id);
+        if (existing) {
+          content = existing;
+          break;
+        }
+        const root = createElement('div', { className: 'rivet-web-app-card', text: 'Loading…' });
+        const { workflowEventDashboardPath: path, revisionKey } = config;
+        if (!renderModel.component.saved) {
+          root.textContent = 'Select a saved query or report.';
+        } else if (path && revisionKey && new URL(path, location.href).origin === location.origin) {
+          // Only Studio apps with dashboard cards need the chart renderer.
+          const moduleUrl = path + '.js';
+          void import(/* @vite-ignore */ moduleUrl)
+            .then(({ mountDashboard }) => mountDashboard(root, { path, revisionKey, component: renderModel.component }))
+            .catch(() => {
+              root.textContent = 'Could not load the dashboard. Reload the app.';
+            });
+        } else {
+          root.textContent = 'Workflow events require Studio Server.';
+        }
+        content = root;
+        eventViews.set(component.id, root);
+        break;
+      }
       case 'text':
         content = createElement('div', { className: 'rivet-web-app-text', text: renderModel.text });
         break;
