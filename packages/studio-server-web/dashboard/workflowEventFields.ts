@@ -1,3 +1,4 @@
+import type { CombineField } from '../../studio-server-shared/workflow-events-combine';
 import { rawEventColumnLabel, workflowEventColumnLabel } from '../../studio-server-shared/workflow-events-presentation';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
@@ -56,6 +57,10 @@ export function decodeEventField(value: string): WorkflowEventField {
 
 export function eventScalarType(type?: string): ScalarType {
   return scalarTypes.find((value) => value === type) ?? 'string';
+}
+
+export function eventFieldType(field: CombineField, hint?: string): ScalarType {
+  return field.kind === 'metadata' ? eventMetadataType(field.name) : eventScalarType(hint);
 }
 
 export function sampledEventType(types: string[]): ScalarType {

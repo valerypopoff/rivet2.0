@@ -209,7 +209,10 @@ export async function openNodeTestProject(
   const projectId = name + '-project';
   const fileName = name + '.rivet-project';
   const projectPath = '/workflows/' + fileName;
-  await page.route('**/api/**', (route) => route.fulfill({ status: 404, json: { error: 'Isolated editor fixture' } }));
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    (route) => route.fulfill({ status: 404, json: { error: 'Isolated editor fixture' } }),
+  );
   await mockHostedEditorBootstrap(page, options);
   // Run project resolves the seeded tab against the dashboard tree.
   await page.route('**/api/workflows/tree', (route) =>

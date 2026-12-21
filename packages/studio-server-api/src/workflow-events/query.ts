@@ -8,7 +8,7 @@ import {
 import { eventQueryFingerprint, type OutcomeSnapshot } from './outcome-view.js';
 import { EventQueryError } from './query-definition.js';
 import { sqlParameters, sqlEventField, sqlFilter } from './event-sql.js';
-import { eventBucketSql, eventTimeSql, utcTimeSql, distinctHistorySql } from './event-time-sql.js';
+import { eventBucketSql, eventTimeSql, utcTimeSql, distinctConditionsSql } from './event-time-sql.js';
 
 export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: OutcomeSnapshot) {
   const { values, param } = sqlParameters();
@@ -16,7 +16,8 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
   const from = `${param(q.from)}::timestamptz`,
     to = `${param(q.to)}::timestamptz`;
   const time = eventBucketSql(q.timeBucket, param);
-  const history = q.distinctHistory && distinctHistorySql(q.distinctHistory, time, from, to, param);
+  const conditions = q.distinctHistory && distinctConditionsSql(q.distinctHistory, time, from, to, param);
+  const history = conditions?.history;
   const since = history ? history.since : from;
   const filters = [`recorded_at < ${to}`];
   if (since) filters.push(`recorded_at >= ${since}`);
@@ -90,7 +91,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
   const invalidGroup =
     groupFields.map((x) => `COALESCE(jsonb_typeof(${x}) IN ('array','object'),FALSE)`).join(' OR ') || 'FALSE';
   const usable = `NOT invalid_group${distinct ? ' AND d IS NOT NULL' : ''}`;
-  const metric = `COUNT(*) FILTER (WHERE ${usable}${history ? ' AND ' + history.matches : ''})`;
+  const metric = `COUNT(*) FILTER (WHERE ${usable}${conditions ? ' AND ' + conditions.matches : ''})`;
   const d = distinct
     ? `CASE WHEN jsonb_typeof(${distinct}) IN ('string','number','boolean') THEN ${distinct} ELSE NULL END`
     : 'NULL::jsonb';
@@ -102,13 +103,13 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
   if (distinct) {
     const keys = [...fieldAliases, 'invalid_group', 'd'].join(',');
     const fields = time || history ? 'period_start,' + keys : keys;
-    // Collapse all pre-range history into one NULL period per typed value and
-    // group. Only the latest prior occurrence matters, even across empty periods.
+    // Older buckets collapse into one NULL period per group and typed value.
+    // Keep the first visit within each bucket too, since From can fall inside it.
     const prior = history
-      ? `,lag(max(recorded_at)) OVER (PARTITION BY ${keys} ORDER BY period_start NULLS FIRST) AS prior_at`
+      ? `,min(recorded_at) AS first_in_period,
+        lag(max(recorded_at)) OVER (PARTITION BY ${keys} ORDER BY period_start NULLS FIRST) AS prior_at`
       : '';
-    // Earlier activity in a partial first bucket informs later buckets without
-    // contributing to the visible counts or exclusions.
+    // Only events inside the requested range contribute to counts and exclusions.
     const visible = history ? ` FILTER (WHERE recorded_at >= ${from})` : '';
     population = `SELECT ${fields},COUNT(*)${visible} AS n${prior} FROM (${base}) AS source GROUP BY ${fields}`;
     if (history) population = `SELECT * FROM (${population}) AS history WHERE n > 0`;

@@ -99,6 +99,11 @@ output remains read-only.
 
 ## Language Services And Commands
 
+- [`ensureMonacoLanguage`](../packages/app/src/utils/monaco.ts) shares one lazy
+  JSON activation across read-only previews. Monaco can finish importing its
+  JSON module before it installs the tokenizer. If a JSON number still has no
+  token type, wait for the temporary model's language configuration event
+  before capturing token colors. Dispose the model on completion or failure.
 - Markdown folding, JSON-schema `required` definitions, interpolation diagnostics,
   JSON-template validation, spellcheck, and text tools are Monaco capabilities.
 - Monaco's built-in **Disable Ambiguous Highlight** banner action is rebound by

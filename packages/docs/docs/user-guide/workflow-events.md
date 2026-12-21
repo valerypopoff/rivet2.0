@@ -43,30 +43,64 @@ the query's time zone for splits. CSV retains full timestamps.
 
 Choose **Split by time** and a unit, then rerun. Calendar boundaries use your
 viewing time zone and weeks start on Monday. The first and last periods can be partial.
+If you choose **No split** and then turn splitting back on while editing,
+Rivet keeps the query's original time zone.
 Each interval calculates separately. An entity may contribute once each week,
 and matches in Combine stay within the same interval.
 
 ### Count new and returning players
 
 In **Summary**, choose **Count distinct values**, select the player ID field
-and split **By day**. Under **Count `Data: thread › userId` if**, choose one
-of the following options.
+and split **By day**. Leave **Value conditions** empty to count every distinct
+player active that day. Choose **+ Rule** to narrow the count. Each rule shows
+the selected field, such as `Data: thread › userId`.
 
-- **Always** counts every distinct player active that day.
-- **It appears for the first time** counts players with no earlier matching day.
-- **It has appeared before** counts players active on any earlier matching day.
-- **It appeared in the previous period** counts players active yesterday.
-- **It hasn't appeared in the previous N days** includes first-time players
-  and players returning after an absence. Enter the number of days.
+| Players to count | Choose | Then choose |
+| --- | --- | --- |
+| New players | Appeared | For the first time |
+| Returning players | Appeared | Sometime before |
+| Players active the previous day | Appeared | In the previous period |
+| Players absent the previous day | Did not appear | In the previous period |
+| Players active at least once in the previous 7 days | Appeared | In the previous N days, enter 7 |
+| Players absent for the previous 7 days | Did not appear | In the previous N days, enter 7 |
 
-Multiple visits on the same day count once. History includes matching events
+An absence includes new players. To count only players **returning after
+a week away**, add two rules with **AND**. Choose **Appeared → Sometime
+before** and **Did not appear → In the previous N days** with 7 days.
+Use **OR** to accept either rule and **+ Group** to nest rules.
+
+You can also compare the ID itself. To count **new players plus anyone
+with a premium ID**, choose **OR** and add two rules.
+
+1. `Data: thread › userId` **Appeared → For the first time**
+2. `Data: thread › userId` **starts with** `premium_`
+
+A new premium player counts once. Putting the prefix in **Event conditions** would
+exclude other new players before Rivet checks their history.
+
+All distinct fields support equality and list comparisons. Text fields
+also support **contains**, **starts with** and **ends with**. Numeric fields
+offer range comparisons. When you switch from **equals** to **is one of**, Rivet
+keeps the original value as one entry. In the list editor, put an ID containing
+a comma in double quotes on its own line, such as `"one,two"`.
+Use **Event conditions** to check for missing or null fields, which never
+contribute to a distinct count.
+
+Rivet keeps the type of a comparison when it finds new samples. For IDs with
+leading zeros such as `001`, choose **string** under **Custom fields**.
+
+The **Event conditions** panel filters events for both the current period and earlier history.
+Multiple visits in the same period count once. History includes matching events
 before the displayed range. Group by story to check each player's history
 separately for each story. Without a time split, the entire date range counts
 as one period and the previous period is the same length.
 
-**First time** means the first matching activity still on record. If an old
-visit expired, the player may appear new. Save separate queries for new and
-returning players to show both on a web app dashboard.
+**For the first time** counts a player once, in the period of their first
+matching visit still on record. If your range starts at noon and a player
+visited at 9 AM and 1 PM, that player is returning. Changing the time split
+keeps the total number of new players the same for the same date range.
+If an older visit expired, the player may appear new. Save separate queries
+for new and returning players to show both on a web app dashboard.
 
 ## Filter data and choose columns
 

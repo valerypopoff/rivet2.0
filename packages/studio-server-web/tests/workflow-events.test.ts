@@ -41,7 +41,13 @@ import {
   localTime,
   withEventRunRange,
 } from '../dashboard/workflowEventRanges';
-import { eventFilterListText, toEventFilter } from '../dashboard/workflowEventConditions';
+import {
+  eventFilterListText,
+  parseEventFilterList,
+  restoreDistinctHistory,
+  toDistinctHistory,
+  toEventFilter,
+} from '../dashboard/workflowEventConditions';
 import {
   analysisChart,
   contributorChart,
@@ -52,7 +58,11 @@ import {
 } from '../../studio-server-shared/workflow-events-charts';
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
-import type { WorkflowEventQuery, WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type {
+  DistinctHistory,
+  WorkflowEventQuery,
+  WorkflowEventRow,
+} from '../../studio-server-shared/workflow-events-types';
 import type { CombineCell, CombineResult } from '../../studio-server-shared/workflow-events-combine';
 import type { AnalysisQuery } from '../../studio-server-shared/workflow-events-analytics';
 import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
@@ -841,8 +851,8 @@ test('summary display and CSV preserve calendar dates, quoted groups and exact d
     mode: 'summary',
     metric: 'distinct',
     timeBucket: day,
-    distinctField: { kind: 'data', path: ['id'] },
-    distinctHistory: { kind: 'inactive', days: 1 },
+    distinctField: { kind: 'data', path: ['userID'] },
+    distinctHistory: { kind: 'first' },
     groupBy: [{ kind: 'data', path: ['story'] }],
   };
   const value = 'Story "A"';
@@ -851,7 +861,8 @@ test('summary display and CSV preserve calendar dates, quoted groups and exact d
   const response = { ...csvPage([]), groups };
   t.mock.method(globalThis, 'fetch', async () => Response.json(response));
   const table = summaryTable(query, groups, true);
-  assert.deepEqual(table.headers, ['Day (Asia/Tbilisi)', 'Group', 'Count · Not seen in previous 1 day']);
+  assert.equal(summaryChart(query, response).metric, 'Distinct · Data: userID');
+  assert.deepEqual(table.headers, ['Day (Asia/Tbilisi)', 'Group', 'Count']);
   assert.deepEqual(table.cells, [['2026-12-01', 'string: Story "A"', count]]);
   const run = () => prepareWorkflowEventsCsv(query, [], new AbortController().signal);
   const csv = await run();
@@ -932,20 +943,41 @@ test('the query builder submits typed values and drops stale values for presence
   const full = Array.from({ length: 100 }, (_, i) => String(i));
   for (const [operator, type, value, expected] of [
     ['=', 'number', '123', { operator: 'eq', value: 123 }],
-    ['in', 'number', '10,20,\r\n30\n\n40\n', { operator: 'in', value: [10, 20, 30, 40] }],
-    ['notIn', 'boolean', 'true, false\ntrue', { operator: 'notIn', value: [true, false, true] }],
+    ['in', 'number', parseEventFilterList('10,20,\r\n30\n\n40\n'), { operator: 'in', value: [10, 20, 30, 40] }],
+    ['notIn', 'boolean', parseEventFilterList('true, false\ntrue'), { operator: 'notIn', value: [true, false, true] }],
     ['in', 'string', full, { operator: 'in', value: full }],
-    ['in', 'string', text + '\nadded', { operator: 'in', value: [...saved, 'added'] }],
+    ['in', 'string', parseEventFilterList(text + '\nadded'), { operator: 'in', value: [...saved, 'added'] }],
+    ['in', 'string', 'one,two', { operator: 'in', value: ['one,two'] }],
     ['null', 'string', 'stale', { operator: 'isNull' }],
     ['missing', 'number', 123, { operator: 'missing' }],
     ['notNull', 'boolean', true, { operator: 'notNull' }],
     ['exists', 'string', ['stale'], { operator: 'exists' }],
-  ] as const)
+  ] as const) {
     assert.deepEqual(
       condition(operator, value, type),
       { combinator: 'and', rules: [{ field: filterField, ...expected }] },
       operator,
     );
+  }
+});
+
+test('value conditions preserve legacy rules and explicit OR, and an empty root means no restriction', () => {
+  for (const history of [
+    { kind: 'first' },
+    { kind: 'returning' },
+    { kind: 'previous' },
+    { kind: 'notPrevious' },
+    { kind: 'active', days: 1 },
+    { kind: 'inactive', days: 3650 },
+    { combinator: 'or', rules: [{ kind: 'first' }] },
+  ] satisfies DistinctHistory[]) {
+    assert.deepEqual(toDistinctHistory(restoreDistinctHistory(history), filterField), history);
+  }
+  assert.equal(toDistinctHistory({ combinator: 'and', rules: [] }, filterField), undefined);
+  for (const operator of ['missing', 'exists', 'null', 'notNull']) {
+    const draft = { combinator: 'and', rules: [{ field: 'distinct', operator, value: 'stale' }] };
+    assert.throws(() => toDistinctHistory(draft, filterField), /compatible/, operator);
+  }
 });
 
 test('unfinished or incompatible conditions cannot silently broaden a query', () => {
@@ -968,10 +1000,13 @@ test('unfinished or incompatible conditions cannot silently broaden a query', ()
   assert.throws(() => condition('>', 1, 'boolean'), /compatible/);
   for (const value of [true, 'not a number', '9007199254740993'])
     assert.throws(() => condition('=', value, 'number'), /valid number/);
-  for (const value of [null, undefined])
-    for (const operator of ['=', 'in', 'notIn']) assert.throws(() => condition(operator, value), /filter value/);
-  for (const value of ['\n ,', [], Array(101).fill('id')]) assert.throws(() => condition('in', value), /1–100 values/);
-  assert.throws(() => condition('in', 'true\nmaybe', 'boolean'), /true or false/);
+  for (const value of [null, undefined]) {
+    assert.throws(() => condition('=', value), /filter value/);
+    assert.throws(() => condition('notIn', [value]), /filter value/);
+  }
+  for (const value of [null, undefined, '', parseEventFilterList('\n ,'), Array(101).fill('id')])
+    assert.throws(() => condition('in', value), /1–100 values/);
+  assert.throws(() => condition('in', ['true', 'maybe'], 'boolean'), /true or false/);
 });
 
 test('local date edits reject skipped clock times without rewriting the displayed draft', (t) => {
@@ -1012,7 +1047,19 @@ test('saved queries round-trip filters, value types, date range, grouping and di
     mode: 'summary' as const,
     metric: 'distinct' as const,
     distinct: user,
-    distinctHistory: { kind: 'inactive', days: 14 } as const,
+    valueConditions: {
+      combinator: 'and',
+      rules: [
+        { field: 'distinct', operator: 'notIn', value: ['0', '2'] },
+        {
+          combinator: 'or',
+          rules: [
+            { field: 'distinct', operator: 'first', value: '' },
+            { field: 'distinct', operator: 'active', value: { days: '14' } },
+          ],
+        },
+      ],
+    },
     groups: [active, ''] as [string, string],
     columns: ['event', user, active],
     filters: {
@@ -1038,7 +1085,13 @@ test('saved queries round-trip filters, value types, date range, grouping and di
   const customFields = [decodeEventField(user), ...unused.map(({ field }) => field)];
   const saved = captureWorkflowEventQuery(draft, types, customFields);
   assert.deepEqual([saved.query.from, saved.query.to], [draft.from, draft.to]);
-  assert.deepEqual(saved.query.distinctHistory, draft.distinctHistory);
+  assert.deepEqual(saved.query.distinctHistory, {
+    combinator: 'and',
+    rules: [
+      { operator: 'notIn', value: [0, 2] },
+      { combinator: 'or', rules: [{ kind: 'first' }, { kind: 'active', days: 14 }] },
+    ],
+  });
   assert.deepEqual(saved.fieldTypes, [
     { field: decodeEventField(user), type: 'number' },
     { field: decodeEventField(active), type: 'boolean' },
@@ -1083,6 +1136,33 @@ test('query response validation requires snapshots for outcome predicates and ag
     await assert.rejects(workflowEventsRequest('query', query, signal), /outcome view/i);
 });
 
+test('saved conditions without type hints keep numeric run times and literal IDs across discovery', () => {
+  const field = { kind: 'metadata', name: 'runDurationMs' } as const;
+  const query: WorkflowEventQuery = {
+    ...csvQuery,
+    mode: 'summary',
+    metric: 'distinct',
+    distinctField: filterField,
+    filter: { combinator: 'and', rules: [{ field, operator: 'gte', value: 0 }] },
+    distinctHistory: { operator: 'in', value: ['001', '025'] },
+  };
+  const { draft, fields } = restoreWorkflowEventQuery({
+    query,
+    columns: [],
+    source: '',
+    projectId: '',
+    fieldTypes: [],
+  });
+  const discovered = workflowEventFields([{ field: filterField, type: 'number' }, ...fields]);
+  const saved = captureWorkflowEventQuery(draft, new Map(discovered.map((f) => [f.name, f.type])), []);
+  assert.deepEqual(saved.query.filter, query.filter);
+  assert.deepEqual(saved.query.distinctHistory, query.distinctHistory);
+  assert.deepEqual(saved.fieldTypes, [
+    { field, type: 'number' },
+    { field: filterField, type: 'string' },
+  ]);
+});
+
 test('submitted query identity includes active types and excludes inactive controls and paging', () => {
   const field = encodeEventField({ kind: 'data', path: ['user_id'] });
   const draft: WorkflowEventQueryDraft = {
@@ -1092,40 +1172,26 @@ test('submitted query identity includes active types and excludes inactive contr
     projectId: 'p',
     filters: { combinator: 'and', rules: [{ field, operator: '=', value: '123' }] },
   };
-  const numbers = new Map([[field, 'number']]),
-    strings = new Map([[field, 'string']]);
+  const numbers = new Map([[field, 'number']]);
+  const identity = (d: WorkflowEventQueryDraft, types = numbers) =>
+    workflowEventQueryIdentity(buildWorkflowEventQuery(d, types));
   const numeric = buildWorkflowEventQuery(draft, numbers);
-  assert.equal(numeric.eventName, 'event');
-  assert.equal(numeric.groupBy, undefined);
-  assert.notEqual(
-    workflowEventQueryIdentity(numeric),
-    workflowEventQueryIdentity(buildWorkflowEventQuery(draft, strings)),
-  );
+  assert.notEqual(identity(draft), identity(draft, new Map([[field, 'string']])));
   assert.equal(
-    workflowEventQueryIdentity(numeric),
+    identity(draft),
     workflowEventQueryIdentity({ ...numeric, cursor: 'next', limit: 2, includeRunMetadata: true, outcomeView: 'view' }),
   );
-  assert.equal(
-    workflowEventQueryIdentity(numeric),
-    workflowEventQueryIdentity(
-      buildWorkflowEventQuery(
-        {
-          ...draft,
-          metric: 'distinct',
-          distinct: field,
-          distinctHistory: { kind: 'inactive', days: 0 },
-          groups: [field, ''],
-        },
-        numbers,
-      ),
-    ),
-  );
+
   const summary = { ...draft, mode: 'summary' as const, metric: 'distinct' as const, distinct: field };
-  const identity = (d: WorkflowEventQueryDraft) => workflowEventQueryIdentity(buildWorkflowEventQuery(d, numbers));
-  const inactive = { ...summary, distinctHistory: { kind: 'inactive', days: 7 } as const };
+  const conditions = (days: number) => restoreDistinctHistory({ kind: 'inactive', days });
+  const inactive = { ...summary, valueConditions: conditions(7) };
   assert.notEqual(identity(summary), identity(inactive));
-  assert.notEqual(identity(inactive), identity({ ...inactive, distinctHistory: { kind: 'inactive', days: 8 } }));
-  assert.equal(identity({ ...summary, metric: 'count' }), identity({ ...inactive, metric: 'count' }));
+  assert.notEqual(identity(inactive), identity({ ...inactive, valueConditions: conditions(8) }));
+  // Inactive controls must neither affect the request nor prevent it from running.
+  const invalid = { ...inactive, valueConditions: conditions(0) };
+  assert.throws(() => identity(invalid), /whole number of days/);
+  assert.equal(identity(draft), identity({ ...invalid, mode: 'events', groups: [field, ''] }));
+  assert.equal(identity({ ...summary, metric: 'count' }), identity({ ...invalid, metric: 'count' }));
 });
 
 test('removing a custom field preserves other controls and cannot silently broaden a condition', () => {

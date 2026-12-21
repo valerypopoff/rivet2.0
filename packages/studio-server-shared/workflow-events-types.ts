@@ -67,7 +67,7 @@ export function eventMetadataType(name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[
 }
 
 // The API and the editors must agree about the operand for each wire operator.
-export const eventOperatorInputs = {
+export const eventComparisonInputs = {
   eq: 'scalar',
   neq: 'scalar',
   in: 'list',
@@ -79,6 +79,9 @@ export const eventOperatorInputs = {
   contains: 'string',
   startsWith: 'string',
   endsWith: 'string',
+} as const;
+export const eventOperatorInputs = {
+  ...eventComparisonInputs,
   missing: 'none',
   exists: 'none',
   isNull: 'none',
@@ -89,13 +92,22 @@ export type WorkflowEventRule<F = WorkflowEventField> = {
   operator: keyof typeof eventOperatorInputs;
   value?: string | number | boolean | Array<string | number | boolean>;
 };
-export type WorkflowEventFilter<F = WorkflowEventField> =
-  | WorkflowEventRule<F>
-  | { combinator: 'and' | 'or'; rules: WorkflowEventFilter<F>[] };
+export function validRunResultCondition(
+  operator: WorkflowEventRule['operator'],
+  values: (string | number | boolean)[],
+) {
+  return (
+    ['eq', 'neq', 'in', 'notIn'].includes(operator) &&
+    values.every((v) => Object.hasOwn(WORKFLOW_EVENT_RUN_RESULT_LABELS, String(v)))
+  );
+}
 
-export function visitEventRules<F>(
-  filter: WorkflowEventFilter<F> | undefined,
-  visit: (rule: WorkflowEventRule<F>) => void,
+export type ConditionTree<Rule> = Rule | { combinator: 'and' | 'or'; rules: ConditionTree<Rule>[] };
+export type WorkflowEventFilter<F = WorkflowEventField> = ConditionTree<WorkflowEventRule<F>>;
+
+export function visitEventRules<Rule extends object>(
+  filter: ConditionTree<Rule> | undefined,
+  visit: (rule: Rule) => void,
 ) {
   if (!filter) return;
   if ('rules' in filter) filter.rules.forEach((child) => visitEventRules(child, visit));
@@ -104,8 +116,17 @@ export function visitEventRules<F>(
 
 export const eventBucketUnits = ['minute', 'hour', 'day', 'week', 'month', 'year'] as const;
 export type EventTimeBucket = { unit: (typeof eventBucketUnits)[number]; timeZone: string };
-// Omit the condition for Always, including queries saved before history filters.
-export type DistinctHistory = { kind: 'first' | 'returning' | 'previous' } | { kind: 'inactive'; days: number };
+// Rules always refer to distinctField. A single rule keeps the original saved representation.
+export type DistinctHistoryRule =
+  | { kind: 'first' | 'returning' | 'previous' | 'notPrevious' }
+  | { kind: 'active' | 'inactive'; days: number };
+export type ValueComparison = {
+  operator: keyof typeof eventComparisonInputs;
+  value: NonNullable<WorkflowEventRule['value']>;
+};
+export type DistinctValueRule = DistinctHistoryRule | ValueComparison;
+// Keep the saved distinctHistory key and the original appearance rules.
+export type DistinctHistory = ConditionTree<DistinctValueRule>;
 export const maxHistoryDays = 3650;
 export type WorkflowEventQuery = {
   timeBucket?: EventTimeBucket;
@@ -123,6 +144,20 @@ export type WorkflowEventQuery = {
   limit?: number;
   cursor?: string;
 };
+
+// Value comparisons inherit the distinct field. Appearance checks have no comparison operand.
+export function visitQueryComparisons(
+  query: WorkflowEventQuery,
+  visit: (rule: WorkflowEventRule, distinct: boolean) => void,
+) {
+  visitEventRules(query.filter, (rule) => visit(rule, false));
+  const field = query.distinctField;
+  if (!field) return;
+  visitEventRules(query.distinctHistory, (rule) => {
+    if ('operator' in rule) visit({ field, ...rule }, true);
+  });
+}
+
 export type WorkflowEventRow = {
   bucketStart?: string;
   eventId: string;

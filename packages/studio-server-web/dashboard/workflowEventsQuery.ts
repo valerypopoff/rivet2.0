@@ -1,12 +1,12 @@
 import type { RuleGroupType } from 'react-querybuilder';
 import {
-  type DistinctHistory,
   type WorkflowEventField,
   type WorkflowEventQuery,
   type SavedWorkflowEventQuery,
-  maxHistoryDays,
+  type ScalarType,
   eventColumnNeedsRunMetadata,
   visitEventRules,
+  visitQueryComparisons,
   scalarTypes,
 } from '../../studio-server-shared/workflow-events-types';
 import {
@@ -14,9 +14,15 @@ import {
   decodeEventField,
   encodeEventColumn,
   encodeEventField,
-  eventScalarType,
+  eventFieldType,
 } from './workflowEventFields';
-import { clearEventConditions, restoreEventFilter, toEventFilter } from './workflowEventConditions';
+import {
+  clearEventConditions,
+  restoreDistinctHistory,
+  restoreEventFilter,
+  toDistinctHistory,
+  toEventFilter,
+} from './workflowEventConditions';
 import { type EventPeriod, resolveEventPeriod, periodIdentity } from './workflowEventRanges';
 
 /** Saved definitions require UUIDv4. getRandomValues also works on HTTP LAN dashboards. */
@@ -36,7 +42,7 @@ export type WorkflowEventQueryDraft = EventPeriod & {
   mode: 'events' | 'summary';
   metric: 'count' | 'distinct';
   distinct: string;
-  distinctHistory?: DistinctHistory;
+  valueConditions?: RuleGroupType;
   groups: [string, string];
   filters: RuleGroupType;
 };
@@ -77,12 +83,10 @@ export function buildWorkflowEventQuery(
   const filter = toEventFilter(scopedEventConditions(draft), types);
   const distinct = draft.mode === 'summary' && draft.metric === 'distinct';
   if (distinct && !draft.distinct) throw new Error('Select a distinct field.');
-  const history = distinct ? draft.distinctHistory : undefined;
-  if (
-    history?.kind === 'inactive' &&
-    (!Number.isInteger(history.days) || history.days < 1 || history.days > maxHistoryDays)
-  )
-    throw new Error(`Enter a whole number of days between 1 and ${maxHistoryDays}.`);
+  const distinctField = distinct ? decodeEventField(draft.distinct) : undefined;
+  const history = distinctField
+    ? toDistinctHistory(draft.valueConditions, distinctField, types.get(draft.distinct))
+    : undefined;
   return {
     ...(draft.mode === 'events' && draft.columns && columnsNeedRunMetadata(draft.columns)
       ? { includeRunMetadata: true }
@@ -95,7 +99,7 @@ export function buildWorkflowEventQuery(
     ...(draft.mode === 'summary'
       ? {
           metric: draft.metric,
-          ...(distinct && { distinctField: decodeEventField(draft.distinct) }),
+          ...(distinctField && { distinctField }),
           ...(history && { distinctHistory: history }),
           groupBy: draft.groups.filter(Boolean).map(decodeEventField),
         }
@@ -140,7 +144,7 @@ export function captureWorkflowEventQuery(
     columns,
     fieldTypes: [...savedFields].map(([key, field]) => ({
       field,
-      type: eventScalarType(types.get(key)),
+      type: eventFieldType(field, types.get(key)),
     })),
   };
 }
@@ -160,7 +164,7 @@ export function restoreWorkflowEventDraft({
     mode: query.mode,
     metric: query.metric ?? 'count',
     distinct: query.distinctField ? encodeEventField(query.distinctField) : '',
-    ...(query.distinctHistory && { distinctHistory: query.distinctHistory }),
+    ...(query.distinctHistory && { valueConditions: restoreDistinctHistory(query.distinctHistory) }),
     groups: [
       query.groupBy?.[0] ? encodeEventField(query.groupBy[0]) : '',
       query.groupBy?.[1] ? encodeEventField(query.groupBy[1]) : '',
@@ -174,13 +178,20 @@ export function restoreWorkflowEventQuery(definition: SavedWorkflowEventQuery['d
     ...restoreWorkflowEventDraft(definition),
     columns: definition.columns.map(encodeEventColumn),
   };
-  const fields = definition.fieldTypes.map(({ field, type }) => {
+  const types = new Map<string, ScalarType>();
+  for (const { field, type } of definition.fieldTypes) {
     if (!scalarTypes.includes(type)) throw new Error('Invalid saved field type.');
-    return { field: decodeEventField(encodeEventField(field)), type };
+    const key = encodeEventField(field);
+    if (types.has(key)) throw new Error('Duplicate saved field.');
+    types.set(key, type);
+  }
+  // An omitted data type means string on the server. Pin it before discovery can reinterpret IDs such as "001".
+  visitQueryComparisons(definition.query, ({ field, value }) => {
+    if (field.kind !== 'data' || value === undefined) return;
+    const key = encodeEventField(field);
+    if (!types.has(key)) types.set(key, 'string');
   });
-  // Validate restored controls before replacing the current draft.
-  const types = new Map(fields.map(({ field, type }) => [encodeEventField(field), type]));
-  if (types.size !== fields.length) throw new Error('Duplicate saved field.');
+  const fields = Array.from(types, ([key, type]) => ({ field: decodeEventField(key), type }));
   if (new Set(draft.columns).size !== draft.columns.length) throw new Error('Duplicate saved column.');
   draft.columns.forEach(decodeEventColumn);
   buildWorkflowEventQuery(draft, types);

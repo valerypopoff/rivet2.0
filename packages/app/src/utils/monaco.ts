@@ -8,40 +8,30 @@ import {
 
 export { monaco };
 
-const languageContributionLoaders: Record<string, () => Promise<unknown>> = {
-  json: async () => {
-    await import('monaco-editor/esm/vs/language/json/monaco.contribution.js');
+let jsonReady: Promise<void> | undefined;
 
-    const model = monaco.editor.createModel('', 'json');
-
-    try {
-      await import('monaco-editor/esm/vs/language/json/jsonMode.js');
-    } finally {
-      model.dispose();
+async function loadJsonLanguage() {
+  await import('monaco-editor/esm/vs/language/json/monaco.contribution.js');
+  const model = monaco.editor.createModel('', 'json');
+  try {
+    await import('monaco-editor/esm/vs/language/json/jsonMode.js');
+    // Monaco's first-use callback can still be pending after the module loads.
+    // It installs the tokenizer before notifying models of the JSON configuration.
+    if (!monaco.editor.tokenize('0', 'json')[0]?.[0]?.type) {
+      await new Promise<void>((resolve) => model.onDidChangeLanguageConfiguration(() => resolve()));
     }
-  },
-};
-
-const languageContributionPromises = new Map<string, Promise<unknown>>();
-
-export function ensureMonacoLanguage(language: string): Promise<void> {
-  const loadContribution = languageContributionLoaders[language];
-
-  if (!loadContribution) {
-    return Promise.resolve();
+  } finally {
+    model.dispose();
   }
+}
 
-  let contributionPromise = languageContributionPromises.get(language);
-
-  if (!contributionPromise) {
-    contributionPromise = loadContribution().catch((error: unknown) => {
-      languageContributionPromises.delete(language);
-      throw error;
-    });
-    languageContributionPromises.set(language, contributionPromise);
-  }
-
-  return contributionPromise.then(() => undefined);
+export async function ensureMonacoLanguage(language: string): Promise<void> {
+  if (language !== 'json') return;
+  jsonReady ??= loadJsonLanguage().catch((error: unknown) => {
+    jsonReady = undefined;
+    throw error;
+  });
+  return jsonReady;
 }
 
 const PROMPT_INTERPOLATION_BRACE_CONFIGURATION: monaco.languages.LanguageConfiguration = {

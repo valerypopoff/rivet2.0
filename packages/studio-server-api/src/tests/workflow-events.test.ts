@@ -160,15 +160,26 @@ const event = {
     nodeName: 'Event',
   },
 };
-test('event query rejects invalid ranges, deep or excessive filters and malformed cursors', () => {
+test('event and value conditions each allow four group levels and 32 rules across the tree', () => {
+  const distinctField = { kind: 'data', path: ['id'] };
+  const query = { ...base, mode: 'summary', metric: 'distinct', distinctField };
+  const filter = { field: distinctField, operator: 'eq', value: 1 };
+  const distinctHistory = { kind: 'first' };
+  const group = (...rules: unknown[]) => ({ combinator: 'and', rules });
+  const full = (rule: unknown) => group(...Array(32).fill(rule));
+  parseEventQueryDefinition({ ...query, filter: full(filter), distinctHistory: full(distinctHistory) });
+  for (const [key, rule] of Object.entries({ filter, distinctHistory })) {
+    const parse = (tree: unknown) => parseEventQueryDefinition({ ...query, [key]: tree });
+    const deepest = group(group(group(group(rule))));
+    parse(deepest);
+    assert.throws(() => parse(group(deepest)), /too complex/, key);
+    assert.throws(() => parse(group(full(rule), rule)), /32 (filter|value) conditions/, key);
+  }
+});
+
+test('event query rejects invalid ranges, filters and malformed cursors', () => {
   const rule = { field: { kind: 'data', path: ['a'] }, operator: 'eq', value: 1 };
-  const group = (child: unknown) => ({ combinator: 'and', rules: [child] });
-  const deepest = group(group(group(group(rule))));
-  parseEventQueryDefinition({ ...base, filter: deepest });
-  const predicates = (n: number) => ({ ...base, filter: { combinator: 'and', rules: Array(n).fill(rule) } });
-  parseEventQueryDefinition(predicates(32));
-  assert.throws(() => parseEventQueryDefinition(predicates(33)), /32 filter conditions/);
-  assert.throws(() => parseEventQueryDefinition({ ...base, filter: group(deepest) }), /too complex/);
+  assert.throws(() => parseEventQueryDefinition({ ...base, filter: { ...rule, operator: 'in' } }), /nonempty list/);
   for (const input of [
     null,
     { ...base, from: 'not-a-date' },
@@ -199,21 +210,47 @@ test('event values and paths remain SQL parameters; literal text wildcard escapi
   assert.ok(compiled.values.includes(String.raw`%\%' OR 1=1 --\\\_%`));
 });
 
-test('history conditions apply only to distinct summaries and require bounded whole days for inactivity', () => {
+test('value conditions require a distinct summary, valid windows and typed inputs', () => {
   const query = { ...base, mode: 'summary', metric: 'distinct', distinctField: { kind: 'data', path: ['id'] } };
   const distinctHistory = { kind: 'first' };
-  for (const days of [1, 3650]) {
-    const history = { kind: 'inactive', days };
+  for (const history of [
+    { kind: 'active', days: 1 },
+    { kind: 'inactive', days: 3650 },
+  ]) {
     assert.deepEqual(parseEventQueryDefinition({ ...query, distinctHistory: history }).distinctHistory, history);
   }
+  const parse = (history: unknown) => parseEventQueryDefinition({ ...query, distinctHistory: history });
+  const simple = compileEventQuery(parse({ operator: 'startsWith', value: 'premium_' }));
+  assert.doesNotMatch(simple.text, /\bOVER\s*\(/i, 'A comparison alone needs no history window');
+  assert.ok(simple.values.includes(String.raw`premium\_%`));
+  assert.throws(() => parse({ operator: 'notIn', value: [1, '1'] }), /one value type/);
+  assert.throws(() => parse({ operator: 'gt', value: '123' }), /number/);
+  assert.throws(() => parse({ operator: 'endsWith', value: false }), /string/);
+  assert.throws(
+    () =>
+      parseEventQueryDefinition({
+        ...query,
+        distinctField: { kind: 'metadata', name: 'runResult' },
+        distinctHistory: { operator: 'contains', value: 'successful' },
+      }),
+    /valid run result/,
+  );
   assert.throws(() => parseEventQueryDefinition({ ...base, distinctHistory }), /distinct count/);
   assert.throws(() => parseEventQueryDefinition({ ...query, metric: 'count', distinctHistory }), /distinct count/);
   for (const invalid of [
     { kind: 'unknown' },
     { kind: 'previous', days: 1 },
+    { kind: 'first', field: query.distinctField },
+    { operator: 'eq', value: 'alice', field: query.distinctField },
+    { operator: 'isNull', value: true },
+    { operator: 'in', value: [] },
+    { operator: 'neq' },
+    { combinator: 'and', rules: [] },
+    { combinator: 'xor', rules: [distinctHistory] },
+    { combinator: 'or', rules: [distinctHistory, { kind: 'active', days: 0 }] },
     ...[undefined, 0, 0.5, 3651].map((days) => ({ kind: 'inactive', days })),
   ])
-    assert.throws(() => parseEventQueryDefinition({ ...query, distinctHistory: invalid }), /distinct condition/);
+    assert.throws(() => parse(invalid), /distinct condition/);
 });
 
 test('run conditions reject invalid results and preserve zero durations', () => {
@@ -365,34 +402,28 @@ test('saved queries survive reload and old dates; invalid and stale writes prese
     assert.deepEqual(await readSavedWorkflowEventQueries(), { queries: [item] });
     await assert.rejects(writeSavedWorkflowEventQueries({ queries: [] }, revision), { status: 409 });
     const current = savedWorkflowEventQueriesRepository.readSync().revision;
+    const withQuery = (query: unknown) => [{ ...item, definition: { ...item.definition, query } }];
+    const mismatched = withQuery({
+      ...base,
+      mode: 'summary',
+      metric: 'distinct',
+      distinctField: item.definition.fieldTypes[0]!.field,
+      distinctHistory: { combinator: 'and', rules: [{ kind: 'first' }, { operator: 'eq', value: '1' }] },
+    });
+    await assert.rejects(writeSavedWorkflowEventQueries({ queries: mismatched }, current), {
+      status: 400,
+      message: /Saved comparison types/,
+    });
+    const field = { kind: 'data', path: ['x'] };
     for (const queries of [
       ...invalidSavedCollections(item),
       [{ ...item, name: ' ' }],
       [{ ...item, last: { amount: 1, unit: 'fortnights' } }],
       ...[0, -1, 1.5, Number.MAX_SAFE_INTEGER].map((amount) => [{ ...item, last: { amount, unit: 'hours' } }]),
       [{ ...item, definition: { ...item.definition, columns: ['time', 'time'] } }],
-      [
-        {
-          ...item,
-          definition: {
-            ...item.definition,
-            query: {
-              ...base,
-              filter: { field: { kind: 'data', path: ['x'] }, operator: 'in', value: Array(100).fill('x'.repeat(800)) },
-            },
-          },
-        },
-      ],
-      [{ ...item, definition: { ...item.definition, query: { ...base, cursor: 'next' } } }],
-      [
-        {
-          ...item,
-          definition: {
-            ...item.definition,
-            query: { ...base, filter: { field: { kind: 'data', path: ['x'] }, operator: 'contains', value: 1 } },
-          },
-        },
-      ],
+      withQuery({ ...base, filter: { field, operator: 'in', value: Array(100).fill('x'.repeat(800)) } }),
+      withQuery({ ...base, cursor: 'next' }),
+      withQuery({ ...base, filter: { field, operator: 'contains', value: 1 } }),
     ])
       await assert.rejects(writeSavedWorkflowEventQueries({ queries }, current), { status: 400 });
     assert.deepEqual((await readSavedWorkflowEventQueries()).queries, [item]);

@@ -9,6 +9,7 @@ import type {
 import {
   visitEventRules,
   eventMetadataType,
+  validRunResultCondition,
   maxCustomFields,
   type WorkflowEventRule,
   type ScalarType,
@@ -25,7 +26,6 @@ import {
   filterSchema,
   filterBudget,
   typedFieldSchema,
-  validRunResultCondition,
 } from './query-definition.js';
 
 const text = (length: number) => z.string().min(1).max(length).refine(portableString);
@@ -66,7 +66,7 @@ const schema = z.strictObject({
   match: z.enum(['run', 'fields']),
   sources: z.array(source).min(2).max(4),
   columns: z.array(ref.extend({ label })).min(1).max(32),
-  filter: filterSchema<CombineRef>(eventRuleSchema.extend({ field: ref })).optional(),
+  filter: filterSchema<WorkflowEventRule<CombineRef>>(eventRuleSchema.extend({ field: ref })).optional(),
 });
 const fail = (s: string): never => {
   throw new EventQueryError(s);

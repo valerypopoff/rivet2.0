@@ -8,7 +8,6 @@ import type {
 } from './workflow-events-types.js';
 import {
   timeBucketColumn,
-  distinctHistoryLabel,
   numericGroupRanks,
   analysisPresentation,
   distributionTimeLabels,
@@ -90,9 +89,7 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
   const labelRanks = !query.timeBucket && !result.truncated && numericGroupRanks(result.groups);
   const metric =
     query.metric === 'distinct' && query.distinctField
-      ? ['Distinct', rawEventColumnLabel(query.distinctField), distinctHistoryLabel(query.distinctHistory)]
-          .filter(Boolean)
-          .join(' · ')
+      ? `Distinct · ${rawEventColumnLabel(query.distinctField)}`
       : 'Event count';
   return {
     metric,

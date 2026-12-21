@@ -1,4 +1,5 @@
 import type {
+  ConditionTree,
   WorkflowEventField,
   WorkflowEventRule,
   WorkflowEventFilter,
@@ -36,7 +37,7 @@ export function sqlEventField(f: WorkflowEventField, param: SqlParameter, alias 
           ? `to_jsonb(${c(eventMetadataColumns[f.name]!)})`
           : `(${c('metadata')} -> ${param(f.name)})`;
 }
-function sqlEventComparison(
+export function sqlEventComparison(
   x: string,
   op: WorkflowEventRule['operator'],
   value: WorkflowEventRule['value'],
@@ -66,10 +67,15 @@ function sqlEventComparison(
   }
   return `(jsonb_typeof(${x}) = ${param(typeof v)} AND ${x} ${op === 'eq' ? '=' : '<>'} ${param(JSON.stringify(v))}::jsonb)`;
 }
+export function sqlConditions<Rule extends object>(
+  tree: ConditionTree<Rule>,
+  predicate: (rule: Rule) => string,
+): string {
+  if (!('rules' in tree)) return predicate(tree);
+  const join = tree.combinator === 'and' ? ' AND ' : ' OR ';
+  return '(' + tree.rules.map((child) => sqlConditions(child, predicate)).join(join) + ')';
+}
+
 export function sqlFilter<F>(f: WorkflowEventFilter<F>, field: (f: F) => string, param: SqlParameter): string {
-  if ('rules' in f)
-    return (
-      '(' + f.rules.map((child) => sqlFilter(child, field, param)).join(f.combinator === 'and' ? ' AND ' : ' OR ') + ')'
-    );
-  return sqlEventComparison(field(f.field), f.operator, f.value, param);
+  return sqlConditions(f, (rule) => sqlEventComparison(field(rule.field), rule.operator, rule.value, param));
 }

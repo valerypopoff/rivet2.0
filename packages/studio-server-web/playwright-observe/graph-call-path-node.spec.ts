@@ -120,7 +120,8 @@ test('build a workflow event query, reopen its typed filters and parameterize th
   await dialog.getByLabel('Event limit').fill('150');
   await dialog.getByLabel('Include run result and time').check();
   await dialog.getByRole('button', { name: 'Find fields' }).click();
-  await dialog.getByRole('button', { name: '+ Rule', exact: true }).click();
+  const conditions = dialog.getByRole('region', { name: 'Event conditions' });
+  await conditions.getByRole('button', { name: '+ Rule', exact: true }).click();
   await dialog.getByRole('combobox', { name: 'Field', exact: true }).click();
   await editor.locator('.workflow-event-select__menu').getByText('Data: score', { exact: true }).click();
   await dialog.getByRole('textbox', { name: 'Value', exact: true }).fill('42');

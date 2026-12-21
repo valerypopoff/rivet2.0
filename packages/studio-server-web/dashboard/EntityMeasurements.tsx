@@ -42,7 +42,7 @@ export function EntityMeasurements({
   const { unit, input, usesGaps, kind } = propertyInfo(d.property, type);
   const named = entities.map((e) => ({ value: encodeEventField(e.field), label: e.name }));
   const selected = named.find((o) => o.value === d.entity);
-  const entity = contributorNames(selected?.label ?? 'entity');
+  const entity = contributorNames(selected?.label);
   const many = unit === 'entity' ? entity.many : unit + 's';
   const identifiers = new Set(named.map((o) => o.value));
   const group = fieldOptions.find((o) => o.value === d.breakdown);
@@ -86,7 +86,7 @@ export function EntityMeasurements({
 
   const [before, action, link] = measurementPhrases[d.property];
   const summaries = allowedStatistics(d.property, type);
-  const [verb, summary, across] = summaries.includes(d.statistic) ? summaryPhrase(d.statistic, many) : [];
+  const [verb, summary, beforeName, afterName] = summaries.includes(d.statistic) ? summaryPhrase(d.statistic) : [];
   const countEvents = d.property === 'events';
   const showSummary = !countEvents && kind;
   const per = unit !== 'event' ? ' for each ' : d.property === 'time' ? ' of each ' : ' from each ';
@@ -183,7 +183,9 @@ export function EntityMeasurements({
                 onChange={(v) => update({ statistic: v as Statistic })}
                 options={summaries.map((value) => ({ value, label: statistics[value] }))}
               />
-              {across && ' ' + across}.
+              {beforeName}
+              {summary && (unit === 'entity' && !entity.generic ? <code>{many}</code> : many)}
+              {afterName}.
             </div>
           </>
         ) : (

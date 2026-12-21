@@ -16,13 +16,14 @@ import {
 import { WorkflowEventPicker, WorkflowEventSelect } from './WorkflowEventSelect';
 import {
   eventFilterListText,
-  eventFilterValues,
+  eventListValues,
+  parseEventFilterList,
   supportsEventOperator,
   conditionOperators,
 } from './workflowEventConditions';
 
 const runOutcomes = Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label }));
-function EventValueEditor(props: ValueEditorProps) {
+export function EventValueEditor(props: ValueEditorProps) {
   return props.type === 'textarea' ? <EventListEditor key={props.field} {...props} /> : <ValueEditor {...props} />;
 }
 
@@ -42,10 +43,48 @@ function EventListEditor(props: ValueEditorProps) {
       onChange={(event) => {
         setText(event.target.value);
         // Query Builder uses the first entry when switching from a list to a scalar.
-        props.handleOnChange(eventFilterValues(event.target.value));
+        props.handleOnChange(parseEventFilterList(event.target.value));
       }}
     />
   );
+}
+
+export const conditionControls = {
+  actionElement: WorkflowEventQueryAction,
+  combinatorSelector: WorkflowEventQuerySelector,
+  fieldSelector: WorkflowEventQuerySelector,
+  operatorSelector: WorkflowEventQuerySelector,
+  valueEditor: EventValueEditor,
+  valueSelector: WorkflowEventQuerySelector,
+  valueSourceSelector: WorkflowEventQuerySelector,
+};
+
+type ConditionField = Field & { type: string; field: CombineField };
+
+function isRunResult(field?: CombineField) {
+  return field?.kind === 'metadata' && field.name === 'runResult';
+}
+
+export function useConditionBuilder(fields: ConditionField[], query: RuleGroupType) {
+  const byName = new Map(fields.map((f) => [f.name, f]));
+  // Saved definitions omit UI IDs. Give restored rules stable keys so rerenders keep focus and open menus.
+  const prepared = useMemo(() => prepareRuleGroup(query), [query]);
+  return {
+    fields: fields.map((f) => (isRunResult(f.field) ? { ...f, values: runOutcomes } : f)),
+    query: prepared,
+    getOperators(name: string) {
+      const field = byName.get(name);
+      const type = isRunResult(field?.field) ? undefined : field?.type;
+      return conditionOperators.filter((op) => supportsEventOperator(op, type));
+    },
+    getValueEditorType(field: string, operator: string) {
+      const input = conditionOperators.find(({ name }) => name === operator)?.input;
+      if (input === 'none') return null;
+      const multiple = input === 'list';
+      if (isRunResult(byName.get(field)?.field)) return multiple ? 'multiselect' : 'select';
+      return multiple ? 'textarea' : 'text';
+    },
+  };
 }
 
 export function EventConditions({
@@ -53,43 +92,19 @@ export function EventConditions({
   query,
   onChange,
 }: {
-  fields: (Field & { type: string; field: CombineField })[];
+  fields: ConditionField[];
   query: RuleGroupType;
   onChange: (v: RuleGroupType) => void;
 }) {
-  const runResults = new Set(
-    fields.filter(({ field }) => field.kind === 'metadata' && field.name === 'runResult').map((f) => f.name),
-  );
-  // Saved definitions omit UI IDs. Give restored rules stable keys so rerenders keep focus and open menus.
-  const prepared = useMemo(() => prepareRuleGroup(query), [query]);
+  const builder = useConditionBuilder(fields, query);
   return (
     <QueryBuilder
-      fields={fields.map((f) => (runResults.has(f.name) ? { ...f, values: runOutcomes } : f))}
+      {...builder}
       operators={conditionOperators}
-      query={prepared}
       onQueryChange={onChange}
       showNotToggle={false}
       showCloneButtons={false}
-      controlElements={{
-        actionElement: WorkflowEventQueryAction,
-        combinatorSelector: WorkflowEventQuerySelector,
-        fieldSelector: WorkflowEventQuerySelector,
-        operatorSelector: WorkflowEventQuerySelector,
-        valueEditor: EventValueEditor,
-        valueSelector: WorkflowEventQuerySelector,
-        valueSourceSelector: WorkflowEventQuerySelector,
-      }}
-      getOperators={(name) => {
-        const type = runResults.has(name) ? undefined : fields.find((f) => f.name === name)?.type;
-        return conditionOperators.filter((op) => supportsEventOperator(op, type));
-      }}
-      getValueEditorType={(field, operator) => {
-        const input = conditionOperators.find(({ name }) => name === operator)?.input;
-        if (input === 'none') return null;
-        const multiple = input === 'list';
-        if (runResults.has(field)) return multiple ? 'multiselect' : 'select';
-        return multiple ? 'textarea' : 'text';
-      }}
+      controlElements={conditionControls}
     />
   );
 }
@@ -102,7 +117,7 @@ function WorkflowEventQuerySelector(props: ValueSelectorProps) {
     isDisabled: option.disabled,
   }));
   if (props.multiple) {
-    const selected = Array.isArray(props.value) ? props.value : String(props.value ?? '').split(',');
+    const selected = eventListValues(props.value);
     return (
       <WorkflowEventPicker<true>
         aria-label={props.title ?? 'Choose option'}

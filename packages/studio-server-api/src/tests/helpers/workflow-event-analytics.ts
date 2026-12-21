@@ -2,13 +2,91 @@ import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
 import type { WorkflowEventStore } from '../../workflow-events/store.js';
 import type { AnalysisQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
-import type { DistinctHistory } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
+import type {
+  DistinctHistory,
+  EventTimeBucket,
+  WorkflowEventQuery,
+} from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 
 const field = (...path: string[]) => ({ kind: 'data' as const, path });
 
+async function verifyAppearanceAcrossSplits(admin: Pool, store: WorkflowEventStore) {
+  // Monday, January 1 crosses every split boundary. The first minute starts before From.
+  await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+    SELECT gen_random_uuid(),t::timestamptz,'play',gen_random_uuid()::text,'analytics','p','p','{}',jsonb_build_object('userID',player)
+    FROM (VALUES
+      ('2023-12-01T00:00:00Z','monthly'),
+      ('2023-12-31T23:58:29.999999Z','returning'),
+      ('2023-12-31T23:58:30Z','alice'),
+      ('2023-12-31T23:58:31Z','returning'),
+      ('2023-12-31T23:58:59Z','alice'),
+      ('2023-12-31T23:59:00Z','alice'),
+      ('2024-01-01T00:00:00Z','monthly'),
+      ('2024-01-01T00:00:00Z','alice'),
+      ('2024-01-01T00:00:00Z','bob'),
+      ('2024-01-01T00:00:30Z','carol'),
+      ('2024-01-01T00:01:00Z','bob'),
+      ('2024-01-01T00:02:00Z','outside')
+    ) visits(t,player)`);
+  const query: WorkflowEventQuery = {
+    mode: 'summary',
+    eventName: 'play',
+    metric: 'distinct',
+    distinctField: field('userID'),
+    from: '2023-12-31T23:58:30Z',
+    to: '2024-01-01T00:02:00Z',
+  };
+  const read = async (kind: 'first' | 'returning' | 'previous', unit?: string) => {
+    const timeBucket = unit && { unit, timeZone: 'UTC' };
+    const { groups } = await store.query({ ...query, timeBucket, distinctHistory: { kind } });
+    return groups.map((g) => [g.bucketStart, g.count]);
+  };
+  assert.deepEqual(await read('first'), [[undefined, '3']]);
+  assert.deepEqual(await read('returning'), [[undefined, '2']]);
+  assert.deepEqual(await read('previous'), [[undefined, '1']]);
+
+  const minute = '2023-12-31T23:58:00.000000Z';
+  const before = '2023-12-31T23:59:00.000000Z';
+  const midnight = '2024-01-01T00:00:00.000000Z';
+  const after = '2024-01-01T00:01:00.000000Z';
+  const month = '2023-12-01T00:00:00.000000Z';
+  const acrossMidnight = (start: string) => [
+    [start, '1'],
+    [midnight, '2'],
+  ];
+  const expected: Record<EventTimeBucket['unit'], string[][]> = {
+    minute: [
+      [minute, '1'],
+      [before, '0'],
+      [midnight, '2'],
+      [after, '0'],
+    ],
+    hour: acrossMidnight('2023-12-31T23:00:00.000000Z'),
+    day: acrossMidnight('2023-12-31T00:00:00.000000Z'),
+    week: acrossMidnight('2023-12-25T00:00:00.000000Z'),
+    month: acrossMidnight(month),
+    year: acrossMidnight('2023-01-01T00:00:00.000000Z'),
+  };
+  for (const [unit, points] of Object.entries(expected)) assert.deepEqual(await read('first', unit), points, unit);
+
+  // The visit just before From is in the same minute. December 1 is in the
+  // previous calendar month for January, beyond a rolling 30-day window.
+  assert.deepEqual(await read('previous', 'minute'), [
+    [minute, '0'],
+    [before, '1'],
+    [midnight, '1'],
+    [after, '1'],
+  ]);
+  assert.deepEqual(await read('previous', 'month'), [
+    [month, '0'],
+    [midnight, '2'],
+  ]);
+}
+
 async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
   // New York switches to daylight time on March 8. The displayed range starts
-  // at noon. Earlier activity on the same date is not a previous day.
+  // at noon. A morning visit makes an afternoon visitor returning, but
+  // does not count as activity on the previous day.
   await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
     SELECT gen_random_uuid(),t::timestamptz,'visit',gen_random_uuid()::text,'analytics',project,project,'{}',payload::jsonb
     FROM (VALUES
@@ -16,6 +94,7 @@ async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
       ('2026-03-07T04:59Z','p','{"id":2}'),
       ('2026-03-07T05:00Z','p','{"id":1,"story":"a"}'),
       ('2026-03-07T08:00Z','other','{"id":"1"}'),
+      ('2026-03-07T09:00Z','other','{"id":3}'),
       ('2026-03-08T06:00Z','p','{"id":4}'),
       ('2026-03-08T06:10Z','p','{"id":2}'),
       ('2026-03-08T06:15Z','p','{}'),
@@ -45,11 +124,47 @@ async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
   const days = ['2026-03-08T05:00:00.000000Z', '2026-03-09T04:00:00.000000Z', '2026-03-10T04:00:00.000000Z'];
   for (const [distinctHistory, counts] of [
     [undefined, ['4', '2', '2']],
-    [{ kind: 'first' }, ['1', '0', '1']],
-    [{ kind: 'returning' }, ['3', '2', '1']],
+    // Numeric 1 and string "1" are separate values, including under OR.
+    [{ operator: 'in', value: [1, 4] }, ['1', '2', '0']],
+    [{ operator: 'gte', value: 2 }, ['1', '1', '1']],
+    [
+      {
+        combinator: 'or',
+        rules: [
+          { kind: 'first' },
+          { combinator: 'and', rules: [{ kind: 'returning' }, { operator: 'startsWith', value: '1' }] },
+        ],
+      },
+      ['1', '0', '2'],
+    ],
+    [{ kind: 'first' }, ['0', '0', '1']],
+    [{ kind: 'returning' }, ['4', '2', '1']],
     [{ kind: 'previous' }, ['1', '2', '0']],
-    [{ kind: 'inactive', days: 1 }, ['3', '0', '2']],
+    [{ kind: 'notPrevious' }, ['3', '0', '2']],
+    [{ kind: 'active', days: 2 }, ['2', '2', '1']],
     [{ kind: 'inactive', days: 2 }, ['2', '0', '1']],
+    // The longer bounded window must include ID 0 from March 5, even across the DST change.
+    [
+      {
+        combinator: 'and',
+        rules: [
+          { kind: 'inactive', days: 1 },
+          { kind: 'active', days: 3 },
+        ],
+      },
+      ['2', '0', '1'],
+    ],
+    // A nested OR must still include history older than its bounded windows.
+    [
+      {
+        combinator: 'and',
+        rules: [
+          { kind: 'returning' },
+          { combinator: 'or', rules: [{ kind: 'previous' }, { kind: 'inactive', days: 2 }] },
+        ],
+      },
+      ['3', '2', '0'],
+    ],
   ] satisfies [DistinctHistory | undefined, string[]][]) {
     const result = await store.query({ ...query, distinctHistory });
     const label = JSON.stringify(distinctHistory) ?? 'Always';
@@ -62,10 +177,13 @@ async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
   }
   const grouped = await store.query({ ...query, groupBy: [field('story')], distinctHistory: { kind: 'first' } });
   assert.deepEqual(
-    grouped.groups.filter((g) => g.keys[0]?.type === 'string').map((g) => [g.keys[0]!.value, g.count]),
+    grouped.groups.map((g) => [g.bucketStart, g.keys[0]!.value, g.count]),
     [
-      ['a', '0'],
-      ['b', '1'],
+      [days[0], null, '0'],
+      [days[0], 'a', '0'],
+      [days[1], null, '0'],
+      [days[1], 'b', '1'],
+      [days[2], null, '1'],
     ],
   );
 
@@ -75,14 +193,16 @@ async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
   for (const [distinctHistory, count] of [
     [{ kind: 'previous' }, '1'],
     [{ kind: 'inactive', days: 1 }, '2'],
-  ] as const) {
+    [{ combinator: 'and', rules: [{ kind: 'active', days: 1 }, { kind: 'notPrevious' }] }, '1'],
+  ] satisfies [DistinctHistory, string][]) {
     const result = await store.query({ ...unsplit, distinctHistory });
-    assert.deepEqual(result.groups, [{ keys: [], count }], distinctHistory.kind);
-    assert.equal(result.excludedCount, '0', distinctHistory.kind);
+    assert.deepEqual(result.groups, [{ keys: [], count }], JSON.stringify(distinctHistory));
+    assert.equal(result.excludedCount, '0', JSON.stringify(distinctHistory));
   }
 }
 
 export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
+  await verifyAppearanceAcrossSplits(admin, store);
   await verifyDistinctHistory(admin, store);
   // Thread x repeats a scene and has unequal gaps (10, 20, 6 seconds).
   // Thread y moves in the opposite direction across a minute boundary.

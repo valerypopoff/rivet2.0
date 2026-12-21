@@ -26,17 +26,17 @@
 .workflow-events .project-settings-modal-title {
   margin: 0;
 }
-.workflow-events-history > label:first-child {
-  width: 340px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
+.workflow-events .workflow-events-history .rule {
+  align-items: center;
 }
-.workflow-events-history input[type='number'] {
-  width: 90px;
+.workflow-events-history .rule .rule-operators {
+  width: 166px;
 }
-.workflow-events-history > span {
-  flex: 1 1 280px;
-  padding-bottom: 3px;
+.workflow-events-history .rule .rule-operators + .rule-operators {
+  width: 196px;
+}
+.workflow-events-history p {
+  margin: 10px 0 0;
   color: var(--grey-light, #b8b8b8);
   font-size: 12px;
 }
@@ -265,9 +265,16 @@
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.06);
 }
+.analytics-summary code,
+.workflow-events-history code,
 .workflow-events-custom-fields code {
   min-width: 0;
   overflow-wrap: anywhere;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.4);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .workflow-events-custom-fields span {
   color: var(--grey-light);

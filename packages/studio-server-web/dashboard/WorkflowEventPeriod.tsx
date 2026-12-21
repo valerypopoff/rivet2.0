@@ -102,8 +102,9 @@ export function WorkflowEventSplit({
       }
       onChange={(value) => {
         const unit = eventBucketUnits.find((u) => u === value);
-        const timeZone = period.timeBucket?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-        onChange({ timeBucket: unit ? { unit, timeZone } : undefined });
+        const zone = period.timeBucket?.timeZone ?? period.previousSplitZone;
+        if (!unit) return onChange({ timeBucket: undefined, previousSplitZone: zone });
+        onChange({ timeBucket: { unit, timeZone: zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone } });
       }}
     />
   );

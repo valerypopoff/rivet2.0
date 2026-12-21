@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { AnalysisLibrary } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
 import { eventMetadataType, visitEventRules } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { analysisColumnsSchema, compileAnalysis, parseAnalysis } from './analytics.js';
+import { analysisColumnsSchema, parseAnalysis } from './analytics.js';
 import { EventQueryError, portableString, savedLookback, typedFieldSchema } from './query-definition.js';
 
 const name = z.string().trim().min(1).max(100).refine(portableString);
@@ -45,7 +45,6 @@ export function parseAnalysisLibrary(input: unknown): AnalysisLibrary {
         throw new EventQueryError('A saved report needs this entity. Update or delete the report first.');
       if (Buffer.byteLength(JSON.stringify(query)) > 64 * 1024)
         throw new EventQueryError('The saved report exceeds the query request limit.');
-      compileAnalysis(query);
       const types = new Map(report.fields.map(({ field, type }) => [JSON.stringify(field), type]));
       if (types.size !== report.fields.length) throw new EventQueryError('Duplicate report field.');
       if (query.breakdown?.kind === 'data' && !types.has(JSON.stringify(query.breakdown)))

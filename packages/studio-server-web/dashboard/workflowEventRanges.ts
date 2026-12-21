@@ -12,6 +12,8 @@ export type EventPeriod = EventRange & {
   skipped?: Partial<EventRange>;
   last?: EventLookback;
   timeBucket?: EventTimeBucket;
+  // A draft can temporarily turn off a saved split from a different time zone.
+  previousSplitZone?: string;
   // Submitted bounds for the rolling selection, independent of edits to the date inputs.
   lastRun?: EventRange & { last: EventLookback };
   // Remember the inactive choice while editing exact dates. Never sent or saved.

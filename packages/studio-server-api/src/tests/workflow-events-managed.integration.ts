@@ -299,7 +299,9 @@ try {
     res.status(error.status ?? 500).json({ error: error.message });
   };
   app.use(jsonErrors);
-  http = await listenTestServer(createServer(app));
+  // Playwright pools connections across scenarios. Let the harness close them at
+  // teardown so a new request cannot race the server's idle socket timer.
+  http = await listenTestServer(createServer({ keepAliveTimeout: 0 }, app));
   const { project, id } = fixture();
   const processor = new GraphProcessor(project, id, createBuiltInRegistry());
   const sink = createEditorWorkflowEventSink(new URL(http.baseUrl), headers);

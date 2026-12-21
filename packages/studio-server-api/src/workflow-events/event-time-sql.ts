@@ -2,7 +2,7 @@ import type {
   DistinctHistory,
   EventTimeBucket,
 } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
-import type { SqlParameter } from './event-sql.js';
+import { sqlConditions, sqlEventComparison, type SqlParameter } from './event-sql.js';
 
 export const utcTimeSql = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 export const eventTimeSql = utcTimeSql('recorded_at');
@@ -52,8 +52,8 @@ export function eventBucketSql(bucket: EventTimeBucket | undefined, param: SqlPa
   };
 }
 
-export function distinctHistorySql(
-  history: DistinctHistory,
+export function distinctConditionsSql(
+  conditions: DistinctHistory,
   time: ReturnType<typeof eventBucketSql>,
   from: string,
   to: string,
@@ -65,40 +65,53 @@ export function distinctHistorySql(
   const first = time?.start(from) ?? from;
   const key = (instant: string) => (calendar ? `(${instant} AT TIME ZONE ${time.zone})::date` : instant);
   const period = `CASE WHEN ${key('recorded_at')} >= ${key(first)} THEN ${time?.start('recorded_at') ?? from} END`;
-  if (history.kind === 'first' || history.kind === 'returning')
-    return { period, matches: history.kind === 'first' ? 'prior_at IS NULL' : 'prior_at IS NOT NULL' };
 
-  const days = history.kind === 'inactive' ? param(history.days) : undefined;
-  if (!time) {
-    // One period. The indexed time filter can apply the entire lookback.
-    const since = days
-      ? `(${from} - ${days}::int * interval '24 hours')`
-      : `(((${from} AT TIME ZONE 'UTC') - (${to} - ${from})) AT TIME ZONE 'UTC')`;
-    return { period, since, matches: days ? 'prior_at IS NULL' : 'prior_at IS NOT NULL' };
-  }
-  if (time.clock && !days) {
-    // Scan one full minute/hour. The previous bucket may be shorter after a clock change.
-    return {
-      period,
-      since: `(${first} - ('1 ' || ${time.unit})::interval)`,
-      matches: `prior_at >= ${time.start("(period_start - interval '1 microsecond')")}`,
+  // One scan and one prior_at per value, even for nested groups. The scan must
+  // cover the longest lookback, but each rule tests its own exact boundary.
+  const bounds = new Set<string>();
+  let allHistory = false;
+  function boundary(days?: number) {
+    const n = days === undefined ? undefined : param(days);
+    if (!time) {
+      const start = n
+        ? `(${from} - ${n}::int * interval '24 hours')`
+        : `(((${from} AT TIME ZONE 'UTC') - (${to} - ${from})) AT TIME ZONE 'UTC')`;
+      bounds.add(start);
+      return start;
+    }
+    if (time.clock && !n) {
+      // The preceding bucket can be shorter than a full hour after a clock change.
+      bounds.add(`(${first} - ('1 ' || ${time.unit})::interval)`);
+      return time.start("(period_start - interval '1 microsecond')");
+    }
+    const lower = (start: string) => {
+      if (time.clock)
+        return `(((${start} AT TIME ZONE ${time.zone}) - make_interval(days => ${n}::int)) AT TIME ZONE ${time.zone})`;
+      const date = key(start);
+      return n ? `(${date} - ${n}::int)` : `date_trunc(${time.unit},(${date} - 1)::timestamp)::date`;
     };
+    // Allow a day of slack for offset changes in the indexed timestamp filter.
+    const earliest = calendar ? `(${lower(first)}::timestamp AT TIME ZONE 'UTC')` : lower(first);
+    bounds.add(`(${earliest} - interval '24 hours')`);
+    return lower('period_start');
   }
-
-  const lower = (start: string) => {
-    if (time.clock)
-      return `(((${start} AT TIME ZONE ${time.zone}) - make_interval(days => ${days}::int)) AT TIME ZONE ${time.zone})`;
-    const date = key(start);
-    return days ? `(${date} - ${days}::int)` : `date_trunc(${time.unit},(${date} - 1)::timestamp)::date`;
-  };
-  // Keep a timestamp lower bound for the index. Include a day of slack for
-  // offset changes, then apply the exact boundary to the previous appearance.
-  const earliest = calendar ? `(${lower(first)}::timestamp AT TIME ZONE 'UTC')` : lower(first);
-  const previous = key('prior_at');
-  const boundary = lower('period_start');
-  return {
-    period,
-    since: `(${earliest} - interval '24 hours')`,
-    matches: days ? `(prior_at IS NULL OR ${previous} < ${boundary})` : `${previous} >= ${boundary}`,
-  };
+  const matches = sqlConditions(conditions, (condition) => {
+    if ('operator' in condition) return sqlEventComparison('d', condition.operator, condition.value, param);
+    if (condition.kind === 'first' || condition.kind === 'returning') {
+      allHistory = true;
+      const firstSeen = `(prior_at IS NULL AND first_in_period >= ${from})`;
+      return condition.kind === 'first' ? firstSeen : `NOT ${firstSeen}`;
+    }
+    const start = boundary('days' in condition ? condition.days : undefined);
+    const previous = key('prior_at');
+    return condition.kind === 'inactive' || condition.kind === 'notPrevious'
+      ? `(prior_at IS NULL OR ${previous} < ${start})`
+      : `${previous} >= ${start}`;
+  });
+  // Plain comparisons operate on the deduplicated value without reading earlier events.
+  const history =
+    allHistory || bounds.size
+      ? { period, since: allHistory ? undefined : `LEAST(${[...bounds].join(',')})` }
+      : undefined;
+  return { matches, history };
 }

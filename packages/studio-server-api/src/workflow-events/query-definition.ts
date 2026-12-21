@@ -5,13 +5,18 @@ import {
   isWorkflowEventPathSegment,
   eventPeriodUnits,
   eventBucketUnits,
+  eventComparisonInputs,
+  eventMetadataType,
   eventOperatorInputs,
   scalarTypes,
   maxHistoryDays,
   eventLookbackStart,
-  visitEventRules,
+  visitQueryComparisons,
   WORKFLOW_EVENT_METADATA_FIELDS,
-  WORKFLOW_EVENT_RUN_RESULT_LABELS,
+  validRunResultCondition,
+  type ConditionTree,
+  type DistinctValueRule,
+  type ValueComparison,
   type WorkflowEventQuery,
   type WorkflowEventFilter,
   type WorkflowEventRule,
@@ -74,19 +79,30 @@ export const eventFieldSchema = z.union([
 ]);
 export const typedFieldSchema = z.strictObject({ field: eventFieldSchema, type: z.enum(scalarTypes) });
 
+const comparisonValue = z.union([scalar, z.array(scalar).min(1).max(100)]);
 export const eventRuleSchema = z.strictObject({
   field: eventFieldSchema,
   operator: z.enum(Object.keys(eventOperatorInputs) as WorkflowEventRule['operator'][]),
-  value: z.union([scalar, z.array(scalar).min(1).max(100)]).optional(),
+  value: comparisonValue.optional(),
 });
 
-export function filterSchema<F>(rule: z.ZodType<WorkflowEventRule<F>>): z.ZodType<WorkflowEventFilter<F>> {
-  const tree: z.ZodType<WorkflowEventFilter<F>> = z.lazy(() =>
+export function filterSchema<Rule>(rule: z.ZodType<Rule>): z.ZodType<ConditionTree<Rule>> {
+  const tree: z.ZodType<ConditionTree<Rule>> = z.lazy(() =>
     z.union([rule, z.strictObject({ combinator: z.enum(['and', 'or']), rules: z.array(tree).min(1).max(32) })]),
   );
   return tree;
 }
-export const eventFilterSchema = filterSchema(eventRuleSchema);
+export const eventFilterSchema = filterSchema<WorkflowEventRule>(eventRuleSchema);
+const valueConditionsSchema = filterSchema<DistinctValueRule>(
+  z.union([
+    z.strictObject({
+      operator: z.enum(Object.keys(eventComparisonInputs) as ValueComparison['operator'][]),
+      value: comparisonValue,
+    }),
+    z.strictObject({ kind: z.enum(['first', 'returning', 'previous', 'notPrevious']) }),
+    z.strictObject({ kind: z.enum(['active', 'inactive']), days: z.number().int().min(1).max(maxHistoryDays) }),
+  ]),
+);
 
 // Bound traversal before recursive schema validation. Combine shares one budget
 // across all source filters and the final result filter.
@@ -101,8 +117,7 @@ export function filterBudget(complexityError: string, predicateError: string) {
   };
 }
 
-// Validate operands at the existing read/compile boundary so Combine can check
-// a saved condition without generating throwaway SQL or binding parameters.
+// Validate saved and executable conditions without building SQL or binding parameters.
 export function eventOperand(op: WorkflowEventRule['operator'], value: WorkflowEventRule['value']) {
   const kind = eventOperatorInputs[op];
   if (kind === 'none') {
@@ -123,16 +138,6 @@ export function eventOperand(op: WorkflowEventRule['operator'], value: WorkflowE
   return { kind, value };
 }
 
-export function validRunResultCondition(
-  operator: WorkflowEventRule['operator'],
-  values: (string | number | boolean)[],
-) {
-  return (
-    ['eq', 'neq', 'in', 'notIn'].includes(operator) &&
-    values.every((v) => Object.hasOwn(WORKFLOW_EVENT_RUN_RESULT_LABELS, String(v)))
-  );
-}
-
 const schema = z.strictObject({
   timeBucket: eventBucketSchema,
   includeRunMetadata: z.boolean().optional(),
@@ -144,12 +149,7 @@ const schema = z.strictObject({
   mode: z.enum(['events', 'summary']),
   metric: z.enum(['count', 'distinct']).optional(),
   distinctField: eventFieldSchema.optional(),
-  distinctHistory: z
-    .union([
-      z.strictObject({ kind: z.enum(['first', 'returning', 'previous']) }),
-      z.strictObject({ kind: z.literal('inactive'), days: z.number().int().min(1).max(maxHistoryDays) }),
-    ])
-    .optional(),
+  distinctHistory: valueConditionsSchema.optional(),
   groupBy: z.array(eventFieldSchema).max(2).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).max(4096).optional(),
@@ -210,9 +210,11 @@ export function scopeEventQuery(query: WorkflowEventQuery, scope: { projectId?: 
 
 /** Validate an executable or saved definition; dates filter rows, not retention policy. */
 export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
-  if (input && typeof input === 'object' && 'filter' in input && input.filter) {
-    const check = filterBudget('Filter is too complex.', 'Use at most 32 filter conditions.');
-    check(input.filter);
+  if (input && typeof input === 'object') {
+    if ('filter' in input && input.filter)
+      filterBudget('Filter is too complex.', 'Use at most 32 filter conditions.')(input.filter);
+    if ('distinctHistory' in input && input.distinctHistory)
+      filterBudget('Value conditions are too complex.', 'Use at most 32 value conditions.')(input.distinctHistory);
   }
   const parsed = schema.safeParse(input);
   if (!parsed.success) {
@@ -232,7 +234,7 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
         throw new EventQueryError('Use an eventName of 1 to 128 characters or omit it to match all events.');
       case 'distinctHistory':
         throw new EventQueryError(
-          `Choose a valid distinct condition. Inactivity requires 1–${maxHistoryDays} whole days.`,
+          `Choose a valid distinct condition. Check the comparison value, remove empty groups and use 1–${maxHistoryDays} whole days for day ranges.`,
         );
       case 'filter':
         throw new EventQueryError(
@@ -248,19 +250,22 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
     throw new EventQueryError('Invalid event query. Check its fields, operators and values.');
   }
   const q = parsed.data;
-  visitEventRules(q.filter, (item) => {
-    if (item.field.kind !== 'metadata' || item.value === undefined) return;
-    const values = Array.isArray(item.value) ? item.value : [item.value];
-    if (item.field.name === 'runDurationMs' && values.some((value) => typeof value !== 'number'))
-      throw new EventQueryError('Run time conditions use numeric milliseconds.');
-    if (item.field.name === 'runResult' && !validRunResultCondition(item.operator, values))
-      throw new EventQueryError('Select a valid run result.');
-  });
   checkEventRange(q);
   if (q.mode === 'summary' && q.metric === 'distinct' && !q.distinctField)
     throw new EventQueryError('Select a distinct field.');
   if (q.distinctHistory && (q.mode !== 'summary' || q.metric !== 'distinct'))
-    throw new EventQueryError('History conditions require a distinct count.');
+    throw new EventQueryError('Value conditions require a distinct count.');
+  visitQueryComparisons(q, ({ field, operator, value }, distinct) => {
+    eventOperand(operator, value);
+    if (field.kind !== 'metadata' || value === undefined) return;
+    const values = Array.isArray(value) ? value : [value];
+    if (field.name === 'runDurationMs' && values.some((v) => typeof v !== 'number'))
+      throw new EventQueryError('Run time conditions use numeric milliseconds.');
+    if (field.name === 'runResult' && !validRunResultCondition(operator, values))
+      throw new EventQueryError('Select a valid run result.');
+    if (distinct && values.some((v) => typeof v !== eventMetadataType(field.name)))
+      throw new EventQueryError('Choose a comparison value that matches the distinct field type.');
+  });
   if (q.mode === 'summary' && q.cursor) throw new EventQueryError('Summary queries do not use event cursors.');
   return q;
 }

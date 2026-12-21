@@ -202,6 +202,15 @@ async function submitQuery(page: Page) {
   return (await request).postDataJSON() as WorkflowEventQuery | CombineQuery;
 }
 
+async function addUserIdCondition(page: Page) {
+  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await chooseEventOption(page, 'Metric', 'Count distinct values');
+  await chooseEventOption(page, 'Distinct field', 'Data: user_id');
+  const panel = page.getByRole('region', { name: 'Value conditions', exact: true });
+  await panel.getByRole('button', { name: '+ Rule', exact: true }).click();
+  return panel;
+}
+
 async function whileReadPending(
   page: Page,
   trigger: Locator,
@@ -248,8 +257,8 @@ async function toggleColumns(page: Page, labels: string[]) {
   await select.press('Escape');
 }
 
-function eventSelectControl(page: Page, label: string) {
-  return page
+function eventSelectControl(page: Page, label: string, scope: Page | Locator = page) {
+  return scope
     .locator('.workflow-event-select')
     .filter({
       has: page.getByRole('combobox', { name: label, exact: true }),
@@ -257,8 +266,8 @@ function eventSelectControl(page: Page, label: string) {
     .locator('.workflow-event-select__control');
 }
 
-async function chooseEventOption(page: Page, label: string, option: string) {
-  await eventSelectControl(page, label).click();
+async function chooseEventOption(page: Page, label: string, option: string, scope?: Locator) {
+  await eventSelectControl(page, label, scope).click();
   await page.locator('.workflow-event-select__menu').getByText(option, { exact: true }).click();
 }
 
@@ -481,12 +490,14 @@ test('daily lines and columns label all 25 dates, then a dense hourly refresh ke
     }));
     return route.fulfill({ json: { ...result([]), groups } });
   });
-  await page.getByRole('button', { name: 'Summary', exact: true }).click();
+  await addUserIdCondition(page);
   await chooseLast(page, 24, 'days');
   await chooseEventOption(page, 'Split by time', 'Day');
-  await submitQuery(page);
+  expect(await submitQuery(page)).toMatchObject({ distinctHistory: { kind: 'first' } });
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
+  await expect(chart.getByText('Distinct · Data: user_id', { exact: true })).toBeVisible();
+  await expect(page.locator('th[scope="col"]').last()).toHaveText('Count');
   const labels = chart.locator('.chart-value-label');
   await expect(labels).toHaveText(counts);
   const gutter = await chart
@@ -505,6 +516,8 @@ test('daily lines and columns label all 25 dates, then a dense hourly refresh ke
   await expect(chart.getByText(/^Hour \(/)).toBeVisible();
   const plot = chart.locator('.recharts-surface').first();
   const reading = chart.locator('.event-chart-tooltip .event-chart-reading strong');
+  // Focusing the plot can scroll a bar under the pointer left on Run query.
+  await page.mouse.move(0, 0);
   await plot.focus();
   await expect(reading).toHaveText('100');
   await plot.press('ArrowRight');
@@ -678,6 +691,7 @@ test('edit a report sentence from an entity measurement to an interval without r
     page,
     'For each Story, find the highest value of thread › currentScene for each user, then calculate the average across users.',
   );
+  await expect(sentence.locator('code')).toHaveText('users');
   await page.route('**/api/workflow-events/query', (route) =>
     route.fulfill({
       json: {
@@ -714,6 +728,7 @@ test('edit a report sentence from an entity measurement to an interval without r
   await expect(chart.locator('.event-chart-heading strong')).toHaveText('Users');
   await chooseEventOption(page, 'Across threads, show', 'Distribution');
   await expectSentence(page, 'for each thread, then show the distribution across threads.');
+  await expect(sentence.locator('code')).toHaveText('threads');
   await submitReport(page);
   await expect(chart.locator('.event-chart-heading strong')).toHaveText('Threads');
   await expect(bar.locator('span')).toHaveText('Story A / 9');
@@ -747,6 +762,7 @@ test('edit a report sentence from an entity measurement to an interval without r
     page,
     'For each Story, measure the elapsed time for each interval within each thread, then calculate the average across intervals.',
   );
+  await expect(sentence.locator('code')).toHaveCount(0);
   await chooseEventOption(page, 'Pauses', 'Ignore pauses');
   await page.getByLabel(/Ignore pauses/).fill('2.5');
   await chooseEventOption(page, 'One contribution per', 'Thread');
@@ -1853,6 +1869,37 @@ test.describe('Workflow event date ranges', () => {
     },
   );
 
+  test('a saved distinct query keeps its zone and literal ID across an unsplit read and discovery', async ({
+    page,
+  }) => {
+    const query: WorkflowEventQuery = {
+      from: '2026-12-01T00:00:00Z',
+      to: '2026-12-02T00:00:00Z',
+      mode: 'summary',
+      eventName: 'play',
+      metric: 'distinct',
+      distinctField: { kind: 'data', path: ['user_id'] },
+      groupBy: [],
+    };
+    const timeZone = 'Pacific/Auckland';
+    await openSavedQuery(page, {
+      query: { ...query, timeBucket: { unit: 'day', timeZone }, distinctHistory: { kind: 'first' } },
+      source: '',
+      projectId: '',
+      columns: [],
+      fieldTypes: [],
+    });
+    await chooseEventOption(page, 'Value operator', 'equals');
+    await page.getByRole('region', { name: 'Value conditions' }).getByTitle('Value', { exact: true }).fill('001');
+    await chooseEventOption(page, 'Split by time', 'No split');
+    const refreshed = page.waitForResponse('**/api/workflow-events/fields').then((response) => response.json());
+    const expected = { ...query, distinctHistory: { operator: 'eq', value: '001' } };
+    expect(await submitQuery(page)).toEqual(expected);
+    expect((await refreshed).fields).toContainEqual({ field: query.distinctField, types: ['number'] });
+    await chooseEventOption(page, 'Split by time', 'Week');
+    expect(await submitQuery(page)).toEqual({ ...expected, timeBucket: { unit: 'week', timeZone } });
+  });
+
   test('sorting a summary across fall-back follows instants even when local minutes run backwards', async ({
     page,
   }) => {
@@ -2657,37 +2704,102 @@ test('distinct conditions follow the selected field and use only the active hist
   });
   await expect(eventSelectControl(page, 'Distinct field')).toContainText('Data: thread › userId');
   await expect(eventSelectControl(page, 'Group by 1')).toContainText('Data: story');
-  await expect(eventSelectControl(page, 'Count Data: thread › userId if')).toContainText("It hasn't appeared");
-  const days = page.getByRole('spinbutton', { name: 'Days', exact: true });
+  const panel = page.getByRole('region', { name: 'Value conditions' });
+  await expect(panel.locator('code')).toHaveText('Data: thread › userId');
+  await expect(panel.getByRole('combobox', { name: 'Field' })).toHaveCount(0);
+  await expect(eventSelectControl(page, 'Value operator')).toContainText('Did not appear');
+  const days = panel.getByRole('spinbutton', { name: 'Days', exact: true });
   await expect(days).toHaveValue('14');
+  await chooseEventOption(page, 'Value operator', 'starts with');
+  const operand = panel.getByTitle('Value', { exact: true });
+  await expect(operand).toHaveValue('');
+  await operand.fill('premium_');
+  await chooseEventOption(page, 'Value operator', 'Did not appear');
+  await chooseEventOption(page, 'Appearance period', 'In the previous N days');
+  await expect(days).toHaveValue('7');
+  const before = queries.length;
+  const run = page.getByRole('button', { name: 'Run query', exact: true });
   await chooseEventOption(page, 'Distinct field', 'Choose field');
-  await expect(days).toHaveCount(0);
-  await page.getByRole('button', { name: 'Run query', exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  await run.click();
   await expect(page.getByRole('alert')).toContainText('Select a distinct field.');
   await chooseEventOption(page, 'Distinct field', 'projectId');
-  const label = 'Count projectId if';
+  await expect(panel.locator('code')).toHaveText('projectId');
   await days.fill('1.5');
-  const before = queries.length;
-  await page.getByRole('button', { name: 'Run query', exact: true }).click();
+  await run.click();
   await expect(page.getByRole('alert')).toContainText('whole number of days');
   expect(queries).toHaveLength(before);
   await days.fill('3');
-  expect(await submitQuery(page)).toMatchObject({ distinctHistory: { kind: 'inactive', days: 3 } });
-  await chooseEventOption(page, label, 'It appears for the first time');
+  await chooseEventOption(page, 'Value operator', 'Appeared');
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { kind: 'active', days: 3 });
+  await chooseEventOption(page, 'Appearance period', 'For the first time');
   await expect(days).toHaveCount(0);
   await expect(page.getByText('Filters changed or the last query failed')).toBeVisible();
   const exported = page.waitForRequest('**/api/workflow-events/query');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download CSV' }).click();
-  expect((await exported).postDataJSON()).toMatchObject({
-    distinctField: { name: 'projectId' },
-    distinctHistory: { kind: 'first' },
+  const csvQuery = (await exported).postDataJSON();
+  expect(csvQuery.distinctField).toEqual({ kind: 'metadata', name: 'projectId' });
+  expect(csvQuery.distinctHistory).toEqual({ kind: 'first' });
+  expect((await csvRows(await download))[0]).toEqual(['Group', 'Count']);
+  await chooseEventOption(page, 'Appearance period', 'In the previous period');
+  await chooseEventOption(page, 'Value operator', 'Did not appear');
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { kind: 'notPrevious' });
+  await panel.locator('.rule-remove').click();
+  await expect(panel.getByText('With no rules, every distinct value is counted.')).toBeVisible();
+
+  await chooseEventOption(page, 'Combinator', 'OR', panel);
+  await panel.getByRole('button', { name: '+ Rule' }).click();
+  await panel.getByRole('button', { name: '+ Group' }).click();
+  const group = panel.locator('.ruleGroup .ruleGroup');
+  const add = group.getByRole('button', { name: '+ Rule' });
+  await add.click();
+  await chooseEventOption(page, 'Appearance period', 'Sometime before', group);
+  await add.click();
+  await chooseEventOption(page, 'Value operator', 'starts with', group.locator('.rule').last());
+  await operand.fill('premium_');
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', {
+    combinator: 'or',
+    rules: [
+      { kind: 'first' },
+      { combinator: 'and', rules: [{ kind: 'returning' }, { operator: 'startsWith', value: 'premium_' }] },
+    ],
   });
-  expect((await csvRows(await download))[0]).toEqual(['Group', 'Count · First seen']);
-  await chooseEventOption(page, label, 'It appeared in the previous period');
-  expect(await submitQuery(page)).toMatchObject({ distinctHistory: { kind: 'previous' } });
-  await chooseEventOption(page, label, 'Always');
-  expect(await submitQuery(page)).not.toHaveProperty('distinctHistory');
+});
+
+test('value operators follow the distinct field type and preserve literal commas', async ({ page }) => {
+  await setup(page);
+  await open(page);
+  const panel = await addUserIdCondition(page);
+  const operator = eventSelectControl(page, 'Value operator');
+  await operator.click();
+  const menu = page.locator('.workflow-event-select__menu');
+  await expect(menu.getByText('contains', { exact: true })).toHaveCount(0);
+  await expect(menu.getByText('is missing', { exact: true })).toHaveCount(0);
+  await menu.getByText('at least', { exact: true }).click();
+  await panel.getByTitle('Value', { exact: true }).fill('0');
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { operator: 'gte', value: 0 });
+  await chooseEventOption(page, 'Distinct field', 'projectId');
+  await page.getByRole('button', { name: 'Run query', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('compatible with the field type');
+  await chooseEventOption(page, 'Value operator', 'equals');
+  await panel.getByTitle('Value', { exact: true }).fill('one,two');
+  await chooseEventOption(page, 'Value operator', 'is one of');
+  await expect(panel.locator('textarea')).toHaveValue('"one,two"');
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { operator: 'in', value: ['one,two'] });
+  await chooseEventOption(page, 'Distinct field', 'Run result');
+  await chooseEventOption(page, 'Value operator', 'equals');
+  await chooseEventOption(page, 'Value', 'Successful');
+  await page.route(
+    '**/api/workflow-events/query',
+    (route) =>
+      route.fulfill({
+        json: { ...result([]), outcomeView: 'fixture-view', groups: [{ keys: [], count: '1' }] },
+      }),
+    { times: 1 },
+  );
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { operator: 'eq', value: 'successful' });
+  await expect(page.getByRole('cell', { name: '1', exact: true })).toBeVisible();
 });
 
 test(
@@ -2698,18 +2810,25 @@ test(
     await open(page);
     await toggleColumns(page, ['Time (UTC)', 'Data: user_id', 'Data: text']);
     await page.getByLabel('Event name', { exact: true }).fill('workflow_step');
-    await page.getByRole('button', { name: 'Summary', exact: true }).click();
-    await chooseEventOption(page, 'Metric', 'Count distinct values');
-    await chooseEventOption(page, 'Distinct field', 'Data: user_id');
-    await expect(eventSelectControl(page, 'Count Data: user_id if')).toContainText('Always');
-    await chooseEventOption(page, 'Count Data: user_id if', 'It has appeared before');
+    const panel = await addUserIdCondition(page);
+    const add = panel.getByRole('button', { name: '+ Rule', exact: true });
+    const lastRule = panel.locator('.rule').last();
+    await chooseEventOption(page, 'Appearance period', 'Sometime before');
+    await add.click();
+    await chooseEventOption(page, 'Value operator', 'Did not appear', lastRule);
+    await chooseEventOption(page, 'Appearance period', 'In the previous N days', lastRule);
+    await expect(panel.getByRole('spinbutton')).toHaveValue('7');
+    await panel.getByRole('spinbutton').fill('5');
+    await add.click();
+    await chooseEventOption(page, 'Value operator', 'is not one of', lastRule);
+    await panel.locator('textarea').fill('123, 456');
     await chooseLast(page, 3, 'weeks');
     await chooseEventOption(page, 'Split by time', 'Day');
     await page.getByLabel('Query name', { exact: true }).fill('Users by workflow');
     await page.getByRole('button', { name: 'Save query', exact: true }).click();
     await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
     const preview = await dashboardPreview(page, 'Users by workflow', 'query', 'eventChart');
-    expect(preview.chart.metric).toBe('Distinct · Data: user_id · Seen before');
+    expect(preview.chart.metric).toBe('Distinct · Data: user_id');
     expect(preview.chart.bucket.unit).toBe('day');
     await open(page);
     await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
@@ -2721,7 +2840,10 @@ test(
     await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
     await expect(eventSelectControl(page, 'Metric')).toContainText('Count distinct values');
     await expect(eventSelectControl(page, 'Distinct field')).toContainText('Data: user_id');
-    await expect(eventSelectControl(page, 'Count Data: user_id if')).toContainText('It has appeared before');
+    await expect(panel.locator('code')).toHaveText(['Data: user_id', 'Data: user_id', 'Data: user_id']);
+    await expect(eventSelectControl(page, 'Appearance period').first()).toContainText('sometime before');
+    await expect(panel.getByRole('spinbutton')).toHaveValue('5');
+    await expect(panel.locator('textarea')).toHaveValue('123\n456');
     expect(queries).toHaveLength(before);
     await page.getByRole('button', { name: 'Events', exact: true }).click();
     await expect(page.locator('th[scope="col"]')).toHaveText(['Event', 'Project', 'Data: user_id', 'Data: text']);
@@ -2840,13 +2962,13 @@ test('panel toggles preserve drafts, follow moved sources and remember their sta
 
   const eventName = modal.getByLabel('Event name', { exact: true });
   const customPath = modal.getByLabel('Data field path', { exact: true });
-  const addRule = panel('Conditions').getByRole('button', { name: '+ Rule', exact: true });
+  const addRule = panel('Event conditions').getByRole('button', { name: '+ Rule', exact: true });
   await eventName.fill('retained_event');
   await customPath.fill('customer.id');
   await addRule.click();
   await fold('Filters', eventName);
   await fold('Custom fields', customPath);
-  await fold('Conditions', addRule);
+  await fold('Event conditions', addRule);
   await toggle('Filters').press('Tab');
   await expect(toggle('Custom fields')).toBeFocused();
   await toggle('Filters').press('Enter');
@@ -2854,8 +2976,8 @@ test('panel toggles preserve drafts, follow moved sources and remember their sta
   await expect(eventName).toHaveValue('retained_event');
   await toggle('Custom fields').press('Space');
   await expect(customPath).toHaveValue('customer.id');
-  await toggle('Conditions').click();
-  await expect(panel('Conditions').getByRole('combobox', { name: 'Field', exact: true })).toBeVisible();
+  await toggle('Event conditions').click();
+  await expect(panel('Event conditions').getByRole('combobox', { name: 'Field', exact: true })).toBeVisible();
   await toggle('Filters').click();
 
   const combine = modal.getByRole('button', { name: 'Combine events', exact: true });
@@ -2907,7 +3029,10 @@ test('panel toggles preserve drafts, follow moved sources and remember their sta
 
   await modal.getByRole('button', { name: 'Events', exact: true }).click();
   await expect(toggle('Filters')).toHaveAttribute('aria-expanded', 'false');
+  await page.evaluate(() => localStorage.setItem('rivet.workflow-events.folded.Conditions', '1'));
   await open(page);
+  await expect(toggle('Event conditions')).toHaveText('Event conditions');
+  await expect(toggle('Event conditions')).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle('Filters')).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle('Custom fields')).toHaveAttribute('aria-expanded', 'true');
   await combine.click();

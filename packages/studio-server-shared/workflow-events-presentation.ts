@@ -1,7 +1,6 @@
 import {
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRange,
-  type DistinctHistory,
   type EventTimeBucket,
   type WorkflowEventColumn,
   type WorkflowEventQuery,
@@ -153,20 +152,6 @@ export function combineTableOrder(query: CombineQuery) {
   return newestFirstOrder(time, !!query.timeBucket);
 }
 
-export function distinctHistoryLabel(history?: DistinctHistory) {
-  if (!history) return '';
-  switch (history.kind) {
-    case 'first':
-      return 'First seen';
-    case 'returning':
-      return 'Seen before';
-    case 'previous':
-      return 'Seen in previous period';
-    case 'inactive':
-      return `Not seen in previous ${history.days} ${history.days === 1 ? 'day' : 'days'}`;
-  }
-}
-
 export function summaryTable(query: WorkflowEventQuery, groups: WorkflowEventQueryResult['groups'], display = false) {
   const bucket = timeBucketColumn(query.timeBucket);
   const showGroup = !bucket || !!query.groupBy?.length;
@@ -176,11 +161,7 @@ export function summaryTable(query: WorkflowEventQuery, groups: WorkflowEventQue
   return {
     sortKeys,
     order: { column: 0, direction: 'ascending' } as const,
-    headers: [
-      ...(bucket ? [bucket.label] : []),
-      ...(showGroup ? ['Group'] : []),
-      query.distinctHistory ? 'Count · ' + distinctHistoryLabel(query.distinctHistory) : 'Count',
-    ],
+    headers: [...(bucket ? [bucket.label] : []), ...(showGroup ? ['Group'] : []), 'Count'],
     cells: groups.map((group) => [
       ...(bucket ? [bucket.format(group.bucketStart!)] : []),
       ...(showGroup ? [workflowEventGroupLabel(group.keys, display ? workflowEventCellText : JSON.stringify)] : []),

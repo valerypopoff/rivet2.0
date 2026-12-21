@@ -61,7 +61,7 @@ export function WorkflowEventFilters({ draft, eventNames, options, change, ...cu
         </div>
       </WorkflowEventsSection>
       <WorkflowEventCustomFields {...custom} />
-      <WorkflowEventsSection title="Conditions" className="workflow-events-conditions">
+      <WorkflowEventsSection title="Event conditions" storageLabel="Conditions" className="workflow-events-conditions">
         <EventConditions fields={options} query={draft.filters} onChange={(v) => change({ filters: v })} />
       </WorkflowEventsSection>
     </>

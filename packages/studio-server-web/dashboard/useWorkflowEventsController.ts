@@ -20,7 +20,13 @@ import {
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
-import { workflowEventFields, selectedDataFields, decodeEventColumn, encodeEventField } from './workflowEventFields';
+import {
+  workflowEventFields,
+  selectedDataFields,
+  decodeEventColumn,
+  decodeEventField,
+  encodeEventField,
+} from './workflowEventFields';
 import { conditionFields } from './workflowEventConditions';
 import { initialWorkflowEventRange, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
 
@@ -85,6 +91,7 @@ export function useWorkflowEventsController({
     () => workflowEventFields([...(sample ?? []), ...draft.retained, ...manualFields]),
     [sample, draft.retained, manualFields],
   );
+  const types = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
   function setDraft(update: (current: Draft) => WorkflowEventQueryDraft & { columns: string[] }) {
     replaceDraft((current) => {
       const next = update(current);
@@ -92,14 +99,19 @@ export function useWorkflowEventsController({
         next.columns === current.columns &&
         next.groups === current.groups &&
         next.distinct === current.distinct &&
+        next.valueConditions === current.valueConditions &&
         next.filters === current.filters
       )
         return { ...next, retained: current.retained };
       const selected = new Set([...next.columns, ...next.groups, next.distinct, ...conditionFields(next.filters)]);
-      return { ...next, retained: selectedDataFields(fields, selected) };
+      const retained = selectedDataFields(fields, selected);
+      // Older queries can name a distinct field absent from both the saved types and the sample.
+      // Keep the editor's text fallback so a later numeric sample cannot change an ID like "001".
+      if (next.distinct && next.valueConditions?.rules.length && !types.has(next.distinct))
+        retained.push({ field: decodeEventField(next.distinct), type: 'string' });
+      return { ...next, retained };
     });
   }
-  const types = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
   const desired = useMemo(() => {
     try {
       return { query: buildWorkflowEventQuery(draft, types), error: '' };
