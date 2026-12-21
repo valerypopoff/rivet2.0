@@ -3,9 +3,14 @@ import { useEventChartPreference } from './useEventChartPreference';
 import { EventSortButton } from './EventSortButton';
 import { sortEventRows } from './workflowEventSort';
 import type { SortDirection } from '../../studio-server-shared/workflow-events-presentation';
+import { useEventChartValue } from './useEventChartValue';
+import {
+  contributorChart,
+  supportedChartValues,
+  type EventChart,
+} from '../../studio-server-shared/workflow-events-charts';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { EventTimeline } from './EventTimeline';
-import { useChartValue, contributorChart, supportedChartValues, type EventChart } from './workflowEventChartData';
 import { triggerBrowserDownload } from './browserDownload';
 import { workflowEventChartPng } from './workflowEventChartPng';
 import './WorkflowEventCharts.css';
@@ -134,7 +139,7 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
   const [contributions, setContributions] = useEventChartPreference('contributors', false);
   const chart = contributions ? contributorChart(result) : result;
   const { metric, dimension, points, bucket, dates, note } = chart;
-  const chartValue = useChartValue(dates);
+  const chartValue = useEventChartValue(dates);
   const only = points[0];
   if (!only || !supportedChartValues(points)) {
     const message = only
@@ -185,7 +190,7 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
 
 function CategoryBars({ chart }: { chart: EventChart }) {
   const { points, dates, distribution } = chart;
-  const chartValue = useChartValue(dates);
+  const chartValue = useEventChartValue(dates);
   const order = distribution ? 'distribution-order' : 'order';
   const [byValue, setByValue] = useEventChartPreference(order, !distribution);
   const [descending, setDescending] = useEventChartPreference(order + '-descending', byValue);

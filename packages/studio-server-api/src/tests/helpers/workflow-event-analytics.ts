@@ -2,15 +2,94 @@ import assert from 'node:assert/strict';
 import type { Pool } from 'pg';
 import type { WorkflowEventStore } from '../../workflow-events/store.js';
 import type { AnalysisQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
+import type { DistinctHistory } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 
 const field = (...path: string[]) => ({ kind: 'data' as const, path });
 
+async function verifyDistinctHistory(admin: Pool, store: WorkflowEventStore) {
+  // New York switches to daylight time on March 8. The displayed range starts
+  // at noon. Earlier activity on the same date is not a previous day.
+  await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+    SELECT gen_random_uuid(),t::timestamptz,'visit',gen_random_uuid()::text,'analytics',project,project,'{}',payload::jsonb
+    FROM (VALUES
+      ('2026-03-05T12:00Z','p','{"id":0}'),
+      ('2026-03-07T04:59Z','p','{"id":2}'),
+      ('2026-03-07T05:00Z','p','{"id":1,"story":"a"}'),
+      ('2026-03-07T08:00Z','other','{"id":"1"}'),
+      ('2026-03-08T06:00Z','p','{"id":4}'),
+      ('2026-03-08T06:10Z','p','{"id":2}'),
+      ('2026-03-08T06:15Z','p','{}'),
+      ('2026-03-08T12:00Z','p','{"id":"1"}'),
+      ('2026-03-08T16:00Z','p','{"id":1,"story":"a"}'),
+      ('2026-03-08T17:00Z','p','{"id":1,"story":"a"}'),
+      ('2026-03-08T18:00Z','p','{"id":"1"}'),
+      ('2026-03-08T19:00Z','p','{"id":2}'),
+      ('2026-03-08T19:59:59.999999Z','p','{"id":0}'),
+      ('2026-03-08T20:00Z','p','{}'),
+      ('2026-03-09T04:00Z','p','{"id":1,"story":"b"}'),
+      ('2026-03-09T12:00Z','p','{"id":4}'),
+      ('2026-03-10T12:00Z','p','{"id":"1"}'),
+      ('2026-03-10T13:00Z','p','{"id":3}')
+    ) visits(t,project,payload)`);
+  const query = {
+    mode: 'summary',
+    eventName: 'visit',
+    metric: 'distinct',
+    distinctField: field('id'),
+    filter: { field: { kind: 'metadata', name: 'projectId' }, operator: 'eq', value: 'p' },
+    from: '2026-03-08T16:00:00Z',
+    to: '2026-03-11T04:00:00Z',
+    timeBucket: { unit: 'day', timeZone: 'America/New_York' },
+  };
+  // Local midnight advances by 23 hours on March 8. The end is exclusive.
+  const days = ['2026-03-08T05:00:00.000000Z', '2026-03-09T04:00:00.000000Z', '2026-03-10T04:00:00.000000Z'];
+  for (const [distinctHistory, counts] of [
+    [undefined, ['4', '2', '2']],
+    [{ kind: 'first' }, ['1', '0', '1']],
+    [{ kind: 'returning' }, ['3', '2', '1']],
+    [{ kind: 'previous' }, ['1', '2', '0']],
+    [{ kind: 'inactive', days: 1 }, ['3', '0', '2']],
+    [{ kind: 'inactive', days: 2 }, ['2', '0', '1']],
+  ] satisfies [DistinctHistory | undefined, string[]][]) {
+    const result = await store.query({ ...query, distinctHistory });
+    const label = JSON.stringify(distinctHistory) ?? 'Always';
+    assert.equal(result.excludedCount, '1', label + ': only the visible missing ID is excluded');
+    assert.deepEqual(
+      result.groups,
+      days.map((bucketStart, i) => ({ bucketStart, keys: [], count: counts[i] })),
+      label,
+    );
+  }
+  const grouped = await store.query({ ...query, groupBy: [field('story')], distinctHistory: { kind: 'first' } });
+  assert.deepEqual(
+    grouped.groups.filter((g) => g.keys[0]?.type === 'string').map((g) => [g.keys[0]!.value, g.count]),
+    [
+      ['a', '0'],
+      ['b', '1'],
+    ],
+  );
+
+  // "1" visited exactly four hours earlier. ID 2 also visited in the last
+  // 24 hours, leaving only 0 and numeric 1 inactive. The missing ID at 20:00 is outside.
+  const unsplit = { ...query, timeBucket: undefined, to: '2026-03-08T20:00:00Z' };
+  for (const [distinctHistory, count] of [
+    [{ kind: 'previous' }, '1'],
+    [{ kind: 'inactive', days: 1 }, '2'],
+  ] as const) {
+    const result = await store.query({ ...unsplit, distinctHistory });
+    assert.deepEqual(result.groups, [{ keys: [], count }], distinctHistory.kind);
+    assert.equal(result.excludedCount, '0', distinctHistory.kind);
+  }
+}
+
 export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
-  // Interleave two threads and reuse one thread ID in a different story.
+  await verifyDistinctHistory(admin, store);
+  // Thread x repeats a scene and has unequal gaps (10, 20, 6 seconds).
+  // Thread y moves in the opposite direction across a minute boundary.
   await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
     SELECT gen_random_uuid(),timestamptz '2026-01-01'+s*interval '1 second','turn',gen_random_uuid()::text,'analytics','test','test','{}',
       jsonb_build_object('story',story,'thread',jsonb_build_object('id',id,'scene',scene))
-    FROM (VALUES ('a','x',0,1),('a','x',10,3),('a','x',30,2),('a','y',3,1),('a','y',63,5),
+    FROM (VALUES ('a','x',0,12),('a','x',10,8),('a','x',30,8),('a','x',36,6),('a','y',3,10),('a','y',63,20),
       ('b','x',5,1),('b',NULL,8,9)) turns(story,id,s,scene)`);
   const query: AnalysisQuery = {
     mode: 'analytics',
@@ -23,7 +102,7 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   };
   const result = await store.analyze(query);
   assert.deepEqual(result.rows, [
-    { group: 'a', value: 4, count: '2' },
+    { group: 'a', value: 16, count: '2' },
     { group: 'b', value: 1, count: '1' },
   ]);
   assert.equal(result.invalidKeys, '1');
@@ -33,9 +112,9 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   // One user plays on both sides of a minute boundary. Recompute each history before averaging.
   const split = await store.analyze({ ...query, source, timeBucket });
   assert.deepEqual(split.rows, [
-    { bucketStart: starts[0], group: 'a', value: 2, count: '2' },
+    { bucketStart: starts[0], group: 'a', value: 11, count: '2' },
     { bucketStart: starts[0], group: 'b', value: 1, count: '1' },
-    { bucketStart: starts[1], group: 'a', value: 5, count: '1' },
+    { bucketStart: starts[1], group: 'a', value: 20, count: '1' },
   ]);
   assert.equal(split.invalidKeys, '1');
   const summary = { ...source, timeBucket, mode: 'summary' as const };
@@ -43,7 +122,7 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   assert.deepEqual(
     counts.groups.map((g) => [g.bucketStart, g.count]),
     [
-      [starts[0], '6'],
+      [starts[0], '7'],
       [starts[1], '1'],
       [starts[2], '0'],
     ],
@@ -52,7 +131,7 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   assert.deepEqual(
     events.rows.map((r) => [r.bucketStart, r.value]),
     [
-      [starts[0], 6],
+      [starts[0], 7],
       [starts[1], 1],
       [starts[2], 0],
     ],
@@ -74,35 +153,41 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
     (await store.query({ ...summary, mode: 'events', cursor: firstPage.nextCursor })).rows[0]?.bucketStart,
     starts[0],
   );
-  // Local calendar days span 23 hours at spring-forward. End is exclusive.
-  const spring = await store.query({
-    ...summary,
-    from: '2026-03-08T06:30:00Z',
-    to: '2026-03-10T04:00:00Z',
-    timeBucket: { unit: 'day', timeZone: 'America/New_York' },
-  });
-  assert.deepEqual(
-    spring.groups.map((g) => g.bucketStart),
-    ['2026-03-08T05:00:00.000000Z', '2026-03-09T04:00:00.000000Z'],
-  );
   // Both local 01:00 hours must exist independently and each must receive its own event.
   await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
     SELECT gen_random_uuid(),instant,'clock',gen_random_uuid()::text,'analytics','test','test','{}','{}'
-    FROM unnest(ARRAY['2026-11-01T05:30:00Z','2026-11-01T06:30:00Z',
+    FROM unnest(ARRAY['2018-11-03T03:15:00Z','2018-11-04T03:45:00Z',
+      '2024-11-03T03:30:00Z','2024-11-03T04:15:00Z','2024-11-03T05:15:00Z',
+      '2026-11-01T05:30:00Z','2026-11-01T06:30:00Z',
       '2026-10-03T15:45:00Z','2026-10-03T16:15:00Z']::timestamptz[]) instant`);
-  const fall = await store.query({
-    ...summary,
+  const clock = {
+    ...distinct,
+    distinctField: { kind: 'metadata', name: 'eventName' },
     eventName: 'clock',
+  };
+  const repeatedHour = {
+    ...clock,
     from: '2026-11-01T05:10:00Z',
     to: '2026-11-01T06:50:00Z',
     timeBucket: { unit: 'hour', timeZone: 'America/New_York' },
-  });
+  };
+  const fall = await store.query(repeatedHour);
   assert.deepEqual(
     fall.groups.map((g) => [g.bucketStart, g.count]),
     [
       ['2026-11-01T05:00:00.000000Z', '1'],
       ['2026-11-01T06:00:00.000000Z', '1'],
     ],
+  );
+  const returningHour = await store.query({ ...repeatedHour, distinctHistory: { kind: 'previous' } });
+  const inactiveHour = await store.query({ ...repeatedHour, distinctHistory: { kind: 'inactive', days: 1 } });
+  assert.deepEqual(
+    returningHour.groups.map((g) => g.count),
+    ['0', '1'],
+  );
+  assert.deepEqual(
+    inactiveHour.groups.map((g) => g.count),
+    ['1', '0'],
   );
   // Lord Howe jumps from 01:59 to 02:30. Subsequent hours start on the
   // hour again. Include a partial empty hour at each end of the selection.
@@ -125,24 +210,44 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   // A selection ending during the first occurrence of midnight still touches that day.
   const repeatedMidnight = await store.query({
     ...summary,
-    from: '2026-11-01T03:30:00Z',
-    to: '2026-11-01T04:30:00Z',
+    from: '2024-11-03T03:30:00Z',
+    to: '2024-11-03T04:30:00Z',
     timeBucket: { unit: 'day', timeZone: 'America/Havana' },
   });
   assert.deepEqual(
     repeatedMidnight.groups.map((g) => g.count),
     ['0', '0'],
   );
-  const midnight = await store.query({
-    ...summary,
+  // Both occurrences of midnight in Havana belong to the same day. The
+  // first visible event is in the earlier occurrence (00:15 UTC-4).
+  const midnightVisits = {
+    ...clock,
+    from: '2024-11-03T04:10:00Z',
+    to: '2024-11-03T07:00:00Z',
+    timeBucket: { unit: 'day', timeZone: 'America/Havana' },
+  };
+  for (const kind of ['returning', 'previous']) {
+    const result = await store.query({ ...midnightVisits, distinctHistory: { kind } });
+    assert.deepEqual(result.groups, [{ bucketStart: '2024-11-03T05:00:00.000000Z', keys: [], count: '1' }]);
+  }
+  // A skipped midnight starts this day at 01:00. The previous day still
+  // starts at 00:00 and includes the 00:15 visit.
+  const skippedMidnight = {
+    ...clock,
     from: '2018-11-04T03:30:00Z',
     to: '2018-11-05T02:30:00Z',
     timeBucket: { unit: 'day', timeZone: 'America/Sao_Paulo' },
-  });
+  };
+  const midnight = await store.query(skippedMidnight);
   assert.deepEqual(
-    midnight.groups.map((g) => g.bucketStart),
-    ['2018-11-04T03:00:00.000000Z', '2018-11-05T02:00:00.000000Z'],
+    midnight.groups.map((g) => [g.bucketStart, g.count]),
+    [
+      ['2018-11-04T03:00:00.000000Z', '1'],
+      ['2018-11-05T02:00:00.000000Z', '0'],
+    ],
   );
+  const inactive = await store.query({ ...skippedMidnight, distinctHistory: { kind: 'inactive', days: 1 } });
+  assert.equal(inactive.groups[0]?.count, '0');
   const wide = await store.query({ ...summary, from: '1900-01-01T00:00:00Z' });
   assert.equal(wide.truncated, true);
   assert.equal(wide.groups.length, 500);
@@ -154,15 +259,15 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
   });
   assert.equal(skippedDay.truncated, true);
   const measure = async (patch: Partial<AnalysisQuery>) => (await store.analyze({ ...query, ...patch })).rows[0]?.value;
-  assert.equal(await measure({ property: 'last' }), 3.5);
-  assert.equal(await measure({ property: 'first' }), 1);
-  assert.equal(await measure({ property: 'change' }), 2.5);
+  assert.equal(await measure({ property: 'last' }), 13);
+  assert.equal(await measure({ property: 'first' }), 11);
+  assert.equal(await measure({ property: 'change' }), 2);
   assert.equal(await measure({ property: 'distinct' }), 2.5);
-  assert.equal(await measure({ property: 'frequent', statistic: 'min' }), 1);
-  assert.equal(await measure({ property: 'median', statistic: 'median' }), 2.5);
-  assert.equal(await measure({ property: 'difference' }), 5 / 3);
-  assert.equal(await measure({ property: 'previous' }), 5 / 3);
-  assert.equal(await measure({ property: 'current' }), 10 / 3);
+  assert.equal(await measure({ property: 'frequent', statistic: 'min' }), 8);
+  assert.equal(await measure({ property: 'median', statistic: 'median' }), 11.5);
+  assert.equal(await measure({ property: 'difference' }), 1);
+  assert.equal(await measure({ property: 'previous' }), 9.5);
+  assert.equal(await measure({ property: 'current' }), 10.5);
   assert.deepEqual(
     (
       await store.analyze({
@@ -178,27 +283,30 @@ export async function verifyAnalytics(admin: Pool, store: WorkflowEventStore) {
       { group: 'b', value: 'x', count: '1' },
     ],
   );
-  assert.equal(await measure({ property: 'changed', statistic: 'distribution' }), true);
+  assert.deepEqual((await store.analyze({ ...query, property: 'changed', statistic: 'distribution' })).rows, [
+    { group: 'a', value: false, count: '1' },
+    { group: 'a', value: true, count: '3' },
+  ]);
   const gaps = { ...query, input: undefined, property: 'elapsed' as const };
   assert.deepEqual((await store.analyze({ ...gaps, source, timeBucket })).rows, [
-    { bucketStart: starts[0], group: 'a', value: 15, count: '2' },
+    { bucketStart: starts[0], group: 'a', value: 12, count: '3' },
   ]);
-  assert.deepEqual((await store.analyze(gaps)).rows, [{ group: 'a', value: 30, count: '3' }]);
-  assert.equal(await measure({ ...gaps, property: 'avgGap' }), 37.5);
-  assert.equal(await measure({ ...gaps, property: 'medianGap', gapLimitSeconds: 60 }), 15);
-  assert.equal(await measure({ ...gaps, gapLimitSeconds: 20 }), 10);
-  assert.equal(await measure({ ...gaps, property: 'duration' }), 45);
-  assert.equal(await measure({ ...gaps, property: 'count' }), 2.5);
-  assert.equal(await measure({ ...gaps, property: 'events', entity: undefined, statistic: 'count' }), 5);
-  assert.equal(await measure({ property: 'value', entity: undefined, breakdown: undefined, statistic: 'sum' }), 22);
-  assert.equal(await measure({ ...gaps, source: { ...gaps.source, from: '2026-01-01T00:00:10Z' } }), 20);
+  assert.deepEqual((await store.analyze(gaps)).rows, [{ group: 'a', value: 24, count: '4' }]);
+  assert.equal(await measure({ ...gaps, property: 'avgGap' }), 36);
+  assert.equal(await measure({ ...gaps, property: 'medianGap', gapLimitSeconds: 60 }), 10);
+  assert.equal(await measure({ ...gaps, gapLimitSeconds: 20 }), 8);
+  assert.equal(await measure({ ...gaps, property: 'duration' }), 48);
+  assert.equal(await measure({ ...gaps, property: 'count' }), 3);
+  assert.equal(await measure({ ...gaps, property: 'events', entity: undefined, statistic: 'count' }), 6);
+  assert.equal(await measure({ property: 'value', entity: undefined, breakdown: undefined, statistic: 'sum' }), 74);
+  assert.equal(await measure({ ...gaps, source: { ...gaps.source, from: '2026-01-01T00:00:10Z' } }), 13);
   const typed = await store.analyze({
     ...query,
     input: { field: field('thread', 'scene'), type: 'string' },
     property: 'previous',
     statistic: 'distribution',
   });
-  assert.equal(typed.excluded, '3');
+  assert.equal(typed.excluded, '4');
   assert.deepEqual(typed.rows, []);
   // Numeric 0, text "0" and false are separate histories. An unusable reading must not bridge two pairs.
   await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)

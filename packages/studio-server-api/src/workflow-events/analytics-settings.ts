@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { AnalysisLibrary } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
-import type { WorkflowEventFilter } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
+import { eventMetadataType, visitEventRules } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { analysisColumnsSchema, compileAnalysis, parseAnalysis, typedFieldSchema } from './analytics.js';
-import { EventQueryError, portableString, savedLookback } from './query.js';
+import { analysisColumnsSchema, compileAnalysis, parseAnalysis } from './analytics.js';
+import { EventQueryError, portableString, savedLookback, typedFieldSchema } from './query-definition.js';
 
 const name = z.string().trim().min(1).max(100).refine(portableString);
 const schema = z.strictObject({
@@ -50,19 +50,13 @@ export function parseAnalysisLibrary(input: unknown): AnalysisLibrary {
       if (types.size !== report.fields.length) throw new EventQueryError('Duplicate report field.');
       if (query.breakdown?.kind === 'data' && !types.has(JSON.stringify(query.breakdown)))
         throw new EventQueryError('Include the breakdown field in the saved report.');
-      const check = (rule: WorkflowEventFilter): void => {
-        if ('rules' in rule) return rule.rules.forEach(check);
+      visitEventRules(query.source.filter, (rule) => {
         const value = Array.isArray(rule.value) ? rule.value[0] : rule.value;
         const type =
-          rule.field.kind === 'metadata'
-            ? rule.field.name === 'runDurationMs'
-              ? 'number'
-              : 'string'
-            : types.get(JSON.stringify(rule.field));
+          rule.field.kind === 'metadata' ? eventMetadataType(rule.field.name) : types.get(JSON.stringify(rule.field));
         if (!type || (value !== undefined && typeof value !== type))
           throw new EventQueryError('Saved field types must match report conditions.');
-      };
-      if (query.source.filter) check(query.source.filter);
+      });
       if (query.input?.field.kind === 'data' && types.get(JSON.stringify(query.input.field)) !== query.input.type)
         throw new EventQueryError('The property type does not match the saved field.');
       return { ...report, query };

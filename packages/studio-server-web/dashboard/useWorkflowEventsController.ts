@@ -3,31 +3,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   type EventLookback,
+  type TypedField,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type SavedWorkflowEventQuery,
 } from '../../studio-server-shared/workflow-events-types';
-import type { TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import { useWorkflowEventDiscovery } from './useWorkflowEventDiscovery';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { prepareWorkflowEventsCsv } from './workflowEventsCsv';
 import { triggerBrowserDownload } from './workflowApi';
 import {
   buildWorkflowEventQuery,
-  workflowEventFields,
-  conditionFields,
-  selectedDataFields,
   captureWorkflowEventQuery,
   restoreWorkflowEventQuery,
-  decodeEventColumn,
-  encodeEventField,
-  initialWorkflowEventRange,
-  resolveEventPeriod,
-  withEventRunRange,
   removeWorkflowEventField,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
+import { workflowEventFields, selectedDataFields, decodeEventColumn, encodeEventField } from './workflowEventFields';
+import { conditionFields } from './workflowEventConditions';
+import { initialWorkflowEventRange, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
 
 type Draft = WorkflowEventQueryDraft & { columns: string[]; retained: TypedField[] };
 

@@ -4,6 +4,16 @@ import { SavedEventQueries } from './SavedEventQueries';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
 import { newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
+import {
+  newestFirstOrder,
+  eventTimeMinute,
+  workflowEventCellText,
+  workflowEventColumnValue,
+  summaryTable,
+  timeBucketColumn,
+} from '../../studio-server-shared/workflow-events-presentation';
+import { withSelectedEventFields, workflowEventColumns } from './workflowEventFields';
+import type { EventFieldSource } from './workflowEventRanges';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
@@ -17,20 +27,15 @@ import type {
   WorkflowEventColumn,
   WorkflowEventRow,
 } from '../../studio-server-shared/workflow-events-types';
-import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
-import { newestFirstOrder } from '../../studio-server-shared/workflow-events-presentation';
+import {
+  WORKFLOW_EVENT_RUN_RESULT_LABELS,
+  maxHistoryDays,
+  type DistinctHistory,
+} from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
-import { eventTimeMinute, type EventFieldSource } from './workflowEventsQuery';
 import { useCustomFieldInput } from './WorkflowEventCustomFields';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { EventsChart, SummaryChart } from './WorkflowEventCharts';
-import {
-  workflowEventCellText,
-  workflowEventColumns,
-  workflowEventColumnValue,
-  summaryTable,
-  timeBucketColumn,
-} from './workflowEventColumns';
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
@@ -95,6 +100,65 @@ const EventRow = memo(function EventRow({
 });
 
 type ModalProps = { open: boolean; onClose(): void };
+
+function DistinctCondition({
+  field,
+  history,
+  retentionDays,
+  onChange,
+}: {
+  field: string;
+  history?: DistinctHistory;
+  retentionDays?: number;
+  onChange: (value?: DistinctHistory) => void;
+}) {
+  const label = `Count ${field} if`;
+  return (
+    <div className="workflow-events-controls workflow-events-history">
+      <label>
+        <span>
+          Count <code>{field}</code> if
+        </span>
+        <WorkflowEventSelect
+          label={label}
+          value={history?.kind ?? 'always'}
+          options={[
+            { value: 'always', label: 'Always' },
+            { value: 'first', label: 'It appears for the first time' },
+            { value: 'returning', label: 'It has appeared before' },
+            { value: 'previous', label: 'It appeared in the previous period' },
+            { value: 'inactive', label: "It hasn't appeared in the previous N days" },
+          ]}
+          onChange={(value) => {
+            if (value === history?.kind) return;
+            if (value === 'inactive') onChange({ kind: value, days: 7 });
+            else if (value === 'first' || value === 'returning' || value === 'previous') onChange({ kind: value });
+            else onChange();
+          }}
+        />
+      </label>
+      {history?.kind === 'inactive' && (
+        <label>
+          Days
+          <input
+            type="number"
+            min={1}
+            max={maxHistoryDays}
+            step={1}
+            value={Number.isNaN(history.days) ? '' : history.days}
+            onChange={(event) => onChange({ kind: 'inactive', days: event.target.valueAsNumber })}
+          />
+        </label>
+      )}
+      {history && (
+        <span>
+          Checks earlier matching events in each group. Only retained history is available.
+          {retentionDays && ` Retention is set to ${retentionDays} ${retentionDays === 1 ? 'day' : 'days'}.`}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export default function WorkflowEventsModal(props: ModalProps) {
   const view = useMemo(() => eventTimeView(readEventTimeZone()), [props.open]);
@@ -166,7 +230,16 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   };
   const change = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }));
-  const fieldOptions = fields.map((field) => ({ value: field.name, label: field.label }));
+  const fieldOptions = useMemo(
+    () =>
+      withSelectedEventFields(
+        fields.map(({ name, label }) => ({ value: name, label })),
+        [draft.distinct, ...draft.groups],
+      ),
+    [fields, draft.distinct, draft.groups],
+  );
+  const distinctField =
+    draft.mode === 'summary' && draft.metric === 'distinct' && fieldOptions.find((f) => f.value === draft.distinct);
   function switchMode(next: boolean) {
     if (next === !!analytics) return;
     if (next && !analysis) setAnalysis(newAnalysisDraft(draft, fields, c.manualFields));
@@ -339,6 +412,14 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
                         </label>
                       ))}
                     </div>
+                  )}
+                  {distinctField && (
+                    <DistinctCondition
+                      field={distinctField.label}
+                      history={draft.distinctHistory}
+                      retentionDays={capabilities?.retentionDays}
+                      onChange={(value) => change('distinctHistory', value)}
+                    />
                   )}
                   <WorkflowEventResultsBar
                     chartScope={c.appliedSavedId || applied?.mode || 'events'}

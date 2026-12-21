@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { SavedCombineQueries } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { EventQueryError, portableString, savedLookback } from './query.js';
+import { EventQueryError, portableString, savedLookback } from './query-definition.js';
 import { parseCombine } from './combine-definition.js';
 const envelope = z.strictObject({
   queries: z

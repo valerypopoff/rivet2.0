@@ -1,4 +1,5 @@
 import Button from '@atlaskit/button';
+import type { CombineField } from '../../studio-server-shared/workflow-events-combine';
 import { useMemo, useState } from 'react';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import {
@@ -13,27 +14,14 @@ import {
   type ValueEditorProps,
 } from 'react-querybuilder';
 import { WorkflowEventPicker, WorkflowEventSelect } from './WorkflowEventSelect';
-import { eventFilterListText, eventFilterValues, supportsEventOperator } from './workflowEventsQuery';
+import {
+  eventFilterListText,
+  eventFilterValues,
+  supportsEventOperator,
+  conditionOperators,
+} from './workflowEventConditions';
 
 const runOutcomes = Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label }));
-const operators = [
-  ['=', 'equals'],
-  ['!=', 'does not equal'],
-  ['in', 'is one of'],
-  ['notIn', 'is not one of'],
-  ['>', 'greater than'],
-  ['>=', 'at least'],
-  ['<', 'less than'],
-  ['<=', 'at most'],
-  ['contains', 'contains'],
-  ['beginsWith', 'starts with'],
-  ['endsWith', 'ends with'],
-  ['missing', 'is missing'],
-  ['exists', 'exists'],
-  ['null', 'is null'],
-  ['notNull', 'is not null'],
-].map(([name, label]) => ({ name: name!, label: label! }));
-
 function EventValueEditor(props: ValueEditorProps) {
   return props.type === 'textarea' ? <EventListEditor key={props.field} {...props} /> : <ValueEditor {...props} />;
 }
@@ -64,19 +52,20 @@ export function EventConditions({
   fields,
   query,
   onChange,
-  isRunResult = (f) => f === '{"kind":"metadata","name":"runResult"}',
 }: {
-  fields: (Field & { type: string })[];
+  fields: (Field & { type: string; field: CombineField })[];
   query: RuleGroupType;
   onChange: (v: RuleGroupType) => void;
-  isRunResult?: (field: string) => boolean;
 }) {
+  const runResults = new Set(
+    fields.filter(({ field }) => field.kind === 'metadata' && field.name === 'runResult').map((f) => f.name),
+  );
   // Saved definitions omit UI IDs. Give restored rules stable keys so rerenders keep focus and open menus.
   const prepared = useMemo(() => prepareRuleGroup(query), [query]);
   return (
     <QueryBuilder
-      fields={fields.map((f) => (isRunResult(f.name) ? { ...f, values: runOutcomes } : f))}
-      operators={operators}
+      fields={fields.map((f) => (runResults.has(f.name) ? { ...f, values: runOutcomes } : f))}
+      operators={conditionOperators}
       query={prepared}
       onQueryChange={onChange}
       showNotToggle={false}
@@ -91,13 +80,14 @@ export function EventConditions({
         valueSourceSelector: WorkflowEventQuerySelector,
       }}
       getOperators={(name) => {
-        const type = isRunResult(name) ? undefined : fields.find((f) => f.name === name)?.type;
-        return operators.filter((op) => supportsEventOperator(op.name, type));
+        const type = runResults.has(name) ? undefined : fields.find((f) => f.name === name)?.type;
+        return conditionOperators.filter((op) => supportsEventOperator(op, type));
       }}
       getValueEditorType={(field, operator) => {
-        if (['missing', 'exists', 'null', 'notNull'].includes(operator)) return null;
-        const multiple = operator === 'in' || operator === 'notIn';
-        if (isRunResult(field)) return multiple ? 'multiselect' : 'select';
+        const input = conditionOperators.find(({ name }) => name === operator)?.input;
+        if (input === 'none') return null;
+        const multiple = input === 'list';
+        if (runResults.has(field)) return multiple ? 'multiselect' : 'select';
         return multiple ? 'textarea' : 'text';
       }}
     />

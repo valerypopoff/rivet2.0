@@ -6,7 +6,7 @@ import type { EventViewResult } from '../../studio-server-shared/workflow-events
 import { WorkflowEventPeriod } from './WorkflowEventPeriod';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import { EventChartScope } from './useEventChartPreference';
-import { type EventPeriod, resolveEventPeriod, withEventRunRange } from './workflowEventsQuery';
+import { type EventPeriod, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
 import './WorkflowEventDashboard.css';
 
 type Props = {

@@ -1,5 +1,5 @@
 import { readWorkflowEventPage } from './node-reader.js';
-import { EventQueryError, nodeQueryRequestLimit } from './query.js';
+import { EventQueryError, nodeQueryRequestLimit } from './query-definition.js';
 import { dashboardCatalog, previewSelection, readDashboard } from './dashboard.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';

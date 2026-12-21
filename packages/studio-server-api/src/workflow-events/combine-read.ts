@@ -10,34 +10,21 @@ import type {
 } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import {
   isWorkflowEventRunField,
+  visitEventRules,
   type WorkflowEventField,
 } from '../../../studio-server-shared/workflow-events-types.js';
-import {
-  EventQueryError,
-  eventBucketSql,
-  eventMetadataColumns,
-  utcTimeSql,
-  sqlEventField,
-  sqlFilter,
-} from './query.js';
-import { scopeColumn, visitRules } from './combine-definition.js';
+import { EventQueryError } from './query-definition.js';
+import { eventBucketSql, utcTimeSql } from './event-time-sql.js';
+import { sqlParameters, eventMetadataColumns, sqlEventField, sqlFilter, type SqlParameter } from './event-sql.js';
+import { combineColumnSources } from '../../../studio-server-shared/workflow-events-combine.js';
+import { scopeColumn } from './combine-definition.js';
 
-export const combineLimits = {
+const combineLimits = {
   candidates: 5000,
   inputBytes: 8 * 1024 * 1024,
   rows: 2000,
   responseBytes: 4 * 1024 * 1024,
 } as const;
-function parameters() {
-  const values: unknown[] = [];
-  return {
-    values,
-    p: (v: unknown) => {
-      values.push(v);
-      return '$' + values.length;
-    },
-  };
-}
 export function candidateProbe(selector: CombineSelector, from: string, to: string, limit: number) {
   const [column, value] = scopeColumn(selector);
   return {
@@ -53,7 +40,7 @@ const eventLookup = (id: string, alias: string) =>
 // The same bound applies to the completion ledger when a report uses run results or duration.
 const outcomeJoin = (alias: string) =>
   ` LEFT JOIN LATERAL (SELECT result,duration_ms FROM workflow_event_run_results WHERE source=${alias}.source AND root_project_id=${alias}.root_project_id AND root_run_id=${alias}.metadata->>'rootRunId' LIMIT 1) o${alias} ON true`;
-function field(f: CombineField, alias: string, p: (v: unknown) => string, count?: string): string {
+function field(f: CombineField, alias: string, p: SqlParameter, count?: string): string {
   if (f.kind === 'matchCount') return `to_jsonb(${count!})`;
   if (f.kind === 'time') return `to_jsonb(${utcTimeSql(alias + '.recorded_at')})`;
   if (f.kind === 'metadata' && runField(f))
@@ -62,14 +49,14 @@ function field(f: CombineField, alias: string, p: (v: unknown) => string, count?
 }
 type Matches = { bucketStart?: string; ids: (string | null)[]; counts: number[] };
 /** Only identities, times, typed keys and counts survive ranking. No payload fan-out. */
-export function compileMatches(q: CombineQuery, ids: string[][]) {
-  const { p, values } = parameters(),
+function compileMatches(q: CombineQuery, ids: string[][]) {
+  const { param: p, values } = sqlParameters(),
     ctes: string[] = [];
   const time = eventBucketSql(q.timeBucket, p);
   const sourceIndex = (r: CombineRef) => q.sources.findIndex((s) => s.id === r.alias);
   const inspect = new Set<number>(),
     outcomes = new Set<number>();
-  visitRules(q.filter, ({ field: r }) => {
+  visitEventRules(q.filter, ({ field: r }) => {
     if (r.field.kind !== 'matchCount') inspect.add(sourceIndex(r));
     if (runField(r.field)) outcomes.add(sourceIndex(r));
   });
@@ -77,7 +64,7 @@ export function compileMatches(q: CombineQuery, ids: string[][]) {
     const raw = 'k' + i,
       ranked = 'r' + i;
     let needs = s.keys.some(runField);
-    visitRules(s.filter, (r) => {
+    visitEventRules(s.filter, (r) => {
       needs ||= runField(r.field);
     });
     const key =
@@ -135,7 +122,7 @@ export function compileMatches(q: CombineQuery, ids: string[][]) {
 /** Size projected values once per distinct selected event, weighted by real repetitions.
  * SQL NULL becomes [], JSON null becomes [null]. Counts and absent sources are filled by the caller. */
 function projections(q: CombineQuery, matches: Matches[], sizeOnly: boolean) {
-  const { p, values } = parameters(),
+  const { param: p, values } = sqlParameters(),
     selects: string[] = [];
   for (const [i, s] of q.sources.entries()) {
     const cols = q.columns.filter((c) => c.alias === s.id && c.field.kind !== 'matchCount');
@@ -158,7 +145,7 @@ function projections(q: CombineQuery, matches: Matches[], sizeOnly: boolean) {
 }
 /** Charge each alias only for columns its selector, predicates, keys and output inspect. */
 function inputWidth(q: CombineQuery, ids: string[][]) {
-  const { p, values } = parameters();
+  const { param: p, values } = sqlParameters();
   const selects = q.sources.map((src, i) => {
     const cols = new Set<string>([scopeColumn(src.selector)[0]]);
     if (src.selector.kind === 'node') cols.add('metadata');
@@ -174,11 +161,11 @@ function inputWidth(q: CombineQuery, ids: string[][]) {
       }
     }
     src.keys.forEach(add);
-    visitRules(src.filter, (r) => add(r.field));
+    visitEventRules(src.filter, (r) => add(r.field));
     q.columns.forEach((c) => {
       if (c.alias === src.id) add(c.field);
     });
-    visitRules(q.filter, (r) => {
+    visitEventRules(q.filter, (r) => {
       if (r.field.alias === src.id) add(r.field.field);
     });
     const bytes = [...cols].map((c) => `octet_length(e.${c}::text)`).join('+');
@@ -232,7 +219,7 @@ export async function readCombine(
   ];
   if (matches.length > combineLimits.rows)
     throw new EventQueryError('More than 2,000 combined rows. Narrow the query.');
-  const columnSources = q.columns.map((c) => q.sources.findIndex((s) => s.id === c.alias));
+  const columnSources = combineColumnSources(q);
   const rows: CombineRow[] = matches.map((m) => ({
     ...(m.bucketStart && { bucketStart: m.bucketStart }),
     counts: m.counts,

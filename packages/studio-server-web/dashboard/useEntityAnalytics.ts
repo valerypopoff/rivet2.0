@@ -6,30 +6,23 @@ import { useSettingsFormResource } from './app-settings/useSettingsFormResource'
 import { useWorkflowEventResource } from './useSavedWorkflowEventQueries';
 import {
   analysisFields,
-  analysisTable,
   buildAnalysis,
   retainAnalysisFields,
   reportFields,
   restoreAnalysis,
   visibleAnalysisColumns,
   type AnalysisDraft,
-  type AnalysisReport,
 } from './entityAnalytics';
+import { analysisTable, type AnalysisReport } from '../../studio-server-shared/workflow-events-presentation';
+import { decodeEventField, encodeEventField } from './workflowEventFields';
+import { eventFieldSource, periodIdentity, withEventRunRange, type EventFieldSource } from './workflowEventRanges';
+import { newWorkflowEventQueryId } from './workflowEventsQuery';
+import { clearEventConditions } from './workflowEventConditions';
 import { triggerBrowserDownload } from './workflowApi';
 import { requestAnalysis } from './workflowEventsApi';
 import { sameFieldSource, type WorkflowEventDiscovery } from './useWorkflowEventDiscovery';
 import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { csvWriter } from './workflowEventsCsv';
-import {
-  decodeEventField,
-  encodeEventField,
-  eventFieldSource,
-  periodIdentity,
-  withEventRunRange,
-  newWorkflowEventQueryId,
-  clearEventConditions,
-  type EventFieldSource,
-} from './workflowEventsQuery';
 
 const empty: AnalysisLibrary = { entities: [], reports: [] };
 function reportSource(report: AnalysisDraft['original']) {

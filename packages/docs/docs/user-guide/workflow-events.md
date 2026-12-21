@@ -46,6 +46,28 @@ viewing time zone and weeks start on Monday. The first and last periods can be p
 Each interval calculates separately. An entity may contribute once each week,
 and matches in Combine stay within the same interval.
 
+### Count new and returning players
+
+In **Summary**, choose **Count distinct values**, select the player ID field
+and split **By day**. Under **Count `Data: thread › userId` if**, choose one
+of the following options.
+
+- **Always** counts every distinct player active that day.
+- **It appears for the first time** counts players with no earlier matching day.
+- **It has appeared before** counts players active on any earlier matching day.
+- **It appeared in the previous period** counts players active yesterday.
+- **It hasn't appeared in the previous N days** includes first-time players
+  and players returning after an absence. Enter the number of days.
+
+Multiple visits on the same day count once. History includes matching events
+before the displayed range. Group by story to check each player's history
+separately for each story. Without a time split, the entire date range counts
+as one period and the previous period is the same length.
+
+**First time** means the first matching activity still on record. If an old
+visit expired, the player may appear new. Save separate queries for new and
+returning players to show both on a web app dashboard.
+
 ## Filter data and choose columns
 
 **Data:** marks fields from your payload. For example, **Data: projectId**

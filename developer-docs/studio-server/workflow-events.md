@@ -47,7 +47,8 @@ remain current. Keep source aliases stable when a source is removed or added.
 Saved query and source IDs must also work on plain-HTTP local dashboards.
 
 Events, Summary, Entity analytics and both Combine condition menus use the
-same operator rules in `EventConditions.tsx` and `workflowEventsQuery.ts`.
+same operator rules in `workflowEventConditions.ts`. `EventConditions.tsx`
+renders the available choices for the selected field.
 Numeric fields support range comparisons, strings (including recorded time)
 support text matching, and booleans and run results use equality, membership
 and presence checks. Run results retain their enumerated value picker. The API
@@ -416,7 +417,8 @@ clock jumps from 01:59 to 02:30, the short hour starts at 02:30 and the
 next starts at 03:00. For daily and larger units, derive the final local
 date from the last included instant so a repeated midnight cannot hide it.
 
-Filter on the original half-open range before grouping on recorded time.
+Count only events in the original half-open range. Distinct history conditions
+can also read earlier matching events to classify those values.
 Use one database snapshot for the entire query, independent of bucket count.
 
 - **Events** keeps the original event rows, newest first, including their
@@ -438,6 +440,47 @@ generation before deduplication. Probe for a 501st bucket, allowing four
 quarter-hour ticks per hour and one extra date for skipped civil days. Summary
 flags truncation and refuses partial CSV. Analytics rejects oversized
 reports. Select a coarser unit or a shorter range to fit.
+
+### Distinct value history
+
+In **Summary → Count distinct values**, selecting a field reveals
+**Count `<field>` if**. The optional `distinctHistory` belongs only to a distinct
+summary. Omit it for **Always** so previously saved queries and the ordinary
+distinct-count plan keep their behavior. The editor must show saved distinct
+and grouping fields even when the current sample and saved type hints omit
+them. Otherwise an active condition can be invisible.
+
+| Condition | Definition | Test against the latest earlier occurrence |
+| --- | --- | --- |
+| It appears for the first time | `{kind: 'first'}` | None in retained matching events |
+| It has appeared before | `{kind: 'returning'}` | At least one in retained matching events |
+| It appeared in the previous period | `{kind: 'previous'}` | In the immediately preceding period, even if other periods are empty |
+| It hasn't appeared in the previous N days | `{kind: 'inactive', days: N}` | Absent or strictly before the lookback boundary, with 1–3650 whole days |
+
+Use the same event name, project, source, conditions, typed distinct value
+and grouping keys for both history and visible activity. With a split, compare
+against the start of each calendar bucket in the query zone. N days goes
+back by local calendar days. Without a split, the selected range is one
+period, the previous period has equal elapsed length and each day is 24 hours.
+The lookback includes its lower bound and excludes the current period.
+
+For day and larger splits, compare local dates. The database bucket key can
+point to the second occurrence of midnight or to 01:00 on a day with no
+midnight. Using that instant as the cutoff would misclassify visits. For
+minutes and hours, compare instants so repeated hours remain distinct.
+
+`compileEventQuery` collapses events before the first bucket into one
+historical row per group and value. A window over per-period maxima finds
+the last earlier occurrence without issuing a query per bucket. Keep the
+visible event count separate. In a range starting at noon, a morning visit
+cannot make an afternoon visit a return on that day, but it does count as
+history for tomorrow. Only visible invalid rows contribute to exclusion
+totals. Valid values that fail the condition are filtered, not errors.
+
+History depends on retained events. Expiry can change the result on rerun.
+Saving a definition preserves its condition for CSV, charts and web app
+components. Viewer date changes recompute history while the saved split,
+condition and filters remain fixed.
 
 ## Ordinary Events and Summary reads
 
@@ -498,7 +541,7 @@ See the [node reference](../../packages/docs/docs/node-reference/query-workflow-
 for the input format and a Code node example.
 
 The JSON editor and optional Query object port accept the same definition.
-`workflow-events/query.ts` resolves `last` once, adds any `source` and
+`workflow-events/query-definition.ts` resolves `last` once, adds any `source` and
 `projectId` scope to the filter and rejects summary fields. Omit an
 unused scope. Explicit blank scopes fail so an empty input cannot remove
 a restriction. The normalized definition has a 64 KiB budget independent
@@ -551,6 +594,16 @@ cards continue to use their own saved-definition and column restrictions.
   through Core is insufficient.
 - API `workflow-events/` owns configuration, admission, PostgreSQL writes,
   parameterized queries, HTTP routes and bounded retention.
+- Shared `workflow-events-types.ts` defines the filter tree, metadata types
+  and operand kind for each operator. Events and Combine use the same rules.
+  Combine result rules qualify the field with a source alias. Infer types
+  separately for each alias, giving explicit types priority over operands
+  and using a default only for paths with no type information.
+- API `query-definition.ts` validates definitions and operands before execution
+  or saving. `combine-definition.ts` shares one condition budget across all
+  sources and the result. `event-sql.ts` binds parameters and compiles filters.
+  `event-time-sql.ts` owns calendar buckets and distinct history predicates.
+  Keep query-specific SQL in `query.ts`, `combine-read.ts` or `analytics.ts`.
 - `workflow-events/settings.ts` owns the persisted recording switch and retention
   through the managed settings repository. It is excluded from eager per-request
   snapshots; appends read the synchronized cache outside any opening request's snapshot.
@@ -564,8 +617,12 @@ cards continue to use their own saved-definition and column restrictions.
   trusted proxy/executor headers. It is not a browser append API.
 - The web controller owns read lifetimes, retained drafts and pagination.
   `workflowEventsQuery.ts` projects the draft to one typed query for submission
-  and stale-result detection; there is no second draft-signature state. The
-  modal renders results; React Query Builder edits filters but never supplies SQL.
+  and stale-result detection. `workflowEventFields.ts` builds field and column
+  choices. Its `customFieldEdit` helper lets every editor replace an existing
+  field's type at the field limit. `workflowEventConditions.ts` converts
+  between Query Builder rules and saved filters. `workflowEventRanges.ts`
+  resolves picker dates and keeps rolling periods stable across reads.
+  Reuse these helpers when editing filters or periods outside the modal.
   `workflowEventsApi.ts` validates response shapes before replacing visible
   results and preserves the original JSON property names and values.
   The modal reuses the shared project-settings header/title/close styles, with
@@ -739,7 +796,7 @@ one of** accept 1–100 values, one per line or comma-separated. The text area
 grows from two to eight lines, then scrolls. Blank lines and empty separators
 are ignored. A JSON string on its own line represents a single literal value,
 including `"a,b"`, `"a\nb"` or `""`. Reopening a saved list quotes these values
-so editing another line preserves them. `workflowEventsQuery.ts` parses free
+so editing another line preserves them. `workflowEventConditions.ts` parses free
 text before applying field types. Saved arrays and the Run result multiselect
 already contain individual values and bypass delimiter parsing.
 Switching to a single-value operator keeps the first entry. `EventConditions.tsx`
@@ -946,9 +1003,11 @@ and headers for both the table and the download. Duration and gap measures
 use seconds. Raw workflow run times use milliseconds in both modes' CSV files.
 
 `workflowEventsCsv.ts` owns sequential event reads and CSV assembly.
-`workflowEventColumns.ts` projects event cells for display and export. No new
-database route, pool, schema, background worker or endpoint-execution work is
-added. Every page retains the query API's authentication, read admission,
+Shared `workflow-events-presentation.ts` projects event cells for display and
+export. Use `combineColumns` in `workflow-events-combine.ts` to read Combine
+cells in tables, charts, dashboards and CSV. A missing source, a missing
+field, JSON null and a match count of zero are distinct results.
+Every page retains the query API's authentication, read admission,
 timeout, row limit and response limit. Export never changes the visible page
 or saved query. Edits after clicking do not alter the captured export query.
 
@@ -1109,14 +1168,23 @@ to report a blocked read before aborting. Inspect the isolated worker's
 recording for downstream Code results and nonfatal write warnings. An
 append-only worker must have no read method on either side of the bridge.
 
-The API tests share a controlled reader fixture for ordinary queries and field
-discovery. They check retention changes, store replacement, and cancellation
-during outcome transaction cleanup.
+API tests use `src/tests/helpers/workflow-event-store.ts` to control SQL
+responses and client release while exercising the real store. Check store
+replacement during each read, including Entity analytics and both discovery
+paths. Hold pending calls explicitly for cancellation tests. Advance the
+test clock to exercise delayed completion dispatch.
+
+Check filter limits on both sides of the boundary. Combine shares 32
+conditions across sources and results. A result condition added to two
+16-condition sources must fail on both save and execution. Keep type
+inference scoped to each source even when field paths match.
 
 Web `check:workflow-events` type-checks the dashboard code, unit tests and
-the explorer and builder browser specs. Keep scalar inference, list parsing and limits,
-saved-query round trips, column fallback, response validation, snapshot
-continuity and CSV encoding in the web unit suite. Test local date conversion
+the explorer and builder browser specs. Run `yarn workspace
+@valerypopoff/rivet-studio-server-web tsx --test tests/workflow-events.test.ts`
+for the web unit suite. Use the same result rows for chart, table and CSV
+assertions where their meanings must agree. Include missing values, zero,
+typed keys and quoted text. Test local date conversion
 through `parseWorkflowEventRange` and `localTime` for browser-local inputs.
 Use `eventTimeView` for explicit zones. Check that repeated hours have
 distinct offsets and that table and chart labels agree even when two
@@ -1140,6 +1208,15 @@ choose **Count events** with no grouping. In Entity analytics choose
 **Overall, count events**. Compare the daily counts by date, including zeros,
 then sum either series and compare it with the unsplit total. This check
 applies to event counts. A distinct user can appear on multiple dates.
+
+For distinct counts, `src/tests/helpers/workflow-event-analytics.ts` checks
+history against real PostgreSQL rows. Keep a visit before the visible range
+but inside its first calendar day, and a missing ID on each side of the
+range start. Only the visible missing ID counts toward exclusions. Keep the
+expected counts distinct across history conditions. For the four-hour
+unsplit range, one ID visited exactly at the previous period's start and
+two IDs were inactive for 24 hours. The visit at the exclusive end is
+outside the range.
 
 | Exercise | Expected behavior |
 | --- | --- |
@@ -1175,8 +1252,11 @@ applies to event counts. A distinct user can appear on multiple dates.
 - The published dashboard case in `api-profile.test.ts` uses 51 matching events
   across two days. It checks that the cursor is bound to the date range, chart
   totals include both pages, and saved filters exclude other projects and
-  sources. It also checks report projection, access and rejection of overrides
-  to the split, source or columns.
+  sources. Of the three users on day two, one visited on day one within
+  the saved filters, one in a different project and one via another source.
+  The chart and the table narrowed to day two must count one returning user. Check
+  every successful response for unselected IDs and reject overrides to the
+  split, history condition, source or columns.
 
 Open Chart on a multi-page Events result. Verify one Summary request with
 the applied bounds and filters, including after paging back and adding a run
@@ -1226,7 +1306,9 @@ selected routes to the disposable API for recording settings, saved queries,
 entity reports and the business-key join against PostgreSQL. Browser-only
 runs skip these cases. The analytics fixture in
 `src/tests/helpers/workflow-event-analytics.ts` interleaves playthroughs,
-reuses an ID across stories and checks both weighting rules. It also exercises
+reuses an ID across stories and checks both weighting rules. Repeated readings,
+unequal gaps and opposite changes distinguish entity counts, distinct values,
+unchanged intervals and interval averages. It also exercises
 microsecond gaps, mixed identifier types, missing endpoints, adjacency
 across unusable measurements and the complete-result size guard.
 

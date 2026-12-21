@@ -3,7 +3,9 @@ import { z } from 'zod';
 import {
   eventLookbackStart,
   isWorkflowEventRange,
-  isWorkflowEventRunField,
+  eventColumnNeedsRunMetadata,
+  type WorkflowEventRow,
+  type EventTimeBucket,
   type EventLookback,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import {
@@ -17,6 +19,7 @@ import {
   type EventViewResult,
 } from '../../../studio-server-shared/workflow-events-charts.js';
 import {
+  type EventTableData,
   analysisTable,
   bucketSortKeys,
   combineTableOrder,
@@ -27,11 +30,12 @@ import {
   workflowEventCellText,
   workflowEventColumnValue,
 } from '../../../studio-server-shared/workflow-events-presentation.js';
+import { combineColumns, noMatch } from '../../../studio-server-shared/workflow-events-combine.js';
 import { createHttpError } from '../utils/httpError.js';
 import { analysisRepository } from './analytics-settings.js';
 import { getSavedCombineRepository } from './combine-settings.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
-import { savedLookback } from './query.js';
+import { savedLookback } from './query-definition.js';
 import { executableSavedQuery, readSavedWorkflowEventQueries } from './saved-queries.js';
 import type { WorkflowEventStore } from './store.js';
 
@@ -112,6 +116,30 @@ function projectChart(chart: EventChart): EventChart {
   return { ...chart, points };
 }
 
+// Only projected display cells cross the viewer boundary. Keep missing and
+// JSON null values last when sorting, even when the display uses a text label.
+function projectRows<Row extends { bucketStart?: string }>(
+  rows: Row[],
+  timeBucket: EventTimeBucket | undefined,
+  columns: { label: string; value(row: Row): unknown }[],
+  order: EventTableData['order'],
+  missing: string,
+): EventTableData {
+  const bucket = timeBucketColumn(timeBucket);
+  const headers = [...(bucket ? [bucket.label] : []), ...columns.map((c) => c.label)];
+  const sortKeys = bucketSortKeys(timeBucket, rows);
+  const cells = rows.map((row, index) => [
+    ...(bucket ? [bucket.format(row.bucketStart!)] : []),
+    ...columns.map((column, i) => {
+      const value = column.value(row);
+      if (value === noMatch || value == null) (sortKeys[i + Number(!!bucket)] ??= {})[index] = null;
+      if (value === noMatch) return 'No match';
+      return value === undefined ? missing : workflowEventCellText(value);
+    }),
+  ]);
+  return { headers, cells, order, sortKeys };
+}
+
 function requireItem<T>(item: T | undefined): T {
   if (!item) throw createHttpError(404, 'Saved query or report is unavailable.');
   return item;
@@ -163,42 +191,30 @@ export async function readDashboard(
         ? 'Events with missing or invalid match keys were excluded.'
         : undefined,
     };
-    if (graph)
-      return { ...base, chart: projectChart(combineChart(query, result, query.timeBucket ? '' : 'matches', '')) };
-    const bucket = timeBucketColumn(query.timeBucket);
-    const indexes = query.columns.map((c) => query.sources.findIndex((s) => s.id === c.alias));
-    const headers = [...(bucket ? [bucket.label] : []), ...query.columns.map((c) => c.label)];
-    const sortKeys = bucketSortKeys(query.timeBucket, result.rows);
-    const cells = result.rows.map((row, index) => [
-      ...(bucket ? [bucket.format(row.bucketStart!)] : []),
-      ...row.cells.map((cell, i) => {
-        const unmatched = !row.counts[indexes[i]!] && query.columns[i]!.field.kind !== 'matchCount';
-        if (unmatched || cell[0] == null) (sortKeys[i + Number(!!bucket)] ??= {})[index] = null;
-        return unmatched ? 'No match' : cell.length ? workflowEventCellText(cell[0]) : 'Missing';
-      }),
-    ]);
-    return { ...base, table: { headers, cells, order: combineTableOrder(query), sortKeys } };
+    if (graph) return { ...base, chart: projectChart(combineChart(query, result)) };
+    const table = projectRows(
+      result.rows,
+      query.timeBucket,
+      combineColumns(query),
+      combineTableOrder(query),
+      'Missing',
+    );
+    return { ...base, table };
   }
   const item = requireItem((await readSavedWorkflowEventQueries()).queries.find((r) => r.id === saved.id));
   const base = { name: item.name, ...periodFor(item.definition.query, item.last, period) };
   const query = { ...executableSavedQuery(item.definition), ...base.range };
   const { columns } = item.definition;
   if (query.mode === 'events' && !graph) {
-    const includeRunMetadata = columns.some((c) => typeof c !== 'string' && isWorkflowEventRunField(c));
+    const includeRunMetadata = columns.some(eventColumnNeedsRunMetadata);
     const { rows, nextCursor } = await store.query({ ...query, includeRunMetadata, cursor }, signal, verifyAvailable);
-    const bucket = timeBucketColumn(query.timeBucket);
-    const headers = [...(bucket ? [bucket.label] : []), ...columns.map(rawEventColumnLabel)];
-    const sortKeys = bucketSortKeys(query.timeBucket, rows);
-    const cells = rows.map((row, index) => [
-      ...(bucket ? [bucket.format(row.bucketStart!)] : []),
-      ...columns.map((c, i) => {
-        const value = workflowEventColumnValue(row, c);
-        if (value == null) (sortKeys[i + Number(!!bucket)] ??= {})[index] = null;
-        return workflowEventCellText(value) ?? '';
-      }),
-    ]);
-    const order = newestFirstOrder(columns.indexOf('time'), !!bucket);
-    return { ...base, table: { headers, cells, order, sortKeys, nextCursor } };
+    const order = newestFirstOrder(columns.indexOf('time'), !!query.timeBucket);
+    const selected = columns.map((column) => ({
+      label: rawEventColumnLabel(column),
+      value: (row: WorkflowEventRow) => workflowEventColumnValue(row, column),
+    }));
+    const table = projectRows(rows, query.timeBucket, selected, order, '');
+    return { ...base, table: { ...table, nextCursor } };
   }
   if (cursor) throw createHttpError(400, 'Invalid dashboard page.');
   const summary = query.mode === 'summary' ? query : eventChartQuery(query, defaultEventChartGroup(query));

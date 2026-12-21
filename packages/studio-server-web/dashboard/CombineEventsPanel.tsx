@@ -1,5 +1,12 @@
 import { eventViewQuery, useEventTimeView } from './workflowEventTimeZone';
-import { combineTableOrder } from '../../studio-server-shared/workflow-events-presentation';
+import {
+  combineTableOrder,
+  eventTimeMinute,
+  timeBucketColumn,
+  workflowEventCellText,
+} from '../../studio-server-shared/workflow-events-presentation';
+import { periodIdentity, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
+import { encodeEventField, sampledEventType } from './workflowEventFields';
 import { WorkflowEventTable } from './WorkflowEventTable';
 import { SavedEventQueries } from './SavedEventQueries';
 import {
@@ -13,13 +20,14 @@ import {
   type SetStateAction,
 } from 'react';
 import Button from '@atlaskit/button';
-import type {
-  CombineCell,
-  CombineField,
-  CombineQuery,
-  CombineResult,
+import {
+  combineColumns,
+  noMatch,
+  type CombineField,
+  type CombineQuery,
+  type CombineResult,
 } from '../../studio-server-shared/workflow-events-combine';
-import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import { maxCustomFields, type WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
@@ -31,16 +39,8 @@ import {
   resultFields,
   type CombineDraft,
 } from './workflowEventsCombineDraft';
-import {
-  eventTimeMinute,
-  periodIdentity,
-  resolveEventPeriod,
-  sampledEventType,
-  withEventRunRange,
-} from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { CombineChart } from './WorkflowEventCharts';
-import { timeBucketColumn, workflowEventCellText } from './workflowEventColumns';
 import { CombineEventSource, recentCombineSources } from './CombineEventSource';
 import { requestCombinedEvents, workflowEventsRequest } from './workflowEventsApi';
 import { savedCombineResource } from './appSettingsApi';
@@ -57,10 +57,9 @@ type Props = {
   recent: WorkflowEventRow[];
   access: WorkflowEventAccess;
 };
-function cellContent(cell: CombineCell, field: CombineField, count: number, formatTime: typeof eventTimeMinute) {
-  if (field.kind !== 'matchCount' && count === 0) return <em>No match</em>;
-  if (!cell.length) return <em>Missing</em>;
-  const value = cell[0];
+function cellContent(value: unknown, field: CombineField, formatTime: typeof eventTimeMinute) {
+  if (value === noMatch) return <em>No match</em>;
+  if (value === undefined) return <em>Missing</em>;
   if (field.kind === 'data' || value === null)
     return <code title={value === null ? 'null' : typeof value}>{workflowEventCellText(value)}</code>;
   if (field.kind === 'time') return formatTime(String(value));
@@ -185,10 +184,10 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
           old.fields !== s.fields
         )
           return current;
-        const fs = new Map(old.fields.map((f) => [JSON.stringify(f.field), f]));
+        const fs = new Map(old.fields.map((f) => [encodeEventField(f.field), f]));
         for (const f of result.fields) {
-          const k = JSON.stringify(f.field);
-          if (f.field.kind === 'data' && !fs.has(k) && fs.size < 256)
+          const k = encodeEventField(f.field);
+          if (f.field.kind === 'data' && !fs.has(k) && fs.size < maxCustomFields)
             fs.set(k, { field: f.field, type: sampledEventType(f.types) });
         }
         if (fs.size === old.fields.length) return current;
@@ -199,6 +198,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
       });
     });
   const resultOpts = resultFields(d);
+  const columns = useMemo(() => (shown ? combineColumns(shown.q) : []), [shown]);
   const bucket = timeBucketColumn(shown?.q.timeBucket);
   const rowCount = shown?.result.rows.length ?? 0;
   const recentSources = useMemo(() => recentCombineSources(recent), [recent]);
@@ -315,14 +315,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
         </Button>
       </WorkflowEventsSection>
       <WorkflowEventsSection title="Result conditions" className="workflow-events-conditions">
-        <EventConditions
-          fields={resultOpts}
-          query={d.conditions}
-          onChange={(conditions) => modify({ conditions })}
-          isRunResult={(name) =>
-            resultOpts.some((f) => f.name === name && f.field.kind === 'metadata' && f.field.name === 'runResult')
-          }
-        />
+        <EventConditions fields={resultOpts} query={d.conditions} onChange={(conditions) => modify({ conditions })} />
       </WorkflowEventsSection>
       <WorkflowEventResultsBar
         chartScope={saved.selectedId || 'combine'}
@@ -354,10 +347,10 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
           <WorkflowEventTable
             headers={[
               ...(bucket ? [bucket.label] : []),
-              ...shown.q.columns.map(({ alias, field, label }) => {
+              ...columns.map(({ source, field, label }) => {
                 if (field.kind !== 'time' || !timeZone || timeZone === 'UTC') return label;
-                const source = shown.q.sources.find((s) => s.id === alias);
-                return source && label === source.label + ' · Time (UTC)' ? source.label + ' · Time' : label;
+                const name = shown.q.sources[source]?.label;
+                return name && label === name + ' · Time (UTC)' ? name + ' · Time' : label;
               }),
             ]}
             leadingHeader={<th>Matches</th>}
@@ -380,11 +373,9 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
                   </details>
                 </td>
                 {bucket && <td>{bucket.format(r.bucketStart!)}</td>}
-                {r.cells.map((cell, k) => {
-                  const col = shown.q.columns[k]!,
-                    idx = shown.q.sources.findIndex((s) => s.id === col.alias);
-                  return <td key={k}>{cellContent(cell, col.field, r.counts[idx]!, formatTime)}</td>;
-                })}
+                {columns.map((column, k) => (
+                  <td key={k}>{cellContent(column.value(r), column.field, formatTime)}</td>
+                ))}
               </tr>
             )}
           </WorkflowEventTable>

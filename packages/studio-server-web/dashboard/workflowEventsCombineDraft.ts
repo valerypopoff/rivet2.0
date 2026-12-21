@@ -4,21 +4,13 @@ import type {
   CombineSource,
   CombineField,
   CombineRef,
-  CombineConditions,
   CombineSelector,
 } from '../../studio-server-shared/workflow-events-combine';
-import {
-  decodeEventField,
-  encodeEventField,
-  workflowEventFields,
-  rawEventColumnLabel,
-  initialWorkflowEventRange,
-  resolveEventPeriod,
-  type EventPeriod,
-  newWorkflowEventQueryId,
-  restoreEventFilter,
-  toTypedEventFilter,
-} from './workflowEventsQuery';
+import { decodeEventField, encodeEventField, workflowEventFields } from './workflowEventFields';
+import { rawEventColumnLabel } from '../../studio-server-shared/workflow-events-presentation';
+import { initialWorkflowEventRange, resolveEventPeriod, type EventPeriod } from './workflowEventRanges';
+import { newWorkflowEventQueryId } from './workflowEventsQuery';
+import { restoreEventFilter, toTypedEventFilter } from './workflowEventConditions';
 export const group = (): RuleGroupType => ({ combinator: 'and', rules: [] });
 type DraftSource = Omit<CombineSource, 'filter' | 'keys'> & { conditions: RuleGroupType; keys: string[] };
 export type CombineDraft = EventPeriod & {
@@ -126,11 +118,6 @@ export function captureCombine(d: CombineDraft): CombineQuery {
     ...(result ? { filter: result } : {}),
   };
 }
-function restore<F>(t: CombineConditions<F> | undefined, encode: (f: F) => string) {
-  if (!t) return group();
-  const r = restoreEventFilter(t, encode);
-  return 'rules' in r ? (r as RuleGroupType) : ({ combinator: 'and', rules: [r] } as RuleGroupType);
-}
 export function restoreCombine(q: CombineQuery): CombineDraft {
   if (q?.mode !== 'combine' || q.sources.length < 2 || q.sources.length > 4 || q.columns.length > 32)
     throw new Error('Invalid saved Combine query.');
@@ -142,10 +129,10 @@ export function restoreCombine(q: CombineQuery): CombineDraft {
     sources: q.sources.map(({ keys, filter, ...s }) => ({
       ...s,
       keys: keys.length ? keys.map(encodeEventField) : [''],
-      conditions: restore(filter, encodeEventField),
+      conditions: restoreEventFilter(filter, encodeEventField),
     })),
     columns: q.columns.map((c) => ({ alias: c.alias, key: JSON.stringify(c.field), label: c.label })),
-    conditions: restore(q.filter, (r) => refId(r.alias, r.field)),
+    conditions: restoreEventFilter(q.filter, (r) => refId(r.alias, r.field)),
   };
   captureCombine(d);
   return d;

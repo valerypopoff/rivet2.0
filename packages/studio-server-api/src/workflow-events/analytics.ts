@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   outcomeFilter,
+  eventMetadataType,
   isWorkflowEventRunField,
   type WorkflowEventField,
 } from '../../../studio-server-shared/workflow-events-types.js';
@@ -9,7 +10,6 @@ import {
   analysisColumnKeys,
   properties,
   propertyInfo,
-  scalarTypes,
   statistics,
   validAnalysisColumns,
   type AnalysisColumn,
@@ -21,16 +21,13 @@ import {
 import {
   eventFieldSchema,
   eventBucketSchema,
-  eventBucketSql,
-  utcTimeSql,
   EventQueryError,
-  eventTimeSql,
   parseEventQueryDefinition,
-  sqlEventField,
-  sqlFilter,
-} from './query.js';
+  typedFieldSchema,
+} from './query-definition.js';
+import { eventBucketSql, eventTimeSql, utcTimeSql } from './event-time-sql.js';
+import { sqlEventField, sqlFilter, sqlParameters } from './event-sql.js';
 
-export const typedFieldSchema = z.strictObject({ field: eventFieldSchema, type: z.enum(scalarTypes) });
 export const analysisColumnsSchema = z.array(z.enum(analysisColumnKeys)).max(analysisColumnKeys.length);
 const schema = z.strictObject({
   mode: z.literal('analytics'),
@@ -58,10 +55,7 @@ export function parseAnalysis(input: unknown, columns?: AnalysisColumn[]): Analy
   if (info.unit === 'event' ? q.entity : !q.entity) throw new EventQueryError('Choose an entity for each history.');
   if ((info.input === 'none' ? q.input : !q.input) || (info.input === 'number' && q.input?.type !== 'number'))
     throw new EventQueryError('Choose a compatible field for this property.');
-  if (
-    q.input?.field.kind === 'metadata' &&
-    q.input.type !== (q.input.field.name === 'runDurationMs' ? 'number' : 'string')
-  )
+  if (q.input?.field.kind === 'metadata' && q.input.type !== eventMetadataType(q.input.field.name))
     throw new EventQueryError('Invalid metadata field type.');
   if (!allowedStatistics(q.property, q.input?.type).includes(q.statistic))
     throw new EventQueryError('Choose a compatible statistic.');
@@ -78,11 +72,7 @@ const median = (expr: string) => `percentile_cont(0.5) WITHIN GROUP (ORDER BY ${
 // Project only the key, breakdown and requested value. One statement gives events,
 // run outcomes, exclusions and all groups a common snapshot before any display limit.
 export function compileAnalysis(q: AnalysisQuery) {
-  const values: unknown[] = [];
-  const param = (v: unknown) => {
-    values.push(v);
-    return `$${values.length}`;
-  };
+  const { values, param } = sqlParameters();
   const field = (f: WorkflowEventField) => sqlEventField(f, param);
   const { source, property, statistic } = q;
   const { unit, usesGaps } = propertyInfo(property, q.input?.type);

@@ -7,16 +7,9 @@ import {
 } from '../../../studio-server-shared/workflow-event-completion.js';
 import type { EncodedWorkflowEvent, RootRunCompletion } from '@valerypopoff/rivet2-node';
 import { createEditorWorkflowEventClient } from '../../../studio-server-executor/src/workflowEvents.mjs';
-import type { Pool } from 'pg';
-import { WorkflowEventStore } from '../workflow-events/store.js';
+import { testEventStore } from './helpers/workflow-event-store.js';
+import { createDeferred } from './helpers/managed-backend-harness.js';
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 const event = (processId = 'p'): EncodedWorkflowEvent => ({
   operationId: JSON.stringify(['root', 'graph', processId, 0]),
   eventName: 'test',
@@ -71,36 +64,31 @@ for (const phase of ['setup', 'duplicate insert'] as const) {
       async (t) => {
         let now = 1000;
         t.mock.method(Date, 'now', () => now);
-        const entered = deferred();
-        const release = deferred();
-        t.after(release.resolve);
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        t.after(() => release.resolve());
         const owner = new AbortController();
         const statements: string[] = [];
         let released = false;
         let settled = false;
-        const pool = {
-          async connect() {
-            return {
-              async query(sql: string) {
-                const operation = sql.startsWith('SELECT set_config')
-                  ? 'setup'
-                  : sql.startsWith('INSERT')
-                    ? 'insert'
-                    : 'lookup';
-                statements.push(operation);
-                if (operation === (phase === 'setup' ? 'setup' : 'insert')) {
-                  entered.resolve();
-                  await release.promise;
-                }
-                return { rows: operation === 'lookup' ? [storedRow] : [], rowCount: 0 };
-              },
-              release() {
-                released = true;
-              },
-            };
+        const store = testEventStore(
+          async (sql) => {
+            const operation = sql.startsWith('SELECT set_config')
+              ? 'setup'
+              : sql.startsWith('INSERT')
+                ? 'insert'
+                : 'lookup';
+            statements.push(operation);
+            if (operation === (phase === 'setup' ? 'setup' : 'insert')) {
+              entered.resolve();
+              await release.promise;
+            }
+            return { rows: operation === 'lookup' ? [storedRow] : [], rowCount: 0 };
           },
-        } as unknown as Pool;
-        const store = new WorkflowEventStore(pool, pool);
+          () => {
+            released = true;
+          },
+        );
         const pending = store.completeRun(storedCompletion, 'test', owner.signal).finally(() => {
           settled = true;
         });
@@ -132,24 +120,17 @@ test('duplicate completion lookup uses the remaining original deadline', async (
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const timeouts: unknown[] = [];
-  const pool = {
-    async connect() {
-      return {
-        async query(sql: string, values: unknown[]) {
-          if (sql.startsWith('SELECT set_config')) timeouts.push(values[0]);
-          if (sql.startsWith('INSERT')) now += 2300;
-          return { rows: sql.startsWith('SELECT source') ? [storedRow] : [], rowCount: 0 };
-        },
-        release() {},
-      };
-    },
-  } as unknown as Pool;
-  await new WorkflowEventStore(pool, pool).completeRun(storedCompletion, 'test');
+  const store = testEventStore(async (sql, values = []) => {
+    if (sql.startsWith('SELECT set_config')) timeouts.push(values[0]);
+    if (sql.startsWith('INSERT')) now += 2300;
+    return { rows: sql.startsWith('SELECT source') ? [storedRow] : [], rowCount: 0 };
+  });
+  await store.completeRun(storedCompletion, 'test');
   assert.deepEqual(timeouts, ['2000', '700']);
 });
 
 test('one root result waits for accepted appends and includes child events', async () => {
-  const release = deferred();
+  const release = createDeferred<void>();
   const sent: unknown[] = [];
   const tracker = createWorkflowEventRunTracker((value) => {
     sent.push(value);
@@ -217,8 +198,8 @@ test(
   'closing the editor transport preserves accepted appends without reopening completion delivery',
   { timeout: 5000 },
   async (t) => {
-    const entered = deferred();
-    const release = deferred();
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
     let calls = 0;
     t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
       calls++;
@@ -236,9 +217,10 @@ test(
       await client.close();
       release.resolve();
       assert.equal((await pending).error, null);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
       service.complete(completion);
-      // Completion dispatch is detached; give a wrongly reopened queue its turn.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      t.mock.timers.runAll();
+      await new Promise<void>((resolve) => setImmediate(resolve));
       assert.equal(calls, 1);
       const rejected = await client.createRunService().sink.append('test', {}, event('late').metadata, signal);
       assert.equal(rejected.error?.outcome, 'rejected');
@@ -293,9 +275,9 @@ test('mismatched roots cannot borrow completion and observer failures do not alt
 });
 
 test('completion queue counts active work against its capacity and drains', { timeout: 5000 }, async (t) => {
-  const release = deferred();
-  t.after(release.resolve);
-  const entered = deferred();
+  const release = createDeferred<void>();
+  t.after(() => release.resolve());
+  const entered = createDeferred<void>();
   const reports: string[] = [];
   let calls = 0;
   const queue = new WorkflowEventCompletionQueue(
@@ -359,9 +341,9 @@ test(
   async (t) => {
     let now = 1000;
     t.mock.method(Date, 'now', () => now);
-    const entered = deferred();
-    const release = deferred();
-    t.after(release.resolve);
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    t.after(() => release.resolve());
     const calls: string[][] = [];
     const reports: string[] = [];
     const queue = new WorkflowEventCompletionQueue<string>(
@@ -393,17 +375,17 @@ test(
   'aborting completion delivery waits for active settlement and never starts queued work',
   { timeout: 5000 },
   async (t) => {
-    const entered = deferred();
-    const aborted = deferred();
-    const release = deferred();
-    t.after(release.resolve);
+    const entered = createDeferred<void>();
+    const aborted = createDeferred<void>();
+    const release = createDeferred<void>();
+    t.after(() => release.resolve());
     const reports: string[] = [];
     let calls = 0;
     let closed = false;
     const queue = new WorkflowEventCompletionQueue(
       async (_values, signal) => {
         calls++;
-        signal.addEventListener('abort', aborted.resolve, { once: true });
+        signal.addEventListener('abort', () => aborted.resolve(), { once: true });
         entered.resolve();
         await release.promise;
         signal.throwIfAborted();

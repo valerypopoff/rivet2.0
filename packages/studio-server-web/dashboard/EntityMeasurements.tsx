@@ -8,7 +8,7 @@ import {
   type Statistic,
 } from '../../studio-server-shared/workflow-events-analytics';
 import { type AnalysisDraft, type AnalysisFields, measurementError, propertyNames } from './entityAnalytics';
-import { encodeEventField } from './workflowEventsQuery';
+import { encodeEventField } from './workflowEventFields';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { contributorNames, measurementPhrases, summaryPhrase } from './entityReportText';
 

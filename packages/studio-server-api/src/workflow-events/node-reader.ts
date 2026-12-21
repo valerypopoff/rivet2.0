@@ -1,6 +1,6 @@
 import type { WorkflowEventReader } from '@valerypopoff/rivet2-core';
 import { recordStudioMetrics } from '../metrics.js';
-import { EventQueryError, nodeQuery } from './query.js';
+import { EventQueryError, nodeQuery } from './query-definition.js';
 import { getWorkflowEventStore } from './runtime.js';
 import { EventBusyError } from './store.js';
 

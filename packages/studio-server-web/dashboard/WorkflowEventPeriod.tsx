@@ -6,7 +6,7 @@ import {
 } from '../../studio-server-shared/workflow-events-types';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
-import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventsQuery';
+import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventRanges';
 import './WorkflowEventResults.css';
 
 export type PeriodProps = {

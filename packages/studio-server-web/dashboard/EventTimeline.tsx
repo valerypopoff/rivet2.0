@@ -17,7 +17,8 @@ import type { EventTimeBucket } from '../../studio-server-shared/workflow-events
 import { chartValueLabels } from './chartValueLabels';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventPicker, type WorkflowEventOption } from './WorkflowEventSelect';
-import { chartTimeline, useChartValue, type EventChart } from './workflowEventChartData';
+import { chartTimeline, type EventChart } from '../../studio-server-shared/workflow-events-charts';
+import { useEventChartValue } from './useEventChartValue';
 
 const palette = ['#72b5ff', '#ffb454', '#63d7b0', '#c4a0ff', '#ff849d', '#f4dc77'];
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 4 });
@@ -47,7 +48,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
   const bars = canUseColumns && columns;
   const axisColor = 'var(--grey-light)';
   const dates = chart.dates;
-  const chartValue = useChartValue(dates);
+  const chartValue = useEventChartValue(dates);
   // Fixed internal keys keep property paths and untrusted group names out of Recharts accessors.
   const lines = visible.map((s, i) => ({ dataKey: 'v' + i, stroke: palette[i]!, name: s.label || chart.metric }));
   const data: Record<string, string | number | null>[] = rows.map(({ label, values }) => ({

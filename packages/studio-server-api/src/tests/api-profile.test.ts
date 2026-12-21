@@ -1712,13 +1712,19 @@ test('a published dashboard binds dates to the selected output and protects save
     const server = await startServer('combined');
     const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
     try {
+      // Only the first Blue user returned. The other two visited a different
+      // project or source on day one, so dropping either filter changes the count.
       await pool.query(
         `INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
-        SELECT gen_random_uuid(), '2026-09-02T01:00:00Z'::timestamptz - (n-1)*interval '2 minutes',
-          $1, gen_random_uuid()::text, src, proj, proj, '{}', jsonb_build_object('story',label,'user','secret-id')
-        FROM (VALUES ('game','published-endpoint','Blue',51),('other','published-endpoint','Red',1),
-                     ('game','editor-server','Green',1),('other','editor-server',NULL,1)) fixture(proj,src,label,copies)
-        CROSS JOIN LATERAL generate_series(1,copies) n`,
+        SELECT gen_random_uuid(), start_at::timestamptz + n*interval '2 minutes',
+          $1, gen_random_uuid()::text, src, proj, proj, '{}', jsonb_build_object('story',label,'user','secret-id-' || visitor)
+        FROM (VALUES ('game','published-endpoint','Blue',1,'2026-09-01T23:20Z',49),
+                     ('game','published-endpoint','Blue',2,'2026-09-02T00:58Z',1),
+                     ('game','published-endpoint','Blue',3,'2026-09-02T01:00Z',1),
+                     ('other','published-endpoint','Red',2,'2026-09-01T23:58Z',1),
+                     ('game','editor-server','Green',3,'2026-09-01T23:58Z',1),
+                     ('other','editor-server',NULL,3,'2026-09-01T23:58Z',1)) fixture(proj,src,label,visitor,start_at,copies)
+        CROSS JOIN LATERAL generate_series(0,copies-1) n`,
         [eventName],
       );
       const url = server.baseUrl + '/apps/dashboard';
@@ -1743,6 +1749,7 @@ test('a published dashboard binds dates to the selected output and protects save
         { type: 'eventChart' },
         { period: { ...period, timeBucket: null } },
         { period: { ...period, to: period.from } },
+        { distinctHistory: { kind: 'first' } },
         { filter: {} },
         { columns: ['user'] },
         { cursor: 'page', componentId: 'trend' },
@@ -1754,7 +1761,9 @@ test('a published dashboard binds dates to the selected output and protects save
         const response = await post(body);
         assert.equal(response.status, 200, JSON.stringify(body));
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        return response.json();
+        const result = await response.json();
+        assert.ok(!JSON.stringify(result).includes('secret-id'), 'Unselected user IDs must stay private');
+        return result;
       };
       const first = await read({});
       const cursor = first.table.nextCursor;
@@ -1780,20 +1789,41 @@ test('a published dashboard binds dates to the selected output and protects save
         [20, 31],
       );
       const depth = await read({ componentId: 'depth', period: undefined });
-      const groups: { key: string; label: string; value: number }[] = depth.chart.points;
-      assert.deepEqual(Object.fromEntries(groups.map(({ label, value }) => [label, value])), {
-        Blue: 51,
-        Green: 1,
-        Red: 1,
-      });
+      const groups: { key: string; label: string; value: number; contributors: number }[] = depth.chart.points;
+      assert.deepEqual(
+        Object.fromEntries(groups.map(({ label, value, contributors }) => [label, [value, contributors]])),
+        {
+          Blue: [17, 3],
+          Green: [1, 1],
+          Red: [1, 1],
+        },
+      );
       assert.equal(new Set(groups.map(({ key }) => key)).size, 3);
       assert.ok(groups.every(({ key, label }) => !key.includes(label)));
       assert.equal(depth.chart.contributorLabel, 'Users');
       assert.match(depth.warning, /excluded/);
-      assert.ok(!JSON.stringify(depth).includes('secret-id'));
       const rolling = await read({ period: undefined });
       assert.deepEqual(rolling.last, { amount: 2, unit: 'days' });
       assert.equal(Date.parse(rolling.range.to) - Date.parse(rolling.range.from), 2 * 86400000);
+      // The graph and the day-two table must both count just the returning Blue user.
+      const savedQueries = structuredClone(await savedWorkflowEventQueriesRepository.read());
+      const definition = savedQueries.value.queries[0]!.definition;
+      definition.query = {
+        ...definition.query,
+        mode: 'summary',
+        metric: 'distinct',
+        distinctField: entity,
+        distinctHistory: { kind: 'returning' },
+      };
+      await writeSavedWorkflowEventQueries(savedQueries.value, savedQueries.revision);
+      const returning = await read({ componentId: 'trend' });
+      assert.deepEqual(
+        returning.chart.points.map((point: { value: number }) => point.value),
+        [0, 1],
+      );
+      const secondDay = await read({ period: { ...period, from: '2026-09-02T00:00:00Z' } });
+      assert.deepEqual(secondDay.table.cells, [['2026-09-02', '1']]);
+      assert.equal(secondDay.table.headers[1], 'Count · Seen before');
       await writeSavedWorkflowEventQueries(
         { queries: [] },
         (await savedWorkflowEventQueriesRepository.read()).revision,

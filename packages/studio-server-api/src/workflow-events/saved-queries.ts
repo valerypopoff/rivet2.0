@@ -3,18 +3,20 @@ import { z } from 'zod';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  visitEventRules,
   type SavedWorkflowEventQueries,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
+import { compileEventQuery } from './query.js';
 import {
-  compileEventQuery,
+  typedFieldSchema,
   eventFieldSchema,
   parseEventQueryDefinition,
   savedLookback,
   scopeEventQuery,
-} from './query.js';
+} from './query-definition.js';
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -28,14 +30,7 @@ const collectionSchema = z.strictObject({
           source: z.string().max(256),
           projectId: z.string().max(256),
           columns: z.array(z.union([z.enum(WORKFLOW_EVENT_DEFAULT_COLUMNS), eventFieldSchema])).max(1024),
-          fieldTypes: z
-            .array(
-              z.strictObject({
-                field: eventFieldSchema,
-                type: z.enum(['string', 'number', 'boolean']),
-              }),
-            )
-            .max(1024),
+          fieldTypes: z.array(typedFieldSchema).max(1024),
         }),
       }),
     )
@@ -77,14 +72,12 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
       if (fields.has(key)) throw new Error('Duplicate saved field type.');
       fields.set(key, entry.type);
     }
-    const checkTypes = (filter: NonNullable<typeof query.filter>): void => {
-      if ('rules' in filter) return filter.rules.forEach(checkTypes);
+    visitEventRules(query.filter, (filter) => {
       if (filter.value === undefined) return;
       const value = Array.isArray(filter.value) ? filter.value[0] : filter.value;
       if (typeof value !== (fields.get(JSON.stringify(filter.field)) ?? 'string'))
         throw new Error('Saved comparison types must match their values.');
-    };
-    if (query.filter) checkTypes(query.filter);
+    });
     return { ...item, definition: { ...item.definition, query } };
   });
   return { queries };

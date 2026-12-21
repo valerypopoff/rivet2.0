@@ -6,11 +6,12 @@ import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './Workfl
 import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { EntityMeasurements } from './EntityMeasurements';
 import { EventConditions } from './EventConditions';
-import { analysisLayout, analysisSummary, analysisTable, visibleAnalysisColumns } from './entityAnalytics';
+import { analysisLayout, analysisSummary, visibleAnalysisColumns } from './entityAnalytics';
+import { analysisTable } from '../../studio-server-shared/workflow-events-presentation';
+import { encodeEventField } from './workflowEventFields';
 import { useEntityAnalytics, type AnalyticsProps } from './useEntityAnalytics';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
-import { encodeEventField } from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { AnalyticsChart } from './WorkflowEventCharts';
 

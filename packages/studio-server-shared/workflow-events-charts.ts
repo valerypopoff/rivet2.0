@@ -1,4 +1,4 @@
-import type { CombineQuery, CombineResult } from './workflow-events-combine.js';
+import { combineColumns, noMatch, type CombineQuery, type CombineResult } from './workflow-events-combine.js';
 import type {
   EventLookback,
   EventTimeBucket,
@@ -8,6 +8,7 @@ import type {
 } from './workflow-events-types.js';
 import {
   timeBucketColumn,
+  distinctHistoryLabel,
   numericGroupRanks,
   analysisPresentation,
   distributionTimeLabels,
@@ -17,7 +18,7 @@ import {
   type EventTableData,
 } from './workflow-events-presentation.js';
 
-export type ChartPoint = {
+type ChartPoint = {
   key: string;
   label: string;
   period?: string;
@@ -46,8 +47,6 @@ export type EventViewResult = {
   last?: EventLookback;
   warning?: string;
 } & ({ chart: EventChart } | { table: EventTableData & { nextCursor?: string | null } });
-
-const noMatch = Symbol('No match');
 
 // Never use a display string as a grouping key. In particular, 1, "1" and a missing value are distinct.
 function category(parts: unknown[], display = parts) {
@@ -91,7 +90,9 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
   const labelRanks = !query.timeBucket && !result.truncated && numericGroupRanks(result.groups);
   const metric =
     query.metric === 'distinct' && query.distinctField
-      ? 'Distinct · ' + rawEventColumnLabel(query.distinctField)
+      ? ['Distinct', rawEventColumnLabel(query.distinctField), distinctHistoryLabel(query.distinctHistory)]
+          .filter(Boolean)
+          .join(' · ')
       : 'Event count';
   return {
     metric,
@@ -170,28 +171,30 @@ export function combineChartOptions(query: CombineQuery, result: CombineResult, 
   return { groups, metrics };
 }
 
+export function defaultCombineChartGroup(query: CombineQuery) {
+  return query.timeBucket ? '' : 'matches';
+}
+
 // Aggregate the final join, across every table page. A row contributes once even if a source matched many events.
-export function combineChart(query: CombineQuery, result: CombineResult, group: string, metric: string): EventChart {
-  const columns = query.columns.map(({ alias, field }) => ({
-    source: query.sources.findIndex((s) => s.id === alias),
-    field,
-  }));
+export function combineChart(
+  query: CombineQuery,
+  result: CombineResult,
+  group = defaultCombineChartGroup(query),
+  metric = '',
+): EventChart {
+  const columns = combineColumns(query);
   const points = new Map<string, ChartPoint & { n: number }>();
   let invalidGroups = 0;
   let missingValues = 0;
   for (const row of result.rows) {
-    const cell = (index: number) => {
-      const { source, field } = columns[index]!;
-      if (field.kind !== 'matchCount' && !row.counts[source]) return noMatch;
-      return row.cells[index]![0];
-    };
+    const cell = (index: string) => columns[Number(index)]!.value(row);
     const key =
       group === 'matches'
         ? query.sources.filter((_, i) => row.counts[i]).map((s) => s.label)
         : group
-          ? [cell(Number(group))]
+          ? [cell(group)]
           : [];
-    const value = metric ? cell(Number(metric)) : 1;
+    const value = metric ? cell(metric) : 1;
     if (key.some((v) => v !== null && typeof v === 'object')) {
       invalidGroups++;
       continue;

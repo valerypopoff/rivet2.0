@@ -1,10 +1,13 @@
-import type { EventLookback, EventTimeBucket, WorkflowEventField, WorkflowEventRule } from './workflow-events-types.js';
+import type {
+  EventLookback,
+  EventTimeBucket,
+  WorkflowEventField,
+  WorkflowEventFilter,
+  TypedField,
+} from './workflow-events-types.js';
 
 export type CombineField = WorkflowEventField | { kind: 'time' | 'matchCount' };
 export type CombineRef = { alias: string; field: CombineField };
-export type CombineConditions<F> =
-  | (Omit<WorkflowEventRule, 'field'> & { field: F })
-  | { combinator: 'and' | 'or'; rules: CombineConditions<F>[] };
 export type CombineSelector =
   | { kind: 'event'; eventName: string }
   | { kind: 'node'; projectId: string; graphId: string; nodeId: string };
@@ -15,8 +18,8 @@ export type CombineSource = {
   pick: 'first' | 'latest' | 'all';
   required: boolean;
   keys: WorkflowEventField[];
-  filter?: CombineConditions<WorkflowEventField>;
-  fields: Array<{ field: WorkflowEventField; type: 'string' | 'number' | 'boolean' }>;
+  filter?: WorkflowEventFilter;
+  fields: TypedField[];
 };
 export type CombineQuery = {
   mode: 'combine';
@@ -26,7 +29,7 @@ export type CombineQuery = {
   match: 'run' | 'fields';
   sources: CombineSource[];
   columns: Array<CombineRef & { label: string }>;
-  filter?: CombineConditions<CombineRef>;
+  filter?: WorkflowEventFilter<CombineRef>;
 };
 // An empty cell is missing. Match counts distinguish a missing field from an absent event.
 export type CombineCell = [] | [unknown];
@@ -35,3 +38,27 @@ export type CombineResult = { mode: 'combine'; queriedAt: string; rows: CombineR
 export type SavedCombineQueries = {
   queries: Array<{ id: string; name: string; last?: EventLookback; definition: CombineQuery }>;
 };
+
+// A missing source is different from a matched event without the selected field.
+// Keep the marker out of the wire format and preserve a real match count of zero.
+export const noMatch = Symbol('No match');
+
+export function combineColumnSources(query: CombineQuery) {
+  return query.columns.map(({ alias }) => query.sources.findIndex((source) => source.id === alias));
+}
+
+export function combineColumns(query: CombineQuery) {
+  const sources = combineColumnSources(query);
+  return query.columns.map(({ field, label }, index) => {
+    const source = sources[index]!;
+    return {
+      field,
+      label,
+      source,
+      value(row: CombineRow) {
+        if (field.kind !== 'matchCount' && !row.counts[source]) return noMatch;
+        return row.cells[index]![0];
+      },
+    };
+  });
+}
