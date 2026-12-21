@@ -202,6 +202,8 @@ Self-contained editor fixtures must also mock configuration and Evaluation-libra
 bootstrap using `mockHostedEditorBootstrap`; a mocked workflow tree alone can leave
 the project row disabled before the test reaches its owning behavior. The graph-port
 rename fixture uses that helper and does not depend on an ambient API session.
+Scope catch-all API mocks to paths starting with `/api/`. Vite also serves
+editor modules under paths containing `packages/core/src/api/`.
 Match recording catalog mocks by pathname with optional query parameters. The
 browser requests `includeEvidence=true`; an exact URL glob without that query
 silently bypasses delayed/error responses and invalidates those regression tests.

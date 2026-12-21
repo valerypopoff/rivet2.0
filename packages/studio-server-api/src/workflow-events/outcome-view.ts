@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { WorkflowEventQuery } from '../../../studio-server-shared/workflow-events-types.js';
+import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 export function eventQueryFingerprint(query: WorkflowEventQuery): string {
   return createHash('sha256')
     .update(JSON.stringify({ ...query, cursor: undefined, limit: undefined, outcomeView: undefined }))

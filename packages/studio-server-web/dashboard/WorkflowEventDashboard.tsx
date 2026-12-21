@@ -1,3 +1,4 @@
+import { EventCellTable } from './WorkflowEventTable';
 import { memo, useEffect, useState } from 'react';
 import { WorkflowEventSelectPortal } from './WorkflowEventSelect';
 import type { UiGraphComponent } from '@valerypopoff/rivet2-core';
@@ -5,7 +6,7 @@ import type { EventViewResult } from '../../studio-server-shared/workflow-events
 import { WorkflowEventPeriod } from './WorkflowEventPeriod';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import { EventChartScope } from './useEventChartPreference';
-import { type EventPeriod, resolveEventPeriod, withEventRunRange } from './workflowEventsQuery';
+import { type EventPeriod, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
 import './WorkflowEventDashboard.css';
 
 type Props = {
@@ -18,41 +19,26 @@ type Range = EventViewResult['range'];
 type Page = { period?: Range | { last: NonNullable<EventPeriod['last']> }; cursor?: string };
 
 // Date edits should not redraw the last applied chart or rebuild a page of cells.
-const DashboardResult = memo(function DashboardResult({ result, scope }: { result: EventViewResult; scope: string }) {
+const DashboardResult = memo(function DashboardResult({
+  result,
+  scope,
+  pageOnly,
+}: {
+  result: EventViewResult;
+  scope: string;
+  pageOnly: boolean;
+}) {
   if ('chart' in result) {
     return (
-      <section className="event-chart" aria-label="Result chart">
-        <EventChartScope.Provider value={scope}>
-          <WorkflowEventChart chart={result.chart} webApp />
-        </EventChartScope.Provider>
-      </section>
+      <EventChartScope.Provider value={scope}>
+        <WorkflowEventChart chart={result.chart} webApp />
+      </EventChartScope.Provider>
     );
   }
-  const { headers, cells } = result.table;
-  if (!headers.length) return <div>No columns selected.</div>;
-  if (!cells.length) return <div>No matching results.</div>;
+  if (!result.table.headers.length) return <div>No columns selected.</div>;
   return (
     <div className="workflow-events-results">
-      <table>
-        <thead>
-          <tr>
-            {headers.map((text, i) => (
-              <th scope="col" key={i}>
-                {text}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {cells.map((row, i) => (
-            <tr key={i}>
-              {row.map((text, j) => (
-                <td key={j}>{text}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <EventCellTable table={result.table} empty="No matching results." pageOnly={pageOnly} />
     </div>
   );
 });
@@ -203,7 +189,7 @@ function DashboardCard({ path, selection, scope }: { path: string; selection: Se
             {result.warning}
           </div>
         )}
-        {result && <DashboardResult result={result} scope={scope} key={cursor} />}
+        {result && <DashboardResult result={result} scope={scope} pageOnly={!!(back || nextCursor)} />}
         {result && table && (back || nextCursor) && (
           <div className="workflow-event-pages">
             {back && (

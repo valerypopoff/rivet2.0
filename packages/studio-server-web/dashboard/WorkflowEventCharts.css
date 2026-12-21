@@ -105,6 +105,15 @@
   color: #8dc3ff;
   font-size: 28px;
 }
+.event-ranking-tools {
+  padding: 0 4px;
+}
+.event-ranking-tools .event-sort-button:last-child {
+  margin-left: auto;
+}
+.event-ranking-tools input[type='search'] {
+  flex: 0 1 175px;
+}
 .event-chart-ranking {
   max-height: min(45vh, 420px);
   overflow: auto;

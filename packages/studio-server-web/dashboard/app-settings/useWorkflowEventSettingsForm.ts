@@ -1,9 +1,13 @@
+import { useState } from 'react';
 import { workflowEventSettingsResource } from '../appSettingsApi';
+import { readEventTimeZone, saveEventTimeZone } from '../workflowEventTimeZone';
 import { useSettingsFormResource } from './useSettingsFormResource';
 
 const defaultForm = { enabled: false, retentionDays: '30' };
 
 export function useWorkflowEventSettingsForm(enabled: boolean) {
+  const [savedZone, setSavedZone] = useState(readEventTimeZone);
+  const [zone, setZone] = useState(savedZone);
   const resource = useSettingsFormResource({
     enabled,
     defaultForm,
@@ -17,13 +21,35 @@ export function useWorkflowEventSettingsForm(enabled: boolean) {
       return { enabled: settings.enabled, retentionDays: String(settings.retentionDays) };
     },
   });
+  const serverChanged =
+    resource.form.enabled !== resource.baseline.enabled ||
+    resource.form.retentionDays !== resource.baseline.retentionDays;
   return {
     ...resource,
-    changed:
-      resource.form.enabled !== resource.baseline.enabled ||
-      resource.form.retentionDays !== resource.baseline.retentionDays,
+    zone,
+    setZone,
+    changed: serverChanged || zone !== savedZone,
     controlsDisabled: !resource.loaded || resource.loading || resource.saving,
-    revert: () => resource.resetForm(),
-    save: () => resource.save({ enabled: resource.form.enabled, retentionDays: Number(resource.form.retentionDays) }),
+    revert: () => {
+      if (resource.loaded) resource.resetForm();
+      setZone(savedZone);
+    },
+    save: async () => {
+      if (serverChanged) {
+        const { enabled, retentionDays } = resource.form;
+        const saved = await resource.save({ enabled, retentionDays: Number(retentionDays) });
+        if (!saved) return undefined;
+      }
+      if (zone !== savedZone) {
+        try {
+          saveEventTimeZone(zone);
+        } catch {
+          const prefix = serverChanged ? 'Server settings saved. ' : '';
+          throw new Error(prefix + 'This browser could not save the analytics time zone.');
+        }
+        setSavedZone(zone);
+      }
+      return true;
+    },
   };
 }

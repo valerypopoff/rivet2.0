@@ -3,18 +3,20 @@ import { z } from 'zod';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  eventMetadataType,
+  visitQueryComparisons,
   type SavedWorkflowEventQueries,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
 import {
-  compileEventQuery,
+  typedFieldSchema,
   eventFieldSchema,
   parseEventQueryDefinition,
   savedLookback,
   scopeEventQuery,
-} from './query.js';
+} from './query-definition.js';
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -28,14 +30,7 @@ const collectionSchema = z.strictObject({
           source: z.string().max(256),
           projectId: z.string().max(256),
           columns: z.array(z.union([z.enum(WORKFLOW_EVENT_DEFAULT_COLUMNS), eventFieldSchema])).max(1024),
-          fieldTypes: z
-            .array(
-              z.strictObject({
-                field: eventFieldSchema,
-                type: z.enum(['string', 'number', 'boolean']),
-              }),
-            )
-            .max(1024),
+          fieldTypes: z.array(typedFieldSchema).max(1024),
         }),
       }),
     )
@@ -70,21 +65,21 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     const executable = executableSavedQuery({ ...item.definition, query });
     if (Buffer.byteLength(JSON.stringify(executable)) > 64 * 1024)
       throw new Error('Saved query exceeds the query request limit.');
-    compileEventQuery(parseEventQueryDefinition(executable), { snapshot: '0:0:', epoch: '1970-01-01T00:00:00Z' }); // Validate only; never execute this placeholder view.
+    // Project and source controls can push a valid filter over its size or nesting budget.
+    if (executable !== query) parseEventQueryDefinition(executable);
     const fields = new Map<string, string>();
     for (const entry of item.definition.fieldTypes) {
       const key = JSON.stringify(entry.field);
       if (fields.has(key)) throw new Error('Duplicate saved field type.');
       fields.set(key, entry.type);
     }
-    const checkTypes = (filter: NonNullable<typeof query.filter>): void => {
-      if ('rules' in filter) return filter.rules.forEach(checkTypes);
+    visitQueryComparisons(query, (filter) => {
       if (filter.value === undefined) return;
       const value = Array.isArray(filter.value) ? filter.value[0] : filter.value;
-      if (typeof value !== (fields.get(JSON.stringify(filter.field)) ?? 'string'))
+      const fallback = filter.field.kind === 'metadata' ? eventMetadataType(filter.field.name) : 'string';
+      if (typeof value !== (fields.get(JSON.stringify(filter.field)) ?? fallback))
         throw new Error('Saved comparison types must match their values.');
-    };
-    if (query.filter) checkTypes(query.filter);
+    });
     return { ...item, definition: { ...item.definition, query } };
   });
   return { queries };

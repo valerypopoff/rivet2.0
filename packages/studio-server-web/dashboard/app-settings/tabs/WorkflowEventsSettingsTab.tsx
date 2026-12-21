@@ -1,3 +1,5 @@
+import { eventTimeZoneOptions } from '../../workflowEventTimeZone';
+import { WorkflowEventSelect } from '../../WorkflowEventSelect';
 import { ModeButton, ModeGroup } from '../SettingsControls';
 import TextField from '@atlaskit/textfield';
 import type { useWorkflowEventSettingsForm } from '../useWorkflowEventSettingsForm';
@@ -10,6 +12,11 @@ export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeo
   return (
     <div className="project-settings-tab-panel" role="tabpanel">
       <section className="app-settings-section" aria-label="Workflow events">
+        {!events.loaded && events.error && (
+          <div className="project-settings-error" role="alert">
+            {events.error}
+          </div>
+        )}
         <div className="app-settings-field" aria-busy={events.controlsDisabled}>
           <span className="app-settings-field-label">Event recording</span>
           <ModeGroup label="Event recording">
@@ -50,6 +57,23 @@ export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeo
             deleted by background cleanup, even when event recording is disabled.
           </span>
         </label>
+      </section>
+      <section className="app-settings-section" aria-label="Viewing analytics">
+        <div className="app-settings-field">
+          <span className="app-settings-field-label">Analytics time zone</span>
+          <WorkflowEventSelect
+            label="Analytics time zone"
+            options={eventTimeZoneOptions}
+            value={events.zone}
+            disabled={events.saving}
+            searchable
+            onChange={events.setZone}
+          />
+          <span className="app-settings-field-help">
+            Save to apply in this browser to dates, results and time splits in Workflow events. Automatic uses local
+            dates, UTC timestamps and each query’s saved time zone. Stored events are unchanged.
+          </span>
+        </div>
       </section>
     </div>
   );

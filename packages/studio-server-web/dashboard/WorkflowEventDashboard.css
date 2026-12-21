@@ -17,6 +17,12 @@
   background: var(--rivet-web-app-control-background);
   border-color: var(--rivet-web-app-control-border);
 }
+.workflow-event-dashboard .rivet-web-app-context-menu {
+  inset: auto;
+  margin: 0;
+  min-width: min(160px, 100vw);
+  font-size: var(--rivet-web-app-font-size);
+}
 .workflow-event-dashboard .workflow-events-results-bar {
   align-items: center;
 }

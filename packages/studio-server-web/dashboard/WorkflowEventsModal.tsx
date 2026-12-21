@@ -1,7 +1,19 @@
+import { EventTimeView, eventTimeView, readEventTimeZone, useEventTimeView } from './workflowEventTimeZone';
+import { WorkflowEventTable, EventCellTable } from './WorkflowEventTable';
 import { SavedEventQueries } from './SavedEventQueries';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
 import { newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
+import {
+  newestFirstOrder,
+  eventTimeMinute,
+  workflowEventCellText,
+  workflowEventColumnValue,
+  summaryTable,
+  timeBucketColumn,
+} from '../../studio-server-shared/workflow-events-presentation';
+import { decodeEventField, withSelectedEventFields, workflowEventColumns } from './workflowEventFields';
+import type { EventFieldSource } from './workflowEventRanges';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
@@ -10,6 +22,7 @@ import Button from '@atlaskit/button';
 import ChevronDownIcon from 'majesticons/line/chevron-down-line.svg?react';
 import ChevronRightIcon from 'majesticons/line/chevron-right-line.svg?react';
 import { WorkflowEventFilters } from './WorkflowEventFilters';
+import { ValueConditions } from './ValueConditions';
 import type {
   WorkflowEventCapabilities,
   WorkflowEventColumn,
@@ -17,17 +30,9 @@ import type {
 } from '../../studio-server-shared/workflow-events-types';
 import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
 import { formatRunActivityDuration } from '../../studio-server-shared/run-duration';
-import { eventTimeMinute, type EventFieldSource } from './workflowEventsQuery';
 import { useCustomFieldInput } from './WorkflowEventCustomFields';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { EventsChart, SummaryChart } from './WorkflowEventCharts';
-import {
-  workflowEventCellText,
-  workflowEventColumns,
-  workflowEventColumnValue,
-  summaryTable,
-  timeBucketColumn,
-} from './workflowEventColumns';
 import { useWorkflowEventsController } from './useWorkflowEventsController';
 import { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
@@ -35,8 +40,8 @@ import { WorkflowEventSelect, WorkflowEventSelectMenuContext } from './WorkflowE
 import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './WorkflowEventColumnsSelect';
 import './WorkflowEventsModal.css';
 
-function eventCell(row: WorkflowEventRow, field: WorkflowEventColumn) {
-  if (field === 'time') return <time dateTime={row.recordedAt}>{eventTimeMinute(row.recordedAt)}</time>;
+function eventCell(row: WorkflowEventRow, field: WorkflowEventColumn, formatTime: typeof eventTimeMinute) {
+  if (field === 'time') return <time dateTime={row.recordedAt}>{formatTime(row.recordedAt)}</time>;
   const value = workflowEventColumnValue(row, field);
   if (typeof field === 'string') return String(value);
   if (field.kind === 'metadata' && (field.name === 'runResult' || field.name === 'runDurationMs')) {
@@ -59,6 +64,7 @@ const EventRow = memo(function EventRow({
   columns: ReturnType<typeof workflowEventColumns>['columns'];
   period?: string;
 }) {
+  const { formatTime } = useEventTimeView();
   const [expanded, setExpanded] = useState(false);
   return (
     <>
@@ -76,7 +82,7 @@ const EventRow = memo(function EventRow({
         </td>
         {period && <td>{period}</td>}
         {columns.map((column) => (
-          <td key={column.value}>{eventCell(row, column.field)}</td>
+          <td key={column.value}>{eventCell(row, column.field, formatTime)}</td>
         ))}
       </tr>
       {expanded && (
@@ -90,7 +96,19 @@ const EventRow = memo(function EventRow({
   );
 });
 
-export default function WorkflowEventsModal({ open, onClose }: { open: boolean; onClose(): void }) {
+type ModalProps = { open: boolean; onClose(): void };
+
+export default function WorkflowEventsModal(props: ModalProps) {
+  const view = useMemo(() => eventTimeView(readEventTimeZone()), [props.open]);
+  return (
+    <EventTimeView.Provider value={view}>
+      <WorkflowEventsExplorer {...props} />
+    </EventTimeView.Provider>
+  );
+}
+
+function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
+  const { timeZone } = useEventTimeView();
   const [combining, setCombining] = useState(false);
   const [analytics, setAnalytics] = useState<{ source?: EventFieldSource } | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisDraft | null>(null);
@@ -136,8 +154,8 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
     [applied, result],
   );
   const { columnOptions, columns } = useMemo(
-    () => workflowEventColumns(fields, draft.columns),
-    [fields, draft.columns],
+    () => workflowEventColumns(fields, draft.columns, timeZone),
+    [fields, draft.columns, timeZone],
   );
   const fieldInput = useCustomFieldInput();
   const [selectMenuOpen, setSelectMenuOpen] = useState(false);
@@ -150,7 +168,16 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
   };
   const change = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) =>
     setDraft((previous) => ({ ...previous, [key]: value }));
-  const fieldOptions = fields.map((field) => ({ value: field.name, label: field.label }));
+  const fieldOptions = useMemo(
+    () =>
+      withSelectedEventFields(
+        fields.map(({ name, label }) => ({ value: name, label })),
+        [draft.distinct, ...draft.groups],
+      ),
+    [fields, draft.distinct, draft.groups],
+  );
+  const distinctField =
+    draft.mode === 'summary' && draft.metric === 'distinct' && fieldOptions.find((f) => f.value === draft.distinct);
   function switchMode(next: boolean) {
     if (next === !!analytics) return;
     if (next && !analysis) setAnalysis(newAnalysisDraft(draft, fields, c.manualFields));
@@ -324,6 +351,16 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                       ))}
                     </div>
                   )}
+                  {distinctField && (
+                    <ValueConditions
+                      field={decodeEventField(distinctField.value)}
+                      type={fields.find((f) => f.name === distinctField.value)?.type ?? 'string'}
+                      label={distinctField.label}
+                      query={draft.valueConditions}
+                      retentionDays={capabilities?.retentionDays}
+                      onChange={(value) => change('valueConditions', value)}
+                    />
+                  )}
                   <WorkflowEventResultsBar
                     chartScope={c.appliedSavedId || applied?.mode || 'events'}
                     canSplitByTime={canSplitByTime}
@@ -368,61 +405,36 @@ export default function WorkflowEventsModal({ open, onClose }: { open: boolean; 
                   )}
                   {(!result || applied?.mode === 'summary') && columnsToggle}
                   {result && (
-                    <div className="workflow-events-results">
+                    <div className="workflow-events-results" key={c.appliedSavedId || 'unsaved'}>
                       {summary ? (
-                        <table>
-                          <thead>
-                            <tr>
-                              {summary.headers.map((header) => (
-                                <th key={header}>{header}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {!summary.cells.length && (
-                              <tr>
-                                <td colSpan={summary.headers.length}>No matching groups.</td>
-                              </tr>
-                            )}
-                            {summary.cells.map((cells, i) => (
-                              <tr key={i}>
-                                {cells.map((cell, j) => (
-                                  <td key={j}>{cell}</td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                        <EventCellTable table={summary} empty="No matching groups." />
                       ) : (
                         <>
-                          <table>
-                            <thead>
-                              <tr>
-                                <th className="workflow-events-details-cell">{columnsToggle}</th>
-                                {bucket && <th scope="col">{bucket.label}</th>}
-                                {columns.map((column) => (
-                                  <th key={column.value} scope="col">
-                                    {column.label}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {!result.rows.length && (
-                                <tr>
-                                  <td colSpan={columns.length + (bucket ? 2 : 1)}>No matching stored events.</td>
-                                </tr>
-                              )}
-                              {result.rows.map((row) => (
-                                <EventRow
-                                  key={row.eventId}
-                                  row={row}
-                                  columns={columns}
-                                  period={bucket?.format(row.bucketStart!)}
-                                />
-                              ))}
-                            </tbody>
-                          </table>
+                          <WorkflowEventTable
+                            headers={[...(bucket ? [bucket.label] : []), ...columns.map((column) => column.label)]}
+                            leadingHeader={<th className="workflow-events-details-cell">{columnsToggle}</th>}
+                            rows={result.rows}
+                            order={newestFirstOrder(
+                              columns.findIndex((column) => column.field === 'time'),
+                              !!bucket,
+                            )}
+                            pageOnly={c.hasPrevious || !!result.nextCursor}
+                            value={(row, i) =>
+                              bucket && i === 0
+                                ? row.bucketStart
+                                : workflowEventColumnValue(row, columns[i - Number(!!bucket)]!.field)
+                            }
+                            empty="No matching stored events."
+                          >
+                            {(row) => (
+                              <EventRow
+                                key={row.eventId}
+                                row={row}
+                                columns={columns}
+                                period={bucket?.format(row.bucketStart!)}
+                              />
+                            )}
+                          </WorkflowEventTable>
                           <div className="workflow-events-controls">
                             <Button onClick={c.previous} isDisabled={c.busy || c.exporting || !c.hasPrevious}>
                               Previous page

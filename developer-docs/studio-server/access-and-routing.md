@@ -582,8 +582,12 @@ valid OAuth mode. Malformed settings cannot activate it.
 | Signed in with an unlisted email | Web app access denied with a sign-out link | `403 oauth_forbidden` |
 
 The wrapper inserts **Sign out** at the last closing body tag to avoid
-matching text inside bundled scripts. It calls `/auth/logout` under the
-published apps base and returns to the app. Logout clears the visitor cookie.
+matching text inside bundled scripts. Keep the fixed link 12px below the top
+and 12px from the visible right edge of the app. Measure the content width
+of `#app` and let CSS account for the viewport width. A resize can change
+the scrollbar without changing the content width.
+The link calls `/auth/logout` under the published apps base and returns to
+the app. Logout clears the visitor cookie.
 The next authorization sends `prompt=select_account` for providers that
 offer account selection.
 

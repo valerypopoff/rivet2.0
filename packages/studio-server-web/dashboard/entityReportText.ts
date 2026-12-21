@@ -6,9 +6,10 @@ import {
 
 // Preserve acronyms and custom spellings. For non-English or compound names
 // we can refer to the IDs without trying to inflect an arbitrary name.
-export function contributorNames(name: string) {
+export function contributorNames(name?: string) {
+  if (!name) return { one: 'entity', many: 'entities', generic: true };
   // A long name already appears in the picker. Avoid repeating it in the summary.
-  if (name.length > 32) return { one: name, many: 'these IDs' };
+  if (name.length > 32) return { one: name, many: 'these IDs', generic: true };
   if (/^(event|interval)$/i.test(name)) return { one: `${name} ID`, many: `${name} IDs` };
   if (!/^[A-Za-z][a-z]+$/.test(name)) return { one: name, many: /\bID$/.test(name) ? `${name}s` : `${name} IDs` };
   const one = name.toLowerCase();
@@ -50,15 +51,17 @@ export const measurementPhrases: Record<AnalysisProperty, Phrase> = {
   time: ['take the', 'recording time'],
 };
 
-export function summaryPhrase(statistic: Statistic, many: string): Phrase {
+export function summaryPhrase(
+  statistic: Statistic,
+): [verb: string, term: string, beforeName: string, afterName?: string] {
   switch (statistic) {
     case 'count':
-      return ['', 'count', `${many} with a measurement`];
+      return ['', 'count', ' ', ' with a measurement'];
     case 'distinct':
-      return ['count the', 'distinct values', `across ${many}`];
+      return ['count the', 'distinct values', ' across '];
     case 'distribution':
-      return ['show the', 'distribution', `across ${many}`];
+      return ['show the', 'distribution', ' across '];
     default:
-      return ['calculate the', statistics[statistic].toLowerCase(), `across ${many}`];
+      return ['calculate the', statistics[statistic].toLowerCase(), ' across '];
   }
 }

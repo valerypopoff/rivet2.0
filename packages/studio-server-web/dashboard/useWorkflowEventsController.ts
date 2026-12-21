@@ -1,32 +1,34 @@
+import { eventViewQuery, useEventTimeView } from './workflowEventTimeZone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   type EventLookback,
+  type TypedField,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type SavedWorkflowEventQuery,
 } from '../../studio-server-shared/workflow-events-types';
-import type { TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import { useWorkflowEventDiscovery } from './useWorkflowEventDiscovery';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { prepareWorkflowEventsCsv } from './workflowEventsCsv';
 import { triggerBrowserDownload } from './workflowApi';
 import {
   buildWorkflowEventQuery,
-  workflowEventFields,
-  conditionFields,
-  selectedDataFields,
   captureWorkflowEventQuery,
   restoreWorkflowEventQuery,
-  decodeEventColumn,
-  encodeEventField,
-  initialWorkflowEventRange,
-  resolveEventPeriod,
-  withEventRunRange,
   removeWorkflowEventField,
   workflowEventQueryIdentity,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
+import {
+  workflowEventFields,
+  selectedDataFields,
+  decodeEventColumn,
+  decodeEventField,
+  encodeEventField,
+} from './workflowEventFields';
+import { conditionFields } from './workflowEventConditions';
+import { initialWorkflowEventRange, resolveEventPeriod, withEventRunRange } from './workflowEventRanges';
 
 type Draft = WorkflowEventQueryDraft & { columns: string[]; retained: TypedField[] };
 
@@ -59,6 +61,7 @@ export function useWorkflowEventsController({
   browsing: boolean;
   canSplitByTime: boolean | null;
 }) {
+  const { timeZone } = useEventTimeView();
   const [draft, replaceDraft] = useState(initialDraft);
   const discovery = useWorkflowEventDiscovery();
   const { source, sample, eventNames } = discovery.lookup(draft, { allowNarrowing: true });
@@ -71,7 +74,10 @@ export function useWorkflowEventsController({
     pages: WorkflowEventQuery[];
     last?: EventLookback;
   } | null>(null);
-  const result = snapshot?.result;
+  // Keep the original page for replay when returning to Automatic. A cursor belongs to one split.
+  const zoneChanged =
+    snapshot && eventViewQuery(snapshot.page, timeZone).timeBucket?.timeZone !== snapshot.applied.timeBucket?.timeZone;
+  const result = zoneChanged ? undefined : snapshot?.result;
   const page = snapshot?.page;
   const pages = snapshot?.pages ?? [];
   const [error, setError] = useState('');
@@ -85,6 +91,7 @@ export function useWorkflowEventsController({
     () => workflowEventFields([...(sample ?? []), ...draft.retained, ...manualFields]),
     [sample, draft.retained, manualFields],
   );
+  const types = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
   function setDraft(update: (current: Draft) => WorkflowEventQueryDraft & { columns: string[] }) {
     replaceDraft((current) => {
       const next = update(current);
@@ -92,14 +99,19 @@ export function useWorkflowEventsController({
         next.columns === current.columns &&
         next.groups === current.groups &&
         next.distinct === current.distinct &&
+        next.valueConditions === current.valueConditions &&
         next.filters === current.filters
       )
         return { ...next, retained: current.retained };
       const selected = new Set([...next.columns, ...next.groups, next.distinct, ...conditionFields(next.filters)]);
-      return { ...next, retained: selectedDataFields(fields, selected) };
+      const retained = selectedDataFields(fields, selected);
+      // Older queries can name a distinct field absent from both the saved types and the sample.
+      // Keep the editor's text fallback so a later numeric sample cannot change an ID like "001".
+      if (next.distinct && next.valueConditions?.rules.length && !types.has(next.distinct))
+        retained.push({ field: decodeEventField(next.distinct), type: 'string' });
+      return { ...next, retained };
     });
   }
-  const types = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
   const desired = useMemo(() => {
     try {
       return { query: buildWorkflowEventQuery(draft, types), error: '' };
@@ -110,7 +122,8 @@ export function useWorkflowEventsController({
   const matchesApplied =
     snapshot &&
     desired.query &&
-    workflowEventQueryIdentity(desired.query, draft) === workflowEventQueryIdentity(snapshot.applied);
+    workflowEventQueryIdentity(eventViewQuery(desired.query, timeZone), draft) ===
+      workflowEventQueryIdentity(snapshot.applied);
 
   const cancelReads = useCallback(() => {
     metadataRequested.current = false;
@@ -192,10 +205,18 @@ export function useWorkflowEventsController({
     setError('');
     if (last && !applied) replaceDraft((current) => withEventRunRange(current, last, query));
     try {
-      const next = await workflowEventsRequest('query', query, owner.signal);
+      const view = eventViewQuery(query, timeZone);
+      const next = await workflowEventsRequest('query', view, owner.signal);
       if (owner.signal.aborted) return;
       const current = { ...query, outcomeView: next.outcomeView };
-      setSnapshot({ savedId, applied: applied ?? current, page: current, result: next, pages, last });
+      setSnapshot({
+        savedId,
+        applied: applied ?? { ...view, outcomeView: next.outcomeView },
+        page: current,
+        result: next,
+        pages,
+        last,
+      });
       if (discover) {
         try {
           await discovery.refresh(query, owner.signal, last);
@@ -237,7 +258,7 @@ export function useWorkflowEventsController({
     // Honor mode switches on the same result, but never apply a different unsubmitted lookback.
     const last = draft.last && snapshot && !matchesApplied ? snapshot.last : draft.last;
     if (query) {
-      const restart = last || query.outcomeView;
+      const restart = zoneChanged || last || query.outcomeView;
       const current = restart ? { ...freshQuery(query, last), cursor: undefined, outcomeView: undefined } : query;
       void run(current, { last, pages: restart ? [] : pages, discover: !!last || !discovery.lookup(query).sample });
     } else setError(desired.error);
@@ -281,7 +302,11 @@ export function useWorkflowEventsController({
     const fileName = `workflow-${desired.query.mode}-${new Date().toISOString().replaceAll(':', '-')}.csv`;
     try {
       const query = freshQuery(desired.query, draft.last);
-      const blob = await prepareWorkflowEventsCsv(query, draft.columns.map(decodeEventColumn), owner.signal);
+      const blob = await prepareWorkflowEventsCsv(
+        eventViewQuery(query, timeZone),
+        draft.columns.map(decodeEventColumn),
+        owner.signal,
+      );
       if (!owner.signal.aborted && exportRequest.current === owner) triggerBrowserDownload(blob, fileName);
     } catch (e) {
       if (!owner.signal.aborted && exportRequest.current === owner) {

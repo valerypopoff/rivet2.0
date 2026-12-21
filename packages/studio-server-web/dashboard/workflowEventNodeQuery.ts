@@ -3,19 +3,17 @@ import {
   eventBucketUnits,
   eventPeriodUnits,
   type EventLookback,
-  type WorkflowEventFilter,
+  type TypedField,
+  visitEventRules,
   type WorkflowEventQuery,
 } from '../../studio-server-shared/workflow-events-types';
-import type { TypedField } from '../../studio-server-shared/workflow-events-analytics';
 import {
   buildWorkflowEventQuery,
-  encodeEventField,
-  eventScalarType,
-  initialWorkflowEventRange,
   restoreWorkflowEventDraft,
-  workflowEventFields,
   type WorkflowEventQueryDraft,
 } from './workflowEventsQuery';
+import { encodeEventField, eventScalarType, workflowEventFields } from './workflowEventFields';
+import { initialWorkflowEventRange } from './workflowEventRanges';
 
 export type NodeQueryDraft = WorkflowEventQueryDraft & { limit?: number; includeRunMetadata?: boolean };
 
@@ -58,15 +56,13 @@ export function restoreNodeQuery(text: string) {
   )
     throw new Error('Unsupported query settings.');
   const types = new Map<string, TypedField>();
-  function collect(rule: WorkflowEventFilter) {
-    if ('rules' in rule) return rule.rules.forEach(collect);
+  visitEventRules(filter, (rule) => {
     if (rule.field.kind !== 'data') return;
     const key = encodeEventField(rule.field);
     const value = Array.isArray(rule.value) ? rule.value[0] : rule.value;
     if (value !== undefined || !types.has(key))
       types.set(key, { field: rule.field, type: eventScalarType(typeof value) });
-  }
-  if (filter) collect(filter);
+  });
   const bounds = last ? initialWorkflowEventRange() : { from: input.from!, to: input.to! };
   const fields = [...types.values()];
   const draft = restoreWorkflowEventDraft({

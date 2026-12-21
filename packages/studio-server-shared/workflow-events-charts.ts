@@ -1,4 +1,4 @@
-import type { CombineQuery, CombineResult } from './workflow-events-combine.js';
+import { combineColumns, noMatch, type CombineQuery, type CombineResult } from './workflow-events-combine.js';
 import type {
   EventLookback,
   EventTimeBucket,
@@ -8,17 +8,21 @@ import type {
 } from './workflow-events-types.js';
 import {
   timeBucketColumn,
+  numericGroupRanks,
   analysisPresentation,
+  distributionTimeLabels,
   eventTimeMinute,
   rawEventColumnLabel,
   type AnalysisReport,
+  type EventTableData,
 } from './workflow-events-presentation.js';
 
-export type ChartPoint = {
+type ChartPoint = {
   key: string;
   label: string;
   period?: string;
   value: number;
+  labelRank?: number;
   /** Keep the report's series and colors when inspecting its contributor counts. */
   resultValue?: number;
   contributors?: number;
@@ -41,12 +45,7 @@ export type EventViewResult = {
   range: { from: string; to: string };
   last?: EventLookback;
   warning?: string;
-} & (
-  | { chart: EventChart }
-  | { table: { headers: string[]; cells: (string | number)[][]; nextCursor?: string | null } }
-);
-
-const noMatch = Symbol('No match');
+} & ({ chart: EventChart } | { table: EventTableData & { nextCursor?: string | null } });
 
 // Never use a display string as a grouping key. In particular, 1, "1" and a missing value are distinct.
 function category(parts: unknown[], display = parts) {
@@ -87,9 +86,10 @@ export function eventChartQuery(query: WorkflowEventQuery, group?: WorkflowEvent
 }
 
 export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQueryResult): EventChart {
+  const labelRanks = !query.timeBucket && !result.truncated && numericGroupRanks(result.groups);
   const metric =
     query.metric === 'distinct' && query.distinctField
-      ? 'Distinct · ' + rawEventColumnLabel(query.distinctField)
+      ? `Distinct · ${rawEventColumnLabel(query.distinctField)}`
       : 'Event count';
   return {
     metric,
@@ -97,7 +97,8 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
     bucket: query.timeBucket,
     points: result.truncated
       ? []
-      : result.groups.map(({ keys, count, bucketStart }) => ({
+      : result.groups.map(({ keys, count, bucketStart }, index) => ({
+          ...(labelRanks && { labelRank: labelRanks[index] }),
           ...category(keys.map(({ type, value }) => (type === 'missing' ? undefined : value))),
           period: bucketStart,
           value: Number(count),
@@ -108,13 +109,11 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
   };
 }
 
-export function analysisChart({ query, result, entityName }: AnalysisReport): EventChart {
+export function analysisChart({ query, result, entityName }: AnalysisReport, formatTime = eventTimeMinute): EventChart {
   const { labels, dateValue } = analysisPresentation(query, entityName);
   const distribution = query.statistic === 'distribution';
   const contributorLabel = distribution || query.statistic === 'count' ? undefined : labels.count;
-  // Distinct instants can fall in the same displayed minute. Never merge their frequencies.
-  const times = distribution && dateValue ? new Set(result.rows.map((r) => String(r.value))) : undefined;
-  const minuteLabels = times && new Set([...times].map(eventTimeMinute)).size === times.size;
+  const timeLabels = distribution && dateValue ? distributionTimeLabels(result, formatTime) : undefined;
   return {
     metric: distribution ? labels.count : labels.value,
     dimension: [labels.group, distribution && labels.value].filter(Boolean).join(' / '),
@@ -127,7 +126,7 @@ export function analysisChart({ query, result, entityName }: AnalysisReport): Ev
       const parts = distribution ? [...groups, value] : groups;
       const measurement = distribution ? Number(count) : dateValue ? Date.parse(String(value)) : Number(value);
       return {
-        ...category(parts, minuteLabels ? [...groups, eventTimeMinute(String(value))] : parts),
+        ...category(parts, timeLabels ? [...groups, timeLabels.get(String(value))] : parts),
         period: bucketStart,
         value: measurement,
         ...(contributorLabel && { contributors: Number(count) }),
@@ -169,28 +168,30 @@ export function combineChartOptions(query: CombineQuery, result: CombineResult, 
   return { groups, metrics };
 }
 
+export function defaultCombineChartGroup(query: CombineQuery) {
+  return query.timeBucket ? '' : 'matches';
+}
+
 // Aggregate the final join, across every table page. A row contributes once even if a source matched many events.
-export function combineChart(query: CombineQuery, result: CombineResult, group: string, metric: string): EventChart {
-  const columns = query.columns.map(({ alias, field }) => ({
-    source: query.sources.findIndex((s) => s.id === alias),
-    field,
-  }));
+export function combineChart(
+  query: CombineQuery,
+  result: CombineResult,
+  group = defaultCombineChartGroup(query),
+  metric = '',
+): EventChart {
+  const columns = combineColumns(query);
   const points = new Map<string, ChartPoint & { n: number }>();
   let invalidGroups = 0;
   let missingValues = 0;
   for (const row of result.rows) {
-    const cell = (index: number) => {
-      const { source, field } = columns[index]!;
-      if (field.kind !== 'matchCount' && !row.counts[source]) return noMatch;
-      return row.cells[index]![0];
-    };
+    const cell = (index: string) => columns[Number(index)]!.value(row);
     const key =
       group === 'matches'
         ? query.sources.filter((_, i) => row.counts[i]).map((s) => s.label)
         : group
-          ? [cell(Number(group))]
+          ? [cell(group)]
           : [];
-    const value = metric ? cell(Number(metric)) : 1;
+    const value = metric ? cell(metric) : 1;
     if (key.some((v) => v !== null && typeof v === 'object')) {
       invalidGroups++;
       continue;

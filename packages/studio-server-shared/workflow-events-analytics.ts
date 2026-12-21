@@ -1,13 +1,12 @@
 import type {
   EventLookback,
+  ScalarType,
+  TypedField,
   EventTimeBucket,
   WorkflowEventField,
   WorkflowEventQuery,
 } from './workflow-events-types.js';
 
-export const scalarTypes = ['number', 'string', 'boolean'] as const;
-export type ScalarType = (typeof scalarTypes)[number];
-export type TypedField = { field: WorkflowEventField; type: ScalarType };
 // The type is a fallback for field pickers when no sample is available. IDs retain their JSON type in SQL.
 export type NamedEntity = { name: string; field: WorkflowEventField; type?: ScalarType };
 

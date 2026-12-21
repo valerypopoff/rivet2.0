@@ -1,14 +1,14 @@
-import { useState } from 'react';
 import Button from '@atlaskit/button';
-import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import { maxCustomFields, type WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import type { CombineSelector } from '../../studio-server-shared/workflow-events-combine';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
 import { EventConditions } from './EventConditions';
-import { eventPathLabel, parseEventDataPath } from './workflowEventsQuery';
+import { eventPathLabel } from '../../studio-server-shared/workflow-events-presentation';
+import { customFieldEdit, encodeEventField, fieldTypeOptions } from './workflowEventFields';
+import { useCustomFieldInput } from './WorkflowEventCustomFields';
 import { sourceFields, type CombineDraft } from './workflowEventsCombineDraft';
 type Source = CombineDraft['sources'][number];
-const options = (values: string[]) => values.map((value) => ({ value, label: value }));
 const pickOptions = [
   { value: 'latest', label: 'Latest recorded' },
   { value: 'first', label: 'First recorded' },
@@ -59,8 +59,7 @@ export function CombineEventSource({
   matching: boolean;
   onError: (v: string) => void;
 }) {
-  const [path, setPath] = useState(''),
-    [type, setType] = useState('string');
+  const { path, setPath, type, setType } = useCustomFieldInput();
   const set = (part: Partial<Source>) => update((old) => ({ ...old, ...part }));
   const fields = sourceFields(s),
     opts = fields.map((f) => ({ value: f.name, label: f.label }));
@@ -170,28 +169,16 @@ export function CombineEventSource({
         <WorkflowEventSelect
           label={'Data type for ' + s.label}
           value={type}
-          options={options(['string', 'number', 'boolean'])}
+          options={fieldTypeOptions}
           onChange={setType}
         />
         <Button
           onClick={() => {
-            try {
-              const field = parseEventDataPath(path);
-              if (s.fields.length >= 256 && !s.fields.some((f) => JSON.stringify(f.field) === JSON.stringify(field))) {
-                onError('Use at most 256 custom fields per source.');
-                return;
-              }
-              update((old) => ({
-                ...old,
-                fields: [
-                  ...old.fields.filter((f) => JSON.stringify(f.field) !== JSON.stringify(field)),
-                  { field, type: type as 'string' | 'number' | 'boolean' },
-                ],
-              }));
-              setPath('');
-            } catch {
-              onError('Enter a valid data path.');
-            }
+            const edit = customFieldEdit(s.fields, path, type);
+            if (edit === 'invalid') return onError('Enter a valid data path.');
+            if (edit === 'full') return onError(`Use at most ${maxCustomFields} custom fields per source.`);
+            update((old) => ({ ...old, fields: edit(old.fields) }));
+            setPath('');
           }}
         >
           Add field
@@ -203,7 +190,7 @@ export function CombineEventSource({
       {s.fields.length > 0 && (
         <ul className="workflow-events-custom-fields">
           {s.fields.map((f) => (
-            <li key={JSON.stringify(f.field)}>
+            <li key={encodeEventField(f.field)}>
               <code>{f.field.kind === 'data' ? eventPathLabel(f.field.path) : f.field.name}</code> {f.type}
               <button
                 type="button"

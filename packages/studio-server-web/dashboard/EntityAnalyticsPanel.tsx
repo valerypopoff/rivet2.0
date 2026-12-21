@@ -1,20 +1,24 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEventTimeView } from './workflowEventTimeZone';
+import { useMemo, useState } from 'react';
+import { EventCellTable } from './WorkflowEventTable';
 import Button, { LoadingButton } from '@atlaskit/button';
 import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './WorkflowEventColumnsSelect';
 import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { EntityMeasurements } from './EntityMeasurements';
 import { EventConditions } from './EventConditions';
-import { analysisLayout, analysisSummary, analysisTable, visibleAnalysisColumns } from './entityAnalytics';
+import { analysisLayout, analysisSummary, visibleAnalysisColumns } from './entityAnalytics';
+import { analysisTable } from '../../studio-server-shared/workflow-events-presentation';
+import { encodeEventField } from './workflowEventFields';
 import { useEntityAnalytics, type AnalyticsProps } from './useEntityAnalytics';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
-import { encodeEventField } from './workflowEventsQuery';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { AnalyticsChart } from './WorkflowEventCharts';
 
 export function EntityAnalyticsPanel(
   props: AnalyticsProps & { canSplitByTime: boolean | null; onDraggingChange: (dragging: boolean) => void },
 ) {
+  const { formatTime } = useEventTimeView();
   const d = props.draft;
   const c = useEntityAnalytics(props);
   const { latest } = c;
@@ -48,8 +52,9 @@ export function EntityAnalyticsPanel(
         columns: shownColumns,
         entityName: c.report.entityName,
         display: true,
+        formatTime,
       }),
-    [c.report, shownColumns],
+    [c.report, shownColumns, formatTime],
   );
   const highestFrequency =
     c.report?.query.statistic === 'distribution' ? Math.max(0, ...c.report.result.rows.map((r) => Number(r.count))) : 0;
@@ -257,55 +262,24 @@ export function EntityAnalyticsPanel(
             />
           )}
           <div className="workflow-events-results">
-            <table aria-label="Analytics results">
-              <thead>
-                <tr>
-                  <th className="workflow-events-details-cell">
-                    {!c.stale && (
-                      <WorkflowEventColumnsToggle
-                        open={columnsOpen}
-                        onToggle={() => setColumnsOpen((visible) => !visible)}
-                      />
-                    )}
-                  </th>
-                  {table.headers.map((header) => (
-                    <th key={header} scope="col">
-                      {header}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {!table.columns.length || !table.cells.length ? (
-                  <tr>
-                    <td colSpan={table.headers.length + 1}>
-                      {!table.columns.length
-                        ? 'Choose columns to display the results.'
-                        : 'No measurements for these settings.'}
-                    </td>
-                  </tr>
-                ) : (
-                  table.cells.map((row, i) => (
-                    <tr key={i}>
-                      <td className="workflow-events-details-cell" aria-hidden="true" />
-                      {row.map((cell, j) =>
-                        highestFrequency && j === table.countIndex ? (
-                          <td
-                            key={j}
-                            className="analytics-frequency"
-                            style={{ '--frequency': `${(100 * Number(cell)) / highestFrequency}%` } as CSSProperties}
-                          >
-                            {cell}
-                          </td>
-                        ) : (
-                          <td key={j}>{cell}</td>
-                        ),
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <EventCellTable
+              label="Analytics results"
+              table={table.columns.length ? table : { ...table, cells: [] }}
+              leadingHeader={
+                <th className="workflow-events-details-cell">
+                  {!c.stale && (
+                    <WorkflowEventColumnsToggle
+                      open={columnsOpen}
+                      onToggle={() => setColumnsOpen((visible) => !visible)}
+                    />
+                  )}
+                </th>
+              }
+              highestFrequency={highestFrequency}
+              empty={
+                table.columns.length ? 'No measurements for these settings.' : 'Choose columns to display the results.'
+              }
+            />
           </div>
         </>
       )}

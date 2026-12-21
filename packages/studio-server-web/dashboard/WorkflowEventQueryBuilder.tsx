@@ -7,13 +7,8 @@ import { WorkflowEventPeriod, WorkflowEventSplit } from './WorkflowEventPeriod';
 import { WorkflowEventSelectMenuContext } from './WorkflowEventSelect';
 import { useWorkflowEventDiscovery } from './useWorkflowEventDiscovery';
 import { buildNodeQuery, restoreNodeQuery, type NodeQueryDraft } from './workflowEventNodeQuery';
-import {
-  clearEventConditions,
-  conditionFields,
-  encodeEventField,
-  selectedDataFields,
-  workflowEventFields,
-} from './workflowEventsQuery';
+import { clearEventConditions, conditionFields } from './workflowEventConditions';
+import { encodeEventField, selectedDataFields, workflowEventFields } from './workflowEventFields';
 import './WorkflowEventsModal.css';
 
 type Props = { query: string; onApply: (query: string) => void; onClose: () => void };

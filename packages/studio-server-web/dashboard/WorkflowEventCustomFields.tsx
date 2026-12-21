@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import Button from '@atlaskit/button';
-import type { ScalarType, TypedField } from '../../studio-server-shared/workflow-events-analytics';
+import { maxCustomFields, type ScalarType, type TypedField } from '../../studio-server-shared/workflow-events-types';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 import { WorkflowEventsSection } from './WorkflowEventsSection';
-import { encodeEventField, eventPathLabel, eventScalarType, parseEventDataPath } from './workflowEventsQuery';
+import { encodeEventField, eventScalarType, customFieldEdit, fieldTypeOptions } from './workflowEventFields';
+import { eventPathLabel } from '../../studio-server-shared/workflow-events-presentation';
 
 export function useCustomFieldInput() {
   const [path, setPath] = useState('');
   const [type, setType] = useState<ScalarType>('string');
-  return { path, setPath, type, setType };
+  return { path, setPath, type, setType: (value: string) => setType(eventScalarType(value)) };
 }
 
 export function WorkflowEventCustomFields({
@@ -27,20 +28,11 @@ export function WorkflowEventCustomFields({
   const [error, setError] = useState('');
   const dataFields = fields.flatMap(({ field, type }) => (field.kind === 'data' ? [{ field, type }] : []));
   function addField() {
-    let field: TypedField['field'];
-    try {
-      field = parseEventDataPath(path);
-    } catch {
-      setError('Enter a field path, or a JSON array of path segments (at most eight).');
-      return;
-    }
-    const key = encodeEventField(field);
-    const rest = fields.filter((item) => encodeEventField(item.field) !== key);
-    if (dataFields.length >= 256 && rest.length === fields.length) {
-      setError('Use at most 256 custom fields. Remove one before adding another.');
-      return;
-    }
-    setCustomFields([...rest, { field, type }]);
+    const edit = customFieldEdit(fields, path, type);
+    if (edit === 'invalid') return setError('Enter a field path, or a JSON array of path segments (at most eight).');
+    if (edit === 'full')
+      return setError(`Use at most ${maxCustomFields} custom fields. Remove one before adding another.`);
+    setCustomFields(edit(fields));
     setPath('');
     setError('');
   }
@@ -59,12 +51,7 @@ export function WorkflowEventCustomFields({
           }}
           placeholder={'Data path, e.g. user_id or ["a.b"]'}
         />
-        <WorkflowEventSelect
-          label="Field type"
-          value={type}
-          onChange={(value) => setType(eventScalarType(value))}
-          options={['string', 'number', 'boolean'].map((value) => ({ value, label: value }))}
-        />
+        <WorkflowEventSelect label="Field type" value={type} onChange={setType} options={fieldTypeOptions} />
         <Button onClick={addField}>Add field</Button>
       </div>
       {error && <p role="alert">{error}</p>}

@@ -80,7 +80,7 @@ export const RIVET_WEB_APP_RENDERER_CSS = `
   display: flex;
   flex-direction: column;
   gap: 16px;
-  height: 100%;
+  min-height: 100%;
   margin: 0 auto;
   max-width: 760px;
   padding: 48px 20px;
@@ -597,7 +597,8 @@ export const RIVET_WEB_APP_RENDERER_CSS = `
   outline: none;
 }
 
-.rivet-web-app-chat-message-context-menu {
+.rivet-web-app-chat-message-context-menu,
+.rivet-web-app-context-menu {
   position: fixed;
   z-index: 12;
   min-width: 196px;
@@ -608,7 +609,8 @@ export const RIVET_WEB_APP_RENDERER_CSS = `
   padding: 4px;
 }
 
-.rivet-web-app-chat-message-context-menu button {
+.rivet-web-app-chat-message-context-menu button,
+.rivet-web-app-context-menu button {
   display: block;
   width: 100%;
   border: 0;
@@ -622,8 +624,7 @@ export const RIVET_WEB_APP_RENDERER_CSS = `
   white-space: nowrap;
 }
 
-.rivet-web-app-chat-message-context-menu button:hover,
-.rivet-web-app-chat-message-context-menu button:focus-visible {
+:is(.rivet-web-app-chat-message-context-menu, .rivet-web-app-context-menu) button:is(:hover, :focus-visible) {
   background: var(--rivet-web-app-control-hover-background);
   outline: none;
 }

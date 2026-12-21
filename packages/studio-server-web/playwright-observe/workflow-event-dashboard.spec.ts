@@ -44,6 +44,7 @@ test('Workflow events offers independent graph and table components with live pr
                 points: [
                   { key: '0', label: 'Red', value: 7.5, contributors: 4, detail: 'Users · 4' },
                   { key: '1', label: 'Yellow', value: 2, contributors: 7, detail: 'Users · 7' },
+                  { key: '2', label: 'Blue', value: 1, contributors: 5, detail: 'Users · 5' },
                 ],
               },
             }
@@ -68,6 +69,11 @@ test('Workflow events offers independent graph and table components with live pr
   const chart = preview.getByRole('region', { name: 'Depth' });
   const first = chart.getByRole('listitem').first();
   await expect(first.locator('small')).toHaveText('Users · 4');
+  await first.click({ button: 'right' });
+  const download = chart.getByRole('menuitem', { name: 'Download PNG' });
+  await expect(download).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(download).toBeHidden();
 
   const centers = await chart
     .locator('form input[type=datetime-local], form button[type=submit]')
@@ -80,20 +86,24 @@ test('Workflow events offers independent graph and table components with live pr
   expect(centers).toHaveLength(3);
   expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
   await expect(preview.getByRole('columnheader')).toHaveCSS('position', 'sticky');
+  const labels = chart.getByRole('listitem').locator('span');
   await chart.getByRole('button', { name: 'Users', exact: true }).click();
-  await expect(first.locator('span')).toHaveText('Yellow');
-  await chart.getByRole('button', { name: 'By label' }).click();
+  await expect(labels).toHaveText(['Yellow', 'Blue', 'Red']);
+  await chart.getByRole('button', { name: 'Sort by label ascending' }).click();
+  await expect(labels).toHaveText(['Blue', 'Red', 'Yellow']);
+  await chart.getByRole('button', { name: 'Sort by label descending' }).press('Enter');
+  await expect(labels).toHaveText(['Yellow', 'Red', 'Blue']);
 
   // Recreate the preview with a different source and return to the saved report.
   await selectSource(0, 'Entity analytics · Reach');
   const other = preview.getByRole('region', { name: 'Reach' });
   await expect(other.getByRole('button', { name: 'Result', pressed: true })).toBeVisible();
-  await expect(other.getByRole('button', { name: 'Highest first', pressed: true })).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Sort by value ascending', pressed: true })).toBeVisible();
   await selectSource(0, 'Entity analytics · Depth');
   await expect(chart.getByRole('button', { name: 'Users', pressed: true })).toBeVisible();
-  await expect(chart.getByRole('button', { name: 'By label', pressed: true })).toBeVisible();
-  await expect(first.locator('span')).toHaveText('Red');
-  await expect(first.locator('strong')).toHaveText('4');
+  await expect(chart.getByRole('button', { name: 'Sort by label ascending', pressed: true })).toBeVisible();
+  await expect(labels).toHaveText(['Yellow', 'Red', 'Blue']);
+  await expect(first.locator('strong')).toHaveText('7');
   await expect(first.locator('small')).toHaveCount(0);
   expect(reads).toEqual([
     { type: 'eventChart', saved: report },

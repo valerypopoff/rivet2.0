@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { UiGraph } from '../../core/src/model/UiGraph';
 import { getUiGraphChatMessagesStateKey } from '../../core/src/model/UiGraph';
 import {
@@ -66,6 +66,8 @@ test('DOMPurify neutralizes reparsed templates, shadow templates and hook-detach
 function readRivetWebAppBrowserAsset(packagePath: string): string {
   return fs.readFileSync(requireFromStudioServerWeb.resolve(packagePath), 'utf8');
 }
+
+const appStyles = `<style>${RIVET_WEB_APP_DOCUMENT_CSS}${RIVET_WEB_APP_RENDERER_CSS}</style>`;
 
 function createWebAppHtml(
   clientScript: string,
@@ -369,11 +371,7 @@ test('Rivet web app inspector groups profile attempts and retains classifier dia
   );
   await page.route('http://example.test/classifier-inspection', (route) =>
     route.fulfill({
-      body: createWebAppHtml(
-        RIVET_WEB_APP_CLIENT_JS,
-        `<style>${RIVET_WEB_APP_DOCUMENT_CSS}${RIVET_WEB_APP_RENDERER_CSS}</style>`,
-        { uiGraph, initialState: {} },
-      ),
+      body: createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, appStyles, { uiGraph, initialState: {} }),
       contentType: 'text/html',
     }),
   );
@@ -939,7 +937,7 @@ let dashboardScript: string | undefined;
 async function serveDashboard(page: Page) {
   const url = 'http://example.test/apps/dashboard';
   const saved = { kind: 'query', id: '00000000-0000-4000-8000-000000000001' };
-  const html = createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, '<style>' + RIVET_WEB_APP_RENDERER_CSS + '</style>', {
+  const html = createWebAppHtml(RIVET_WEB_APP_CLIENT_JS, appStyles, {
     workflowEventDashboardPath: '/apps/dashboard/dashboard',
     uiGraph: {
       id: 'app',
@@ -1013,7 +1011,32 @@ test('dashboard retries the saved period and clears every card when access chang
   expect(requests.filter((read) => read.componentId === 'chart')).toHaveLength(1);
 });
 
+async function checkDashboardPaging(table: Locator) {
+  const sort = table.getByRole('button', { name: /Sort this page by ID/ });
+  await sort.click();
+  const cells = table.getByRole('cell');
+  await expect(cells.first()).toHaveText('1');
+  const scroller = table.locator('.workflow-events-results');
+  const offset = await scroller.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(offset).toBeGreaterThan(0);
+  await table.getByRole('button', { name: 'Next page' }).click();
+  await expect(table.getByRole('button', { name: 'Previous page' })).toBeEnabled();
+  await expect(scroller).toHaveJSProperty('scrollTop', 0);
+  await expect(table.getByRole('columnheader')).toHaveAttribute('aria-sort', 'ascending');
+  await expect(cells.first()).toHaveText('101');
+  await expect(cells.nth(-2)).toHaveText('9007199254740993');
+  await expect(cells.last()).toHaveText('');
+  await sort.click();
+  await expect(cells.first()).toHaveText('9007199254740993');
+  await expect(cells.last()).toHaveText('');
+}
+
 test('dashboard viewers can change only dates, page results and remember the graph style', async ({ page }) => {
+  // An operator on the same origin can have a different viewing zone from the saved dashboard.
+  await page.addInitScript(() => localStorage.setItem('rivet.workflow-events.timeZone', 'Asia/Tbilisi'));
   const { url, range } = await serveDashboard(page);
   const reads: Record<string, unknown>[] = [];
   await page.route(url + '/dashboard', (route) => {
@@ -1046,8 +1069,16 @@ test('dashboard viewers can change only dates, page results and remember the gra
           : {
               name: 'Visits',
               table: {
-                headers: ['Visitor'],
-                cells: [[body.cursor ? 'Second' : '<img src=x>']],
+                headers: ['ID'],
+                cells: body.cursor
+                  ? [
+                      [''],
+                      ['9007199254740993'],
+                      ['9007199254740992'],
+                      ...Array.from({ length: 24 }, (_, i) => [String(124 - i)]),
+                    ]
+                  : [['<img src=x>'], ...Array.from({ length: 24 }, (_, i) => [String(24 - i)])],
+                sortKeys: body.cursor ? { 0: { 0: null } } : {},
                 nextCursor: body.cursor ? null : 'page2',
               },
             }),
@@ -1058,7 +1089,8 @@ test('dashboard viewers can change only dates, page results and remember the gra
   const chart = page.getByRole('region', { name: 'Daily visits' });
   const table = page.getByRole('region', { name: 'Visits', exact: true });
   await expect(chart.getByRole('spinbutton')).toHaveValue('6');
-  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  await expect(chart).toContainText('Day (UTC)');
+  await expect(table.getByRole('cell').first()).toHaveText('<img src=x>');
   await expect(page.getByRole('combobox', { name: 'Split by time' })).toHaveCount(0);
   expect(reads).toHaveLength(2);
   expect(reads).toEqual(
@@ -1068,7 +1100,7 @@ test('dashboard viewers can change only dates, page results and remember the gra
   const actionColor = await page.getByRole('button', { name: 'Run graph' }).evaluate(background);
   await expect(table.getByRole('button', { name: 'Next page' })).toHaveCSS('background-color', actionColor);
   await expect(chart.getByRole('button', { name: 'Refresh' })).toHaveCSS('background-color', actionColor);
-  await expect(chart.getByRole('button', { name: 'Download chart as PNG' })).toHaveCSS('background-color', actionColor);
+  await expect(chart.getByRole('button', { name: /PNG/ })).toHaveCount(0);
   await expect(chart.getByRole('spinbutton')).toHaveCSS(
     'background-color',
     await page.locator('.rivet-web-app-field input').evaluate(background),
@@ -1083,8 +1115,8 @@ test('dashboard viewers can change only dates, page results and remember the gra
     await chart.locator('.workflow-event-select__menu').getByText(choice, { exact: true }).click();
     await expect(unit).toContainText(choice);
   }
-  await table.getByRole('button', { name: 'Next page' }).click();
-  await expect(table.getByRole('cell')).toHaveText('Second');
+  await checkDashboardPaging(table);
+  expect(reads).toHaveLength(3);
   expect(reads.at(-1)).toEqual({ componentId: 'table', revisionKey: 'old-revision', period: range, cursor: 'page2' });
   const last = chart.getByRole('button', { name: 'Last', exact: true });
   await expect(last).toHaveCSS('background-color', 'rgb(255, 153, 0)');
@@ -1094,9 +1126,24 @@ test('dashboard viewers can change only dates, page results and remember the gra
   );
   await chart.getByRole('button', { name: 'Remove Red' }).click();
   await expect(chart.locator('.chart-value-label')).toHaveText(['0', '12']);
+  const series = chart.getByRole('combobox', { name: 'Chart series' });
+  expect(
+    await series.evaluate((input) =>
+      input.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+    ),
+  ).toBe(true);
+  const plot = chart.locator('.event-chart-plot');
+  const action = chart.getByRole('menuitem', { name: 'Download PNG' });
+  await plot.click({ button: 'right' });
+  await expect(action).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(action).toBeHidden();
+  await expect(chart.getByRole('region', { name: 'Result chart' })).toBeFocused();
+  await plot.click({ button: 'right' });
   const downloaded = page.waitForEvent('download');
-  await chart.getByRole('button', { name: 'Download chart as PNG' }).click();
+  await action.click();
   expect((await downloaded).suggestedFilename()).toBe('workflow-events-chart.png');
+  await expect(action).toBeHidden();
   await chart.getByRole('group', { name: 'Chart type' }).getByRole('button', { name: 'Columns' }).click();
   await expect(chart.locator('.recharts-bar-rectangle path').last()).toBeVisible();
   await chart.getByRole('spinbutton').fill('24');
@@ -1116,7 +1163,7 @@ test('dashboard viewers can change only dates, page results and remember the gra
   await from.fill(edited);
   const instant = await page.evaluate((value) => new Date(value).toISOString(), edited);
   await table.getByRole('button', { name: 'Refresh' }).click();
-  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  await expect(table.getByRole('cell', { name: '<img src=x>', exact: true })).toBeVisible();
   expect(reads.at(-1)).toEqual({
     componentId: 'table',
     revisionKey: 'old-revision',
@@ -1124,4 +1171,37 @@ test('dashboard viewers can change only dates, page results and remember the gra
   });
   await page.reload();
   await expect(chart.getByRole('button', { name: 'Columns', pressed: true })).toBeVisible();
+});
+
+test('a dashboard menu stays in view and closes when the chart scrolls away', async ({ page }) => {
+  const { url, range } = await serveDashboard(page);
+  await page.setViewportSize({ width: 760, height: 480 });
+  await page.route(url + '/dashboard', (route) =>
+    route.fulfill({
+      json: {
+        range,
+        ...(route.request().postDataJSON().componentId === 'chart'
+          ? { name: 'Count', chart: { metric: 'Total', dimension: '', points: [{ key: '0', label: '', value: 7 }] } }
+          : { name: 'Visits', table: { headers: ['Visitor'], cells: Array.from({ length: 20 }, () => ['Blue']) } }),
+      },
+    }),
+  );
+  await page.goto(url);
+  await expect(page.getByRole('cell').last()).toBeVisible();
+  const graph = page.getByRole('region', { name: 'Result chart' });
+  const action = page.getByRole('menuitem', { name: 'Download PNG' });
+  await graph.click({ button: 'right' });
+  await expect(action).toBeFocused();
+  await page.setViewportSize({ width: 740, height: 480 });
+  await expect(action).toBeHidden();
+  await graph.click({ button: 'right', position: { x: 640, y: 32 } });
+  await expect(action).toBeInViewport({ ratio: 1 });
+  const gap = await page.getByRole('button', { name: 'Run graph' }).evaluate((button) => {
+    const root = document.getElementById('app')!;
+    root.scrollTop = root.scrollHeight;
+    return root.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom;
+  });
+  expect(gap).toBeGreaterThanOrEqual(40);
+  await expect(graph).not.toBeInViewport();
+  await expect(action).toBeHidden();
 });

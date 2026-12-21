@@ -17,7 +17,10 @@ export const WORKFLOW_EVENT_METADATA_FIELDS = [
   'runResult',
   'runDurationMs',
 ] as const;
-export const WORKFLOW_EVENT_RUN_FIELD_TYPES = { runResult: 'string', runDurationMs: 'number' } as const;
+const runFieldTypes: Partial<Record<(typeof WORKFLOW_EVENT_METADATA_FIELDS)[number], ScalarType>> = {
+  runResult: 'string',
+  runDurationMs: 'number',
+};
 export const WORKFLOW_EVENT_RUN_FIELD_LABELS = { runResult: 'Run result', runDurationMs: 'Run time (ms)' } as const;
 export const WORKFLOW_EVENT_RUN_RESULT_LABELS = {
   successful: 'Successful',
@@ -25,7 +28,7 @@ export const WORKFLOW_EVENT_RUN_RESULT_LABELS = {
   'no-final-result': 'No final result',
 } as const;
 export function isWorkflowEventRunField(field: WorkflowEventField): boolean {
-  return field.kind === 'metadata' && Object.hasOwn(WORKFLOW_EVENT_RUN_FIELD_TYPES, field.name);
+  return field.kind === 'metadata' && Object.hasOwn(runFieldTypes, field.name);
 }
 /** Compare validated absolute ISO dates without losing sub-millisecond precision. */
 export function isWorkflowEventRange(from: string, to: string): boolean {
@@ -53,29 +56,78 @@ export function isWorkflowEventPathSegment(value: unknown): value is string {
 export type WorkflowEventField =
   | { kind: 'data'; path: string[] }
   | { kind: 'metadata'; name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number] };
-export type WorkflowEventRule = {
-  field: WorkflowEventField;
-  operator:
-    | 'eq'
-    | 'neq'
-    | 'in'
-    | 'notIn'
-    | 'gt'
-    | 'gte'
-    | 'lt'
-    | 'lte'
-    | 'contains'
-    | 'startsWith'
-    | 'endsWith'
-    | 'missing'
-    | 'exists'
-    | 'isNull'
-    | 'notNull';
+export const scalarTypes = ['string', 'number', 'boolean'] as const;
+// Editable data paths per editor or Combine source. Saved definitions may also retain inferred fields.
+export const maxCustomFields = 256;
+export type ScalarType = (typeof scalarTypes)[number];
+export type TypedField = { field: WorkflowEventField; type: ScalarType };
+
+export function eventMetadataType(name: (typeof WORKFLOW_EVENT_METADATA_FIELDS)[number]): ScalarType {
+  return runFieldTypes[name] ?? 'string';
+}
+
+// The API and the editors must agree about the operand for each wire operator.
+export const eventComparisonInputs = {
+  eq: 'scalar',
+  neq: 'scalar',
+  in: 'list',
+  notIn: 'list',
+  gt: 'number',
+  gte: 'number',
+  lt: 'number',
+  lte: 'number',
+  contains: 'string',
+  startsWith: 'string',
+  endsWith: 'string',
+} as const;
+export const eventOperatorInputs = {
+  ...eventComparisonInputs,
+  missing: 'none',
+  exists: 'none',
+  isNull: 'none',
+  notNull: 'none',
+} as const;
+export type WorkflowEventRule<F = WorkflowEventField> = {
+  field: F;
+  operator: keyof typeof eventOperatorInputs;
   value?: string | number | boolean | Array<string | number | boolean>;
 };
-export type WorkflowEventFilter = WorkflowEventRule | { combinator: 'and' | 'or'; rules: WorkflowEventFilter[] };
+export function validRunResultCondition(
+  operator: WorkflowEventRule['operator'],
+  values: (string | number | boolean)[],
+) {
+  return (
+    ['eq', 'neq', 'in', 'notIn'].includes(operator) &&
+    values.every((v) => Object.hasOwn(WORKFLOW_EVENT_RUN_RESULT_LABELS, String(v)))
+  );
+}
+
+export type ConditionTree<Rule> = Rule | { combinator: 'and' | 'or'; rules: ConditionTree<Rule>[] };
+export type WorkflowEventFilter<F = WorkflowEventField> = ConditionTree<WorkflowEventRule<F>>;
+
+export function visitEventRules<Rule extends object>(
+  filter: ConditionTree<Rule> | undefined,
+  visit: (rule: Rule) => void,
+) {
+  if (!filter) return;
+  if ('rules' in filter) filter.rules.forEach((child) => visitEventRules(child, visit));
+  else visit(filter);
+}
+
 export const eventBucketUnits = ['minute', 'hour', 'day', 'week', 'month', 'year'] as const;
 export type EventTimeBucket = { unit: (typeof eventBucketUnits)[number]; timeZone: string };
+// Rules always refer to distinctField. A single rule keeps the original saved representation.
+export type DistinctHistoryRule =
+  | { kind: 'first' | 'returning' | 'previous' | 'notPrevious' }
+  | { kind: 'active' | 'inactive'; days: number };
+export type ValueComparison = {
+  operator: keyof typeof eventComparisonInputs;
+  value: NonNullable<WorkflowEventRule['value']>;
+};
+export type DistinctValueRule = DistinctHistoryRule | ValueComparison;
+// Keep the saved distinctHistory key and the original appearance rules.
+export type DistinctHistory = ConditionTree<DistinctValueRule>;
+export const maxHistoryDays = 3650;
 export type WorkflowEventQuery = {
   timeBucket?: EventTimeBucket;
   includeRunMetadata?: boolean;
@@ -87,10 +139,25 @@ export type WorkflowEventQuery = {
   mode: 'events' | 'summary';
   metric?: 'count' | 'distinct';
   distinctField?: WorkflowEventField;
+  distinctHistory?: DistinctHistory;
   groupBy?: WorkflowEventField[];
   limit?: number;
   cursor?: string;
 };
+
+// Value comparisons inherit the distinct field. Appearance checks have no comparison operand.
+export function visitQueryComparisons(
+  query: WorkflowEventQuery,
+  visit: (rule: WorkflowEventRule, distinct: boolean) => void,
+) {
+  visitEventRules(query.filter, (rule) => visit(rule, false));
+  const field = query.distinctField;
+  if (!field) return;
+  visitEventRules(query.distinctHistory, (rule) => {
+    if ('operator' in rule) visit({ field, ...rule }, true);
+  });
+}
+
 export type WorkflowEventRow = {
   bucketStart?: string;
   eventId: string;
@@ -129,6 +196,9 @@ export type WorkflowEventFields = {
 
 /** Portable query definition; no result rows, page cursors or browser state. */
 export type WorkflowEventColumn = 'time' | 'event' | 'project' | WorkflowEventField;
+export function eventColumnNeedsRunMetadata(column: WorkflowEventColumn) {
+  return typeof column !== 'string' && isWorkflowEventRunField(column);
+}
 export const WORKFLOW_EVENT_DEFAULT_COLUMNS = ['time', 'event', 'project'] as const;
 
 // Only saved definitions carry a rolling period. Executable queries use fixed bounds.
@@ -160,7 +230,7 @@ export type SavedWorkflowEventQuery = {
     source: string;
     projectId: string;
     columns: WorkflowEventColumn[];
-    fieldTypes: Array<{ field: WorkflowEventField; type: 'string' | 'number' | 'boolean' }>;
+    fieldTypes: TypedField[];
   };
 };
 export type SavedWorkflowEventQueries = { queries: SavedWorkflowEventQuery[] };

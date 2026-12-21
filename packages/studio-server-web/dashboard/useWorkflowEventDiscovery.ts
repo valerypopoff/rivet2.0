@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react';
-import type { TypedField } from '../../studio-server-shared/workflow-events-analytics';
+import type { TypedField } from '../../studio-server-shared/workflow-events-types';
 import { workflowEventsRequest } from './workflowEventsApi';
-import { eventFieldSource, sameLookback, sampledEventType, type EventFieldSource } from './workflowEventsQuery';
+import { eventFieldSource, sameLookback, type EventFieldSource } from './workflowEventRanges';
+import { sampledEventType } from './workflowEventFields';
 
 type Entry = { source: EventFieldSource; sample: TypedField[]; eventNames: string[] };
 const maxSamples = 8;

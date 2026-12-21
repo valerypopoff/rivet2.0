@@ -3,6 +3,8 @@ import {
   writeSavedWorkflowEventQueries,
 } from '../workflow-events/saved-queries.js';
 import { analysisRepository } from '../workflow-events/analytics-settings.js';
+import type { EventChart } from '@valerypopoff/rivet-studio-server-shared/workflow-events-charts.js';
+import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import { disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1671,25 +1673,24 @@ test('a published dashboard binds dates to the selected output and protects save
     const eventName = 'visit-' + randomUUID();
     const visible = { kind: 'data' as const, path: ['story'] };
     const entity = { kind: 'data' as const, path: ['user'] };
-    await writeSavedWorkflowEventQueries(
-      {
-        queries: [
-          {
-            id: saved.id,
-            name: 'Visits',
-            last: { unit: 'days', amount: 2 },
-            definition: {
-              query: { mode: 'events', eventName, timeBucket: { unit: 'day', timeZone: 'UTC' }, ...period },
-              columns: [visible],
-              fieldTypes: [],
-              projectId: 'game',
-              source: 'published-endpoint',
-            },
-          },
-        ],
-      },
-      (await savedWorkflowEventQueriesRepository.read()).revision,
-    );
+    const visits: WorkflowEventQuery = {
+      mode: 'events',
+      eventName,
+      timeBucket: { unit: 'day', timeZone: 'UTC' },
+      ...period,
+    };
+    const writeVisits = async (query: WorkflowEventQuery | null) => {
+      const definition = {
+        query,
+        columns: [visible, { kind: 'data', path: ['optional'] }],
+        fieldTypes: [],
+        projectId: 'game',
+        source: 'published-endpoint',
+      };
+      const queries = query ? [{ id: saved.id, name: 'Visits', last: { unit: 'days', amount: 2 }, definition }] : [];
+      await writeSavedWorkflowEventQueries({ queries }, (await savedWorkflowEventQueriesRepository.read()).revision);
+    };
+    await writeVisits(visits);
     await analysisRepository.update(() => ({
       entities: [{ name: 'User', field: entity }],
       reports: [
@@ -1712,13 +1713,19 @@ test('a published dashboard binds dates to the selected output and protects save
     const server = await startServer('combined');
     const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
     try {
+      // Only the first Blue user returned. The other two visited a different
+      // project or source on day one, so dropping either filter changes the count.
       await pool.query(
         `INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
-        SELECT gen_random_uuid(), '2026-09-02T01:00:00Z'::timestamptz - (n-1)*interval '2 minutes',
-          $1, gen_random_uuid()::text, src, proj, proj, '{}', jsonb_build_object('story',label,'user','secret-id')
-        FROM (VALUES ('game','published-endpoint','Blue',51),('other','published-endpoint','Red',1),
-                     ('game','editor-server','Green',1),('other','editor-server',NULL,1)) fixture(proj,src,label,copies)
-        CROSS JOIN LATERAL generate_series(1,copies) n`,
+        SELECT gen_random_uuid(), start_at::timestamptz + n*interval '2 minutes',
+          $1, gen_random_uuid()::text, src, proj, proj, '{}', jsonb_build_object('story',label,'user','secret-id-' || visitor)
+        FROM (VALUES ('game','published-endpoint','Blue',1,'2026-09-01T23:20Z',49),
+                     ('game','published-endpoint','Blue',2,'2026-09-02T00:58Z',1),
+                     ('game','published-endpoint','Blue',3,'2026-09-02T01:00Z',1),
+                     ('other','published-endpoint','Red',2,'2026-09-01T23:58Z',1),
+                     ('game','editor-server','Green',3,'2026-09-01T23:58Z',1),
+                     ('other','editor-server',NULL,3,'2026-09-01T23:58Z',1)) fixture(proj,src,label,visitor,start_at,copies)
+        CROSS JOIN LATERAL generate_series(0,copies-1) n`,
         [eventName],
       );
       const url = server.baseUrl + '/apps/dashboard';
@@ -1743,6 +1750,7 @@ test('a published dashboard binds dates to the selected output and protects save
         { type: 'eventChart' },
         { period: { ...period, timeBucket: null } },
         { period: { ...period, to: period.from } },
+        { distinctHistory: { kind: 'first' } },
         { filter: {} },
         { columns: ['user'] },
         { cursor: 'page', componentId: 'trend' },
@@ -1754,7 +1762,9 @@ test('a published dashboard binds dates to the selected output and protects save
         const response = await post(body);
         assert.equal(response.status, 200, JSON.stringify(body));
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        return response.json();
+        const result = await response.json();
+        assert.ok(!JSON.stringify(result).includes('secret-id'), 'Unselected user IDs must stay private');
+        return result;
       };
       const first = await read({});
       const cursor = first.table.nextCursor;
@@ -1764,34 +1774,68 @@ test('a published dashboard binds dates to the selected output and protects save
       assert.deepEqual(await read({ cursor }), {
         name: 'Visits',
         range: period,
-        table: { headers: ['Day (UTC)', 'Data: story'], cells: [['2026-09-01', 'Blue']], nextCursor: null },
+        table: {
+          headers: ['Day (UTC)', 'Data: story', 'Data: optional'],
+          cells: [['2026-09-01', 'Blue', '']],
+          sortKeys: { 2: { 0: null } },
+          order: { column: 0, direction: 'descending' },
+          nextCursor: null,
+        },
       });
-      const trend = await read({ componentId: 'trend' });
-      assert.deepEqual(trend.chart.bucket, { unit: 'day', timeZone: 'UTC' });
+      const checkTrend = async (metric: string, dayOne: number, dayTwo: number) => {
+        const chart: EventChart = (await read({ componentId: 'trend' })).chart;
+        assert.equal(chart.metric, metric);
+        assert.deepEqual(chart.bucket, { unit: 'day', timeZone: 'UTC' });
+        assert.deepEqual(
+          chart.points.map(({ period, value }) => [period, value]),
+          [
+            ['2026-09-01T00:00:00.000000Z', dayOne],
+            ['2026-09-02T00:00:00.000000Z', dayTwo],
+          ],
+        );
+      };
       // Both days include only the selected project and source, even beyond the first page.
-      assert.deepEqual(
-        trend.chart.points.map((p: { value: number }) => p.value),
-        [20, 31],
-      );
+      await checkTrend('Event count', 20, 31);
       const depth = await read({ componentId: 'depth', period: undefined });
-      const groups: { key: string; label: string; value: number }[] = depth.chart.points;
-      assert.deepEqual(Object.fromEntries(groups.map(({ label, value }) => [label, value])), {
-        Blue: 51,
-        Green: 1,
-        Red: 1,
-      });
+      const groups: { key: string; label: string; value: number; contributors: number }[] = depth.chart.points;
+      assert.deepEqual(
+        Object.fromEntries(groups.map(({ label, value, contributors }) => [label, [value, contributors]])),
+        {
+          Blue: [17, 3],
+          Green: [1, 1],
+          Red: [1, 1],
+        },
+      );
       assert.equal(new Set(groups.map(({ key }) => key)).size, 3);
       assert.ok(groups.every(({ key, label }) => !key.includes(label)));
       assert.equal(depth.chart.contributorLabel, 'Users');
       assert.match(depth.warning, /excluded/);
-      assert.ok(!JSON.stringify(depth).includes('secret-id'));
       const rolling = await read({ period: undefined });
       assert.deepEqual(rolling.last, { amount: 2, unit: 'days' });
       assert.equal(Date.parse(rolling.range.to) - Date.parse(rolling.range.from), 2 * 86400000);
-      await writeSavedWorkflowEventQueries(
-        { queries: [] },
-        (await savedWorkflowEventQueriesRepository.read()).revision,
-      );
+      // The first Blue visit is new until the viewer moves From past it.
+      const distinct = { ...visits, mode: 'summary' as const, metric: 'distinct' as const, distinctField: entity };
+      await writeVisits({ ...distinct, distinctHistory: { kind: 'returning' } });
+      await checkTrend('Distinct · Data: user', 0, 1);
+      const partial = await read({ period: { ...period, from: '2026-09-01T23:21:00Z' } });
+      assert.deepEqual(partial.table.cells, [
+        ['2026-09-01', '1'],
+        ['2026-09-02', '1'],
+      ]);
+      assert.deepEqual(partial.table.headers, ['Day (UTC)', 'Count']);
+      // Add one specific user to the returning population. The viewer never receives their ID.
+      await writeVisits({
+        ...distinct,
+        distinctHistory: {
+          combinator: 'or',
+          rules: [{ kind: 'returning' }, { operator: 'eq', value: 'secret-id-2' }],
+        },
+      });
+      await checkTrend('Distinct · Data: user', 0, 2);
+      const newDay = await read({ period: { ...period, from: '2026-09-02T00:00:00Z' } });
+      assert.deepEqual(newDay.table.cells, [['2026-09-02', '2']]);
+      assert.deepEqual(newDay.table.headers, partial.table.headers);
+      await writeVisits(null);
       assert.equal((await post({})).status, 404);
     } finally {
       await pool.end();

@@ -1,9 +1,5 @@
 import type { RuleGroupType } from 'react-querybuilder';
-export {
-  type AnalysisReport,
-  analysisPresentation,
-  analysisTable,
-} from '../../studio-server-shared/workflow-events-presentation';
+import type { ScalarType, TypedField } from '../../studio-server-shared/workflow-events-types';
 import {
   allowedStatistics,
   properties,
@@ -15,22 +11,11 @@ import {
   type AnalysisQuery,
   type AnalysisResult,
   type Statistic,
-  type ScalarType,
-  type TypedField,
 } from '../../studio-server-shared/workflow-events-analytics';
-import {
-  workflowEventFields,
-  conditionFields,
-  scopedEventConditions,
-  selectedDataFields,
-  decodeEventField,
-  encodeEventField,
-  resolveEventPeriod,
-  type EventPeriod,
-  restoreEventFilter,
-  toEventFilter,
-  type WorkflowEventQueryDraft,
-} from './workflowEventsQuery';
+import { workflowEventFields, selectedDataFields, decodeEventField, encodeEventField } from './workflowEventFields';
+import { conditionFields, restoreEventFilter, toEventFilter } from './workflowEventConditions';
+import { scopedEventConditions, type WorkflowEventQueryDraft } from './workflowEventsQuery';
+import { resolveEventPeriod, type EventPeriod } from './workflowEventRanges';
 
 export type AnalysisDraft = EventPeriod & {
   original: AnalysisLibrary['reports'][number] | null;
@@ -66,10 +51,12 @@ export function newAnalysisDraft(
     name: '',
     original: null,
     from: draft.from,
+    skipped: draft.skipped,
     to: draft.to,
     last: draft.last,
     lastRun: draft.lastRun,
     timeBucket: draft.timeBucket,
+    previousSplitZone: draft.previousSplitZone,
     eventName: draft.eventName,
     filters,
     retained: selectedDataFields(fields, conditionFields(filters)),
@@ -109,7 +96,6 @@ export function visibleAnalysisColumns(draft: AnalysisDraft, source: AnalysisDra
 
 export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): AnalysisDraft {
   const { name, query: q } = report;
-  const condition = q.source.filter && restoreEventFilter(q.source.filter, encodeEventField);
   return {
     original: report,
     name,
@@ -118,10 +104,11 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
     last: report.last,
     lastRun: undefined,
     timeBucket: q.timeBucket,
+    previousSplitZone: undefined,
     previousLast: undefined,
     layout: analysisLayout(q, report.columns),
     eventName: q.source.eventName ?? '',
-    filters: condition && 'rules' in condition ? condition : { combinator: 'and', rules: condition ? [condition] : [] },
+    filters: restoreEventFilter(q.source.filter, encodeEventField),
     retained: [],
     custom: report.fields,
     entity: q.entity ? encodeEventField(q.entity) : '',

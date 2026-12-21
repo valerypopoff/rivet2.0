@@ -17,16 +17,12 @@ import {
   type WorkflowEventRow,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
-import {
-  checkEventRange,
-  compileEventQuery,
-  eventTimeSql,
-  EventQueryError,
-  parseEventQueryDefinition,
-} from './query.js';
+import { compileEventQuery } from './query.js';
+import { checkEventRange, EventQueryError, parseEventQueryDefinition } from './query-definition.js';
+import { eventTimeSql } from './event-time-sql.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
-import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from './outcome-view.js';
+import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView, type OutcomeSnapshot } from './outcome-view.js';
 import { analysisResult, compileAnalysis, parseAnalysis } from './analytics.js';
 
 const metadataSchema = z.strictObject({
@@ -401,7 +397,7 @@ export class WorkflowEventStore {
       check();
       let transaction = false;
       let outcomeView: string | undefined;
-      let snapshot: { snapshot: string; epoch: string } | undefined;
+      let snapshot: OutcomeSnapshot | undefined;
       try {
         if (needsOutcomeView(q)) {
           try {
@@ -417,7 +413,7 @@ export class WorkflowEventStore {
               transaction = true;
               check();
               snapshot = (
-                await client.query<{ snapshot: string; epoch: string }>(
+                await client.query<OutcomeSnapshot>(
                   'SELECT pg_current_snapshot()::text AS snapshot, pg_postmaster_start_time()::text AS epoch',
                 )
               ).rows[0]!;

@@ -1,19 +1,21 @@
+import { useEventTimeView } from './workflowEventTimeZone';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
 import type { WorkflowEventQuery, WorkflowEventQueryResult } from '../../studio-server-shared/workflow-events-types';
-import type { AnalysisReport } from './entityAnalytics';
-import { WorkflowEventSelect, type WorkflowEventOption } from './WorkflowEventSelect';
+import type { AnalysisReport } from '../../studio-server-shared/workflow-events-presentation';
 import {
   analysisChart,
   combineChart,
   combineChartOptions,
   eventChartQuery,
   defaultEventChartGroup,
+  defaultCombineChartGroup,
   summaryChart,
-} from './workflowEventChartData';
+} from '../../studio-server-shared/workflow-events-charts';
+import { decodeEventField, encodeEventField, withSelectedEventFields } from './workflowEventFields';
+import { WorkflowEventSelect, type WorkflowEventOption } from './WorkflowEventSelect';
 import { workflowEventsRequest } from './workflowEventsApi';
-import { decodeEventField, encodeEventField, rawEventColumnLabel } from './workflowEventsQuery';
 
 type QueryProps = { query: WorkflowEventQuery; result: WorkflowEventQueryResult };
 
@@ -55,11 +57,7 @@ export function EventsChart({
   const [group, setGroup] = useState<string>();
   const defaultGroup = defaultEventChartGroup(query);
   const selected = group ?? (defaultGroup ? encodeEventField(defaultGroup) : '');
-  const options = [{ value: '', label: 'No grouping' }, ...fields];
-  // Editing the draft can change discovery suggestions without changing the displayed result.
-  if (selected && !fields.some((field) => field.value === selected)) {
-    options.push({ value: selected, label: rawEventColumnLabel(decodeEventField(selected)) });
-  }
+  const options = withSelectedEventFields([{ value: '', label: 'No grouping' }, ...fields], [selected]);
   const summary = useMemo(
     () => eventChartQuery(query, selected ? decodeEventField(selected) : undefined),
     [query, selected],
@@ -111,7 +109,8 @@ export const SummaryChart = memo(function SummaryChart({ query, result }: QueryP
 });
 
 export const AnalyticsChart = memo(function AnalyticsChart(report: AnalysisReport) {
-  return <WorkflowEventChart chart={analysisChart(report)} />;
+  const { formatTime } = useEventTimeView();
+  return <WorkflowEventChart chart={analysisChart(report, formatTime)} />;
 });
 
 export const CombineChart = memo(function CombineChart({
@@ -122,7 +121,7 @@ export const CombineChart = memo(function CombineChart({
   result: CombineResult;
 }) {
   const [grouping, setGroup] = useState<string>();
-  const group = grouping ?? (query.timeBucket ? '' : 'matches');
+  const group = grouping ?? defaultCombineChartGroup(query);
   const [metric, setMetric] = useState('');
   const { groups, metrics } = useMemo(() => combineChartOptions(query, result, metric), [query, result, metric]);
   return (

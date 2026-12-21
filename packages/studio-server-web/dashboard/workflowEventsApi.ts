@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
   needsOutcomeView,
+  scalarTypes,
   isWorkflowEventPathSegment,
   type WorkflowEventQuery,
   WORKFLOW_EVENT_METADATA_FIELDS,
@@ -47,9 +48,7 @@ const schemas = {
       .array(
         z.object({
           bucketStart,
-          keys: z
-            .array(z.object({ type: z.enum(['missing', 'null', 'string', 'number', 'boolean']), value: z.unknown() }))
-            .max(2),
+          keys: z.array(z.object({ type: z.enum(['missing', 'null', ...scalarTypes]), value: z.unknown() })).max(2),
           count,
         }),
       )
@@ -65,7 +64,7 @@ const schemas = {
         z.object({
           field: fields,
           types: z
-            .array(z.enum(['null', 'string', 'number', 'boolean']))
+            .array(z.enum(['null', ...scalarTypes]))
             .min(1)
             .max(4),
         }),

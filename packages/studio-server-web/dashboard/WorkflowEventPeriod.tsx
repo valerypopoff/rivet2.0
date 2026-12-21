@@ -1,3 +1,4 @@
+import { useEventTimeView } from './workflowEventTimeZone';
 import {
   eventBucketUnits,
   eventPeriodUnits,
@@ -5,7 +6,7 @@ import {
 } from '../../studio-server-shared/workflow-events-types';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
-import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventsQuery';
+import { exactEventPeriod, localTime, type EventPeriod } from './workflowEventRanges';
 import './WorkflowEventResults.css';
 
 export type PeriodProps = {
@@ -15,13 +16,20 @@ export type PeriodProps = {
 
 export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
   const { last } = period;
+  const { timeZone, input } = useEventTimeView();
+  const zone = timeZone || 'local time';
   const dateInput = (key: 'from' | 'to') => (
     <input
-      aria-label={key === 'from' ? 'From (local time)' : 'To (exclusive, local time)'}
+      aria-label={key === 'from' ? `From (${zone})` : `To (exclusive, ${zone})`}
       type="datetime-local"
       step="60"
-      value={localTime(period[key]).slice(0, 16)}
-      onChange={(e) => onChange({ [key]: e.target.value.slice(0, 16) })}
+      value={input ? input.display(period[key]) || period.skipped?.[key] || '' : localTime(period[key]).slice(0, 16)}
+      onChange={(e) => {
+        const value = e.target.value.slice(0, 16);
+        if (!input) return onChange({ [key]: value });
+        const instant = input.instant(value);
+        onChange({ [key]: instant, skipped: { ...period.skipped, [key]: instant ? undefined : value } });
+      }}
     />
   );
   return (
@@ -63,6 +71,7 @@ export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
           {dateInput('from')}
           <span aria-hidden="true">—</span>
           {dateInput('to')}
+          {timeZone && <span>{timeZone}</span>}
         </div>
       )}
     </>
@@ -93,8 +102,9 @@ export function WorkflowEventSplit({
       }
       onChange={(value) => {
         const unit = eventBucketUnits.find((u) => u === value);
-        const timeZone = period.timeBucket?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-        onChange({ timeBucket: unit ? { unit, timeZone } : undefined });
+        const zone = period.timeBucket?.timeZone ?? period.previousSplitZone;
+        if (!unit) return onChange({ timeBucket: undefined, previousSplitZone: zone });
+        onChange({ timeBucket: { unit, timeZone: zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone } });
       }}
     />
   );

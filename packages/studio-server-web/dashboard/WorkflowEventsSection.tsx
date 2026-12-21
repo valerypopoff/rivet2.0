@@ -5,16 +5,18 @@ import { CollapsiblePanelToggle, collapsiblePanelStyles } from '../../app/src/co
 export function WorkflowEventsSection({
   title,
   label = title,
+  storageLabel = label,
   className = '',
   children,
 }: {
   title: string;
   label?: string;
+  storageLabel?: string;
   className?: string;
   children: ReactNode;
 }) {
   // Source labels are stable slots ("Source 1", etc.). Keep editable titles and query data out of storage.
-  const key = `rivet.workflow-events.folded.${label}`;
+  const key = `rivet.workflow-events.folded.${storageLabel}`;
   const [expanded, setExpanded] = useState(() => {
     try {
       return localStorage.getItem(key) !== '1';

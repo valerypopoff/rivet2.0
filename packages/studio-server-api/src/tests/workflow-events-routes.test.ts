@@ -6,8 +6,7 @@ import { listenTestServer } from './helpers/http-server-harness.js';
 import { createInternalWorkflowEventsRouter, createWorkflowEventsRouter } from '../workflow-events/routes.js';
 import { getExpectedExecutorAuthToken, getExpectedProxyAuthToken } from '../auth.js';
 import { workflowEventFailure } from '@valerypopoff/rivet2-core';
-import type { Pool } from 'pg';
-import { WorkflowEventStore } from '../workflow-events/store.js';
+import { testEventStore } from './helpers/workflow-event-store.js';
 import type { CombineQuery } from '../../../studio-server-shared/workflow-events-combine.js';
 
 test('internal event reads and writes require both credentials before parsing, and writes retain the caller deadline', async () => {
@@ -62,40 +61,29 @@ test('internal event reads and writes require both credentials before parsing, a
   }
 });
 
+function listenEventApi(router: express.Router) {
+  const app = express();
+  app.use('/api/workflow-events', router);
+  const handleError: express.ErrorRequestHandler = (error, _req, res, _next) => {
+    res.status(error.status ?? 500).json({ error: error.message });
+  };
+  app.use(handleError);
+  return listenTestServer(createServer(app));
+}
+
 test('event reads accept historical and future date filters and return empty matches over HTTP', async () => {
   const statements: unknown[][] = [];
-  const pool = {
-    connect: async () => ({
-      query: async (sql: string, values: unknown[] = []) => {
-        statements.push(values);
-        return {
-          rows: sql.startsWith('WITH k0')
-            ? [{ invalid: [0, 0], matches: [] }]
-            : sql.startsWith('SELECT COUNT(*)')
-              ? [{ count: '0', excluded: '0' }]
-              : [],
-        };
-      },
-      release() {},
-    }),
-  } as unknown as Pool;
-  const store = new WorkflowEventStore(pool, pool);
-  const app = express();
-  app.use(
-    '/api/workflow-events',
-    createWorkflowEventsRouter(() => store, true),
-  );
-  app.use(
-    (
-      error: { status?: number; message: string },
-      _req: express.Request,
-      res: express.Response,
-      _next: express.NextFunction,
-    ) => {
-      res.status(error.status ?? 500).json({ error: error.message });
-    },
-  );
-  const server = await listenTestServer(createServer(app));
+  const store = testEventStore(async (sql, values = []) => {
+    statements.push(values);
+    return {
+      rows: sql.startsWith('WITH k0')
+        ? [{ invalid: [0, 0], matches: [] }]
+        : sql.startsWith('SELECT COUNT(*)')
+          ? [{ count: '0', excluded: '0' }]
+          : [],
+    };
+  });
+  const server = await listenEventApi(createWorkflowEventsRouter(() => store, true));
   const combine: Pick<CombineQuery, 'match' | 'sources' | 'columns'> = {
     match: 'run',
     sources: ['a', 'b'].map((id) => ({
@@ -109,12 +97,10 @@ test('event reads accept historical and future date filters and return empty mat
     })),
     columns: [{ alias: 'a', label: 'Time', field: { kind: 'time' } }],
   };
-  const now = Date.now();
   try {
     for (const range of [
-      { from: '2000-01-01T00:00:00Z', to: '2000-01-02T00:00:00Z' },
-      { from: new Date(now).toISOString(), to: new Date(now + 3 * 86400000).toISOString() },
-      { from: '2026-12-01T04:00:00.123456+04:00', to: '2026-12-01T00:00:00.123457Z' },
+      { from: '2000-01-01T04:00:00.123456+04:00', to: '2000-01-01T00:00:00.123457Z' },
+      { from: '2100-01-01T00:00:00Z', to: '2100-01-04T00:00:00Z' },
     ]) {
       for (const [path, body] of [
         ['query', { ...range, mode: 'events' }],
@@ -145,16 +131,13 @@ test('event reads accept historical and future date filters and return empty mat
 });
 
 test('an unqualified release rejects Combine queries, discovery and dashboard previews before opening storage', async () => {
-  const app = express();
   let storeReads = 0;
-  app.use(
-    '/api/workflow-events',
+  const server = await listenEventApi(
     createWorkflowEventsRouter(() => {
       storeReads++;
       throw Error('unexpected event storage');
     }, false),
   );
-  const server = await listenTestServer(createServer(app));
   try {
     for (const [name, body] of [
       ['query', { mode: 'combine' }],
@@ -167,6 +150,7 @@ test('an unqualified release rejects Combine queries, discovery and dashboard pr
         body: JSON.stringify(body),
       });
       assert.equal(r.status, 400, name);
+      assert.match(((await r.json()) as { error: string }).error, /Combine events is unavailable/i, name);
     }
     assert.equal(storeReads, 0);
   } finally {
