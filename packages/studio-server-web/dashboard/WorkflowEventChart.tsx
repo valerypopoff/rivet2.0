@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useEventChartPreference } from './useEventChartPreference';
+import { EventSortButton } from './EventSortButton';
+import { sortEventRows } from './workflowEventSort';
+import type { SortDirection } from '../../studio-server-shared/workflow-events-presentation';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { EventTimeline } from './EventTimeline';
-import { chartValue, contributorChart, supportedChartValues, type EventChart } from './workflowEventChartData';
+import { useChartValue, contributorChart, supportedChartValues, type EventChart } from './workflowEventChartData';
 import { triggerBrowserDownload } from './browserDownload';
 import { workflowEventChartPng } from './workflowEventChartPng';
 import './WorkflowEventCharts.css';
@@ -131,6 +134,7 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
   const [contributions, setContributions] = useEventChartPreference('contributors', false);
   const chart = contributions ? contributorChart(result) : result;
   const { metric, dimension, points, bucket, dates, note } = chart;
+  const chartValue = useChartValue(dates);
   const only = points[0];
   if (!only || !supportedChartValues(points)) {
     const message = only
@@ -168,7 +172,7 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
         <CategoryBars key={dimension} chart={chart} />
       ) : (
         <div className="event-chart-single">
-          <strong>{chartValue(only.value, dates)}</strong>
+          <strong>{chartValue(only.value)}</strong>
           {only.detail && <span>{only.detail}</span>}
           {!webApp && <span>Choose a time split and run again to see a trend.</span>}
         </div>
@@ -179,33 +183,44 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
   return webApp ? <WebAppChart>{content}</WebAppChart> : content;
 }
 
-const byLabel = new Intl.Collator(undefined, { numeric: true });
 function CategoryBars({ chart }: { chart: EventChart }) {
   const { points, dates, distribution } = chart;
-  const [byValue, setByValue] = useEventChartPreference(distribution ? 'distribution-order' : 'order', !distribution);
+  const chartValue = useChartValue(dates);
+  const order = distribution ? 'distribution-order' : 'order';
+  const [byValue, setByValue] = useEventChartPreference(order, !distribution);
+  const [descending, setDescending] = useEventChartPreference(order + '-descending', byValue);
   const [search, setSearch] = useState('');
+  const ranking = useRef<HTMLDivElement>(null);
+  const direction = descending ? 'descending' : 'ascending';
+  function sort(column: 'label' | 'value', next: SortDirection) {
+    setByValue(column === 'value');
+    setDescending(next === 'descending');
+    if (ranking.current) ranking.current.scrollTop = 0;
+  }
   const values = points.map((p) => p.value);
   const low = Math.min(...values, dates ? Infinity : 0);
   const high = Math.max(...values, dates ? -Infinity : 0);
   const position = (n: number) => (high === low ? (dates ? 50 : 0) : ((n - low) / (high - low)) * 100);
   const zero = position(0);
   const filter = points.length > 10 ? search.trim().toLowerCase() : '';
-  const matches = points.filter((p) => p.label.toLowerCase().includes(filter));
-  // The server orders distribution categories by typed group and value, including signed decimals.
-  if (byValue) matches.sort((a, b) => b.value - a.value);
-  else if (!distribution) matches.sort((a, b) => byLabel.compare(a.label, b.label));
+  const filtered = points.filter((p) => p.label.toLowerCase().includes(filter));
+  // Distributions already have the server's typed order for compound labels.
+  const matches =
+    distribution && !byValue
+      ? descending
+        ? filtered.reverse()
+        : filtered
+      : sortEventRows(filtered, (p) => (byValue ? p.value : p.labelRank ?? p.label), direction);
   return (
     <>
       {points.length > 1 && (
-        <div className="event-chart-tools">
-          <SegmentedControl label="Sort chart">
-            <SegmentedControlButton selected={byValue} onClick={() => setByValue(true)}>
-              Highest first
-            </SegmentedControlButton>
-            <SegmentedControlButton selected={!byValue} onClick={() => setByValue(false)}>
-              By label
-            </SegmentedControlButton>
-          </SegmentedControl>
+        <div className="event-chart-tools event-ranking-tools">
+          <EventSortButton
+            label="label"
+            caption="Label"
+            direction={byValue ? undefined : direction}
+            onSort={(next) => sort('label', next)}
+          />
           {points.length > 10 && (
             <>
               <input
@@ -220,14 +235,21 @@ function CategoryBars({ chart }: { chart: EventChart }) {
               </span>
             </>
           )}
+          <EventSortButton
+            label="value"
+            caption="Value"
+            initial="descending"
+            direction={byValue ? direction : undefined}
+            onSort={(next) => sort('value', next)}
+          />
         </div>
       )}
       {dates && (
         <div className="event-chart-note">
-          {chartValue(low, true)} — {chartValue(high, true)}
+          {chartValue(low)} — {chartValue(high)}
         </div>
       )}
-      <div className="event-chart-ranking" role="list" aria-label={chart.metric}>
+      <div ref={ranking} className="event-chart-ranking" role="list" aria-label={chart.metric}>
         {matches.map(({ key, label, value, detail }) => (
           <div className="event-chart-row" role="listitem" key={key}>
             <span title={label}>{label}</span>
@@ -248,7 +270,7 @@ function CategoryBars({ chart }: { chart: EventChart }) {
               )}
             </div>
             <div className="event-chart-reading">
-              <strong>{chartValue(value, dates)}</strong>
+              <strong>{chartValue(value)}</strong>
               {detail && <small>{detail}</small>}
             </div>
           </div>

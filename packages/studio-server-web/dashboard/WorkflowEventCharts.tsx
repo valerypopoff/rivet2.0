@@ -1,3 +1,4 @@
+import { useEventTimeView } from './workflowEventTimeZone';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import type { CombineQuery, CombineResult } from '../../studio-server-shared/workflow-events-combine';
@@ -111,7 +112,8 @@ export const SummaryChart = memo(function SummaryChart({ query, result }: QueryP
 });
 
 export const AnalyticsChart = memo(function AnalyticsChart(report: AnalysisReport) {
-  return <WorkflowEventChart chart={analysisChart(report)} />;
+  const { formatTime } = useEventTimeView();
+  return <WorkflowEventChart chart={analysisChart(report, formatTime)} />;
 });
 
 export const CombineChart = memo(function CombineChart({

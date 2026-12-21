@@ -8,10 +8,13 @@ import type {
 } from './workflow-events-types.js';
 import {
   timeBucketColumn,
+  numericGroupRanks,
   analysisPresentation,
+  distributionTimeLabels,
   eventTimeMinute,
   rawEventColumnLabel,
   type AnalysisReport,
+  type EventTableData,
 } from './workflow-events-presentation.js';
 
 export type ChartPoint = {
@@ -19,6 +22,7 @@ export type ChartPoint = {
   label: string;
   period?: string;
   value: number;
+  labelRank?: number;
   /** Keep the report's series and colors when inspecting its contributor counts. */
   resultValue?: number;
   contributors?: number;
@@ -41,10 +45,7 @@ export type EventViewResult = {
   range: { from: string; to: string };
   last?: EventLookback;
   warning?: string;
-} & (
-  | { chart: EventChart }
-  | { table: { headers: string[]; cells: (string | number)[][]; nextCursor?: string | null } }
-);
+} & ({ chart: EventChart } | { table: EventTableData & { nextCursor?: string | null } });
 
 const noMatch = Symbol('No match');
 
@@ -87,6 +88,7 @@ export function eventChartQuery(query: WorkflowEventQuery, group?: WorkflowEvent
 }
 
 export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQueryResult): EventChart {
+  const labelRanks = !query.timeBucket && !result.truncated && numericGroupRanks(result.groups);
   const metric =
     query.metric === 'distinct' && query.distinctField
       ? 'Distinct · ' + rawEventColumnLabel(query.distinctField)
@@ -97,7 +99,8 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
     bucket: query.timeBucket,
     points: result.truncated
       ? []
-      : result.groups.map(({ keys, count, bucketStart }) => ({
+      : result.groups.map(({ keys, count, bucketStart }, index) => ({
+          ...(labelRanks && { labelRank: labelRanks[index] }),
           ...category(keys.map(({ type, value }) => (type === 'missing' ? undefined : value))),
           period: bucketStart,
           value: Number(count),
@@ -108,13 +111,11 @@ export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQue
   };
 }
 
-export function analysisChart({ query, result, entityName }: AnalysisReport): EventChart {
+export function analysisChart({ query, result, entityName }: AnalysisReport, formatTime = eventTimeMinute): EventChart {
   const { labels, dateValue } = analysisPresentation(query, entityName);
   const distribution = query.statistic === 'distribution';
   const contributorLabel = distribution || query.statistic === 'count' ? undefined : labels.count;
-  // Distinct instants can fall in the same displayed minute. Never merge their frequencies.
-  const times = distribution && dateValue ? new Set(result.rows.map((r) => String(r.value))) : undefined;
-  const minuteLabels = times && new Set([...times].map(eventTimeMinute)).size === times.size;
+  const timeLabels = distribution && dateValue ? distributionTimeLabels(result, formatTime) : undefined;
   return {
     metric: distribution ? labels.count : labels.value,
     dimension: [labels.group, distribution && labels.value].filter(Boolean).join(' / '),
@@ -127,7 +128,7 @@ export function analysisChart({ query, result, entityName }: AnalysisReport): Ev
       const parts = distribution ? [...groups, value] : groups;
       const measurement = distribution ? Number(count) : dateValue ? Date.parse(String(value)) : Number(value);
       return {
-        ...category(parts, minuteLabels ? [...groups, eventTimeMinute(String(value))] : parts),
+        ...category(parts, timeLabels ? [...groups, timeLabels.get(String(value))] : parts),
         period: bucketStart,
         value: measurement,
         ...(contributorLabel && { contributors: Number(count) }),

@@ -66,6 +66,7 @@ export function newAnalysisDraft(
     name: '',
     original: null,
     from: draft.from,
+    skipped: draft.skipped,
     to: draft.to,
     last: draft.last,
     lastRun: draft.lastRun,

@@ -209,7 +209,7 @@ distinct. Only values of the declared type contribute. First, last and change
 use the actual endpoints. A missing endpoint leaves that measurement
 unavailable. Numeric summaries ignore missing values. A report shows how many
 measurements were unavailable and the observation count for each statistic.
-Distribution rows show frequencies. Durations use seconds and timestamps use UTC.
+Distribution rows show frequencies. Durations use seconds and timestamp labels follow the analytics time zone.
 
 **Choose columns** in the report header opens the same picker as Events.
 The available columns come from the calculation. A grouped report adds
@@ -305,13 +305,30 @@ in result cells and CSV exports, including counts for empty time buckets.
 Use amber for warnings about stale data. The bar owns the shared action
 and status layout and disables Run and CSV for the duration of a run or export.
 
-**Exact dates** uses local date inputs with a 60-second step separated by an
-em dash. Accessible names identify the local start and exclusive local end.
+**Settings → Workflow events → Analytics time zone** is a browser preference
+(`rivet.workflow-events.timeZone`). The picker stores a supported IANA name
+or UTC immediately, independently of recording and retention. Automatic clears
+the override. Unavailable storage or an unknown zone falls back to Automatic.
+In that mode, inputs use browser time, result timestamps use UTC and splits
+use the query's own zone.
+
+On opening Workflow events, apply the chosen zone to exact date inputs,
+event and Combine times, analytics timestamp values and calendar splits.
+Use the zone for the split read itself so daily counts match the displayed
+calendar. Replay from page one if the effective zone changes. Keep original
+query definitions, raw timestamps, sorting instants and recording unchanged.
+CSV bucket labels follow the read, while timestamp cells retain full precision.
+Web apps and the Query workflow events node do not inherit this preference.
+
+**Exact dates** uses date inputs with a 60-second step separated by an
+em dash. Accessible names identify the start, exclusive end and time zone.
 Let the browser size each input for its localized date, time and picker
 icon. Wrap the fields when space runs out. Native controls can retain seconds
 even with a minute step, so limit both the displayed value and incoming edits
-to minute precision. Result timestamps show UTC to the minute. Preserve full
-precision in untouched query bounds, calculations and CSV exports.
+to minute precision. Resolve edits to instants in the viewing zone. Reject
+skipped minutes, retain them in the draft across mode changes so the user can
+correct them, and choose the earlier occurrence for ambiguous edits.
+Preserve full precision in untouched bounds, calculations and CSV exports.
 
 The initial date fields cover 24 hours ending at the next minute boundary
 (or the current boundary if already exact). This is a display default.
@@ -326,7 +343,7 @@ browser's current time. Capture both bounds before waiting for an outstanding
 field lookup. Keep the submitted bounds and the corresponding amount and unit
 on the draft. Paging, field discovery and CSV exports leave them unchanged.
 
-**Exact dates** shows those bounds in local time. Repeated switches between
+**Exact dates** shows those bounds in the viewing zone. Repeated switches between
 the two modes preserve the instants, including seconds and the UTC offset
 during a repeated hour. Reuse matching field suggestions and keep results
 current when the submitted bounds and filters still match. Reopening in
@@ -380,7 +397,8 @@ to rebuild the API, reopen Workflow events and rerun the query.
 The optional query property `timeBucket` holds the unit and the browser's
 IANA time zone at selection, for example
 `{"unit":"week","timeZone":"Asia/Tbilisi"}`. Preserve it through saves,
-the initial Events-to-analytics copy, pagination and exports. Missing means
+the initial Events-to-analytics copy and saved reports. Apply any viewing
+override consistently across reads, pagination and exports. Missing means
 unsplit. Each returned row or summary group includes `bucketStart` in UTC
 when split. Tables and CSV put the calendar label before the selected
 columns and show the zone in its heading. Intraday labels include the UTC
@@ -720,12 +738,45 @@ Switching to a single-value operator keeps the first entry. `EventConditions.tsx
 prepares stable Query Builder rule IDs for restored filters so editing a value
 or opening a selector keeps focus. These IDs stay out of saved definitions.
 
+## Sorting results
+
+In the explorer and web apps, each data column has a sort button. A single
+arrow marks the current order. Choose another column to sort ascending or
+activate the current one to reverse it. The column picker and row details
+remain separate controls. A dashboard table can include `order` with the
+zero-based visible column index and direction of the initial server order.
+For Events and Combine this is the event time of the first source, falling
+back to its time bucket. Leave it out when neither is visible.
+
+Sorting is local to the displayed result. Summary and Entity analytics sort
+all returned rows. Combine sorts before paging and returns to the first page.
+For raw Events the server cursor follows recorded time, so the button says
+**Sort this page** when more than one page exists. Paging keeps the chosen
+sort and starts at the top. Moving a column keeps its sort. Applying another
+saved query or switching to an unsaved result resets the table order.
+Sorting never fetches other pages, changes a saved definition, reorders a
+separate chart or affects CSV.
+
+Sort numeric text by its significant digits and keep large IDs as strings
+on the wire. Equal keys keep their source order. Missing and null cells stay
+last in either direction, even when their display text matches a literal
+string. When formatting changes the order, `sortKeys` supplies a key by
+visible column and original row index. Intraday buckets use their UTC start
+to disambiguate repeated local hours. Numeric groups and minute-formatted
+measurements use relative ranks so dashboards need no hidden columns or
+full measurement timestamps. CSV keeps the original precision and order.
+
 ## Result charts
 
 The **Chart** button between Run and CSV toggles a chart above the table.
 It follows the last successful run, including its time split and applied
 filters. Editing a draft leaves the previous result in place until the next
-run. The browser remembers **Lines / Columns**, **Highest first / By label**
+run. On ranked charts the **Label** and **Value** arrows sort the left
+and right columns in either direction. Value follows the selected metric,
+including contributor counts. Sorting moves each label, bar and reading
+together. Time series always stay chronological.
+
+The browser remembers **Lines / Columns**, the ranking column and direction,
 and **Result / contributor count** for each saved query or report. Unsaved
 charts use the current view as their scope. If browser storage is blocked,
 changes still work in the open chart. These presentation choices leave
@@ -785,7 +836,10 @@ typed keys and index buckets by their start instant. Two timestamp strings
 can name the same instant, and a repeated local hour can contain two
 different buckets. Format the axis in the query's time zone using the same
 formatter as the table. Quote ambiguous label parts and keep full timestamp
-precision in distributions when different instants share a minute label.
+precision in both tables and charts when different distribution values share
+a minute label. Use the selected offset even for sub-millisecond differences.
+Keep generated Combine column headings zone-neutral. Result conditions still
+compare the original UTC timestamps.
 
 The explorer owns the Events Summary request and query-specific grouping
 controls in `dashboard/WorkflowEventCharts.tsx`. The explorer, web app builder
@@ -841,7 +895,7 @@ when applicable.
 
 Web app tables and graphs keep the explorer's result layout. The surrounding
 cards and actions use the same styles as other web app components. The time,
-metric, sort and chart type switches use the editor's rounded **Browser / Node**
+metric and chart type switches use the editor's rounded **Browser / Node**
 style. Keep these overrides in `WorkflowEventDashboard.css` so the operator
 modal retains its own controls. The date and series menus mount inside
 their card to inherit the app theme.
@@ -1055,7 +1109,10 @@ Web `check:workflow-events` type-checks the dashboard code, unit tests and
 the explorer and builder browser specs. Keep scalar inference, list parsing and limits,
 saved-query round trips, column fallback, response validation, snapshot
 continuity and CSV encoding in the web unit suite. Test local date conversion
-directly through `parseWorkflowEventRange` and `localTime`.
+through `parseWorkflowEventRange` and `localTime` for browser-local inputs.
+Use `eventTimeView` for explicit zones. Check that repeated hours have
+distinct offsets and that table and chart labels agree even when two
+measurements differ by one microsecond.
 
 ### Field discovery test plan
 
@@ -1091,13 +1148,21 @@ applies to event counts. A distinct user can appear on multiple dates.
   **Query error** port across both query input modes. Use `openNodeTestProject` so
   the seeded editor tab and the project tree agree when running a graph.
 - `workflow-events.spec.ts` covers the explorer, including its shared filter
-  controls, discovery, charts, access changes and downloads.
+  controls, discovery, charts, access changes and downloads. Check that expanded
+  events follow their rows, summaries sort by instant across a clock change,
+  report sorting leaves bars independent and Combine sorts before paging.
+  For the time zone picker, use an event that crosses midnight between
+  Tbilisi and UTC. Check that switching zones from page two changes the day
+  label and resets the cursor while preserving both bounds and the stored
+  instant. Changing this preference must issue no server settings writes.
 - `workflow-event-dashboard.spec.ts` checks the builder picker, independent
-  graph and table previews, and chart preferences when switching reports.
+  graph and table previews, and chart order and metric when switching reports.
 - The dashboard cases in `rivet-web-app.spec.ts` use the generated viewer.
   They check saved-period retry, cancellation of queued reads on access loss,
-  paging, editable dates with a fixed split, labels, PNG download and chart
-  preferences after reload. A new group reusing a display ID must not inherit
+  page-local sorting across distinct cursor pages, editable dates with a fixed
+  split, labels, PNG download and chart preferences after reload. Seed a
+  different operator time zone to verify the viewer keeps its saved split
+  and local date inputs. A new group reusing a display ID must not inherit
   the previous group's selection.
 - The published dashboard case in `api-profile.test.ts` uses 51 matching events
   across two days. It checks that the cursor is bound to the date range, chart

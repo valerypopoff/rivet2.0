@@ -1,5 +1,6 @@
 import {
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
+  isWorkflowEventRange,
   type EventTimeBucket,
   type WorkflowEventColumn,
   type WorkflowEventQuery,
@@ -14,6 +15,7 @@ import {
   type AnalysisQuery,
   type AnalysisResult,
 } from './workflow-events-analytics.js';
+import type { CombineQuery } from './workflow-events-combine.js';
 
 // A JSON key may itself contain the separator or the quotes used to escape it.
 export function eventPathLabel(path: readonly string[]) {
@@ -30,7 +32,8 @@ export function rawEventColumnLabel(column: WorkflowEventColumn): string {
   return name === 'runDurationMs' || name === 'runResult' ? WORKFLOW_EVENT_RUN_FIELD_LABELS[name] : name;
 }
 
-export function eventTimeMinute(value: string) {
+export function eventTimeMinute(value: string, precise = false) {
+  if (precise) return value;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : value;
 }
@@ -84,10 +87,80 @@ export function workflowEventGroupLabel(
   return keys.length ? keys.map((key) => `${key.type}: ${format(key.value)}`).join(' / ') : 'All matching events';
 }
 
+export type SortDirection = 'ascending' | 'descending';
+export type EventTableOrder = { column: number; direction: SortDirection };
+// Only override cells whose display text loses ordering information. Index by visible
+// column, then by original row. A null key marks an absent value, including JSON null.
+export type EventTableSortKeys = Record<number, Record<number, number | null>>;
+export type EventTableData = {
+  headers: string[];
+  cells: (string | number)[][];
+  order?: EventTableOrder;
+  sortKeys?: EventTableSortKeys;
+};
+
+export function bucketSortKeys(
+  bucket: EventTimeBucket | undefined,
+  rows: { bucketStart?: string }[],
+): EventTableSortKeys {
+  // Local hours and minutes can repeat or run backwards during a clock change.
+  return bucket?.unit === 'hour' || bucket?.unit === 'minute'
+    ? { 0: rows.map((row) => Date.parse(row.bucketStart!)) }
+    : {};
+}
+
+// Send relative order only. A dashboard must not learn the full timestamps
+// of minute-resolution measurements or receive a second copy of group data.
+function ranks<T>(items: T[], compare: (a: T, b: T) => number) {
+  const sorted = items.map((item, i) => ({ item, i })).sort((a, b) => compare(a.item, b.item));
+  const result: number[] = [];
+  let rank = 0;
+  sorted.forEach(({ item, i }, index) => {
+    if (index && compare(sorted[index - 1]!.item, item) !== 0) rank = index;
+    result[i] = rank;
+  });
+  return result;
+}
+
+const groupLabels = new Intl.Collator(undefined, { numeric: true });
+
+export function numericGroupRanks(groups: WorkflowEventQueryResult['groups']) {
+  if (!groups.some((group) => group.keys.some((key) => key.type === 'number'))) return;
+  return ranks(groups, (a, b) => {
+    for (let i = 0; i < Math.min(a.keys.length, b.keys.length); i++) {
+      const left = a.keys[i]!,
+        right = b.keys[i]!;
+      const delta =
+        groupLabels.compare(left.type, right.type) ||
+        (typeof left.value === 'number' && typeof right.value === 'number'
+          ? left.value - right.value
+          : groupLabels.compare(String(left.value), String(right.value)));
+      if (delta) return delta;
+    }
+    return a.keys.length - b.keys.length;
+  });
+}
+
+// Events and Combine are returned newest first. Use the bucket if the precise time is hidden.
+export function newestFirstOrder(time: number, split: boolean): EventTableOrder | undefined {
+  if (time < 0 && !split) return;
+  return { column: time + Number(split), direction: 'descending' };
+}
+
+export function combineTableOrder(query: CombineQuery) {
+  const time = query.columns.findIndex((c) => c.alias === query.sources[0]!.id && c.field.kind === 'time');
+  return newestFirstOrder(time, !!query.timeBucket);
+}
+
 export function summaryTable(query: WorkflowEventQuery, groups: WorkflowEventQueryResult['groups'], display = false) {
   const bucket = timeBucketColumn(query.timeBucket);
   const showGroup = !bucket || !!query.groupBy?.length;
+  const sortKeys = display ? bucketSortKeys(query.timeBucket, groups) : {};
+  const groupRanks = display && showGroup && numericGroupRanks(groups);
+  if (groupRanks) sortKeys[bucket ? 1 : 0] = groupRanks;
   return {
+    sortKeys,
+    order: { column: 0, direction: 'ascending' } as const,
     headers: [...(bucket ? [bucket.label] : []), ...(showGroup ? ['Group'] : []), 'Count'],
     cells: groups.map((group) => [
       ...(bucket ? [bucket.format(group.bucketStart!)] : []),
@@ -127,6 +200,16 @@ export function analysisPresentation(query: AnalysisQuery, entityName?: string) 
   };
 }
 
+// A distribution counts distinct instants. A minute label can hide multiple different values.
+export function distributionTimeLabels(result: AnalysisResult, format: typeof eventTimeMinute) {
+  const times = new Set(result.rows.map((row) => String(row.value)));
+  const labels = new Map([...times].map((value) => [value, format(value)]));
+  if (new Set(labels.values()).size !== labels.size) {
+    for (const value of times) labels.set(value, format(value, true));
+  }
+  return labels;
+}
+
 export function analysisTable(
   query: AnalysisQuery,
   result: AnalysisResult,
@@ -134,10 +217,12 @@ export function analysisTable(
     columns: selection,
     entityName,
     display = false,
+    formatTime = eventTimeMinute,
   }: {
     columns?: AnalysisColumn[];
     entityName?: string;
     display?: boolean;
+    formatTime?: typeof eventTimeMinute;
   } = {},
 ) {
   const { labels, dateValue } = analysisPresentation(query, entityName);
@@ -147,17 +232,36 @@ export function analysisTable(
   // The split is a fixed leading column, independent of the user's measurement layout.
   const bucket = timeBucketColumn(query.timeBucket);
   const output = bucket ? [{ value: 'period' as const, ...bucket }, ...columns] : columns;
+  const primary = bucket ? 'period' : query.breakdown ? 'group' : 'value';
+  const column = output.findIndex((c) => c.value === primary);
+  const sortKeys = display ? bucketSortKeys(query.timeBucket, result.rows) : {};
+  const valueColumn = output.findIndex((c) => c.value === 'value');
+  if (display && dateValue && valueColumn >= 0) {
+    sortKeys[valueColumn] = ranks(
+      result.rows.map((row) => String(row.value)),
+      (a, b) => (isWorkflowEventRange(a, b) ? -1 : isWorkflowEventRange(b, a) ? 1 : 0),
+    );
+  }
+  const timeLabels =
+    display && dateValue && valueColumn >= 0 && query.statistic === 'distribution'
+      ? distributionTimeLabels(result, formatTime)
+      : undefined;
   const format = display ? workflowEventCellText : JSON.stringify;
   const cells = result.rows.map((row) =>
     output.map((column) => {
       if (column.value === 'period') return column.format(row.bucketStart!);
       if (column.value === 'group') return format(row.group);
       if (column.value === 'count') return row.count;
-      if (dateValue) return display ? eventTimeMinute(String(row.value)) : String(row.value);
+      if (dateValue) {
+        const value = String(row.value);
+        return display ? timeLabels?.get(value) ?? formatTime(value) : value;
+      }
       return typeof row.value === 'number' ? row.value : format(row.value);
     }),
   );
   return {
+    sortKeys,
+    order: column < 0 ? undefined : { column, direction: 'ascending' as const },
     options: keys.map(option),
     columns,
     cells,

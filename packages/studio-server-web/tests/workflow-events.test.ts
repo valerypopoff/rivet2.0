@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { sortEventRows } from '../dashboard/workflowEventSort';
+import { eventTimeView, eventViewQuery } from '../dashboard/workflowEventTimeZone';
 import { buildNodeQuery, restoreNodeQuery } from '../dashboard/workflowEventNodeQuery';
 import {
   analysisFields,
@@ -13,9 +15,10 @@ import {
 } from '../dashboard/entityAnalytics';
 import assert from 'node:assert/strict';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
-import type { WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
+import type { WorkflowEventQuery, WorkflowEventRow } from '../../studio-server-shared/workflow-events-types';
 import type { AnalysisQuery } from '../../studio-server-shared/workflow-events-analytics';
 import {
+  summaryTable,
   workflowEventCellText,
   workflowEventColumns,
   workflowEventColumnValue,
@@ -305,18 +308,134 @@ test('loading a saved rolling report discards the previous run even for the same
   assert.equal(exactEventPeriod(loaded, now).to, new Date(now).toISOString());
 });
 
-test('analytics displays UTC minutes while exporting the original timestamp', () => {
-  const query = { mode: 'analytics', source: csvQuery, property: 'time', statistic: 'min' } as const;
-  const result = {
+test('a selected zone rejects clock gaps, resolves repeated minutes and supports fractional offsets', () => {
+  const { input: zone } = eventTimeView('America/New_York');
+  assert.equal(zone.instant('2026-03-08T02:30'), '');
+  assert.equal(zone.instant('2026-11-01T01:30'), '2026-11-01T05:30:00.000Z');
+  assert.equal(zone.display('2026-11-01T06:30:00Z'), '2026-11-01T01:30');
+  assert.equal(eventTimeView('Asia/Kathmandu').input.instant('2026-12-01T00:05'), '2026-11-30T18:20:00.000Z');
+});
+
+test('a view override applies only to split reads and leaves the saved bucket intact', () => {
+  const saved = { ...csvQuery, timeBucket: Object.freeze({ unit: 'week', timeZone: 'Asia/Tbilisi' } as const) };
+  assert.deepEqual(eventViewQuery(saved, 'UTC'), { ...csvQuery, timeBucket: { unit: 'week', timeZone: 'UTC' } });
+  assert.equal(eventViewQuery(saved, '').timeBucket.timeZone, 'Asia/Tbilisi');
+  assert.deepEqual(eventViewQuery<WorkflowEventQuery>(csvQuery, 'UTC'), csvQuery);
+});
+
+function timestampResult(...rows: { group: string | null; value: string }[]) {
+  return {
     mode: 'analytics' as const,
     queriedAt: csvPage().queriedAt,
-    matched: '1',
+    matched: String(rows.length),
     invalidKeys: '0',
     excluded: '0',
-    rows: [{ group: null, value: csvRow.recordedAt, count: '1' }],
+    rows: rows.map((row) => ({ ...row, count: '1' })),
   };
-  assert.deepEqual(analysisTable(query, result, { display: true }).cells, [['2026-12-01 10:00 UTC', '1']]);
-  assert.deepEqual(analysisTable(query, result).cells, [[csvRow.recordedAt, '1']]);
+}
+
+test('formatting timestamps to minutes preserves exact ordering and exports', () => {
+  const query: AnalysisQuery = {
+    mode: 'analytics',
+    source: csvQuery,
+    property: 'time',
+    statistic: 'min',
+    breakdown: { kind: 'data', path: ['story'] },
+  };
+  const earlier = '2026-12-01T10:00:00.123455Z';
+  const result = timestampResult({ group: 'A', value: csvRow.recordedAt }, { group: 'B', value: earlier });
+  const display = analysisTable(query, result, { display: true, columns: ['count', 'value'] });
+  assert.deepEqual(display.cells, [
+    ['1', '2026-12-01 10:00 UTC'],
+    ['1', '2026-12-01 10:00 UTC'],
+  ]);
+  assert.deepEqual(display.sortKeys[1], [1, 0]);
+  const { formatTime } = eventTimeView('Asia/Tbilisi');
+  const local = analysisTable(query, result, { display: true, columns: ['value'], formatTime });
+  assert.equal(local.cells[0]![0], '2026-12-01 14:00 GMT+4');
+  assert.deepEqual(local.sortKeys[0], display.sortKeys[1]);
+  assert.deepEqual(analysisTable(query, result, { columns: ['value'] }).cells, [[csvRow.recordedAt], [earlier]]);
+  assert.deepEqual(analysisTable(query, result, { display: true, columns: ['count'] }).sortKeys, {});
+});
+
+test('timestamp distributions distinguish repeated hours by offset and collisions by microsecond', () => {
+  const query: AnalysisQuery = {
+    mode: 'analytics',
+    source: { from: '2026-11-01T05:00:00Z', to: '2026-11-01T07:00:00Z' },
+    property: 'time',
+    statistic: 'distribution',
+  };
+  const { formatTime } = eventTimeView('America/New_York');
+  const first = '2026-11-01T05:30:01.123456Z';
+  function checkLabels(other: string, labels: string[]) {
+    const result = timestampResult({ group: null, value: first }, { group: null, value: other });
+    const table = analysisTable(query, result, { display: true, formatTime, columns: ['value'] });
+    const chart = analysisChart({ query, result }, formatTime);
+    assert.deepEqual(table.cells.flat(), labels);
+    assert.deepEqual(
+      chart.points.map((point) => point.label),
+      labels,
+    );
+  }
+  checkLabels('2026-11-01T06:30:01.123456Z', ['2026-11-01 01:30 GMT-4', '2026-11-01 01:30 GMT-5']);
+  checkLabels('2026-11-01T05:30:01.123457Z', ['2026-11-01 01:30:01.123456 GMT-4', '2026-11-01 01:30:01.123457 GMT-4']);
+});
+
+test('sorting treats numeric strings as measurements, keeps ties stable and leaves missing cells last', () => {
+  const values = ['10', null, 'Story 12', '-1.2', undefined, 10, 'Story 2', -1.25];
+  const original = [...values];
+  assert.deepEqual(
+    sortEventRows(values, (v) => v, 'ascending'),
+    [-1.25, '-1.2', '10', 10, 'Story 2', 'Story 12', null, undefined],
+  );
+  assert.deepEqual(
+    sortEventRows(values, (v) => v, 'descending'),
+    ['Story 12', 'Story 2', '10', 10, '-1.2', -1.25, null, undefined],
+  );
+  assert.deepEqual(values, original);
+});
+
+test('numeric sorting keeps fractional IDs distinct and treats equivalent exponents as ties', () => {
+  const values = ['9007199254740993.1', '1.250e2', 125, '1e-400', '-0', '9007199254740993.09', '-2.1e30'];
+  assert.deepEqual(
+    sortEventRows(values, (v) => v, 'ascending'),
+    ['-2.1e30', '-0', '1e-400', '1.250e2', 125, '9007199254740993.09', '9007199254740993.1'],
+  );
+});
+
+test('ISO field values sort by instant across offsets and different fractional precision', () => {
+  const early = '2026-08-02T15:30:00.150001+02:00';
+  const late = '2026-08-02T13:30:00.5Z';
+  const between = '2026-08-02T13:30:00.150002Z';
+  assert.deepEqual(
+    sortEventRows([late, between, early], (v) => v, 'ascending'),
+    [early, between, late],
+  );
+});
+
+test('summary tables and charts order numeric group parts before formatting labels', () => {
+  const groups = [1.5, -2, -11, 1.25].map((value) => ({
+    keys: [
+      { type: 'string', value: 'A / B' },
+      { type: 'number', value },
+    ],
+    count: '1',
+  }));
+  const query = {
+    ...csvQuery,
+    mode: 'summary' as const,
+    groupBy: [
+      { kind: 'data' as const, path: ['a'] },
+      { kind: 'data' as const, path: ['b'] },
+    ],
+  };
+  const ranks = summaryTable(query, groups, true).sortKeys[0];
+  assert.deepEqual(ranks, [3, 1, 0, 2]);
+  const chart = summaryChart(query, { ...csvPage([]), groups });
+  assert.deepEqual(
+    chart.points.map((p) => p.labelRank),
+    ranks,
+  );
 });
 
 test('event charts count the applied scope afresh and refuse partial summaries', () => {
@@ -360,7 +479,10 @@ test('time charts distinguish repeated hours, preserve explicit zeros and leave 
   const { rows, series } = chartTimeline(chart.points, timeBucket);
   assert.equal(series.length, 2);
   assert.equal(rows[0]!.values.size, 2);
-  assert.notEqual(rows[0]!.label, rows[1]!.label);
+  assert.deepEqual(
+    rows.map((r) => r.label.replace('−', '-')),
+    ['2026-11-01 01:00 GMT-4', '2026-11-01 01:00 GMT-5', '…', '2026-11-01 03:00 GMT-5'],
+  );
   assert.deepEqual(
     rows.map((r) => r.values.get(series[1]!.value)?.value),
     [0, 1, undefined, 2],
@@ -462,20 +584,6 @@ test('analytics charts keep signed measurements, sample sizes and grouped distri
       ['B / 0', 4],
     ],
   );
-  const times = analysisChart({
-    query: {
-      mode: 'analytics',
-      source: csvQuery,
-      property: 'time',
-      statistic: 'distribution',
-      breakdown: query.breakdown,
-    },
-    result: {
-      ...result,
-      rows: result.rows.map((row, i) => ({ ...row, group: 'A', value: `2026-12-01T10:00:0${i}Z` })),
-    },
-  });
-  assert.notEqual(times.points[0]!.label, times.points[1]!.label);
 });
 
 test('Combine charts count joined rows once and exclude non-numeric cells only from averages', () => {
@@ -550,7 +658,7 @@ test('event reports validate totals and allow multiple values only for distribut
   await assert.rejects(requestAnalysis(distribution, signal), /invalid analytics/);
 });
 
-test('hourly counts distinguish fall-back hours, reject duplicates and allow empty periods without inventing intervals', async (t) => {
+test('hourly analytics validates bucket identity and interval counts across fall-back', async (t) => {
   const signal = new AbortController().signal;
   const query = {
     mode: 'analytics',
@@ -575,8 +683,7 @@ test('hourly counts distinguish fall-back hours, reject duplicates and allow emp
     rows,
   };
   t.mock.method(globalThis, 'fetch', async () => Response.json(response));
-  const table = analysisTable(query, await requestAnalysis(query, signal));
-  assert.notEqual(table.cells[1]![0], table.cells[2]![0]);
+  assert.deepEqual((await requestAnalysis(query, signal)).rows, rows);
   await assert.rejects(requestAnalysis({ ...query, timeBucket: undefined }, signal), /invalid analytics/);
   response.matched = '3';
   await assert.rejects(requestAnalysis(query, signal), /invalid analytics/);

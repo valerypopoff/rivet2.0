@@ -1,3 +1,4 @@
+import { eventViewQuery, useEventTimeView } from './workflowEventTimeZone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalysisLibrary } from '../../studio-server-shared/workflow-events-analytics';
 import { analysisLibraryResource } from './appSettingsApi';
@@ -43,6 +44,7 @@ export type AnalyticsProps = {
   access: WorkflowEventAccess;
 };
 export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, access }: AnalyticsProps) {
+  const { timeZone } = useEventTimeView();
   const { clearDeniedResults } = access;
   const [error, setError] = useState('');
   const [accessDenied, setAccessDenied] = useState(false);
@@ -250,7 +252,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
     setOpening(undefined);
     return perform(action, async (signal) => {
       if (action === 'fields') return refresh(draft, signal);
-      const query = currentQuery();
+      const query = eventViewQuery(currentQuery(), timeZone);
       const { last } = draft;
       if (action === 'report' && last) setDraft((current) => withEventRunRange(current, last, query.source));
       const result = await requestAnalysis(query, signal);
@@ -267,7 +269,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   let stale = false;
   if (report) {
     try {
-      const query = currentQuery();
+      const query = eventViewQuery(currentQuery(), timeZone);
       stale =
         JSON.stringify({ ...query, source: periodIdentity(query.source, draft) }) !== JSON.stringify(report.query);
     } catch {

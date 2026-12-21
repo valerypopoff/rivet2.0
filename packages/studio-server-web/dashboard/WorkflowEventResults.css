@@ -161,6 +161,35 @@
   vertical-align: middle;
   font-weight: 600;
 }
+.event-column-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.event-sort-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  color: #9baabc;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.event-sort-button[data-direction] {
+  color: #8dc3ff;
+  background: rgba(114, 180, 255, 0.13);
+}
+.event-sort-button:is(:hover, :focus-visible) {
+  color: white;
+  background: rgba(255, 255, 255, 0.12);
+}
 .workflow-events-results td {
   vertical-align: top;
   max-width: 480px;

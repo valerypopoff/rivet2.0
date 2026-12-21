@@ -26,17 +26,23 @@ events until they expire. Reducing retention can delete older events.
 
 - **Last** counts back from the moment you run or export. **Last 7 days** covers
   the preceding 168 hours. Running it again moves the window forward.
-- **Exact dates** uses local start and end times. The end is exclusive.
+- **Exact dates** uses the viewing time zone. The end is exclusive.
   If you run **Last 2 hours** at 12:23 and switch at 13:00, the inputs still
   show 10:23 and 12:23. If you haven't run the selected period, it ends when
   you switch.
 
-Results display UTC times to the minute. CSV retains full timestamps.
+In **Settings → Workflow events → Analytics time zone**, choose UTC or search
+for a city such as Asia/Tbilisi. The choice takes effect immediately in this
+browser. It changes exact date inputs, result timestamps and time splits
+without changing recorded events, shared reports or web apps.
+
+**Automatic** uses local time for date inputs, UTC for result timestamps and
+the query's time zone for splits. CSV retains full timestamps.
 
 ### Split by time
 
 Choose **Split by time** and a unit, then rerun. Calendar boundaries use your
-time zone and weeks start on Monday. The first and last periods can be partial.
+viewing time zone and weeks start on Monday. The first and last periods can be partial.
 Each interval calculates separately. An entity may contribute once each week,
 and matches in Combine stay within the same interval.
 

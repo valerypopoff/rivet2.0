@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { UiGraph } from '../../core/src/model/UiGraph';
 import { getUiGraphChatMessagesStateKey } from '../../core/src/model/UiGraph';
 import {
@@ -1011,7 +1011,32 @@ test('dashboard retries the saved period and clears every card when access chang
   expect(requests.filter((read) => read.componentId === 'chart')).toHaveLength(1);
 });
 
+async function checkDashboardPaging(table: Locator) {
+  const sort = table.getByRole('button', { name: /Sort this page by ID/ });
+  await sort.click();
+  const cells = table.getByRole('cell');
+  await expect(cells.first()).toHaveText('1');
+  const scroller = table.locator('.workflow-events-results');
+  const offset = await scroller.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(offset).toBeGreaterThan(0);
+  await table.getByRole('button', { name: 'Next page' }).click();
+  await expect(table.getByRole('button', { name: 'Previous page' })).toBeEnabled();
+  await expect(scroller).toHaveJSProperty('scrollTop', 0);
+  await expect(table.getByRole('columnheader')).toHaveAttribute('aria-sort', 'ascending');
+  await expect(cells.first()).toHaveText('101');
+  await expect(cells.nth(-2)).toHaveText('9007199254740993');
+  await expect(cells.last()).toHaveText('');
+  await sort.click();
+  await expect(cells.first()).toHaveText('9007199254740993');
+  await expect(cells.last()).toHaveText('');
+}
+
 test('dashboard viewers can change only dates, page results and remember the graph style', async ({ page }) => {
+  // An operator on the same origin can have a different viewing zone from the saved dashboard.
+  await page.addInitScript(() => localStorage.setItem('rivet.workflow-events.timeZone', 'Asia/Tbilisi'));
   const { url, range } = await serveDashboard(page);
   const reads: Record<string, unknown>[] = [];
   await page.route(url + '/dashboard', (route) => {
@@ -1044,8 +1069,16 @@ test('dashboard viewers can change only dates, page results and remember the gra
           : {
               name: 'Visits',
               table: {
-                headers: ['Visitor'],
-                cells: [[body.cursor ? 'Second' : '<img src=x>']],
+                headers: ['ID'],
+                cells: body.cursor
+                  ? [
+                      [''],
+                      ['9007199254740993'],
+                      ['9007199254740992'],
+                      ...Array.from({ length: 24 }, (_, i) => [String(124 - i)]),
+                    ]
+                  : [['<img src=x>'], ...Array.from({ length: 24 }, (_, i) => [String(24 - i)])],
+                sortKeys: body.cursor ? { 0: { 0: null } } : {},
                 nextCursor: body.cursor ? null : 'page2',
               },
             }),
@@ -1056,7 +1089,8 @@ test('dashboard viewers can change only dates, page results and remember the gra
   const chart = page.getByRole('region', { name: 'Daily visits' });
   const table = page.getByRole('region', { name: 'Visits', exact: true });
   await expect(chart.getByRole('spinbutton')).toHaveValue('6');
-  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  await expect(chart).toContainText('Day (UTC)');
+  await expect(table.getByRole('cell').first()).toHaveText('<img src=x>');
   await expect(page.getByRole('combobox', { name: 'Split by time' })).toHaveCount(0);
   expect(reads).toHaveLength(2);
   expect(reads).toEqual(
@@ -1081,8 +1115,8 @@ test('dashboard viewers can change only dates, page results and remember the gra
     await chart.locator('.workflow-event-select__menu').getByText(choice, { exact: true }).click();
     await expect(unit).toContainText(choice);
   }
-  await table.getByRole('button', { name: 'Next page' }).click();
-  await expect(table.getByRole('cell')).toHaveText('Second');
+  await checkDashboardPaging(table);
+  expect(reads).toHaveLength(3);
   expect(reads.at(-1)).toEqual({ componentId: 'table', revisionKey: 'old-revision', period: range, cursor: 'page2' });
   const last = chart.getByRole('button', { name: 'Last', exact: true });
   await expect(last).toHaveCSS('background-color', 'rgb(255, 153, 0)');
@@ -1129,7 +1163,7 @@ test('dashboard viewers can change only dates, page results and remember the gra
   await from.fill(edited);
   const instant = await page.evaluate((value) => new Date(value).toISOString(), edited);
   await table.getByRole('button', { name: 'Refresh' }).click();
-  await expect(table.getByRole('cell')).toHaveText('<img src=x>');
+  await expect(table.getByRole('cell', { name: '<img src=x>', exact: true })).toBeVisible();
   expect(reads.at(-1)).toEqual({
     componentId: 'table',
     revisionKey: 'old-revision',

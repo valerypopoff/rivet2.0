@@ -68,7 +68,13 @@ export function sourceFields(s: DraftSource, extras = false) {
 export const refId = (alias: string, field: CombineField) => JSON.stringify({ alias, field });
 export function resultFields(d: CombineDraft) {
   return d.sources.flatMap((s) =>
-    sourceFields(s, true).map((f) => ({ ...f, name: refId(s.id, f.field), label: s.label + ' · ' + f.label })),
+    sourceFields(s, true).map((f) => ({
+      ...f,
+      name: refId(s.id, f.field),
+      // Conditions compare raw UTC values. Column headings travel with saved reports.
+      label: s.label + ' · ' + f.label,
+      heading: s.label + ' · ' + (f.field.kind === 'time' ? 'Time' : f.label),
+    })),
   );
 }
 const selectorOK = (s: CombineSelector) =>

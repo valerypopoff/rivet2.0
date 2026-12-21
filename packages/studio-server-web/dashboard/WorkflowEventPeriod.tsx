@@ -1,3 +1,4 @@
+import { useEventTimeView } from './workflowEventTimeZone';
 import {
   eventBucketUnits,
   eventPeriodUnits,
@@ -15,13 +16,20 @@ export type PeriodProps = {
 
 export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
   const { last } = period;
+  const { timeZone, input } = useEventTimeView();
+  const zone = timeZone || 'local time';
   const dateInput = (key: 'from' | 'to') => (
     <input
-      aria-label={key === 'from' ? 'From (local time)' : 'To (exclusive, local time)'}
+      aria-label={key === 'from' ? `From (${zone})` : `To (exclusive, ${zone})`}
       type="datetime-local"
       step="60"
-      value={localTime(period[key]).slice(0, 16)}
-      onChange={(e) => onChange({ [key]: e.target.value.slice(0, 16) })}
+      value={input ? input.display(period[key]) || period.skipped?.[key] || '' : localTime(period[key]).slice(0, 16)}
+      onChange={(e) => {
+        const value = e.target.value.slice(0, 16);
+        if (!input) return onChange({ [key]: value });
+        const instant = input.instant(value);
+        onChange({ [key]: instant, skipped: { ...period.skipped, [key]: instant ? undefined : value } });
+      }}
     />
   );
   return (
@@ -63,6 +71,7 @@ export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
           {dateInput('from')}
           <span aria-hidden="true">—</span>
           {dateInput('to')}
+          {timeZone && <span>{timeZone}</span>}
         </div>
       )}
     </>

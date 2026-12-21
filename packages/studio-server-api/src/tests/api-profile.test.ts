@@ -1680,7 +1680,7 @@ test('a published dashboard binds dates to the selected output and protects save
             last: { unit: 'days', amount: 2 },
             definition: {
               query: { mode: 'events', eventName, timeBucket: { unit: 'day', timeZone: 'UTC' }, ...period },
-              columns: [visible],
+              columns: [visible, { kind: 'data', path: ['optional'] }],
               fieldTypes: [],
               projectId: 'game',
               source: 'published-endpoint',
@@ -1764,7 +1764,13 @@ test('a published dashboard binds dates to the selected output and protects save
       assert.deepEqual(await read({ cursor }), {
         name: 'Visits',
         range: period,
-        table: { headers: ['Day (UTC)', 'Data: story'], cells: [['2026-09-01', 'Blue']], nextCursor: null },
+        table: {
+          headers: ['Day (UTC)', 'Data: story', 'Data: optional'],
+          cells: [['2026-09-01', 'Blue', '']],
+          sortKeys: { 2: { 0: null } },
+          order: { column: 0, direction: 'descending' },
+          nextCursor: null,
+        },
       });
       const trend = await read({ componentId: 'trend' });
       assert.deepEqual(trend.chart.bucket, { unit: 'day', timeZone: 'UTC' });

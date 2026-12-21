@@ -221,6 +221,8 @@ export function toTypedEventFilter<F>(
 type EventRange = { from: string; to: string };
 
 export type EventPeriod = EventRange & {
+  // Skipped clock minutes have no instant. Retain the edit across view switches for correction only.
+  skipped?: Partial<EventRange>;
   last?: EventLookback;
   timeBucket?: EventTimeBucket;
   // Submitted bounds for the rolling selection, independent of edits to the date inputs.
@@ -261,6 +263,7 @@ export function removeWorkflowEventField(draft: WorkflowEventQueryDraft & { colu
 
 const eventTimeOffset = /(?:Z|[+-]\d{2}:\d{2})$/i;
 const absoluteEventTime = (value: string) => {
+  if (!value) throw new Error('Choose a valid local date and time.');
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) throw new Error('Choose a valid date range.');
   // A restored instant may carry finer precision than Date or a local input.

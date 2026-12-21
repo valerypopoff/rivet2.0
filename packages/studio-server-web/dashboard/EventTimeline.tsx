@@ -17,7 +17,7 @@ import type { EventTimeBucket } from '../../studio-server-shared/workflow-events
 import { chartValueLabels } from './chartValueLabels';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { WorkflowEventPicker, type WorkflowEventOption } from './WorkflowEventSelect';
-import { chartTimeline, chartValue, type EventChart } from './workflowEventChartData';
+import { chartTimeline, useChartValue, type EventChart } from './workflowEventChartData';
 
 const palette = ['#72b5ff', '#ffb454', '#63d7b0', '#c4a0ff', '#ff849d', '#f4dc77'];
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 4 });
@@ -47,6 +47,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
   const bars = canUseColumns && columns;
   const axisColor = 'var(--grey-light)';
   const dates = chart.dates;
+  const chartValue = useChartValue(dates);
   // Fixed internal keys keep property paths and untrusted group names out of Recharts accessors.
   const lines = visible.map((s, i) => ({ dataKey: 'v' + i, stroke: palette[i]!, name: s.label || chart.metric }));
   const data: Record<string, string | number | null>[] = rows.map(({ label, values }) => ({
@@ -122,10 +123,10 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
               fontSize={11}
               tickLine={false}
               axisLine={false}
-              width={dates ? 140 : 'auto'}
+              width="auto"
               allowDecimals={dates || chart.points.some((point) => !Number.isInteger(point.value))}
               domain={dates ? ['dataMin', 'dataMax'] : ['auto', 'auto']}
-              tickFormatter={(v: number) => (dates ? chartValue(v, true) : compact.format(v))}
+              tickFormatter={(v: number) => (dates ? chartValue(v) : compact.format(v))}
             />
             {!dates && <ReferenceLine y={0} stroke="#677383" ifOverflow={bars ? 'extendDomain' : 'discard'} />}
             <Tooltip
@@ -143,7 +144,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
                         <div key={s.value}>
                           <span style={{ color: palette[i] }}>{s.label || chart.metric}</span>
                           <div className="event-chart-reading">
-                            <strong>{point ? chartValue(point.value, dates) : '—'}</strong>
+                            <strong>{point ? chartValue(point.value) : '—'}</strong>
                             {point?.detail && <small>{point.detail}</small>}
                           </div>
                         </div>
