@@ -1,6 +1,23 @@
-name: Reusable Desktop Release
+name: Desktop Release Bundles
+run-name: Native Apple Silicon for ${{ github.ref_name }} at ${{ github.sha }}
 
 on:
+  # Only the channel wrappers supply branch_ref and can enter the publication
+  # graph. A dispatch starts a separate run with just the native ARM64 job.
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Expected release commit
+        type: string
+        required: true
+      build_run_id:
+        description: Frontend Build run ID
+        type: string
+        required: true
+      build_run_attempt:
+        description: Frontend Build attempt
+        type: string
+        required: true
   workflow_call:
     inputs:
       arm64_on_intel:
@@ -27,10 +44,14 @@ on:
         default: false
         type: boolean
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   release-plan:
     name: Plan desktop publication
-    if: github.ref == inputs.branch_ref
+    if: inputs.branch_ref && github.ref == inputs.branch_ref
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -183,9 +204,26 @@ jobs:
       - name: Sync desktop version metadata
         run: yarn sync:desktop-version
       - name: Download shared desktop frontend
+        if: inputs.branch_ref
         uses: actions/download-artifact@v7
         with:
           name: rivet-${{ inputs.channel }}-desktop-web-${{ github.sha }}
+          path: packages/app
+      - name: Locate the release's exact Build frontend in the independent run
+        if: inputs.source_sha
+        id: frontend
+        run: node scripts/ci/desktop-build-evidence.mjs artifact
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_RUN_ATTEMPT: ${{ inputs.build_run_attempt }}
+      - name: Download exact Build frontend
+        if: inputs.source_sha
+        uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.frontend.outputs.run_id }}
+          artifact-ids: ${{ steps.frontend.outputs.artifact_id }}
           path: packages/app
       - name: Verify macOS packaging retry contracts
         run: node --test .github/scripts/build-macos-dmg.test.mjs .github/scripts/staple-macos-dmg.test.mjs .github/scripts/verify-macos-sidecars.test.mjs
@@ -229,61 +267,66 @@ jobs:
         id: bundle
         uses: actions/upload-artifact@v7
         with:
-          name: rivet-${{ inputs.channel }}-macos-${{ env.MACOS_ARCH }}-bundles
+          name: rivet-${{ inputs.channel || 'native' }}-macos-${{ env.MACOS_ARCH }}-bundles
           path: packages/app/src-tauri/target/${{ env.MACOS_TARGET }}/release/bundle
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+      - name: Require a macOS upload ID
+        if: ${{ !steps.bundle.outputs.artifact-id }}
+        run: |
+          echo "::error::The macOS build did not return an artifact ID."
+          exit 1
 
-  build-macos-arm64:
-    name: ${{ inputs.channel_label }} macOS Apple Silicon desktop bundle
-    if: github.ref == inputs.branch_ref && !inputs.arm64_on_intel
-    needs: build-desktop-web
+  native-arm64:
+    name: Native Apple Silicon
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && !inputs.branch_ref &&
+          inputs.source_sha == github.sha && inputs.build_run_id && inputs.build_run_attempt &&
+          (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
     runs-on: macos-15
-    # A failed job may continue only to the allocation check. Publication
-    # requires a verified upload from this job or its Intel replacement.
-    continue-on-error: true
-    outputs: &arm64-output
-      artifact_id: ${{ steps.bundle.outcome == 'success' && steps.bundle.outputs.artifact-id || '' }}
+    timeout-minutes: 60
     env:
       MACOS_ARCH: aarch64
       MACOS_TARGET: aarch64-apple-darwin
       RIVET_ARM64_ON_INTEL: 'false'
     steps: *macos-steps
 
-  confirm-arm64-shortage:
-    name: Confirm Apple Silicon runner shortage
-    needs: [build-desktop-web, build-macos-arm64]
-    if: >-
-      ${{ !cancelled() && github.ref == inputs.branch_ref && !inputs.arm64_on_intel &&
-          needs.build-desktop-web.result == 'success' &&
-          (needs.build-macos-arm64.result != 'success' || !needs.build-macos-arm64.outputs.artifact_id) }}
+  resolve-arm64:
+    name: Resolve Apple Silicon bundle
+    if: github.ref == inputs.branch_ref
+    needs: build-desktop-web
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 90
     permissions:
-      actions: read
+      actions: write
       checks: read
       contents: read
+    outputs:
+      run_id: ${{ steps.native.outputs.run_id }}
+      artifact_id: ${{ steps.native.outputs.artifact_id }}
+      source: ${{ github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel && 'intel' || steps.native.outputs.source }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Check the native job and GitHub runner annotations
-        run: node .github/scripts/confirm-arm64-shortage.mjs
+      - name: Dispatch and verify native Apple Silicon build
+        id: native
+        if: ${{ !inputs.arm64_on_intel }}
+        run: node .github/scripts/desktop-arm64.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CHANNEL_LABEL: ${{ inputs.channel_label }}
+          BUILD_RUN_ID: ${{ needs.build-desktop-web.outputs.build_run_id }}
+          BUILD_RUN_ATTEMPT: ${{ needs.build-desktop-web.outputs.build_run_attempt }}
 
   build-arm64-on-intel:
     name: ${{ inputs.channel_label }} macOS Apple Silicon on Intel desktop bundle
-    needs: [build-desktop-web, build-macos-arm64, confirm-arm64-shortage]
-    if: >-
-      ${{ !cancelled() && github.ref == inputs.branch_ref && needs.build-desktop-web.result == 'success' &&
-          (needs.confirm-arm64-shortage.result == 'success' ||
-           (github.event_name == 'workflow_dispatch' && inputs.arm64_on_intel && needs.build-macos-arm64.result == 'skipped')) }}
+    needs: resolve-arm64
+    if: needs.resolve-arm64.outputs.source == 'intel'
     runs-on: macos-15-intel
-    outputs: *arm64-output
+    outputs:
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
     env:
       MACOS_ARCH: aarch64
       MACOS_TARGET: aarch64-apple-darwin
@@ -315,29 +358,18 @@ jobs:
 
   publish-pages:
     name: Publish ${{ inputs.channel }} desktop downloads
+    # Some builds are intentionally skipped. Verify the exact combination and
+    # required outputs inside this job so a missing ID cannot silently skip it.
     if: >-
-      ${{ always() && !cancelled() && github.ref == inputs.branch_ref &&
-          needs.release-plan.result == 'success' && needs.build-docs.result == 'success' &&
-          ((needs.release-plan.outputs.native == 'true' &&
-            needs.build-desktop-web.result == 'success' &&
-            needs.verify-ai-graph-builder-assets.result == 'success' &&
-            needs.build-windows.result == 'success' && needs.build-macos-intel.result == 'success' &&
-            ((needs.build-macos-arm64.result == 'success' && needs.build-macos-arm64.outputs.artifact_id &&
-              needs.build-arm64-on-intel.result == 'skipped') ||
-             (needs.build-arm64-on-intel.result == 'success' && needs.build-arm64-on-intel.outputs.artifact_id &&
-              !needs.build-macos-arm64.outputs.artifact_id))) ||
-           (needs.release-plan.outputs.native == 'false' &&
-            needs.build-desktop-web.result == 'skipped' &&
-            needs.verify-ai-graph-builder-assets.result == 'skipped' &&
-            needs.build-windows.result == 'skipped' && needs.build-macos-intel.result == 'skipped' &&
-            needs.build-macos-arm64.result == 'skipped' && needs.build-arm64-on-intel.result == 'skipped')) }}
+      ${{ !cancelled() && !failure() && github.ref == inputs.branch_ref &&
+          needs.release-plan.result == 'success' && needs.build-docs.result == 'success' }}
     needs:
       - release-plan
       - build-desktop-web
       - verify-ai-graph-builder-assets
       - build-windows
       - build-macos-intel
-      - build-macos-arm64
+      - resolve-arm64
       - build-arm64-on-intel
       - build-docs
     runs-on: ubuntu-latest
@@ -362,6 +394,11 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22.21.1'
+      - name: Verify release inputs and select Apple Silicon bundle
+        id: bundles
+        run: node .github/scripts/desktop-release-inputs.mjs
+        env:
+          RELEASE_JOBS: ${{ toJSON(needs) }}
       - name: Confirm release is still current
         id: freshness
         shell: bash
@@ -392,7 +429,9 @@ jobs:
         if: steps.freshness.outputs.current == 'true' && needs.release-plan.outputs.native == 'true'
         uses: actions/download-artifact@v7
         with:
-          artifact-ids: ${{ needs.build-macos-arm64.outputs.artifact_id || needs.build-arm64-on-intel.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.bundles.outputs.run_id }}
+          artifact-ids: ${{ steps.bundles.outputs.artifact_id }}
           path: release-bundles/macos/aarch64
       - name: Download Intel macOS bundles
         if: steps.freshness.outputs.current == 'true' && needs.release-plan.outputs.native == 'true'

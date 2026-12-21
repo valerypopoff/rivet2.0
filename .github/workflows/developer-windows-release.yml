@@ -40,12 +40,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  actions: read
-  checks: read
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: developer-desktop-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || github.run_id }}
@@ -53,6 +48,12 @@ concurrency:
 
 jobs:
   release:
+    permissions:
+      actions: write
+      checks: read
+      contents: write
+      pages: write
+      id-token: write
     if: ${{ !inputs.benchmark_macos_intel }}
     uses: ./.github/workflows/desktop-release.yml
     with:

@@ -1209,21 +1209,44 @@ builds and scans main commits separately.
 
 ### Intel fallback
 
-Developer and Stable Desktop Release try Apple Silicon first. If GitHub
-confirms that no runner picked up the job, the same run cross-compiles the
-ARM64 installer on `macos-15-intel`. Windows and Intel builds continue
-independently. Publication uses the successful ARM64 upload ID so a retry
-cannot select an older bundle by name.
+Developer and Stable Desktop Release start an independent **Desktop Release
+Bundles** run for Apple Silicon. GitHub can mark an entire run failed when
+no hosted runner picks up a job, even with `continue-on-error`. Isolating that
+job lets the publishing run succeed after a verified recovery. The separate
+native run can still show a failure. Its link appears in the parent summary.
 
-Only the native ARM64 job tolerates failure. A failure or missing upload ID
-triggers the [allocation check](../.github/scripts/confirm-arm64-shortage.mjs).
-It needs read access to Actions and Checks for the exact run attempt and
-commit. It requires one matching `macos-15` job with runner ID zero, no steps,
-and runner acquisition as the sole failure. A slow queue, manual cancellation,
-started job, or incomplete evidence cannot authorize fallback.
+The channel wrappers call [desktop-release.yml](../.github/workflows/desktop-release.yml)
+with a branch and publication settings. Direct dispatch of the same file runs
+only **Native Apple Silicon**. It checks the branch and source SHA and retrieves
+the verified frontend from the parent's pinned Build run and attempt. Only
+**Resolve Apple Silicon bundle** needs Actions write access for dispatch and
+Checks read access for runner diagnostics.
 
-- **If recovery stops**, inspect the native job and allocation check logs.
-  After fixing the cause, rerun the native job and its dependent jobs.
+The [resolver](../.github/scripts/desktop-arm64.mjs) uses the run ID returned
+by GitHub's dispatch API. It checks the workflow, repository, branch, commit
+and first attempt. Native success requires one matching ARM64 bundle owned by
+that run. Automatic fallback requires one unassigned `macos-15` job with zero
+steps and runner acquisition as its sole failure annotation. Only notices
+and warnings can accompany that evidence. An unknown annotation level, a cancellation
+alone, a slow queue, a failed build, missing evidence or an unexpected rerun
+blocks publication. After a confirmed shortage the parent builds ARM64 on
+`macos-15-intel`. The resolver retries temporary read failures up to twice.
+It sends the dispatch only once.
+
+The [publication check](../.github/scripts/desktop-release-inputs.mjs) runs
+before downloading installers. It checks the planned jobs and pairs the
+native artifact with its independent run or the cross-built artifact with
+the parent run. Missing or contradictory job outputs fail this step. Keeping
+that check inside the job prevents a missing ID from silently skipping
+publication and leaving a green release. A full release also requires the
+frontend Build run and attempt so the final check cannot select a different
+Build. Docs-only releases require the previously published commit and all
+installer jobs skipped.
+
+- **If recovery stops**, inspect the resolver and linked native run. A lost
+  dispatch response may still have started a build. Check Actions before
+  retrying. Rerun the parent release after fixing the cause. Rerunning the
+  native run alone cannot update the parent's selected artifact or publish.
 - **To bypass the queue**, start a new release on `develop` or `main` with
   `arm64_on_intel` checked and the benchmark off. This can publish downloads.
   Rerunning an existing job retains the original inputs.
@@ -1234,8 +1257,10 @@ started job, or incomplete evidence cannot authorize fallback.
   compiles ARM tests with `--no-run` and skips ARM runtime checks. Architecture,
   signing, notarization, stapling and Gatekeeper checks remain mandatory.
 
-If you change the caller job name, ARM64 job name, or runner label, update
-the allocation check and run `node --test .github/scripts/confirm-arm64-shortage.test.mjs`.
+Keep the resolver in sync with the native workflow path, job name, runner
+label and artifact name. The publication check consumes the job IDs in
+`publish-pages.needs`. Run `node --test .github/scripts/desktop-arm64.test.mjs`
+and `yarn node scripts/checks/check-ci-workflows.mjs` after changes.
 
 ## `release.yml`
 
@@ -1322,8 +1347,9 @@ Rivet uses thin branch-specific callers plus one reusable implementation:
 Push triggers are conservatively path-gated to desktop/runtime packages, public
 documentation, release tooling, Graph Builder inputs, and root dependency
 manifests. Studio Server-only and developer-documentation-only commits no longer
-consume signed desktop runners. Manual dispatch remains available and always
-runs the selected branch's release.
+consume signed desktop runners. To publish manually, dispatch the Developer
+or Stable channel workflow. A direct **Desktop Release Bundles** run can
+only build the native Apple Silicon installer.
 
 The read-only publication planner runs first. Developer push callers opt into
 docs-only reuse: both the full push range and the range from the commit in the
@@ -1341,8 +1367,9 @@ the single desktop compiler: it seals every output file with a SHA-256 inventory
 and the source commit and uploads `rivet-desktop-web-<full SHA>`. Desktop Release
 uses read-only Actions access to locate the exact same-repository, same-branch
 **push** Build run and download its exact artifact ID. It verifies the inventory
-without installing dependencies or recompiling, then hands that verified output
-to Windows and both macOS targets. No PR/fork artifact, branch-tip
+without installing dependencies or recompiling. Windows and Intel runners
+use that copy. The independent Apple Silicon run downloads the same Build
+artifact directly and verifies it before packaging. No PR/fork artifact, branch-tip
 substitute, other SHA or unverified fallback build is accepted. Studio Server's
 Node 24 build remains separate. Their explicit Tauri configuration
 override verifies the complete restored inventory before preparing the native
