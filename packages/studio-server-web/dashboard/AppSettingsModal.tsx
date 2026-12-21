@@ -221,8 +221,8 @@ function OpenAppSettingsModal({
                   ? [
                       {
                         changed: events.changed,
-                        disabled: events.controlsDisabled,
-                        error: events.error,
+                        disabled: events.saving,
+                        error: events.loaded ? events.error : null,
                         name: 'workflow events',
                         revert: events.revert,
                         save: events.save,
@@ -318,8 +318,8 @@ function OpenAppSettingsModal({
     setActionFeedback(null);
   }, [activeTab]);
 
+  const changedActions = tabActions.filter((action) => action.changed);
   const saveActiveTab = async () => {
-    const changedActions = tabActions.filter((action) => action.changed);
     if (changedActions.length === 0) {
       return;
     }
@@ -348,7 +348,7 @@ function OpenAppSettingsModal({
   };
 
   const revertActiveTab = () => {
-    tabActions.filter((action) => action.changed).forEach((action) => action.revert());
+    changedActions.forEach((action) => action.revert());
     setActionFeedback(null);
   };
 
@@ -410,14 +410,14 @@ function OpenAppSettingsModal({
                 {panel}
                 {tabActions.length > 0 ? (
                   <SettingsActions
-                    changed={tabActions.some((action) => action.changed)}
+                    changed={changedActions.length > 0}
                     disabled={actionsDisabled}
                     error={tabError}
                     loading={savingTab}
                     onRevert={revertActiveTab}
                     onSave={saveActiveTab}
                     pending={routes.applying ? 'Applying routes...' : undefined}
-                    saved={actionFeedback?.saved}
+                    saved={actionFeedback?.saved && changedActions.length === 0}
                     savedMessage={actionFeedback?.savedMessage}
                   />
                 ) : null}

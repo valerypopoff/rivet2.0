@@ -32,8 +32,8 @@ events until they expire. Reducing retention can delete older events.
   you switch.
 
 In **Settings → Workflow events → Analytics time zone**, choose UTC or search
-for a city such as Asia/Tbilisi. The choice takes effect immediately in this
-browser. It changes exact date inputs, result timestamps and time splits
+for a city such as Asia/Tbilisi, then click **Save**. The choice applies only
+in this browser. It changes exact date inputs, result timestamps and time splits
 without changing recorded events, shared reports or web apps.
 
 **Automatic** uses local time for date inputs, UTC for result timestamps and

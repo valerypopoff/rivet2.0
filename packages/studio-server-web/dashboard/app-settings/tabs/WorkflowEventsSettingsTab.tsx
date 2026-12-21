@@ -1,13 +1,10 @@
-import { useState } from 'react';
-import { eventTimeZoneOptions, readEventTimeZone, saveEventTimeZone } from '../../workflowEventTimeZone';
+import { eventTimeZoneOptions } from '../../workflowEventTimeZone';
 import { WorkflowEventSelect } from '../../WorkflowEventSelect';
 import { ModeButton, ModeGroup } from '../SettingsControls';
 import TextField from '@atlaskit/textfield';
 import type { useWorkflowEventSettingsForm } from '../useWorkflowEventSettingsForm';
 
 export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeof useWorkflowEventSettingsForm> }) {
-  const [zone, setZone] = useState(readEventTimeZone);
-  const [storageError, setStorageError] = useState(false);
   function select(enabled: boolean) {
     events.setForm((current) => ({ ...current, enabled }));
     events.clearFeedback();
@@ -15,6 +12,11 @@ export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeo
   return (
     <div className="project-settings-tab-panel" role="tabpanel">
       <section className="app-settings-section" aria-label="Workflow events">
+        {!events.loaded && events.error && (
+          <div className="project-settings-error" role="alert">
+            {events.error}
+          </div>
+        )}
         <div className="app-settings-field" aria-busy={events.controlsDisabled}>
           <span className="app-settings-field-label">Event recording</span>
           <ModeGroup label="Event recording">
@@ -62,23 +64,15 @@ export function WorkflowEventsSettingsTab({ events }: { events: ReturnType<typeo
           <WorkflowEventSelect
             label="Analytics time zone"
             options={eventTimeZoneOptions}
-            value={zone}
+            value={events.zone}
+            disabled={events.saving}
             searchable
-            onChange={(value) => {
-              try {
-                saveEventTimeZone(value);
-                setZone(value);
-                setStorageError(false);
-              } catch {
-                setStorageError(true);
-              }
-            }}
+            onChange={events.setZone}
           />
           <span className="app-settings-field-help">
-            Applies immediately in this browser to dates, results and time splits in Workflow events. Automatic uses
-            local dates, UTC timestamps and each query’s saved time zone. Stored events are unchanged.
+            Save to apply in this browser to dates, results and time splits in Workflow events. Automatic uses local
+            dates, UTC timestamps and each query’s saved time zone. Stored events are unchanged.
           </span>
-          {storageError && <span role="alert">This browser could not save the time zone.</span>}
         </div>
       </section>
     </div>

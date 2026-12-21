@@ -155,10 +155,14 @@ async function dashboardPreview(
   return preview.json();
 }
 
-async function open(page: Page) {
+async function openDashboard(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await authenticateIfNeeded(page);
   await waitForDashboardReady(page);
+}
+
+async function open(page: Page) {
+  await openDashboard(page);
   await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Workflow events', exact: true })).toBeVisible();
 }
@@ -168,6 +172,22 @@ async function openEventSettings(page: Page) {
   const settings = page.getByRole('dialog', { name: 'App settings', exact: true });
   await settings.getByRole('tab', { name: 'Workflow events', exact: true }).click();
   return settings;
+}
+
+async function mockEventSettings(page: Page, outdated = false) {
+  const writes: unknown[] = [];
+  let current = { enabled: true, retentionDays: outdated ? undefined : 30 };
+  await page.route('**/api/app-settings/workflow-events', (route) => {
+    const request = route.request();
+    if (request.method() !== 'GET') {
+      const draft = request.postDataJSON();
+      writes.push(draft);
+      if (draft.retentionDays === 0) return route.fulfill({ status: 400, json: { error: 'Invalid retention' } });
+      current = draft;
+    }
+    return route.fulfill({ json: { ...current, updatedAt: null, source: 'app-settings' } });
+  });
+  return writes;
 }
 
 async function reopenEventsAndWaitForQuery(page: Page) {
@@ -1796,18 +1816,13 @@ test.describe('Workflow event date ranges', () => {
     await page.clock.setFixedTime(new Date('2026-12-01T12:00:00Z'));
     const event = { ...row, recordedAt: '2026-11-30T22:00:00.123456Z' };
     await setup(page, { rows: [event] });
-    const writes: string[] = [];
-    await page.route('**/api/app-settings/workflow-events', (route) => {
-      const method = route.request().method();
-      if (method !== 'GET') writes.push(method);
-      return route.fulfill({ json: { enabled: true, retentionDays: 30, updatedAt: null, source: 'app-settings' } });
-    });
+    const writes = await mockEventSettings(page);
     async function selectZone(zone: string) {
       await page.getByRole('button', { name: 'Close workflow events' }).click();
       const settings = await openEventSettings(page);
-      await expect(settings.getByLabel('Days retained')).toHaveValue('30');
       await chooseEventOption(page, 'Analytics time zone', zone);
-      await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+      await settings.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(settings.getByText('Saved.', { exact: true })).toBeVisible();
       await settings.getByRole('button', { name: 'Close app settings' }).click();
       return reopenEventsAndWaitForQuery(page);
     }
@@ -2433,19 +2448,84 @@ test('reopening against an older API keeps the split draft without replaying it'
   expect(queries.slice(beforeReopen)).toHaveLength(1);
 });
 
-test('workflow event settings explain an outdated API without guessing retention', async ({ page }) => {
-  await setup(page);
-  await page.route('**/api/app-settings/workflow-events', (route) =>
-    route.fulfill({ json: { enabled: true, updatedAt: null, source: 'app-settings' } }),
-  );
-  await page.goto('/');
-  await authenticateIfNeeded(page);
-  await waitForDashboardReady(page);
+const zoneKey = 'rivet.workflow-events.timeZone';
+
+async function openMockEventSettings(page: Page, { outdated = false } = {}) {
+  await mockDashboardShell(page);
+  const writes = await mockEventSettings(page, outdated);
+  await openDashboard(page);
   const settings = await openEventSettings(page);
-  await expect(
-    settings.getByText('Event retention requires an updated API server. Update the server and reload Settings.'),
-  ).toBeVisible();
-  await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  const save = settings.getByRole('button', { name: 'Save', exact: true });
+  const zone = () => page.evaluate((key) => localStorage.getItem(key), zoneKey);
+  return { settings, save, zone, writes };
+}
+
+test('analytics time zone stays unsaved on Revert, failed Save and close', async ({ page }) => {
+  const { settings, save, zone } = await openMockEventSettings(page);
+  await chooseEventOption(page, 'Analytics time zone', 'UTC');
+  await expect(save).toBeEnabled();
+  expect(await zone()).toBeNull();
+  await settings.getByRole('button', { name: 'Revert', exact: true }).click();
+  await expect(settings.getByText('Automatic', { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  await chooseEventOption(page, 'Analytics time zone', 'UTC');
+  await settings.getByLabel('Days retained').fill('0');
+  await save.click();
+  await expect(settings.getByText(/Invalid retention/)).toBeVisible();
+  expect(await zone()).toBeNull();
+  await settings.getByRole('button', { name: 'Close app settings' }).click();
+  await expect(settings).toBeHidden();
+  const reopened = await openEventSettings(page);
+  await expect(reopened.getByText('Automatic', { exact: true })).toBeVisible();
+  await expect(reopened.getByLabel('Days retained')).toHaveValue('30');
+});
+
+test('analytics time zone retries a blocked browser write without resaving retention', async ({ page }) => {
+  const { settings, save, zone, writes } = await openMockEventSettings(page);
+  await settings.getByLabel('Days retained').fill('45');
+  await chooseEventOption(page, 'Analytics time zone', 'UTC');
+  await settings.getByRole('tab', { name: 'General' }).click();
+  await settings.getByRole('tab', { name: 'Workflow events' }).click();
+  await expect(eventSelectControl(page, 'Analytics time zone')).toContainText('UTC');
+  await page.evaluate((zoneKey) => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === zoneKey) {
+        Storage.prototype.setItem = original;
+        throw new DOMException('Storage blocked', 'SecurityError');
+      }
+      original.call(this, key, value);
+    };
+  }, zoneKey);
+  await save.click();
+  await expect(settings.getByText(/Server settings saved.*could not save the analytics time zone/)).toBeVisible();
+  expect(await zone()).toBeNull();
+  await save.click();
+  await expect(settings.getByText('Saved.', { exact: true })).toBeVisible();
+  expect(await zone()).toBe('UTC');
+  expect(writes).toEqual([{ enabled: true, retentionDays: 45 }]);
+});
+
+test('workflow event settings explain an outdated API and still allow local time zone changes', async ({ page }) => {
+  const { settings, save, zone, writes } = await openMockEventSettings(page, { outdated: true });
+  const warning = settings.getByRole('alert').filter({ hasText: /Event retention requires an updated API server/ });
+  await expect(warning).toBeVisible();
+  await expect(settings.getByLabel('Days retained')).toBeDisabled();
+  await chooseEventOption(page, 'Analytics time zone', 'UTC');
+  await save.click();
+  await expect(settings.getByText('Saved.', { exact: true })).toBeVisible();
+  await expect(warning).toBeVisible();
+  const picker = settings.getByRole('combobox', { name: 'Analytics time zone' });
+  await picker.press('ArrowDown');
+  await picker.press('Home');
+  await picker.press('Enter');
+  await expect(settings.getByText('Automatic', { exact: true })).toBeVisible();
+  await expect(settings.getByText('Saved.', { exact: true })).toBeHidden();
+  expect(await zone()).toBe('UTC');
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(await zone()).toBeNull();
+  expect(writes).toEqual([]);
 });
 
 test(

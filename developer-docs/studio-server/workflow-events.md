@@ -306,9 +306,17 @@ Use amber for warnings about stale data. The bar owns the shared action
 and status layout and disables Run and CSV for the duration of a run or export.
 
 **Settings → Workflow events → Analytics time zone** is a browser preference
-(`rivet.workflow-events.timeZone`). The picker stores a supported IANA name
-or UTC immediately, independently of recording and retention. Automatic clears
-the override. Unavailable storage or an unknown zone falls back to Automatic.
+(`rivet.workflow-events.timeZone`). Save stores the selected IANA name or UTC
+locally, or clears the override for Automatic. Switching Settings tabs keeps
+the draft. Revert restores the last saved values, and closing Settings discards
+unsaved changes. A zone-only save skips the server update. When recording or
+retention also changes, the server update must succeed before the local write.
+
+If server settings fail to load, keep recording and retention disabled and
+show the load error alongside them. The browser preference remains editable.
+If browser storage rejects a combined save after the server accepted its
+changes, keep the zone pending for retry without repeating the server write.
+Unavailable storage or an unknown zone falls back to Automatic on read.
 In that mode, inputs use browser time, result timestamps use UTC and splits
 use the query's own zone.
 
@@ -1194,6 +1202,9 @@ bars move with it. Save a grouped report with a hidden count and reordered
 columns, reload the dashboard and compare the restored table with the CSV.
 
 Playwright covers rendered interactions, submitted requests and downloads.
+For browser-only time zone changes, verify the stored preference and assert
+that no recording settings were written. For a combined save, fail the first
+preference write and verify that retrying sends no second server update.
 For a late read, hold the response until the replacement has completed.
 Synchronize on the request and visible result instead of relying on request numbers.
 Change the draft before testing saved-query restoration, move a column before
