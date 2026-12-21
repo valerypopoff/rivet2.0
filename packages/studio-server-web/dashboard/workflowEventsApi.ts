@@ -79,6 +79,7 @@ const schemas = {
     canBrowse: z.boolean(),
     canCombine: z.boolean().optional(),
     canAnalyze: z.boolean().optional(),
+    canUseVariables: z.boolean().optional(),
     canSplitByTime: z.boolean().optional(),
     retentionDays: z.number().int().min(1).max(3650),
   }),

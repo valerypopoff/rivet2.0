@@ -3,6 +3,7 @@ import {
   writeSavedWorkflowEventQueries,
 } from '../workflow-events/saved-queries.js';
 import { analysisRepository } from '../workflow-events/analytics-settings.js';
+import { eventVariablesRepository } from '../workflow-events/variables.js';
 import type { EventChart } from '@valerypopoff/rivet-studio-server-shared/workflow-events-charts.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
 import { disposeWorkflowEvents } from '../workflow-events/runtime.js';
@@ -1823,18 +1824,24 @@ test('a published dashboard binds dates to the selected output and protects save
         ['2026-09-02', '1'],
       ]);
       assert.deepEqual(partial.table.headers, ['Day (UTC)', 'Count']);
-      // Add one specific user to the returning population. The viewer never receives their ID.
+      // The published app follows changes to the list without receiving IDs or republishing.
+      const variableId = randomUUID();
+      const includeUsers = (value: string[]) =>
+        eventVariablesRepository.update(() => ({ variables: [{ id: variableId, name: 'Included users', value }] }));
+      await includeUsers(['secret-id-2']);
       await writeVisits({
         ...distinct,
         distinctHistory: {
           combinator: 'or',
-          rules: [{ kind: 'returning' }, { operator: 'eq', value: 'secret-id-2' }],
+          rules: [{ kind: 'returning' }, { operator: 'in', value: { variableId, type: 'string' } }],
         },
       });
       await checkTrend('Distinct · Data: user', 0, 2);
       const newDay = await read({ period: { ...period, from: '2026-09-02T00:00:00Z' } });
       assert.deepEqual(newDay.table.cells, [['2026-09-02', '2']]);
       assert.deepEqual(newDay.table.headers, partial.table.headers);
+      await includeUsers(['secret-id-2', 'secret-id-3']);
+      await checkTrend('Distinct · Data: user', 0, 3);
       await writeVisits(null);
       assert.equal((await post({})).status, 404);
     } finally {

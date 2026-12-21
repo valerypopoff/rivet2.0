@@ -292,6 +292,11 @@ App Settings keeps HTTP handlers, session projection, parser instances and
 compatibility exports in `routes/app-settings.ts`. The versioned repositories
 in `app-settings/settings-repository.ts` own validation and request snapshots.
 `app-settings/managed-settings-store.ts` persists revisioned rows in PostgreSQL.
+For changes that depend on another settings row, such as a saved query
+referencing a workflow event variable, validate the value returned by
+`readDependency()` and pass its revision guard to `update()`. PostgreSQL
+locks the affected rows in key order and checks their revisions in the same
+statement as the write. A conflict requires fresh validation.
 To test invalid stored data, write the row through the in-memory backend and
 let the repository read it.
 Ordinary settings changes cannot activate a different storage backend.

@@ -28,7 +28,10 @@ import type {
   WorkflowEventSettingsDraft,
 } from '../../studio-server-shared/app-settings-types';
 import { parseJsonResponse } from './apiRequest';
-import type { SavedWorkflowEventQueries } from '../../studio-server-shared/workflow-events-types';
+import type {
+  SavedWorkflowEventQueries,
+  WorkflowEventVariables,
+} from '../../studio-server-shared/workflow-events-types';
 import type { AnalysisLibrary } from '../../studio-server-shared/workflow-events-analytics';
 
 export type { PublishedExecutionSettings };
@@ -115,6 +118,9 @@ export const workflowEventSettingsResource = createAppSettingsResource<
 >('workflow-events');
 export const analysisLibraryResource = createAppSettingsResource<AnalysisLibrary, AnalysisLibrary>(
   'workflow-event-analytics',
+);
+export const eventVariablesResource = createAppSettingsResource<WorkflowEventVariables, WorkflowEventVariables>(
+  'workflow-event-variables',
 );
 export const savedCombineResource = createAppSettingsResource<
   import('../../studio-server-shared/workflow-events-combine').SavedCombineQueries,

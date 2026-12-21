@@ -2,6 +2,8 @@ import { eventViewQuery, useEventTimeView } from './workflowEventTimeZone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
+  isEventVariableRef,
+  visitEventRules,
   type EventLookback,
   type TypedField,
   type WorkflowEventQuery,
@@ -258,7 +260,12 @@ export function useWorkflowEventsController({
     // Honor mode switches on the same result, but never apply a different unsubmitted lookback.
     const last = draft.last && snapshot && !matchesApplied ? snapshot.last : draft.last;
     if (query) {
-      const restart = zoneChanged || last || query.outcomeView;
+      // A variable may have changed on another tab. Its old cursor belongs to the previous values.
+      let restart = !!(zoneChanged || last || query.outcomeView);
+      if (query.cursor)
+        visitEventRules(query.filter, ({ value }) => {
+          if (isEventVariableRef(value)) restart = true;
+        });
       const current = restart ? { ...freshQuery(query, last), cursor: undefined, outcomeView: undefined } : query;
       void run(current, { last, pages: restart ? [] : pages, discover: !!last || !discovery.lookup(query).sample });
     } else setError(desired.error);

@@ -8,6 +8,7 @@ import type {
 } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import {
   visitEventRules,
+  eventValueType,
   eventMetadataType,
   validRunResultCondition,
   maxCustomFields,
@@ -22,7 +23,7 @@ import {
   EventQueryError,
   portableString,
   eventFilterSchema,
-  eventOperand,
+  checkEventOperand,
   filterSchema,
   filterBudget,
   typedFieldSchema,
@@ -90,8 +91,7 @@ function completeSourceFields(source: CombineSource, query: CombineQuery) {
   const referenced: CombineField[] = [];
   function infer(field: CombineField, value: WorkflowEventRule['value']) {
     referenced.push(field);
-    const sample = Array.isArray(value) ? value[0] : value;
-    if (sample !== undefined) add(field, typeof sample as ScalarType);
+    if (value !== undefined) add(field, eventValueType(value));
   }
   visitEventRules(source.filter, (r) => infer(r.field, r.value));
   visitEventRules(query.filter, (r) => {
@@ -143,9 +143,9 @@ export function parseCombine(input: unknown): CombineQuery {
   const fieldTypes = new Map(q.sources.map((s) => [s.id, completeSourceFields(s, q)]));
   if (Buffer.byteLength(JSON.stringify(q)) > 65536) fail('Combine query exceeds 64 KiB.');
   function check(f: CombineField, rule: Omit<WorkflowEventRule, 'field'>, alias: string) {
-    eventOperand(rule.operator, rule.value);
-    if (rule.value === undefined) return;
-    const values = Array.isArray(rule.value) ? rule.value : [rule.value];
+    checkEventOperand(rule.operator, rule.value);
+    const { value } = rule;
+    if (value === undefined) return;
     const type =
       f.kind === 'metadata'
         ? eventMetadataType(f.name)
@@ -154,8 +154,8 @@ export function parseCombine(input: unknown): CombineQuery {
           : f.kind === 'time'
             ? 'string'
             : fieldTypes.get(alias)?.get(JSON.stringify(f));
-    if (type && values.some((v) => typeof v !== type)) fail('A condition has an incompatible value type.');
-    if (f.kind === 'metadata' && f.name === 'runResult' && !validRunResultCondition(rule.operator, values))
+    if (type && eventValueType(value) !== type) fail('A condition has an incompatible value type.');
+    if (f.kind === 'metadata' && f.name === 'runResult' && !validRunResultCondition(rule.operator, value))
       fail('Choose a valid run result.');
   }
   for (const s of q.sources) {

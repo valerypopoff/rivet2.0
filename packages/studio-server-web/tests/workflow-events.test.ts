@@ -937,8 +937,9 @@ function condition(operator: string, value: unknown, type = 'string', field = fi
 }
 
 test('the query builder submits typed values and drops stale values for presence checks', () => {
-  const saved = ['one,two', 'three\r\nfour', '"quoted"', '   ', '', 'plain'];
+  const saved = ['one,two', 'three\r\nfour', '"quoted"', '   ', '', ' padded ', 'plain'];
   const text = eventFilterListText(saved);
+  assert.deepEqual(parseEventFilterList('001, 002\n' + text, true), ['001', '002', ...saved]);
   assert.equal(text.split('\n').length, saved.length);
   const full = Array.from({ length: 100 }, (_, i) => String(i));
   for (const [operator, type, value, expected] of [

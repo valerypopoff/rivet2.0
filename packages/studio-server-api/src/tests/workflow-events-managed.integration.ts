@@ -55,7 +55,7 @@ import {
   configureAppSettingsBackendForTests,
   initializeAppSettingsRepositories,
 } from '../app-settings/settings-repository.js';
-import { PostgresAppSettingsBackend } from '../app-settings/managed-settings-store.js';
+import { PostgresAppSettingsBackend, type ManagedSettingsWrite } from '../app-settings/managed-settings-store.js';
 import { workflowEventSettingsRepository, writeWorkflowEventSettings } from '../workflow-events/settings.js';
 import { createServerWorkflowEventService, disposeWorkflowEvents } from '../workflow-events/runtime.js';
 import { verifyCombine } from './helpers/workflow-event-combine.js';
@@ -98,6 +98,54 @@ const range = () => ({
   to: new Date(Date.now() + 1000).toISOString(),
   mode: 'events' as const,
 });
+
+async function verifyVariableSaveConflicts(baseUrl: string, backend: PostgresAppSettingsBackend) {
+  const save = async (kind: string, body: unknown) => {
+    const url = baseUrl + '/api/app-settings/workflow-event-' + kind;
+    const current = await fetch(url);
+    const revision = current.headers.get('etag')!;
+    await current.arrayBuffer();
+    const response = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'If-Match': revision },
+      body: JSON.stringify(body),
+    });
+    await response.arrayBuffer();
+    return response.status;
+  };
+  const id = randomUUID();
+  const variables = [{ id, name: 'Players', value: ['001'] }];
+  const filter = { field: { kind: 'data', path: ['id'] }, operator: 'in', value: { variableId: id, type: 'string' } };
+  const definition = { query: { ...range(), filter }, source: '', projectId: '', columns: ['time'], fieldTypes: [] };
+  const queries = [{ id: randomUUID(), name: 'Visits', definition }];
+  // Commit a second replica's edit after validation but just before the first replica's write.
+  const write = backend.write.bind(backend);
+  async function interleave(kind: string, value: object) {
+    const row = (await backend.read('workflow event ' + kind))!;
+    mock.method(
+      backend,
+      'write',
+      async (input: ManagedSettingsWrite) => {
+        assert.ok(await write({ ...row, value: { ...row.value, ...value }, expectedRevision: row.revision }));
+        return write(input);
+      },
+      { times: 1 },
+    );
+  }
+  assert.equal(await save('variables', { variables }), 200);
+  await interleave('variables', { variables: [] });
+  assert.equal(
+    await save('queries', { queries }),
+    409,
+    'A concurrent deletion must prevent saving a dangling reference',
+  );
+  assert.equal(await save('variables', { variables }), 200);
+  await interleave('queries', { queries });
+  assert.equal(await save('variables', { variables: [] }), 409, 'A concurrent reference must prevent deletion');
+  assert.equal(await save('queries', { queries: [] }), 200);
+  assert.equal(await save('variables', { variables: [] }), 200);
+}
+
 function fixture(eventName?: string) {
   const input = GraphInputNodeImpl.create();
   input.data.id = 'data';
@@ -302,6 +350,7 @@ try {
   // Playwright pools connections across scenarios. Let the harness close them at
   // teardown so a new request cannot race the server's idle socket timer.
   http = await listenTestServer(createServer({ keepAliveTimeout: 0 }, app));
+  await verifyVariableSaveConflicts(http.baseUrl, settingsBackend);
   const { project, id } = fixture();
   const processor = new GraphProcessor(project, id, createBuiltInRegistry());
   const sink = createEditorWorkflowEventSink(new URL(http.baseUrl), headers);

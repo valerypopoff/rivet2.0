@@ -18,6 +18,7 @@ import {
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
 import { compileEventQuery } from './query.js';
+import { bindEventVariables } from './variables.js';
 import { checkEventRange, EventQueryError, parseEventQueryDefinition } from './query-definition.js';
 import { eventTimeSql } from './event-time-sql.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
@@ -337,7 +338,9 @@ export class WorkflowEventStore {
     };
   }
   async analyze(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
-    const query = compileAnalysis(parseAnalysis(input));
+    const parsed = parseAnalysis(input);
+    await bindEventVariables(parsed);
+    const query = compileAnalysis(parsed);
     const check = this.#readAccess(signal, verifyAvailable);
     return this.#read(signal, async (client) => {
       check();
@@ -351,6 +354,7 @@ export class WorkflowEventStore {
     const { parseCombine } = await import('./combine-definition.js');
     const { readCombine } = await import('./combine-read.js');
     const q = parseCombine(input);
+    await bindEventVariables(q);
     const check = this.#readAccess(signal, verifyAvailable);
     return this.#read(signal, (client) => readCombine(client, q, deadline, check));
   }
@@ -392,6 +396,7 @@ export class WorkflowEventStore {
   }
   async query(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventQueryResult> {
     const q = parseEventQueryDefinition(input);
+    await bindEventVariables(q);
     const check = this.#readAccess(signal, verifyAvailable);
     const result = await this.#read(signal, async (client) => {
       check();

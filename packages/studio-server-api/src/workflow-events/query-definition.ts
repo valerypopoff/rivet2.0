@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
+import type { AnalysisQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
+import type { CombineQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import {
   isWorkflowEventRange,
   isWorkflowEventPathSegment,
@@ -8,6 +10,12 @@ import {
   eventComparisonInputs,
   eventMetadataType,
   eventOperatorInputs,
+  eventValueType,
+  isEventVariableRef,
+  matchesEventVariable,
+  visitEventRules,
+  type EventVariableRef,
+  type WorkflowEventVariables,
   scalarTypes,
   maxHistoryDays,
   eventLookbackStart,
@@ -79,7 +87,11 @@ export const eventFieldSchema = z.union([
 ]);
 export const typedFieldSchema = z.strictObject({ field: eventFieldSchema, type: z.enum(scalarTypes) });
 
-const comparisonValue = z.union([scalar, z.array(scalar).min(1).max(100)]);
+export const eventLiteral = z.union([scalar, z.array(scalar).min(1).max(100)]);
+const comparisonValue = z.union([
+  eventLiteral,
+  z.strictObject({ variableId: z.string().uuid(), type: z.enum(scalarTypes) }),
+]);
 export const eventRuleSchema = z.strictObject({
   field: eventFieldSchema,
   operator: z.enum(Object.keys(eventOperatorInputs) as WorkflowEventRule['operator'][]),
@@ -117,8 +129,61 @@ export function filterBudget(complexityError: string, predicateError: string) {
   };
 }
 
-// Validate saved and executable conditions without building SQL or binding parameters.
+export type EventQueryDefinition = WorkflowEventQuery | AnalysisQuery | CombineQuery;
+type Operand = Pick<WorkflowEventRule, 'operator' | 'value'>;
+
+export function variableRules(query: EventQueryDefinition) {
+  const rules: { rule: Operand; ref: EventVariableRef }[] = [];
+  function collect(rule: Operand) {
+    if (isEventVariableRef(rule.value)) rules.push({ rule, ref: rule.value });
+  }
+  if (query.mode === 'analytics') visitEventRules(query.source.filter, collect);
+  else if (query.mode === 'combine') {
+    for (const source of query.sources) visitEventRules(source.filter, collect);
+    visitEventRules(query.filter, collect);
+  } else {
+    visitEventRules(query.filter, collect);
+    visitEventRules(query.distinctHistory, (rule) => {
+      if ('operator' in rule) collect(rule);
+    });
+  }
+  return rules;
+}
+
+export function checkVariableReferences(
+  rules: ReturnType<typeof variableRules>,
+  library: WorkflowEventVariables,
+  { bind, owner }: { bind?: boolean; owner?: string } = {},
+) {
+  let bytes = 0;
+  for (const { rule, ref } of rules) {
+    const value = library.variables.find((variable) => variable.id === ref.variableId)?.value;
+    if (value === undefined || !matchesEventVariable(value, ref.type, eventOperatorInputs[rule.operator] === 'list'))
+      throw new EventQueryError(
+        owner
+          ? `${owner} uses this variable. Update its condition before deleting the variable or changing its type.`
+          : 'A condition refers to a missing or incompatible variable. Check the field type and list operator.',
+      );
+    bytes += Buffer.byteLength(JSON.stringify(value));
+    if (bytes > 65536)
+      throw new EventQueryError(`${owner ?? 'This query'} exceeds the 64 KiB limit for variable values.`);
+    if (bind) rule.value = value;
+  }
+}
+
+// Saved rules keep references. SQL only accepts resolved literals.
+export function checkEventOperand(op: WorkflowEventRule['operator'], value: WorkflowEventRule['value']) {
+  if (!isEventVariableRef(value)) {
+    eventOperand(op, value);
+    return;
+  }
+  const kind = eventOperatorInputs[op];
+  if (kind === 'none' || ((kind === 'number' || kind === 'string') && kind !== value.type))
+    throw new EventQueryError('Choose a variable compatible with the operator.');
+}
+
 export function eventOperand(op: WorkflowEventRule['operator'], value: WorkflowEventRule['value']) {
+  if (isEventVariableRef(value)) throw new EventQueryError('Unresolved workflow event variable.');
   const kind = eventOperatorInputs[op];
   if (kind === 'none') {
     if (value !== undefined) throw new EventQueryError('This operator has no value.');
@@ -191,6 +256,9 @@ export function nodeQuery(input: Record<string, unknown>) {
     query.to = new Date(now).toISOString();
   }
   const scoped = scopeEventQuery(parseEventQueryDefinition({ ...query, mode }), { source, projectId });
+  visitQueryComparisons(scoped, ({ value }) => {
+    if (isEventVariableRef(value)) throw new EventQueryError('Use literal filter values in Query workflow events.');
+  });
   // Check the fixed definition once scoped, independent of page size and cursor.
   if (Buffer.byteLength(JSON.stringify({ ...scoped, cursor: undefined, limit: undefined })) > 65536)
     throw new EventQueryError('Workflow event query exceeds 64 KiB.');
@@ -256,15 +324,14 @@ export function parseEventQueryDefinition(input: unknown): WorkflowEventQuery {
   if (q.distinctHistory && (q.mode !== 'summary' || q.metric !== 'distinct'))
     throw new EventQueryError('Value conditions require a distinct count.');
   visitQueryComparisons(q, ({ field, operator, value }, distinct) => {
-    eventOperand(operator, value);
+    checkEventOperand(operator, value);
     if (field.kind !== 'metadata' || value === undefined) return;
-    const values = Array.isArray(value) ? value : [value];
-    if (field.name === 'runDurationMs' && values.some((v) => typeof v !== 'number'))
+    if (field.name === 'runDurationMs' && eventValueType(value) !== 'number')
       throw new EventQueryError('Run time conditions use numeric milliseconds.');
-    if (field.name === 'runResult' && !validRunResultCondition(operator, values))
+    if (field.name === 'runResult' && !validRunResultCondition(operator, value))
       throw new EventQueryError('Select a valid run result.');
-    if (distinct && values.some((v) => typeof v !== eventMetadataType(field.name)))
-      throw new EventQueryError('Choose a comparison value that matches the distinct field type.');
+    if ((distinct || isEventVariableRef(value)) && eventValueType(value) !== eventMetadataType(field.name))
+      throw new EventQueryError('Choose a comparison value that matches the field type.');
   });
   if (q.mode === 'summary' && q.cursor) throw new EventQueryError('Summary queries do not use event cursors.');
   return q;

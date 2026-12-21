@@ -2,6 +2,7 @@ import equal from 'fast-deep-equal';
 import {
   eventBucketUnits,
   eventPeriodUnits,
+  isEventVariableRef,
   type EventLookback,
   type TypedField,
   visitEventRules,
@@ -57,6 +58,7 @@ export function restoreNodeQuery(text: string) {
     throw new Error('Unsupported query settings.');
   const types = new Map<string, TypedField>();
   visitEventRules(filter, (rule) => {
+    if (isEventVariableRef(rule.value)) throw new Error('Use literal filter values in Query workflow events.');
     if (rule.field.kind !== 'data') return;
     const key = encodeEventField(rule.field);
     const value = Array.isArray(rule.value) ? rule.value[0] : rule.value;

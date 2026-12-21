@@ -1,7 +1,12 @@
 import Button from '@atlaskit/button';
 import type { CombineField } from '../../studio-server-shared/workflow-events-combine';
-import { useMemo, useState } from 'react';
-import { WORKFLOW_EVENT_RUN_RESULT_LABELS } from '../../studio-server-shared/workflow-events-types';
+import { createContext, useContext, useMemo, useState } from 'react';
+import {
+  matchesEventVariable,
+  isEventVariableRef,
+  WORKFLOW_EVENT_RUN_RESULT_LABELS,
+  type WorkflowEventVariable,
+} from '../../studio-server-shared/workflow-events-types';
 import {
   toFlatOptionArray,
   type ActionProps,
@@ -23,8 +28,42 @@ import {
 } from './workflowEventConditions';
 
 const runOutcomes = Object.entries(WORKFLOW_EVENT_RUN_RESULT_LABELS).map(([name, label]) => ({ name, label }));
+export const EventVariablesContext = createContext<WorkflowEventVariable[]>([]);
+
 export function EventValueEditor(props: ValueEditorProps) {
-  return props.type === 'textarea' ? <EventListEditor key={props.field} {...props} /> : <ValueEditor {...props} />;
+  const variables = useContext(EventVariablesContext);
+  const list = props.type === 'textarea';
+  if (!list && props.type !== 'text') return <ValueEditor {...props} />;
+  const reference = isEventVariableRef(props.value) ? props.value : undefined;
+  const available = variables.filter(({ value }) => matchesEventVariable(value, props.fieldData.type, list));
+  // Keep the literal in the same position when variable discovery finishes mid-edit.
+  return (
+    <>
+      {(available.length > 0 || reference) && (
+        <WorkflowEventSelect
+          label="Condition value source"
+          className={reference ? 'rule-value workflow-event-variable' : 'workflow-event-literal'}
+          value={reference?.variableId ?? ''}
+          placeholder="Variable unavailable"
+          options={[{ value: '', label: 'Literal' }, ...available.map(({ id, name }) => ({ value: id, label: name }))]}
+          formatOptionLabel={({ value, label }, { context }) =>
+            context === 'menu' && value && label === 'Literal' ? (
+              <>
+                <code>{label}</code> (variable)
+              </>
+            ) : (
+              label
+            )
+          }
+          onChange={(variableId) => props.handleOnChange(variableId ? { variableId, type: props.fieldData.type } : '')}
+          disabled={props.disabled}
+          menuMinWidth={220}
+          searchable
+        />
+      )}
+      {!reference && (list ? <EventListEditor key={props.field} {...props} /> : <ValueEditor {...props} />)}
+    </>
+  );
 }
 
 function EventListEditor(props: ValueEditorProps) {

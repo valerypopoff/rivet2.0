@@ -5,6 +5,7 @@ import type { CombineQuery } from '../../studio-server-shared/workflow-events-co
 import type { AnalysisLibrary, AnalysisQuery, NamedEntity } from '../../studio-server-shared/workflow-events-analytics';
 import type {
   SavedWorkflowEventQueries,
+  WorkflowEventVariables,
   WorkflowEventQuery,
   WorkflowEventRow,
 } from '../../studio-server-shared/workflow-events-types';
@@ -91,6 +92,7 @@ async function setup(page: Page, { combine = false, rows = [row], analytics = fa
         canRecord: false,
         canCombine: combine,
         canAnalyze: analytics,
+        canUseVariables: true,
         canSplitByTime: true,
         retentionDays: 30,
       },
@@ -100,6 +102,9 @@ async function setup(page: Page, { combine = false, rows = [row], analytics = fa
     await page.route('**/api/app-settings/workflow-event-combinations', (route) =>
       route.fulfill({ headers: { etag: '"empty"' }, json: { queries: [] } }),
     );
+  await page.route('**/api/app-settings/workflow-event-variables', (route) =>
+    route.fulfill({ headers: { etag: '"empty"' }, json: { variables: [] } }),
+  );
   let saved: SavedWorkflowEventQueries = { queries: [] };
   let revision = 0;
   await page.route('**/api/app-settings/workflow-event-queries', (route) => {
@@ -2766,6 +2771,219 @@ test('distinct conditions follow the selected field and use only the active hist
     ],
   });
 });
+
+test('late variable discovery preserves focus while editing a literal', async ({ page }) => {
+  await setup(page);
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/app-settings/workflow-event-variables', async (route) => {
+    await release.promise;
+    await route.fulfill({
+      headers: { etag: '"variables"' },
+      json: { variables: [{ id: '31227504-0216-4aa8-903b-0dcbeddbe78e', name: 'Literal', value: '001' }] },
+    });
+  });
+  await open(page);
+  const text = page.getByRole('textbox', { name: 'Value', exact: true });
+  try {
+    await page.getByRole('button', { name: '+ Rule', exact: true }).click();
+    await chooseEventOption(page, 'Field', 'Data: text');
+    await text.fill('001');
+  } finally {
+    release.resolve();
+  }
+  await expect(eventSelectControl(page, 'Condition value source')).toContainText('Literal');
+  await expect(text).toBeFocused();
+  await expect(text).toHaveValue('001');
+  await eventSelectControl(page, 'Condition value source').click();
+  await page.locator('.workflow-event-select__option').filter({ hasText: 'Literal (variable)' }).click();
+  await expect(text).toHaveCount(0);
+});
+
+test('a concurrent deletion of the last variable leaves the draft recoverable under a new ID', async ({ page }) => {
+  await setup(page);
+  const id = crypto.randomUUID();
+  let library: WorkflowEventVariables = { variables: [{ id, name: 'Players', value: ['001'] }] };
+  await page.route('**/api/app-settings/workflow-event-variables', (route) => {
+    if (route.request().method() === 'PATCH') {
+      if (library.variables.length) {
+        library = { variables: [] };
+        return route.fulfill({ status: 409, json: { error: 'Conflict' } });
+      }
+      library = route.request().postDataJSON();
+    }
+    return route.fulfill({ headers: { etag: library.variables.length ? '"original"' : '"empty"' }, json: library });
+  });
+  await open(page);
+  await page.getByRole('button', { name: 'Variables', exact: true }).click();
+  await page.getByLabel('Values', { exact: true }).fill('002, 003');
+  await page.getByRole('button', { name: 'Update variable' }).click();
+  await expect(page.getByRole('alert')).toContainText('deleted in another session');
+  await expect(page.getByRole('button', { name: 'Delete variable' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Keep draft as new' }).click();
+  await page.getByRole('button', { name: 'Save variable' }).click();
+  await expect(page.getByText('Variables saved.')).toBeVisible();
+  expect(library.variables).toEqual([{ id: expect.any(String), name: 'Players', value: ['002', '003'] }]);
+  expect(library.variables[0]!.id).not.toBe(id);
+});
+
+test('large variable libraries remain searchable and editable on narrow screens', async ({ page }) => {
+  await setup(page);
+  const variables = Array.from({ length: 100 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    name: i === 99 ? 'Test players ' + 'A'.repeat(80) : 'Team ' + i,
+    value: ['001', '002'],
+  }));
+  await page.route('**/api/app-settings/workflow-event-variables', (route) =>
+    route.fulfill({ headers: { etag: '"variables"' }, json: { variables } }),
+  );
+  await open(page);
+  await page.getByRole('button', { name: 'Variables', exact: true }).click();
+  const modal = page.getByTestId('workflow-events-modal');
+  const search = modal.getByRole('searchbox', { name: 'Find a variable' });
+  await expect(modal.getByRole('button', { name: /Team 0/ })).toHaveAttribute('aria-pressed', 'true');
+  await search.fill('TEST');
+  await expect(modal.getByRole('button', { name: /Team 0/ })).toHaveCount(0);
+  const selected = modal.getByRole('button', { name: /^Test players/ });
+  await expect(selected).toHaveAttribute('title', variables[99]!.name);
+  await selected.click();
+  await expect(modal.getByLabel('Variable name')).toHaveValue(variables[99]!.name);
+  await page.setViewportSize({ width: 390, height: 820 });
+  await search.clear();
+  await expect(selected).toBeInViewport({ ratio: 0.95 });
+  expect(
+    await modal.locator('.workflow-events-content').evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  const values = modal.getByRole('textbox', { name: 'Values', exact: true });
+  await values.fill('003');
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  await page.getByRole('button', { name: 'Variables', exact: true }).click();
+  await expect(values).toHaveValue('003');
+});
+
+test('typed variables follow the field and operator across event and value conditions', async ({ page }) => {
+  await setupAnalytics(page);
+  let library: WorkflowEventVariables = { variables: [] };
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/app-settings/workflow-event-variables', async (route) => {
+    if (route.request().method() === 'PATCH') {
+      await release.promise;
+      library = route.request().postDataJSON();
+    }
+    return route.fulfill({ headers: { etag: '"variables"' }, json: library });
+  });
+  await open(page);
+  const variables = page.getByRole('button', { name: 'Variables', exact: true });
+  await variables.click();
+  await page.getByLabel('Variable name').fill('Test players');
+  const value = page.getByRole('textbox', { name: 'Value', exact: true });
+  const values = page.getByRole('textbox', { name: 'Values', exact: true });
+  await value.fill('001,002');
+  await chooseEventOption(page, 'Variable type', 'String list');
+  await expect(values).toHaveValue('"001,002"');
+  await chooseEventOption(page, 'Variable type', 'String');
+  await expect(value).toHaveValue('001,002');
+  await chooseEventOption(page, 'Variable type', 'Number list');
+  await values.fill('1, 2\n3');
+  try {
+    await page.getByRole('button', { name: 'Save variable' }).click();
+    await expect(page.getByRole('button', { name: 'Events mode' })).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByText('Variables saved.')).toBeVisible();
+  expect(library.variables[0]!.value).toEqual([1, 2, 3]);
+  const ref = { variableId: library.variables[0]!.id, type: 'number' };
+  await page.getByRole('button', { name: 'New variable' }).click();
+  await expect(page.getByLabel('Variable name')).toBeFocused();
+  await page.getByLabel('Variable name').fill('Threshold');
+  await chooseEventOption(page, 'Variable type', 'Number');
+  await page.getByLabel('Value', { exact: true }).fill('0');
+  await page.getByRole('button', { name: 'Save variable' }).click();
+  await expect(page.getByText('Variables saved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  const source = 'Condition value source';
+  const conditions = page.getByRole('region', { name: 'Event conditions', exact: true });
+  await conditions.getByRole('button', { name: '+ Rule' }).click();
+  await chooseEventOption(page, 'Field', 'Data: user_id');
+  await chooseEventOption(page, 'Operator', 'is not one of');
+  await chooseEventOption(page, source, 'Test players');
+  expect((await submitQuery(page)).filter).toMatchObject({ rules: [{ operator: 'notIn', value: ref }] });
+  await openAnalytics(page);
+  await expect(eventSelectControl(page, source)).toContainText('Test players');
+  await page.getByRole('button', { name: 'Events mode' }).click();
+  await chooseEventOption(page, 'Operator', 'greater than');
+  await chooseEventOption(page, source, 'Threshold');
+  expect((await submitQuery(page)).filter).toMatchObject({
+    rules: [{ operator: 'gt', value: { variableId: library.variables[1]!.id, type: 'number' } }],
+  });
+  const panel = await addUserIdCondition(page);
+  await chooseEventOption(page, 'Value operator', 'is one of');
+  await chooseEventOption(page, source, 'Test players', panel);
+  expect(await submitQuery(page)).toHaveProperty('distinctHistory', { operator: 'in', value: ref });
+  await chooseEventOption(page, source, 'Literal', panel);
+  await expect(panel.locator('textarea')).toHaveValue('');
+});
+
+test(
+  'saved queries and dashboard reads follow renamed variables without exposing their values',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    await setupManaged(
+      page,
+      'workflow-events/capabilities',
+      'workflow-events/query',
+      'app-settings/workflow-event-variables',
+      'app-settings/workflow-event-queries',
+    );
+    await open(page);
+    const variables = page.getByRole('button', { name: 'Variables', exact: true });
+    await variables.click();
+    const name = page.getByLabel('Variable name');
+    const values = page.getByRole('textbox', { name: 'Values', exact: true });
+    await name.fill('Projects');
+    await chooseEventOption(page, 'Variable type', 'String list');
+    await values.fill('game\nprivate-id');
+    await page.getByRole('button', { name: 'Save variable' }).click();
+    await expect(page.getByText('Variables saved.')).toBeVisible();
+    await page.getByRole('button', { name: 'Events mode' }).click();
+    await page.getByLabel('Event name', { exact: true }).fill('continuation');
+    await page.getByRole('button', { name: '+ Rule', exact: true }).click();
+    await chooseEventOption(page, 'Field', 'projectId');
+    await chooseEventOption(page, 'Operator', 'is one of');
+    await chooseEventOption(page, 'Condition value source', 'Projects');
+    await page.getByRole('button', { name: 'Summary', exact: true }).click();
+    await submitQuery(page);
+    await expect(page.getByRole('cell', { name: '5', exact: true })).toBeVisible();
+    const queryName = 'Filtered projects';
+    await page.getByLabel('Query name', { exact: true }).fill(queryName);
+    await page.getByRole('button', { name: 'Save query', exact: true }).click();
+    await expect(page.getByText('Saved queries updated.')).toBeVisible();
+    const preview = () => dashboardPreview(page, queryName, 'query', 'eventTable');
+    const before = await preview();
+    expect(before.table.cells[0][1]).toBe('5');
+    expect(JSON.stringify(before)).not.toContain('private-id');
+
+    await variables.click();
+    await page.getByRole('button', { name: 'Delete variable' }).click();
+    await expect(page.getByRole('alert')).toContainText(queryName);
+    await name.fill('Test projects');
+    await values.fill('private-id');
+    await page.getByRole('button', { name: 'Update variable' }).click();
+    await expect(page.getByText('Variables saved.')).toBeVisible();
+    expect((await preview()).table.cells[0][1]).toBe('0');
+    await open(page);
+    await chooseEventOption(page, 'Saved queries', queryName);
+    await expect(eventSelectControl(page, 'Condition value source')).toContainText('Test projects');
+    await submitQuery(page);
+    await expect(page.getByRole('cell', { name: '0', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete saved query' }).click();
+    await expect(page.getByText('Saved queries updated.')).toBeVisible();
+    await variables.click();
+    await page.getByRole('button', { name: /Test projects/ }).click();
+    await page.getByRole('button', { name: 'Delete variable' }).click();
+    await expect(page.getByText('Variables saved.')).toBeVisible();
+  },
+);
 
 test('value operators follow the distinct field type and preserve literal commas', async ({ page }) => {
   await setup(page);

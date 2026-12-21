@@ -1,7 +1,11 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { AnalysisLibrary } from '@valerypopoff/rivet-studio-server-shared/workflow-events-analytics.js';
-import { eventMetadataType, visitEventRules } from '../../../studio-server-shared/workflow-events-types.js';
+import {
+  eventMetadataType,
+  eventValueType,
+  visitEventRules,
+} from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { analysisColumnsSchema, parseAnalysis } from './analytics.js';
 import { EventQueryError, portableString, savedLookback, typedFieldSchema } from './query-definition.js';
@@ -50,10 +54,9 @@ export function parseAnalysisLibrary(input: unknown): AnalysisLibrary {
       if (query.breakdown?.kind === 'data' && !types.has(JSON.stringify(query.breakdown)))
         throw new EventQueryError('Include the breakdown field in the saved report.');
       visitEventRules(query.source.filter, (rule) => {
-        const value = Array.isArray(rule.value) ? rule.value[0] : rule.value;
         const type =
           rule.field.kind === 'metadata' ? eventMetadataType(rule.field.name) : types.get(JSON.stringify(rule.field));
-        if (!type || (value !== undefined && typeof value !== type))
+        if (!type || (rule.value !== undefined && eventValueType(rule.value) !== type))
           throw new EventQueryError('Saved field types must match report conditions.');
       });
       if (query.input?.field.kind === 'data' && types.get(JSON.stringify(query.input.field)) !== query.input.type)

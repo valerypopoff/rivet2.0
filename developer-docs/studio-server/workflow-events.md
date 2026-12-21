@@ -452,6 +452,65 @@ quarter-hour ticks per hour and one extra date for skipped civil days. Summary
 flags truncation and refuses partial CSV. Analytics rejects oversized
 reports. Select a coarser unit or a shorter range to fit.
 
+### Reusable condition variables
+
+**Workflow events → Variables** opens the first saved variable, or a blank
+editor for an empty library. Select a row to edit it or click **+ New**.
+Enter a name, choose **String**, **Number**, **Boolean** or a list of one of
+those types, then click **Save variable**. Edits take effect on the next
+query or report run, including in web apps. Variables are visible to server
+operators. Keep secrets out of this library.
+
+The list and condition pickers show variable names as saved. The menu marks
+a variable named `Literal` with `(variable)` to distinguish it from manual entry. The
+list also shows each type and the number of items in a list variable.
+With eight or more entries, **Find a variable** filters by name. The list
+scrolls independently beside the editor and moves above it on narrow screens.
+
+For example, save a **String list** called `Test players` with one ID per line.
+In **Event conditions**, select `Data: thread › userId`, choose **is not one
+of**, then open **Literal** and pick `Test players`. This excludes the same
+players across multiple queries. Use strings for IDs with leading zeros or
+integers outside JavaScript's safe range. Lists also accept commas. Unquoted
+items in the variable editor are trimmed. Put a JSON string on its own line
+to preserve commas, line breaks, surrounding whitespace or an empty string.
+Changing a scalar to a list keeps it as one item. Changing a list to a
+scalar uses its first item. Changes stay in the editor until you save.
+
+The **Literal** menu appears when a saved variable matches the field and
+operator. **Is one of** and **is not one of** accept lists. Other comparison
+operators take a scalar. The same picker works in Summary **Value conditions**,
+Entity analytics and Combine source and result conditions. Run result keeps
+its fixed choices. Appearance periods and presence checks have no variable
+picker. Query workflow events nodes keep their existing JSON inputs and
+interpolation.
+
+Servers advertise `canUseVariables`. The operator resource
+`/api/app-settings/workflow-event-variables` uses the `workflow event variables`
+managed settings domain with ETag and If-Match. Each entry has a stable UUID,
+a case-insensitively unique name and a typed JSON value. The library accepts
+100 entries within 256 KiB. A list has 1–100 elements. Each variable and
+the combined values referenced by a single query must fit within 64 KiB.
+
+A rule stores `value: { variableId, type }` with the expected scalar type.
+The operator determines whether a list is required. Existing literal rules
+retain their format. Renaming preserves references. To delete a variable or
+change its type, first update the conditions in each saved query or report
+using it. A rejected edit identifies a dependent query or report by name.
+Concurrent changes to either side of a reference can return HTTP 409. Review
+the latest settings before retrying. Select a changed variable again to
+reload it. If another operator edited or deleted it, **Keep draft as new**
+preserves the local name, type and values for a separate save with a new ID.
+Give the draft a unique name before saving it.
+
+The query parser owns traversal and type checks for references in event,
+distinct value, report and Combine conditions. On each execution the store
+resolves them against one library revision on a freshly parsed query.
+Missing or incompatible variables fail the query before SQL construction
+and cursor validation. Literal-only reads skip the library. Web app tables
+and charts use the same path on refresh. Their
+responses contain only the requested projection and omit variable definitions.
+
 ### Distinct value conditions
 
 In **Summary → Count distinct values**, selecting a field reveals the
@@ -1272,6 +1331,16 @@ Use `eventTimeView` for explicit zones. Check that repeated hours have
 distinct offsets and that table and chart labels agree even when two
 measurements differ by one microsecond.
 
+For variable coverage, use the typed picker, large library and delayed library
+cases in `workflow-events.spec.ts`. Clearing a search should reveal the
+selected row. The literal editor must keep focus when the picker appears.
+Run `test:workflow-events-managed --browser` against a local dashboard.
+The PostgreSQL checks interleave a query save with a variable deletion in
+both orders. The stale write must fail. The browser case saves a list and
+query, checks that deletion is blocked and edits the name and values. It
+then reloads the query and compares it with the dashboard projection. Check
+both the resulting count and the absence of unselected IDs in the response.
+
 ### Field discovery test plan
 
 | Exercise | Expected behavior |
@@ -1355,9 +1424,10 @@ exclusive end is outside the range.
   the saved filters, one in a different project and one via another source.
   The chart counts zero returning users on day one and one on day two.
   Moving the table's start one minute past the first visit makes that player
-  returning on both days. Adding an OR comparison for a second user must
-  update both published components to two on day two. Check every successful
-  response for unselected IDs, including the literal used in that comparison.
+  returning on both days. Adding an OR comparison with a list variable for
+  a second user updates both components to two on day two. Adding a third
+  user to that list updates the chart without republishing. Check every
+  successful response for unselected IDs, including the values in that list.
   Reject viewer overrides to the split, value conditions, source or columns.
 
 Open Chart on a multi-page Events result. Verify one Summary request with

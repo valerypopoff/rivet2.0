@@ -87,15 +87,36 @@ export const eventOperatorInputs = {
   isNull: 'none',
   notNull: 'none',
 } as const;
+type EventScalar = string | number | boolean;
+export type EventLiteral = EventScalar | EventScalar[];
+export type WorkflowEventVariable = { id: string; name: string; value: EventLiteral };
+export type WorkflowEventVariables = { variables: WorkflowEventVariable[] };
+// Keep the expected type in saved rules so a changed or missing variable never reinterprets a field.
+export type EventVariableRef = { variableId: string; type: ScalarType };
+
+export function isEventVariableRef(value: unknown): value is EventVariableRef {
+  return !!value && typeof value === 'object' && 'variableId' in value && 'type' in value;
+}
+
+export function eventValueType(value: EventLiteral | EventVariableRef): ScalarType {
+  return isEventVariableRef(value) ? value.type : (typeof (Array.isArray(value) ? value[0] : value) as ScalarType);
+}
+
+export function matchesEventVariable(value: EventLiteral, type: unknown, list: boolean) {
+  return Array.isArray(value) === list && eventValueType(value) === type;
+}
+
 export type WorkflowEventRule<F = WorkflowEventField> = {
   field: F;
   operator: keyof typeof eventOperatorInputs;
-  value?: string | number | boolean | Array<string | number | boolean>;
+  value?: EventLiteral | EventVariableRef;
 };
 export function validRunResultCondition(
   operator: WorkflowEventRule['operator'],
-  values: (string | number | boolean)[],
+  value: EventLiteral | EventVariableRef,
 ) {
+  if (isEventVariableRef(value)) return false;
+  const values = Array.isArray(value) ? value : [value];
   return (
     ['eq', 'neq', 'in', 'notIn'].includes(operator) &&
     values.every((v) => Object.hasOwn(WORKFLOW_EVENT_RUN_RESULT_LABELS, String(v)))
@@ -184,6 +205,7 @@ export type WorkflowEventCapabilities = {
   canBrowse: boolean;
   canCombine?: boolean;
   canAnalyze?: boolean;
+  canUseVariables?: boolean;
   canSplitByTime?: boolean;
   retentionDays: number;
 };
