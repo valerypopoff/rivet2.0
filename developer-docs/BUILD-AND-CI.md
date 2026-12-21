@@ -1668,6 +1668,10 @@ support for running the node. For example, Core exposes the workflow event
 reader API and Studio Server supplies the reader. Desktop and App Executor
 can recognize the node without gaining access to event storage.
 
+For web app changes, check where the renderer runs. A fix to shared Core
+styles can affect the Node host and Desktop preview without affecting the
+execution sidecar. Workflow events dashboard controls ship with Studio Server.
+
 | Release track | What to update and verify |
 | --- | --- |
 | Public npm packages | Keep Core, Node, Evaluations and CLI on the same major-2 semver. Match `RIVET_CLI_VERSION` in the [CLI Dockerfile](../packages/cli/Dockerfile). Run `yarn check:npm-publish-versions`. |
