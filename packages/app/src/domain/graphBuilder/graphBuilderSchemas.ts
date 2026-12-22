@@ -32,15 +32,61 @@ const virtualDocumentPathSchema = z
   .refine((value) => value.trim() === value, 'Virtual document paths must not have surrounding whitespace')
   .refine(isNormalizedGraphBuilderVirtualDocumentPath, 'Virtual document paths must be normalized relative paths');
 
+// Keep the parser's diagnostic local to this validation path. Raw Zod messages
+// can contain model-controlled keys or values and must never reach a retry.
+const diffRepair = Symbol('diffRepair');
+
 function validateStandardUnifiedDiff(value: string, context: z.RefinementCtx): void {
   try {
     parseGraphBuilderUnifiedDiff(value);
   } catch (error) {
-    context.addIssue({
-      code: 'custom',
-      message: error instanceof GraphBuilderUnifiedDiffError ? error.message : 'Unified diff could not be validated.',
-    });
+    if (!(error instanceof GraphBuilderUnifiedDiffError)) throw error;
+    context.addIssue({ code: 'custom', message: error.message, params: { [diffRepair]: error } });
   }
+}
+
+function getGraphBuilderDiffRepair(error: unknown): Pick<GraphDiagnostic, 'ruleId' | 'message'> | undefined {
+  if (!(error instanceof z.ZodError)) return undefined;
+  const issue = error.issues.find(({ path }) => path.length === 1 && path[0] === 'unifiedDiff');
+  if (!issue) return undefined;
+  const diff = issue.code === 'custom' && issue.params && Reflect.get(issue.params, diffRepair);
+  if (diff instanceof GraphBuilderUnifiedDiffError) return { ruleId: diff.ruleId, message: diff.message };
+  return {
+    ruleId: 'invalid-unified-diff',
+    message: 'Provide unifiedDiff as one non-empty string with a single file header pair and exact hunks.',
+  };
+}
+
+// Only schema-owned field names and limits are safe to return to the model.
+// Never forward raw provider errors, unknown keys, or submitted values.
+export function getGraphBuilderDecisionRepair(error: unknown): Pick<GraphDiagnostic, 'ruleId' | 'message'> {
+  const diff = getGraphBuilderDiffRepair(error);
+  if (diff) return diff;
+  const issue = error instanceof z.ZodError ? error.issues[0] : undefined;
+  const invalid = (message: string) => ({ ruleId: 'invalid-policy-decision', message });
+  if (!issue) return invalid('Return exactly one JSON decision using the listed fields and types.');
+  const [root, index, key] = issue.path;
+  const read = root === 'requests' && typeof index === 'number';
+  const field = read ? key : root;
+  const location = read ? `requests[${index}]` : 'decision';
+  if (field === 'type') {
+    const types = read ? GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES : GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES;
+    return invalid(`Choose one ${location}.type from ${Object.values(types).join(', ')}.`);
+  }
+  if (issue.code === 'unrecognized_keys') return invalid(`Remove unlisted fields from ${location}.`);
+  const schema = read ? graphBuilderTransactionalReadRequestSchema : graphBuilderTransactionalDecisionSchema;
+  if (typeof field !== 'string' || !schema.options.some((option) => Object.hasOwn(option.shape, field))) {
+    if (read && issue.code === 'custom') return invalid(`Remove the duplicate request at ${location}.`);
+    return invalid(`Check ${location} against its required fields and types.`);
+  }
+  const name = location + '.' + field;
+  if (issue.code === 'too_big')
+    return invalid(`Reduce ${name} to at most ${issue.maximum}. Split larger batches across turns.`);
+  if (issue.code === 'too_small') return invalid(`Provide at least ${issue.minimum} for ${name}.`);
+  if (issue.code === 'invalid_type') return invalid(`Supply ${name} as ${issue.expected}.`);
+  if (field === 'authoringChoiceIds' || field === 'authoringSettings')
+    return invalid(`Check ${name}. Use unique choices and exactly one choice with nonempty authoringSettings.`);
+  return invalid(`Check the format and allowed values of ${name}.`);
 }
 
 const graphBuilderUnifiedDiffSchema = z
@@ -413,26 +459,93 @@ export type GraphBuilderReadResult = z.infer<typeof graphBuilderReadResultSchema
 
 export const GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES = {
   requestContext: 'request-context',
+  compose: 'compose',
+  repairCompose: 'repair-compose',
   applyPatch: 'apply-patch',
   replaceDocument: 'replace-document',
+  createGraphs: 'create-graphs',
+  discardCreatedGraphs: 'discard-created-graphs',
   ready: 'ready',
   noChange: 'no-change',
   clarify: 'clarify',
   cannotComplete: 'cannot-complete',
 } as const;
 
+// Graph-local node IDs are shared with virtual documents. Numeric port references
+// select a zero-based port on the configured instance (e.g. Match case rows).
+const composePort = z.union([boundedIdentifierSchema, z.number().int().nonnegative().max(127)]);
+const composeConnection = z.tuple([boundedIdentifierSchema, composePort, boundedIdentifierSchema, composePort]);
+const composeNode = z.strictObject({
+  id: boundedIdentifierSchema,
+  type: boundedIdentifierSchema,
+  title: z.string().max(GRAPH_BUILDER_LIMITS.maxStringLength).optional(),
+  settings: portableJsonObjectSchema.optional(),
+  call: boundedIdentifierSchema.optional(),
+});
+const composeGraph = z.strictObject({
+  target: boundedIdentifierSchema,
+  name: z.string().trim().min(1).max(128).optional(),
+  nodes: z.array(composeNode).max(GRAPH_BUILDER_LIMITS.maxArrayItems),
+  connections: z.array(composeConnection).max(GRAPH_BUILDER_LIMITS.maxArrayItems),
+});
+export const composeDecisionSchema = z.strictObject({
+  type: z.literal('compose'),
+  baseRevision: z.number().int().safe().nonnegative(),
+  graphs: z.array(composeGraph).min(1).max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft),
+  complete: z.boolean().optional(),
+});
+export type ComposeDecision = z.infer<typeof composeDecisionSchema>;
+
+const repairCompositionSchema = z.strictObject({
+  type: z.literal('repair-compose'),
+  baseRevision: z.number().int().safe().nonnegative(),
+  patchId: boundedIdentifierSchema,
+  target: boundedIdentifierSchema,
+  replacement: z.union([
+    composeNode,
+    z.strictObject({
+      index: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(GRAPH_BUILDER_LIMITS.maxArrayItems - 1),
+      connection: composeConnection,
+    }),
+  ]),
+  complete: z.boolean().optional(),
+});
+export type CompositionEdit = ComposeDecision | z.infer<typeof repairCompositionSchema>;
+
 const applyPatchDecisionSchema = z.strictObject({
   type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.applyPatch),
+  complete: z.boolean().optional(),
   baseRevision: z.number().int().safe().nonnegative(),
   unifiedDiff: graphBuilderUnifiedDiffSchema,
   summary: boundedTextSchema(GRAPH_BUILDER_LIMITS.maxSummaryLength).optional(),
 });
 const replaceDocumentDecisionSchema = z.strictObject({
   type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.replaceDocument),
+  complete: z.boolean().optional(),
   baseRevision: z.number().int().safe().nonnegative(),
   path: virtualDocumentPathSchema,
   content: z.string().min(1).max(GRAPH_BUILDER_LIMITS.maxPortableBytes),
   summary: boundedTextSchema(GRAPH_BUILDER_LIMITS.maxSummaryLength).optional(),
+});
+const createGraphsDecisionSchema = z.strictObject({
+  type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.createGraphs),
+  baseRevision: z.number().int().safe().nonnegative(),
+  names: z
+    .array(z.string().trim().min(1).max(128))
+    .min(1)
+    .max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft - 1),
+});
+const discardCreatedGraphsDecisionSchema = z.strictObject({
+  type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.discardCreatedGraphs),
+  baseRevision: z.number().int().safe().nonnegative(),
+  graphIds: z
+    .array(boundedIdentifierSchema)
+    .min(1)
+    .max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft - 1),
 });
 const readyDecisionSchema = z.strictObject({
   type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.ready),
@@ -483,8 +596,12 @@ export const graphBuilderTransactionalDecisionSchema = z
         .min(1)
         .max(GRAPH_BUILDER_LIMITS.maxDecisionRequests),
     }),
+    composeDecisionSchema,
+    repairCompositionSchema,
     applyPatchDecisionSchema,
     replaceDocumentDecisionSchema,
+    createGraphsDecisionSchema,
+    discardCreatedGraphsDecisionSchema,
     readyDecisionSchema,
     noChangeDecisionSchema,
     clarifyDecisionSchema,
@@ -499,8 +616,12 @@ export const graphBuilderDecisionSchema = z
       type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.requestContext),
       requests: z.array(graphBuilderReadRequestSchema).min(1).max(GRAPH_BUILDER_LIMITS.maxDecisionRequests),
     }),
+    composeDecisionSchema,
+    repairCompositionSchema,
     applyPatchDecisionSchema,
     replaceDocumentDecisionSchema,
+    createGraphsDecisionSchema,
+    discardCreatedGraphsDecisionSchema,
     readyDecisionSchema,
     noChangeDecisionSchema,
     clarifyDecisionSchema,
@@ -587,6 +708,8 @@ const graphBuilderUpdatedNodeDeltaSchema = graphBuilderNodeDeltaSchema.extend({
 
 export const graphDraftDeltaSchema = z.strictObject({
   graphId: boundedIdentifierSchema,
+  graphChange: z.enum(['created', 'discarded']).optional(),
+  graphName: z.string().max(256).optional(),
   addedNodeCount: z.number().int().safe().nonnegative().optional(),
   removedNodeCount: z.number().int().safe().nonnegative().optional(),
   updatedNodeCount: z.number().int().safe().nonnegative().optional(),
@@ -603,7 +726,7 @@ export type GraphDraftDelta = z.infer<typeof graphDraftDeltaSchema>;
 
 export const graphBuilderProjectDraftDeltaSchema = z
   .strictObject({
-    graphDeltas: z.array(graphDraftDeltaSchema).max(32),
+    graphDeltas: z.array(graphDraftDeltaSchema).max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft),
   })
   .superRefine((delta, context) => {
     const graphIds = new Set<string>();
@@ -652,7 +775,7 @@ export type GraphBuilderProjection = z.infer<typeof graphBuilderProjectionSchema
 
 export const graphBuilderAuthorizationScopeSchema = z
   .strictObject({
-    allowedGraphIds: z.array(boundedIdentifierSchema).min(1).max(32),
+    allowedGraphIds: z.array(boundedIdentifierSchema).min(1).max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft),
     allowedOperations: z
       .array(
         z.enum([

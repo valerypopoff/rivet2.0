@@ -925,6 +925,20 @@ Before execution, `GraphProcessor`:
 - computes strongly connected components
 
 The SCC and preprocessing work are significant because they shape cycle handling and graph validation before the main execution loop.
+
+`findMissingRequiredInputs` in `NodeBase.ts` is shared by preprocessing,
+the execution planner fallback and [Graph Builder draft checks](./GRAPH-BUILDER-DOMAIN.md#draft-verification).
+Pass a connectivity predicate for the effective graph after Data Bus compilation.
+Execution treats disabled and excluded inputs separately. The editor also checks
+whether each required input has an enabled provider.
+
+For authoring-time syntax checks, `hasValidNodeSourceSyntax` parses Code,
+legacy Code, Expression, JS Map and JS Filter without executing the source.
+It uses Code output inference and the node interpolation helpers. The
+parser must find exactly one generated wrapper function, so a stray brace
+cannot turn part of the source into a second declaration. Syntax success
+provides no runtime or output guarantee.
+
 `preprocessGraphState(...)` also builds a reusable immutable execution plan:
 directional input/output connection maps, input-node and output-node adjacency,
 missing-required-input lists, default start nodes, and cycle indexes. Normal

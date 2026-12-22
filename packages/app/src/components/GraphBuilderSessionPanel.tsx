@@ -1,4 +1,3 @@
-import TextArea from '@atlaskit/textarea';
 import { css } from '@emotion/react';
 import React, { type ReactNode } from 'react';
 import {
@@ -7,7 +6,11 @@ import {
   type GraphBuilderSessionViewState,
 } from '../features/graphBuilder/sessionController.js';
 import { isGraphBuilderSessionWorking } from '../features/graphBuilder/sessionPresentation.js';
-import { graphBuilderStringTupleKey, type GraphDraftDelta } from '../domain/graphBuilder/index.js';
+import {
+  graphBuilderStringTupleKey,
+  type GraphDiagnostic,
+  type GraphDraftDelta,
+} from '../domain/graphBuilder/index.js';
 
 const styles = css`
   display: flex;
@@ -71,15 +74,7 @@ const styles = css`
   }
 `;
 
-export function GraphBuilderSessionPanel({
-  clarificationAnswer,
-  onClarificationAnswerChange,
-  state,
-}: {
-  clarificationAnswer: string;
-  onClarificationAnswerChange: (answer: string) => void;
-  state: GraphBuilderSessionViewState;
-}) {
+export function GraphBuilderSessionPanel({ state }: { state: GraphBuilderSessionViewState }) {
   if (state.status === 'created') {
     return null;
   }
@@ -91,24 +86,6 @@ export function GraphBuilderSessionPanel({
           <div className="graph-builder-session-heading">Preparing a private draft</div>
           <div className="graph-builder-session-copy">{state.progress}</div>
         </section>
-      </div>
-    );
-  }
-
-  if (state.status === 'awaiting-user') {
-    return (
-      <div css={styles}>
-        <section className="graph-builder-session-card">
-          <div className="graph-builder-session-heading">Graph Builder needs clarification</div>
-          <div className="graph-builder-session-copy">{state.question}</div>
-        </section>
-        <TextArea
-          aria-label="Graph Builder clarification answer"
-          minimumRows={3}
-          onChange={(event) => onClarificationAnswerChange(event.target.value)}
-          placeholder="Your answer…"
-          value={clarificationAnswer}
-        />
       </div>
     );
   }
@@ -138,15 +115,7 @@ export function GraphBuilderSessionPanel({
       <section className="graph-builder-session-card" aria-live="polite">
         <div className="graph-builder-session-heading">{terminalHeading(result.status)}</div>
         <div className="graph-builder-session-copy">{terminalMessage(result)}</div>
-        {diagnostics.length > 0 ? (
-          <ul className="graph-builder-session-diagnostics">
-            {diagnostics.map((diagnostic) => (
-              <li className={`graph-builder-session-diagnostic-${diagnostic.severity}`} key={diagnostic.diagnosticKey}>
-                {diagnostic.message}
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <GraphBuilderDiagnostics diagnostics={diagnostics} />
       </section>
       {state.retainedPreview ? (
         <section className="graph-builder-session-card">
@@ -158,13 +127,53 @@ export function GraphBuilderSessionPanel({
   );
 }
 
+export function GraphBuilderDiagnostics({
+  diagnostics,
+  preview,
+}: {
+  diagnostics: readonly GraphDiagnostic[];
+  preview?: GraphBuilderPreview;
+}) {
+  const changes = preview?.delta.graphDeltas;
+  if (!diagnostics.length) return null;
+  return (
+    <ul className="graph-builder-session-diagnostics">
+      {diagnostics.map((diagnostic) => (
+        <li className={`graph-builder-session-diagnostic-${diagnostic.severity}`} key={diagnostic.diagnosticKey}>
+          {changes && changes.length > 1 && diagnostic.graphId && (
+            <code>{changes.find((d) => d.graphId === diagnostic.graphId)?.graphName ?? diagnostic.graphId} · </code>
+          )}
+          {diagnostic.nodeId && <code>{diagnostic.nodeId} </code>}
+          {diagnostic.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function describeGraphBehavior(preview: GraphBuilderPreview): string {
+  const { examples } = preview;
+  if (examples?.status === 'passed')
+    return `Active graph passed ${examples.count} local ${examples.count === 1 ? 'example' : 'examples'}.`;
+  return examples?.status === 'unsupported'
+    ? 'Behavior unverified. The active graph is outside the supported local test set.'
+    : 'Behavior unverified. No test examples were supplied.';
+}
+
 function GraphBuilderPreviewContent({ preview }: { preview: GraphBuilderPreview }) {
   const graphDeltas = preview.delta.graphDeltas;
   const sum = (select: (delta: GraphDraftDelta) => number) =>
     graphDeltas.reduce((total, delta) => total + select(delta), 0);
   return (
     <>
-      <div className="graph-builder-session-copy">{preview.summary}</div>
+      {preview.examples ? (
+        <div className="graph-builder-session-copy">
+          <div>Structure and static checks found no new errors.</div>
+          <div>{describeGraphBehavior(preview)}</div>
+        </div>
+      ) : (
+        <div className="graph-builder-session-copy">{preview.summary}</div>
+      )}
       <ul className="graph-builder-session-delta">
         <li>
           {graphDeltas.length} {graphDeltas.length === 1 ? 'graph' : 'graphs'} changed
@@ -179,20 +188,15 @@ function GraphBuilderPreviewContent({ preview }: { preview: GraphBuilderPreview 
       {graphDeltas.map((delta) => (
         <section className="graph-builder-session-change-groups" key={delta.graphId}>
           {graphDeltas.length > 1 ? (
-            <div className="graph-builder-session-change-heading">Graph: {delta.graphId}</div>
+            <div className="graph-builder-session-change-heading">
+              {delta.graphName || delta.graphId}
+              {delta.graphChange === 'created' ? ' · New' : ' · Modified'}
+            </div>
           ) : null}
           <GraphBuilderDeltaDetails delta={delta} />
         </section>
       ))}
-      {preview.diagnostics.length > 0 ? (
-        <ul className="graph-builder-session-diagnostics">
-          {preview.diagnostics.map((diagnostic) => (
-            <li className={`graph-builder-session-diagnostic-${diagnostic.severity}`} key={diagnostic.diagnosticKey}>
-              {diagnostic.message}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <GraphBuilderDiagnostics diagnostics={preview.diagnostics} preview={preview} />
     </>
   );
 }
@@ -291,7 +295,7 @@ function connectionKey(connection: GraphDraftDelta['addedConnections'][number]):
   );
 }
 
-function terminalHeading(status: GraphBuilderSessionViewState['status']): string {
+export function terminalHeading(status: GraphBuilderSessionViewState['status']): string {
   switch (status) {
     case 'committed':
       return 'Graph change applied';
@@ -316,7 +320,7 @@ function terminalHeading(status: GraphBuilderSessionViewState['status']): string
   }
 }
 
-function terminalMessage(result: Extract<GraphBuilderSessionViewState, { result: unknown }>['result']): string {
+export function terminalMessage(result: Extract<GraphBuilderSessionViewState, { result: unknown }>['result']): string {
   switch (result.status) {
     case 'committed':
     case 'no-change':

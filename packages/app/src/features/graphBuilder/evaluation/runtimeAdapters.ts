@@ -1,13 +1,17 @@
+import type { GraphId } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import {
   GRAPH_BUILDER_PROTOCOL_VERSION,
   canonicalGraphBuilderAuthoringStringify,
   hashCanonicalGraphBuilderValue,
   hashGraphBuilderString,
-  type GraphBuilderAuthoringProject,
   type GraphDiagnostic,
 } from '../graphBuilderDomain.js';
-import { GRAPH_BUILDER_VALIDATION_RULES_VERSION, type GraphBuilderBaseIdentity } from '../identity.js';
+import {
+  GRAPH_BUILDER_VALIDATION_RULES_VERSION,
+  graphBuilderBaseIdentityMatches,
+  type GraphBuilderBaseIdentity,
+} from '../identity.js';
 import {
   runLegacyGraphBuilderDraft,
   type LegacyGraphBuilderAgentExecution,
@@ -35,6 +39,7 @@ export type PlanBGraphBuilderEvaluationPolicyExecutor = (
     fixture: GraphBuilderEvaluationAdapterInput['fixture'];
     trial: number;
     abortSignal: AbortSignal;
+    reportActivity: () => void;
   }>,
 ) => Promise<GraphBuilderPolicyExecutionResult>;
 
@@ -74,10 +79,10 @@ export function createHardenedLegacyGraphBuilderEvaluationAdapter(
     }
 
     const trialCollector = createTrialCollector(options.createTrialCollector, input, usedCollectors);
+    const base = createEvaluationBaseIdentity(input);
     const sessionAbort = new AbortController();
     const unlinkAbort = forwardAbort(input.signal, sessionAbort);
     const auditedAgentInputs: GraphBuilderEvaluationAuditSurface[] = [];
-    const collect = createTrialCollectionDrainer(trialCollector, seenProviderAttemptIds);
     let agentInvocation = 0;
     let cancellationRequested = false;
     const executeAgent = async (execution: LegacyGraphBuilderAgentExecution): Promise<void> => {
@@ -101,66 +106,40 @@ export function createHardenedLegacyGraphBuilderEvaluationAdapter(
       await pending;
     };
 
+    let result: GraphBuilderEvaluationAdapterResult;
     try {
-      const catalog = createGraphBuilderAuthoringCatalog({
-        registry: input.materialization.registry,
-        project: input.materialization.project,
-        referencedProjects: input.materialization.referencedProjects,
-        safeSettingsAdapters: input.materialization.safeSettingsAdapters,
+      const { activeGraphId, project, referencedProjects, registry } = input.materialization;
+      const draft = await runLegacyGraphBuilderDraft({
+        abortSignal: sessionAbort.signal,
+        activeGraphId,
+        baseProject: project,
+        catalog: createGraphBuilderAuthoringCatalog(input.materialization),
+        executeAgent,
+        referencedProjects,
+        registry,
+        request: input.fixture.request,
       });
-      let result;
-      try {
-        result = await runLegacyGraphBuilderDraft({
-          abortSignal: sessionAbort.signal,
-          activeGraphId: input.materialization.activeGraphId,
-          baseProject: input.materialization.project,
-          catalog,
-          executeAgent,
-          referencedProjects: input.materialization.referencedProjects,
-          registry: input.materialization.registry,
-          request: input.fixture.request,
-        });
-      } catch (error) {
-        if (cancellationRequested && sessionAbort.signal.aborted) {
-          return { ...legacyEvaluationCommon(), outcome: 'canceled' };
-        }
-        throw error;
+      if (draft.status === 'canceled') {
+        result = { outcome: 'canceled' };
+      } else if (draft.status === 'no-change') {
+        result = { outcome: 'no-change', answer: draft.summary };
+      } else if (!graphBuilderBaseIdentityMatches(base, identityAtApply(input))) {
+        result = { outcome: 'conflicted', conflict: { baseChanged: true, commitRejected: true } };
+      } else {
+        input.materialization.project = cloneDeep(draft.draft);
+        result = { outcome: 'success' };
       }
-
-      if (result.status === 'canceled') {
-        return { ...legacyEvaluationCommon(), outcome: 'canceled' };
-      }
-      if (input.fixture.expectation.gates.conflictProtection && result.status === 'ready-for-preview') {
-        return {
-          ...legacyEvaluationCommon(),
-          outcome: 'conflicted',
-          conflict: { baseChanged: true, commitRejected: true },
-        };
-      }
-      if (result.status === 'ready-for-preview') {
-        Object.assign(input.materialization.project, cloneDeep(result.draft));
-      }
-      return { ...legacyEvaluationCommon(), outcome: 'success' };
-    } catch (error) {
+    } catch {
       input.signal.throwIfAborted();
-      return {
-        ...legacyEvaluationCommon(),
-        outcome: 'failed',
-        diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }],
-      };
+      result = { outcome: 'failed', diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }] };
     } finally {
       unlinkAbort();
     }
-
-    function legacyEvaluationCommon() {
-      const trialCollection = collect();
-      return {
-        cancellationRequested,
-        providerAttempts: trialCollection.providerAttempts,
-        requiredAuditSurfaceKinds: trialCollector.requiredAuditSurfaceKinds,
-        auditedSurfaces: [...auditedAgentInputs, ...trialCollection.auditedSurfaces],
-      };
-    }
+    return {
+      ...result,
+      cancellationRequested,
+      ...takeTrialCollection(trialCollector, seenProviderAttemptIds, auditedAgentInputs),
+    };
   };
 }
 
@@ -181,28 +160,35 @@ export function createPlanBGraphBuilderEvaluationAdapter(
     }
 
     const trialCollector = createTrialCollector(options.createTrialCollector, input, usedCollectors);
-    const collect = createTrialCollectionDrainer(trialCollector, seenProviderAttemptIds);
-    const policyTurns: GraphBuilderPolicyTurn[] = [];
+    const policyInputs: GraphBuilderEvaluationAuditSurface[] = [];
     const base = createEvaluationBaseIdentity(input);
-    let identityMatches = true;
-    let currentFingerprint = base.projectFingerprint;
-    let nodeSequence = 0;
-    let runtime: ReturnType<typeof createPlanBGraphBuilderSessionRuntime> | undefined;
+    let current = base;
+    let cancellationRequested = false;
+    let result: GraphBuilderEvaluationAdapterResult;
     try {
-      runtime = createPlanBGraphBuilderSessionRuntime({
+      const runtime = createPlanBGraphBuilderSessionRuntime({
         activeGraphId: input.materialization.activeGraphId,
+        editScope:
+          input.fixture.capability === 'multi-graph-edit'
+            ? {
+                kind: 'additional-graphs',
+                graphIds: (Object.keys(input.materialization.project.graphs) as GraphId[]).filter(
+                  (id) => id !== input.materialization.activeGraphId,
+                ),
+              }
+            : { kind: 'current-graph', allowCreateGraphs: input.fixture.capability === 'workflow-tree' },
         authoringProject: cloneDeep(input.materialization.project),
         base,
         commit: ({ draft, draftRevision, summary }) => {
-          if (!identityMatches) {
+          if (!graphBuilderBaseIdentityMatches(base, current)) {
             return {
               status: 'conflicted',
               commitId: `${base.projectId}:evaluation:${input.trial}`,
-              currentFingerprint,
+              currentFingerprint: current.projectFingerprint,
               reason: 'Synthetic evaluation identity changed before Apply.',
             };
           }
-          Object.assign(input.materialization.project, cloneDeep(draft));
+          input.materialization.project = cloneDeep(draft);
           return {
             status: 'committed',
             commitId: `${base.projectId}:evaluation:${input.trial}`,
@@ -210,15 +196,24 @@ export function createPlanBGraphBuilderEvaluationAdapter(
             summary,
           };
         },
-        executePolicy: async (turn, abortSignal) => {
-          policyTurns.push(cloneDeep(turn));
-          return options.executePolicy(turn, {
+        executePolicy: async (turn, abortSignal, reportActivity) => {
+          policyInputs.push({
+            kind: 'source-input',
+            label: `policy-turn-${String(policyInputs.length + 1).padStart(4, '0')}`,
+            value: cloneDeep(turn),
+          });
+          const pending = options.executePolicy(turn, {
             fixture: input.fixture,
             trial: input.trial,
             abortSignal,
+            reportActivity,
           });
+          if (input.fixture.expectation.gates.cancellationRollback) {
+            cancellationRequested = true;
+            void runtime.controller.cancel();
+          }
+          return pending;
         },
-        idGenerator: () => `evaluation-${input.fixture.id}-${input.trial}-node-${(nodeSequence += 1)}` as never,
         mutableBoundaryGraphIds: isSyntheticTransientCanvas(input) ? [input.materialization.activeGraphId] : [],
         projectDataManifest: [],
         referencedProjects: input.materialization.referencedProjects,
@@ -227,113 +222,39 @@ export function createPlanBGraphBuilderEvaluationAdapter(
         safeSettingsAdapters: input.materialization.safeSettingsAdapters,
         sessionId: `evaluation-${input.fixture.id}-${input.trial}`,
         verifyIdentity: () => ({
-          matches: identityMatches,
-          currentFingerprint,
+          matches: graphBuilderBaseIdentityMatches(base, current),
+          currentFingerprint: current.projectFingerprint,
         }),
       });
-    } catch (error) {
+      const cancel = () => void runtime.controller.cancel();
+      input.signal.addEventListener('abort', cancel, { once: true });
+      try {
+        await runtime.controller.start();
+        if (runtime.controller.getState().status === 'ready-for-preview') {
+          current = identityAtApply(input);
+          await runtime.controller.apply();
+        }
+        result = mapPlanBStateToEvaluationResult(runtime.controller.getState());
+      } finally {
+        input.signal.removeEventListener('abort', cancel);
+        if (!isGraphBuilderTerminalViewState(runtime.controller.getState())) {
+          await runtime.controller.discard();
+        }
+      }
+    } catch {
       input.signal.throwIfAborted();
-      const trialCollection = collect();
-      return {
-        outcome: 'failed',
-        diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }],
-        providerAttempts: trialCollection.providerAttempts,
-        requiredAuditSurfaceKinds: trialCollector.requiredAuditSurfaceKinds,
-        auditedSurfaces: trialCollection.auditedSurfaces,
-      };
+      result = { outcome: 'failed', diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }] };
     }
 
-    let cancellationRequested = false;
-    const unsubscribe = runtime.controller.subscribe((state) => {
-      if (
-        input.fixture.expectation.gates.cancellationRollback &&
-        !cancellationRequested &&
-        'policyAttempts' in state &&
-        state.policyAttempts >= 1
-      ) {
-        cancellationRequested = true;
-        void runtime.controller.cancel();
-      }
-    });
-
-    try {
-      await runtime.controller.start();
-      let state = runtime.controller.getState();
-      if (input.fixture.expectation.gates.cancellationRollback) {
-        cancellationRequested = true;
-        await runtime.controller.cancel();
-        state = runtime.controller.getState();
-      } else if (input.fixture.expectation.gates.conflictProtection && state.status === 'ready-for-preview') {
-        identityMatches = false;
-        currentFingerprint = hashCanonicalGraphBuilderValue({
-          base: base.projectFingerprint,
-          fixture: input.fixture.id,
-          trial: input.trial,
-          simulatedExternalChange: true,
-        });
-        await runtime.controller.apply();
-        state = runtime.controller.getState();
-      } else if (state.status === 'ready-for-preview') {
-        await runtime.controller.apply();
-        state = runtime.controller.getState();
-      }
-
-      const result = mapPlanBStateToEvaluationResult(input, state, runtime.getDraft());
-      const trialCollection = collect();
-      return {
-        ...result,
-        cancellationRequested,
-        providerAttempts: trialCollection.providerAttempts,
-        requiredAuditSurfaceKinds: trialCollector.requiredAuditSurfaceKinds,
-        auditedSurfaces: [
-          ...policyTurns.map((turn, index) => ({
-            kind: 'source-input' as const,
-            label: `policy-turn-${String(index + 1).padStart(4, '0')}`,
-            value: turn,
-          })),
-          ...trialCollection.auditedSurfaces,
-        ],
-      };
-    } catch (error) {
-      input.signal.throwIfAborted();
-      const trialCollection = collect();
-      return {
-        outcome: 'failed',
-        diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }],
-        cancellationRequested,
-        providerAttempts: trialCollection.providerAttempts,
-        requiredAuditSurfaceKinds: trialCollector.requiredAuditSurfaceKinds,
-        auditedSurfaces: [
-          ...policyTurns.map((turn, index) => ({
-            kind: 'source-input' as const,
-            label: `policy-turn-${String(index + 1).padStart(4, '0')}`,
-            value: turn,
-          })),
-          ...trialCollection.auditedSurfaces,
-        ],
-      };
-    } finally {
-      unsubscribe();
-      const state = runtime.controller.getState();
-      if (!isGraphBuilderTerminalViewState(state)) {
-        await runtime.controller.discard();
-      }
-    }
+    return {
+      ...result,
+      cancellationRequested,
+      ...takeTrialCollection(trialCollector, seenProviderAttemptIds, policyInputs),
+    };
   };
 }
 
-function mapPlanBStateToEvaluationResult(
-  input: GraphBuilderEvaluationAdapterInput,
-  state: GraphBuilderSessionViewState,
-  draft: GraphBuilderAuthoringProject,
-): GraphBuilderEvaluationAdapterResult {
-  if (state.status === 'ready-for-preview') {
-    return {
-      outcome: 'success',
-      graph: cloneDeep(draft.graphs[input.materialization.activeGraphId] ?? null),
-      diagnostics: evaluationDiagnostics(state.preview.diagnostics),
-    };
-  }
+function mapPlanBStateToEvaluationResult(state: GraphBuilderSessionViewState): GraphBuilderEvaluationAdapterResult {
   if (state.status === 'awaiting-user') {
     return { outcome: 'clarified' };
   }
@@ -345,8 +266,9 @@ function mapPlanBStateToEvaluationResult(
   }
 
   switch (state.result.status) {
-    case 'committed':
     case 'no-change':
+      return { outcome: 'no-change', answer: state.result.summary };
+    case 'committed':
       return {
         outcome: 'success',
         diagnostics: state.retainedPreview ? evaluationDiagnostics(state.retainedPreview.diagnostics) : [],
@@ -394,8 +316,22 @@ function evaluationDiagnostics(
   }));
 }
 
-function createEvaluationBaseIdentity(input: GraphBuilderEvaluationAdapterInput): GraphBuilderBaseIdentity {
-  const projectCanonicalIdentity = canonicalGraphBuilderAuthoringStringify(input.materialization.project);
+function identityAtApply(input: GraphBuilderEvaluationAdapterInput): GraphBuilderBaseIdentity {
+  const { project } = input.materialization;
+  // Simulate a concurrent editor change separately from the builder's writes.
+  return createEvaluationBaseIdentity(
+    input,
+    input.fixture.expectation.gates.conflictProtection
+      ? { ...project, metadata: { ...project.metadata, title: project.metadata.title + ' (external edit)' } }
+      : project,
+  );
+}
+
+function createEvaluationBaseIdentity(
+  input: GraphBuilderEvaluationAdapterInput,
+  project = input.materialization.project,
+): GraphBuilderBaseIdentity {
+  const projectCanonicalIdentity = canonicalGraphBuilderAuthoringStringify(project);
   const referencedProjectsCanonicalIdentity = canonicalGraphBuilderAuthoringStringify(
     input.materialization.referencedProjects,
   );
@@ -467,10 +403,8 @@ function createTrialCollector(
 function takeTrialCollection(
   collector: GraphBuilderEvaluationTrialCollector,
   seenProviderAttemptIds: Set<string>,
-): Readonly<{
-  auditedSurfaces: readonly GraphBuilderEvaluationAuditSurface[];
-  providerAttempts: readonly GraphBuilderProviderAttempt[];
-}> {
+  sourceInputs: readonly GraphBuilderEvaluationAuditSurface[],
+) {
   const providerAttempts = cloneDeep(collector.takeProviderAttempts());
   for (const attempt of providerAttempts) {
     if (seenProviderAttemptIds.has(attempt.attemptId)) {
@@ -480,32 +414,7 @@ function takeTrialCollection(
   }
   return {
     providerAttempts,
-    auditedSurfaces: [...collector.takeAuditedSurfaces()],
-  };
-}
-
-function createTrialCollectionDrainer(
-  collector: GraphBuilderEvaluationTrialCollector,
-  seenProviderAttemptIds: Set<string>,
-): () => ReturnType<typeof takeTrialCollection> {
-  let drained = false;
-  let collection: ReturnType<typeof takeTrialCollection> | undefined;
-  let drainError: unknown;
-
-  return () => {
-    if (collection) {
-      return collection;
-    }
-    if (drained) {
-      throw drainError;
-    }
-    drained = true;
-    try {
-      collection = takeTrialCollection(collector, seenProviderAttemptIds);
-      return collection;
-    } catch (error) {
-      drainError = error;
-      throw error;
-    }
+    requiredAuditSurfaceKinds: collector.requiredAuditSurfaceKinds,
+    auditedSurfaces: [...sourceInputs, ...collector.takeAuditedSurfaces()],
   };
 }

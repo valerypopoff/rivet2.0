@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { exampleResultSchema, exampleSchema, MAX_FIXTURE_GRAPH_VISITS } from '../exampleContracts.js';
+export type { GraphBuilderExampleResult } from '../exampleContracts.js';
 
-export const GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION = 1 as const;
+export const GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION = 2 as const;
 
 const identifierSchema = z
   .string()
@@ -47,6 +49,7 @@ export type GraphBuilderSyntheticProjectFixtureId = z.infer<typeof graphBuilderS
 
 export const graphBuilderEvaluationOutcomeSchema = z.enum([
   'success',
+  'no-change',
   'clarified',
   'unsupported',
   'canceled',
@@ -55,12 +58,17 @@ export const graphBuilderEvaluationOutcomeSchema = z.enum([
 ]);
 export type GraphBuilderEvaluationOutcome = z.infer<typeof graphBuilderEvaluationOutcomeSchema>;
 
-const nodeSelectorSchema = z.strictObject({
-  type: nodeTypeSchema,
+const nodeExpectations = {
   title: z.string().min(1).max(500).optional(),
   isConditional: z.boolean().optional(),
   isSplitRun: z.boolean().optional(),
-});
+  isSplitSequential: z.boolean().optional(),
+  data: z
+    .record(nodeTypeSchema, z.union([z.string(), z.boolean(), z.number()]))
+    .refine((data) => Object.keys(data).length > 0, 'Expected settings must not be empty')
+    .optional(),
+};
+const nodeSelectorSchema = z.strictObject({ type: nodeTypeSchema, ...nodeExpectations });
 export type GraphBuilderEvaluationNodeSelector = z.infer<typeof nodeSelectorSchema>;
 
 const nodeRuleSchema = z
@@ -87,8 +95,49 @@ const connectionRuleSchema = z.strictObject({
 });
 export type GraphBuilderEvaluationConnectionRule = z.infer<typeof connectionRuleSchema>;
 
+// Only existing fixture nodes have stable IDs. New nodes are checked by their
+// behavior or by the explicit structural requirements of the request.
+const changesSchema = z
+  .strictObject({
+    additions: z.enum(['nodes', 'connections', 'both']).optional(),
+    // Main is the active graph regardless of its name. Other keys name required helpers.
+    workflowTree: z
+      .record(
+        nodeTypeSchema,
+        z.strictObject({
+          calls: z.array(nodeTypeSchema),
+          inputs: z.record(nodeTypeSchema, nodeTypeSchema),
+          outputs: z.record(nodeTypeSchema, nodeTypeSchema),
+        }),
+      )
+      .optional(),
+    updates: z
+      .array(
+        z
+          .strictObject({
+            graphId: identifierSchema.optional(),
+            nodeId: identifierSchema,
+            ...nodeExpectations,
+            disconnectInput: nodeTypeSchema.optional(),
+          })
+          .refine(
+            ({ graphId, nodeId, ...changes }) => Object.keys(changes).length > 0,
+            'Expected node update required',
+          ),
+      )
+      .min(1)
+      .optional(),
+  })
+  .refine(
+    (changes) => changes.additions !== undefined || changes.updates !== undefined,
+    'Edit fixtures must specify the expected changes',
+  );
+
 export const graphBuilderEvaluationExpectationSchema = z.strictObject({
   acceptableOutcomes: z.array(graphBuilderEvaluationOutcomeSchema).min(1),
+  changes: changesSchema.optional(),
+  examples: z.array(exampleSchema).min(1).max(32).optional(),
+  answerTerms: z.array(boundedTextSchema).min(1).optional(),
   nodes: z.strictObject({
     rules: z.array(nodeRuleSchema),
     exactTotal: z.number().int().min(0).nullable(),
@@ -116,6 +165,37 @@ const syntheticCanarySchema = z.strictObject({
 });
 export type GraphBuilderSyntheticCanary = z.infer<typeof syntheticCanarySchema>;
 
+// Count invocations, including shared helpers. The execution limit also
+// bounds the walk for cyclic and exponentially branching fixtures.
+function validWorkflowTree(
+  tree: NonNullable<z.infer<typeof changesSchema>['workflowTree']>,
+  examples: NonNullable<GraphBuilderEvaluationExpectation['examples']>,
+) {
+  const visits = ['Main'];
+  for (const name of visits) {
+    if (!Object.hasOwn(tree, name)) return false;
+    const { calls } = tree[name]!;
+    if (visits.length + calls.length > MAX_FIXTURE_GRAPH_VISITS) return false;
+    visits.push(...calls);
+  }
+  const roles = new Set(visits);
+  if (roles.size < 2 || roles.size !== Object.keys(tree).length) return false;
+
+  const main = tree.Main!;
+  for (const side of ['inputs', 'outputs'] as const) {
+    const ports = Object.entries(main[side]);
+    if (
+      examples.some(
+        (example) =>
+          Object.keys(example[side]).length !== ports.length ||
+          ports.some(([id, type]) => example[side][id]?.type !== type),
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
 export const graphBuilderEvaluationFixtureSchema = z
   .strictObject({
     id: identifierSchema,
@@ -127,6 +207,36 @@ export const graphBuilderEvaluationFixtureSchema = z
     syntheticCanaries: z.array(syntheticCanarySchema).default([]),
   })
   .superRefine((fixture, context) => {
+    const { acceptableOutcomes, changes, examples, answerTerms } = fixture.expectation;
+    const tree = changes?.workflowTree;
+    if (
+      (fixture.capability === 'workflow-tree') !== Boolean(tree) ||
+      (tree &&
+        (!examples ||
+          changes?.additions !== 'both' ||
+          fixture.syntheticProjectFixtureId !== 'empty-active-graph' ||
+          !validWorkflowTree(tree, examples)))
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message:
+          'Workflow-tree fixtures must start empty, match examples to Main’s typed ports and declare bounded, acyclic calls to all helpers.',
+      });
+    }
+    if (
+      acceptableOutcomes.includes('success') !== Boolean(changes) ||
+      (changes && acceptableOutcomes.length !== 1) ||
+      (examples && !changes)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Edit fixtures must require success and specify changes. Only edits may have execution examples.',
+        path: ['expectation', 'changes'],
+      });
+    }
+    if (answerTerms && !acceptableOutcomes.includes('no-change')) {
+      context.addIssue({ code: 'custom', message: 'Answer terms require a read-only response' });
+    }
     const canaryIds = new Set<string>();
     for (const [index, canary] of fixture.syntheticCanaries.entries()) {
       if (canaryIds.has(canary.id)) {
@@ -232,7 +342,7 @@ export const graphBuilderEvaluationPolicySchema = z.strictObject({
 export type GraphBuilderEvaluationPolicy = z.infer<typeof graphBuilderEvaluationPolicySchema>;
 
 export const graphBuilderHiddenHoldoutContractSchema = z.strictObject({
-  schemaVersion: z.literal(GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION),
+  schemaVersion: z.literal(1),
   contractVersion: identifierSchema,
   suiteVersion: identifierSchema,
   protectedManifestSha256: sha256Schema.nullable(),
@@ -259,9 +369,23 @@ export const graphBuilderEvaluationAssetManifestSchema = z.strictObject({
 });
 export type GraphBuilderEvaluationAssetManifest = z.infer<typeof graphBuilderEvaluationAssetManifestSchema>;
 
+export function describeGraphBuilderProviderUsage(
+  usage: Pick<GraphBuilderProviderUsage, 'inputTokens' | 'outputTokens' | 'totalTokens' | 'costUsd'>,
+) {
+  const missing: GraphBuilderProviderUsage['missing'] = [];
+  if (usage.inputTokens === null) missing.push('input-tokens');
+  if (usage.outputTokens === null) missing.push('output-tokens');
+  if (usage.totalTokens === null) missing.push('total-tokens');
+  if (usage.costUsd === null) missing.push('pricing');
+  const completeness: GraphBuilderProviderUsage['completeness'] =
+    missing.length === 0 ? 'complete' : missing.length === 4 ? 'unknown' : 'partial';
+  return { missing, completeness };
+}
+
 export const graphBuilderProviderUsageSchema = z
   .strictObject({
     inputTokens: z.number().int().nonnegative().nullable(),
+    cacheReadTokens: z.number().int().nonnegative().optional(),
     outputTokens: z.number().int().nonnegative().nullable(),
     totalTokens: z.number().int().nonnegative().nullable(),
     costUsd: z.number().finite().nonnegative().nullable(),
@@ -269,18 +393,7 @@ export const graphBuilderProviderUsageSchema = z
     missing: z.array(z.enum(['input-tokens', 'output-tokens', 'total-tokens', 'pricing'])),
   })
   .superRefine((usage, context) => {
-    const values = [usage.inputTokens, usage.outputTokens, usage.totalTokens, usage.costUsd];
-    const missing = [
-      usage.inputTokens === null ? 'input-tokens' : undefined,
-      usage.outputTokens === null ? 'output-tokens' : undefined,
-      usage.totalTokens === null ? 'total-tokens' : undefined,
-      usage.costUsd === null ? 'pricing' : undefined,
-    ].filter((value): value is NonNullable<typeof value> => value !== undefined);
-    const expectedCompleteness = values.every((value) => value === null)
-      ? 'unknown'
-      : values.every((value) => value !== null)
-        ? 'complete'
-        : 'partial';
+    const { missing, completeness: expectedCompleteness } = describeGraphBuilderProviderUsage(usage);
 
     if (usage.completeness !== expectedCompleteness) {
       context.addIssue({
@@ -353,6 +466,10 @@ export const graphBuilderEvaluationObservationSchema = z
     trial: z.number().int().min(1),
     outcome: graphBuilderEvaluationOutcomeSchema,
     graph: z.unknown().nullable(),
+    projectPreserved: z.boolean(),
+    changesMatched: z.boolean(),
+    answerMatched: z.boolean(),
+    exampleResults: z.array(exampleResultSchema),
     diagnostics: z.array(diagnosticObservationSchema),
     cancellation: cancellationObservationSchema.nullable(),
     conflict: conflictObservationSchema.nullable(),
@@ -407,6 +524,7 @@ export type GraphBuilderProviderAccountingSummary = Readonly<{
   completeAttemptCount: number;
   accountingCoverage: number;
   inputTokens: number | null;
+  cacheReadTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
   costUsd: number | null;
@@ -444,6 +562,7 @@ export function summarizeGraphBuilderProviderAttempts(
       completeAttemptCount: 0,
       accountingCoverage: 0,
       inputTokens: null,
+      cacheReadTokens: null,
       outputTokens: null,
       totalTokens: null,
       costUsd: null,
@@ -467,6 +586,7 @@ export function summarizeGraphBuilderProviderAttempts(
     completeAttemptCount,
     accountingCoverage: completeAttemptCount / parsedAttempts.length,
     inputTokens: sumIfComplete((usage) => usage.inputTokens),
+    cacheReadTokens: sumIfComplete((usage) => usage.cacheReadTokens ?? null),
     outputTokens: sumIfComplete((usage) => usage.outputTokens),
     totalTokens: sumIfComplete((usage) => usage.totalTokens),
     costUsd: sumIfComplete((usage) => usage.costUsd),

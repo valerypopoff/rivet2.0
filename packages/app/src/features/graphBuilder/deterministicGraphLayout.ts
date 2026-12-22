@@ -1,11 +1,11 @@
 import type { ChartNode, GraphId, NodeConnection, NodeId } from '@valerypopoff/rivet2-core';
+import { measureCards, portY, type PortResolver } from './graphGeometry.js';
 import { cloneDeep } from 'lodash-es';
 import type { GraphBuilderAuthoringProject } from '../../domain/graphBuilder/index.js';
 
-const DEFAULT_NODE_WIDTH = 230;
 const DEFAULT_NODE_HEIGHT = 180;
-const HORIZONTAL_GAP = 140;
-const VERTICAL_GAP = 80;
+const HORIZONTAL_GAP = 120;
+const VERTICAL_GAP = 78;
 const COLLISION_PADDING = 24;
 
 type PositionedNode = {
@@ -15,26 +15,6 @@ type PositionedNode = {
   width: number;
   height: number;
 };
-
-function nodeWidth(node: ChartNode): number {
-  return Number.isFinite(node.visualData.width) && (node.visualData.width ?? 0) > 0
-    ? node.visualData.width!
-    : DEFAULT_NODE_WIDTH;
-}
-
-function nodeHeight(_node: ChartNode): number {
-  return DEFAULT_NODE_HEIGHT;
-}
-
-function positionedNode(node: ChartNode): PositionedNode {
-  return {
-    id: node.id,
-    x: node.visualData.x,
-    y: node.visualData.y,
-    width: nodeWidth(node),
-    height: nodeHeight(node),
-  };
-}
 
 function median(values: readonly number[]): number | undefined {
   if (values.length === 0) {
@@ -235,6 +215,7 @@ export function layoutGraphBuilderCreatedNodes(input: {
   project: GraphBuilderAuthoringProject;
   graphId: GraphId;
   createdNodeIds: readonly NodeId[];
+  resolvePorts?: PortResolver;
 }): GraphBuilderAuthoringProject {
   const project = cloneDeep(input.project);
   const graph = project.graphs[input.graphId];
@@ -253,11 +234,50 @@ export function layoutGraphBuilderCreatedNodes(input: {
   const createdIds = new Set(createdNodes.map((node) => node.id));
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const existingNodes = graph.nodes.filter((node) => !createdIds.has(node.id));
-  const occupied = existingNodes.map(positionedNode);
+  const cards = measureCards(graph, input.resolvePorts);
+  const nodeHeight = (node: ChartNode) => cards.get(node.id)!.height;
+  const nodeWidth = (node: ChartNode) => cards.get(node.id)!.width;
+  const occupied = existingNodes.map((node) => ({
+    id: node.id,
+    x: node.visualData.x,
+    y: node.visualData.y,
+    width: nodeWidth(node),
+    height: nodeHeight(node),
+  }));
   const adjacency = buildCreatedAdjacency(createdNodes, graph.connections);
   const components = findStronglyConnectedComponents(createdNodes, adjacency);
   const topology = buildComponentTopology(components, adjacency);
-  const horizontalStep = Math.max(DEFAULT_NODE_WIDTH, ...createdNodes.map(nodeWidth)) + HORIZONTAL_GAP;
+  // Place single-purpose inputs and constants near their first consumer.
+  const { outgoing, componentByNodeId } = topology;
+  const ranks = [...topology.ranks];
+  const ordered = components.map((_, i) => i).sort((a, b) => ranks[b]! - ranks[a]!);
+  for (const i of ordered) {
+    const children = outgoing.get(i)!;
+    if (children.length) ranks[i] = Math.min(...[...children].map((child) => ranks[child]!)) - 1;
+  }
+  const widths: number[] = [];
+  for (const node of createdNodes) {
+    const rank = ranks[componentByNodeId.get(node.id)!]!;
+    widths[rank] = Math.max(widths[rank] ?? 0, nodeWidth(node));
+  }
+  const offsets = [0];
+  for (const width of widths) offsets.push(offsets.at(-1)! + (width ?? 0) + HORIZONTAL_GAP);
+  // Alternate direction so both ends of a branch influence its ordering.
+  const positions = new Map(createdNodes.map((n, i) => [n.id, i]));
+  const edges = graph.connections.filter((w) => createdIds.has(w.outputNodeId) && createdIds.has(w.inputNodeId));
+  for (const forward of [false, true, false, true]) {
+    const scores = new Map<NodeId, number[]>();
+    for (const w of edges) {
+      const id = forward ? w.inputNodeId : w.outputNodeId;
+      const peer = forward ? w.outputNodeId : w.inputNodeId;
+      const card = cards.get(peer)!;
+      const port = forward ? portY(card, 'outputs', w.outputId) : portY(card, 'inputs', w.inputId);
+      const values = scores.get(id) ?? [];
+      values.push(positions.get(peer)! + port / card.height);
+      scores.set(id, values);
+    }
+    for (const [id, values] of scores) positions.set(id, median(values)!);
+  }
   const existingRight =
     existingNodes.length === 0 ? 0 : Math.max(...existingNodes.map((node) => node.visualData.x + nodeWidth(node)));
   const existingTop = existingNodes.length === 0 ? 0 : Math.min(...existingNodes.map((node) => node.visualData.y));
@@ -284,11 +304,11 @@ export function layoutGraphBuilderCreatedNodes(input: {
     }
     const component = topology.componentByNodeId.get(createdNodeId)!;
     const group = groupByComponent.get(component)!;
-    const rank = topology.ranks[component]!;
+    const rank = ranks[component]!;
     const desiredNodeX = outputCreated
       ? existingNode.visualData.x - HORIZONTAL_GAP - nodeWidth(createdNode)
       : existingNode.visualData.x + nodeWidth(existingNode) + HORIZONTAL_GAP;
-    baseXCandidatesByGroup[group]!.push(desiredNodeX - rank * horizontalStep);
+    baseXCandidatesByGroup[group]!.push(desiredNodeX - offsets[rank]!);
     externalCentersByComponent.get(component)!.push(existingNode.visualData.y + nodeHeight(existingNode) / 2);
   }
 
@@ -297,27 +317,38 @@ export function layoutGraphBuilderCreatedNodes(input: {
       median(baseXCandidatesByGroup[groupIndex]!) ?? (existingNodes.length === 0 ? 0 : existingRight + HORIZONTAL_GAP);
     const componentsByRank = new Map<number, number[]>();
     for (const component of group) {
-      const rank = topology.ranks[component]!;
+      const rank = ranks[component]!;
       const atRank = componentsByRank.get(rank) ?? [];
       atRank.push(component);
       componentsByRank.set(rank, atRank);
     }
 
     for (const [rank, rankedComponents] of [...componentsByRank].sort(([left], [right]) => left - right)) {
-      const rankedNodeIds = rankedComponents.flatMap((component) => components[component]!);
+      const rankedNodeIds = rankedComponents
+        .flatMap((component) => components[component]!)
+        .sort((a, b) => positions.get(a)! - positions.get(b)!);
       const anchoredCenters = rankedComponents.flatMap((component) => externalCentersByComponent.get(component) ?? []);
       const centerY = median(anchoredCenters) ?? existingTop + DEFAULT_NODE_HEIGHT / 2;
       const totalHeight = rankedNodeIds.reduce(
         (height, nodeId, index) => height + nodeHeight(nodesById.get(nodeId)!) + (index === 0 ? 0 : VERTICAL_GAP),
         0,
       );
-      let nextY = centerY - totalHeight / 2;
+      const parents = edges
+        .filter((w) => rankedNodeIds.includes(w.inputNodeId) && ranks[componentByNodeId.get(w.outputNodeId)!]! < rank)
+        .map((w) => {
+          const from = nodesById.get(w.outputNodeId)!;
+          return from.visualData.y + nodeHeight(from) / 2;
+        });
+      let nextY =
+        !parents.length && !anchoredCenters.length && rankedNodeIds.length === 1
+          ? existingTop
+          : (median(parents) ?? centerY) - totalHeight / 2;
 
       for (const nodeId of rankedNodeIds) {
         const node = nodesById.get(nodeId)!;
         const candidate: PositionedNode = {
           id: node.id,
-          x: safeCoordinate(groupBaseX + rank * horizontalStep),
+          x: safeCoordinate(groupBaseX + offsets[rank]!),
           y: safeCoordinate(nextY),
           width: nodeWidth(node),
           height: nodeHeight(node),
@@ -331,5 +362,73 @@ export function layoutGraphBuilderCreatedNodes(input: {
     }
   }
 
+  // Only generated-to-generated edges are ours to route. Recompute them
+  // after each batch so an old bend cannot be stranded inside a new node.
+  if (occupied.length <= 256 && edges.length <= 512) {
+    for (const wire of edges) {
+      delete wire.bendPoint;
+      const from = nodesById.get(wire.outputNodeId)!,
+        to = nodesById.get(wire.inputNodeId)!;
+      const start = {
+        x: from.visualData.x + nodeWidth(from),
+        y: from.visualData.y + portY(cards.get(from.id)!, 'outputs', wire.outputId),
+      };
+      const end = { x: to.visualData.x, y: to.visualData.y + portY(cards.get(to.id)!, 'inputs', wire.inputId) };
+      const bend = routeWire(start, end, occupied);
+      if (bend) wire.bendPoint = bend;
+    }
+  }
   return project;
+}
+
+type Point = { x: number; y: number };
+
+// The editor draws forward cubic wires with both handles at the midpoint.
+// Their y is monotone, so testing the two sides of a card is sufficient.
+function curveY(start: Point, end: Point, x: number) {
+  if (x <= start.x) return start.y;
+  if (x >= end.x) return end.y;
+  const fraction = (x - start.x) / (end.x - start.x);
+  let lo = 0,
+    hi = 1;
+  for (let i = 0; i < 10; i++) {
+    const t = (lo + hi) / 2;
+    if (t * (1.5 - 1.5 * t + t * t) < fraction) lo = t;
+    else hi = t;
+  }
+  const t = (lo + hi) / 2;
+  return start.y + (end.y - start.y) * t * t * (3 - 2 * t);
+}
+
+function routeWire(start: Point, end: Point, boxes: PositionedNode[]): Point | undefined {
+  if (end.x - start.x < 2 * HORIZONTAL_GAP) return;
+  const between = boxes.filter((b) => b.x + b.width > start.x && b.x < end.x);
+  function clear(a: Point, b: Point) {
+    return between.every((box) => {
+      if (box.x + box.width < a.x || box.x > b.x) return true;
+      const left = curveY(a, b, box.x - 6),
+        right = curveY(a, b, box.x + box.width + 6);
+      return Math.max(left, right) < box.y - 14 || Math.min(left, right) > box.y + box.height + 14;
+    });
+  }
+  if (clear(start, end)) return;
+  const mid = (start.x + end.x) / 2;
+  let best: Point | undefined;
+  let score = Infinity;
+  // Try a single ordinary Rivet bend in nearby inter-row gaps. Avoid
+  // large detours and leave difficult edges alone rather than forcing one.
+  const levels = new Set(between.flatMap((box) => [box.y - 36, box.y + box.height + 36]));
+  for (const y of levels) {
+    const distance = Math.abs(start.y - y) + Math.abs(end.y - y);
+    if (distance > Math.abs(start.y - end.y) + 1300 || distance > score) continue;
+    for (const ratio of [0.5, 0.3, 0.7, 0.14, 0.86]) {
+      const point = { x: Math.round(start.x + (end.x - start.x) * ratio), y: Math.round(y) };
+      const cost = distance + Math.abs(point.x - mid) * 0.08 + Math.abs(y - curveY(start, end, point.x)) * 0.2;
+      if (cost < score && clear(start, point) && clear(point, end)) {
+        score = cost;
+        best = point;
+      }
+    }
+  }
+  return best;
 }

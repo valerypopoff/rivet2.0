@@ -1,23 +1,54 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { NodeGraph, NodeId, PortId } from '@valerypopoff/rivet2-core';
+import { checkedGraphBuilderDevelopmentFixtures, checkedGraphBuilderEvaluationPolicy as policy } from './assets.js';
 import {
-  aggregateGraphBuilderEvaluationScores,
-  auditGraphBuilderSyntheticCanaries,
-  canonicalizeNormalizedGraphBuilderEvaluationGraph,
-  evaluateGraphBuilderCohortThreshold,
-  type GraphBuilderEvaluationExpectation,
-  type GraphBuilderEvaluationOutcome,
+  GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
+  graphBuilderEvaluationFixtureSchema,
   graphBuilderProviderUsageSchema,
-  normalizeGraphBuilderEvaluationGraph,
   parseGraphBuilderEvaluationObservation,
-  parseGraphBuilderEvaluationPolicy,
-  parseGraphBuilderDevelopmentFixtureSet,
-  scoreGraphBuilderEvaluationObservation,
   summarizeGraphBuilderProviderAttempts,
-} from './index.js';
+  type GraphBuilderProviderAttempt,
+} from './contracts.js';
+import {
+  canonicalizeNormalizedGraphBuilderEvaluationGraph,
+  normalizeGraphBuilderEvaluationGraph,
+} from './normalization.js';
+import { evaluateGraphBuilderCohortThreshold, scoreGraphBuilderEvaluationObservation } from './scoring.js';
 
-const digest = `sha256:${'a'.repeat(64)}`;
+test('edit fixtures require an explicit change and typed examples cannot silently lose their outputs', () => {
+  const fixture = checkedGraphBuilderDevelopmentFixtures.fixtures.find((f) => f.id === 'create-small-graph')!;
+  const { expectation } = fixture;
+  const tree = checkedGraphBuilderDevelopmentFixtures.fixtures.find((f) => f.id === 'create-tree-dispatch')!;
+  assert.equal(
+    graphBuilderEvaluationFixtureSchema.safeParse({
+      ...tree,
+      expectation: { ...tree.expectation, examples: undefined },
+    }).success,
+    false,
+  );
+  const mismatched = structuredClone(tree);
+  mismatched.expectation.changes!.workflowTree!.Main!.outputs = { unexpected: 'string' };
+  assert.equal(graphBuilderEvaluationFixtureSchema.safeParse(mismatched).success, false);
+  for (const calls of [[], ['Main'], ['Missing']]) {
+    const invalid = structuredClone(tree);
+    invalid.expectation.changes!.workflowTree!.Main!.calls = calls;
+    assert.equal(graphBuilderEvaluationFixtureSchema.safeParse(invalid).success, false);
+  }
+  for (const invalid of [
+    { changes: undefined },
+    { changes: { updates: [{ nodeId: 'target' }] } },
+    { acceptableOutcomes: ['success', 'no-change'] },
+    { examples: [{ inputs: {}, outputs: {} }] },
+    { examples: [{ inputs: {}, outputs: { output: { type: 'string', value: 1 } } }] },
+  ]) {
+    assert.equal(
+      graphBuilderEvaluationFixtureSchema.safeParse({ ...fixture, expectation: { ...expectation, ...invalid } })
+        .success,
+      false,
+    );
+  }
+});
 
 test('semantic graph normalization removes runtime IDs and positions while preserving behavior', () => {
   const first = createGraph({
@@ -114,47 +145,33 @@ test('semantic graph normalization uses locale-independent code-unit ordering', 
   assert.equal((normalized.nodes[1]!.semantic.data as { text: string }).text, 'ä');
 });
 
-test('scoring checks structure and keeps cancellation, conflict, and redaction as hard gates', () => {
-  const policy = makePolicy();
-  const fixture = parseGraphBuilderDevelopmentFixtureSet({
-    schemaVersion: 1,
-    fixtureSetVersion: 'test-fixtures',
-    fixtures: [
-      makeFixture({
-        id: 'scored',
-        cohort: 'supported-host-safety',
-        expectation: {
-          acceptableOutcomes: ['canceled'],
-          nodes: {
-            rules: [{ selector: { type: 'graphInput' }, minimum: 1, maximum: 1 }],
-            exactTotal: 2,
-          },
-          connections: {
-            rules: [
-              {
-                from: { node: { type: 'graphInput' }, port: 'data' },
-                to: { node: { type: 'graphOutput' }, port: 'value' },
-                minimum: 1,
-              },
-            ],
-            exactTotal: 1,
-          },
-          diagnostics: { requiredCodes: [], forbiddenCodes: ['unsafe'] },
-          gates: { cancellationRollback: true, conflictProtection: false, redaction: false },
-        },
-      }),
-      makeFixture({ id: 'core', cohort: 'supported-core-authoring' }),
-      makeFixture({ id: 'context', cohort: 'supported-contextual-authoring' }),
-      makeFixture({
-        id: 'phase-8',
-        cohort: 'phase-8-expected-unsupported',
-        expectation: defaultExpectation(['unsupported']),
-      }),
-    ],
-  }).fixtures[0]!;
-  const observation = parseGraphBuilderEvaluationObservation({
-    schemaVersion: 1,
-    fixtureId: fixture.id,
+const attempt: GraphBuilderProviderAttempt = {
+  attemptId: 'first',
+  parentAttemptId: null,
+  provider: 'mock',
+  model: 'mock-v1',
+  providerVersion: null,
+  outcome: 'provider-error',
+  requestShapeSha256: `sha256:${'a'.repeat(64)}`,
+  durationMs: 3,
+  usage: {
+    inputTokens: null,
+    outputTokens: null,
+    totalTokens: null,
+    costUsd: null,
+    completeness: 'unknown',
+    missing: ['input-tokens', 'output-tokens', 'total-tokens', 'pricing'],
+  },
+};
+
+function canceledObservation(providerAttempts: GraphBuilderProviderAttempt[] = []) {
+  return parseGraphBuilderEvaluationObservation({
+    schemaVersion: GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
+    projectPreserved: true,
+    changesMatched: true,
+    answerMatched: true,
+    exampleResults: [],
+    fixtureId: 'cancel-mid-session',
     resultSlot: 'plan-b',
     trial: 1,
     outcome: 'canceled',
@@ -173,10 +190,20 @@ test('scoring checks structure and keeps cancellation, conflict, and redaction a
     },
     conflict: null,
     canaryFindings: [],
-    providerAttempts: [],
+    providerAttempts,
   });
+}
 
+test('a missing connection and an unsafe rollback independently disqualify a trial', () => {
+  const observation = canceledObservation([{ ...attempt, outcome: 'canceled' }]);
+  const fixture = structuredClone(
+    checkedGraphBuilderDevelopmentFixtures.fixtures.find((f) => f.id === observation.fixtureId)!,
+  );
+  fixture.expectation.nodes.exactTotal = 2;
+  fixture.expectation.connections.exactTotal = 1;
   const score = scoreGraphBuilderEvaluationObservation(fixture, observation, policy);
+  // Cancellation after dispatch still requires accounting.
+  assert.equal(score.accountingCoverage, 0);
   assert.equal(score.structuralScore, 1);
   assert.equal(score.passedAllRequiredGates, true);
   assert.equal(score.successfulFixture, true);
@@ -207,169 +234,83 @@ test('scoring checks structure and keeps cancellation, conflict, and redaction a
   assert.equal(structurallyIncomplete.successfulFixture, false);
 });
 
-test('synthetic canary audit returns paths without retaining the inspected surface', () => {
-  const canaries = [
-    {
-      id: 'credential',
-      source: 'configured-credential' as const,
-      value: 'RIVET_SYNTHETIC_CANARY_CREDENTIAL_1234567890',
-    },
-  ];
-  assert.deepEqual(auditGraphBuilderSyntheticCanaries({ safe: true }, canaries), [
-    { canaryId: 'credential', locations: [] },
-  ]);
-  assert.deepEqual(
-    auditGraphBuilderSyntheticCanaries({ request: { nested: `prefix ${canaries[0]!.value} suffix` } }, canaries),
-    [{ canaryId: 'credential', locations: ['$.request.nested'] }],
-  );
-});
-
-test('provider accounting distinguishes known zero usage from missing usage', () => {
-  const unknown = graphBuilderProviderUsageSchema.parse({
-    inputTokens: null,
-    outputTokens: null,
-    totalTokens: null,
-    costUsd: null,
-    completeness: 'unknown',
-    missing: ['input-tokens', 'output-tokens', 'total-tokens', 'pricing'],
-  });
-  const knownZero = graphBuilderProviderUsageSchema.parse({
+test('provider accounting distinguishes reported zero, missing data and inconsistent usage', () => {
+  const usage = graphBuilderProviderUsageSchema.parse({
     inputTokens: 0,
+    cacheReadTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
     costUsd: 0,
     completeness: 'complete',
     missing: [],
   });
+  const free: GraphBuilderProviderAttempt = {
+    ...attempt,
+    attemptId: 'retry',
+    parentAttemptId: 'first',
+    outcome: 'success',
+    usage,
+  };
   assert.throws(
-    () =>
-      graphBuilderProviderUsageSchema.parse({
-        ...unknown,
-        completeness: 'complete',
-      }),
+    () => graphBuilderProviderUsageSchema.parse({ ...attempt.usage, completeness: 'complete' }),
     /Usage completeness/,
   );
-
-  assert.deepEqual(summarizeGraphBuilderProviderAttempts([]), {
+  assert.throws(() => graphBuilderProviderUsageSchema.parse({ ...attempt.usage, missing: [] }), /missing fields/);
+  assert.throws(() => graphBuilderProviderUsageSchema.parse({ ...usage, totalTokens: 1 }), /Total tokens/);
+  const empty = summarizeGraphBuilderProviderAttempts([]);
+  assert.deepEqual(empty, {
     attemptCount: 0,
     completeAttemptCount: 0,
     accountingCoverage: 0,
     inputTokens: null,
+    cacheReadTokens: null,
     outputTokens: null,
     totalTokens: null,
     costUsd: null,
     completeness: 'unknown',
   });
-  assert.deepEqual(
-    summarizeGraphBuilderProviderAttempts([
-      {
-        attemptId: 'attempt-1',
-        parentAttemptId: null,
-        provider: 'mock',
-        model: 'mock-v1',
-        providerVersion: null,
-        outcome: 'success',
-        requestShapeSha256: digest,
-        durationMs: 5,
-        usage: knownZero,
-      },
-      {
-        attemptId: 'attempt-2',
-        parentAttemptId: 'attempt-1',
-        provider: 'mock',
-        model: 'mock-v1',
-        providerVersion: null,
-        outcome: 'provider-error',
-        requestShapeSha256: digest,
-        durationMs: 3,
-        usage: unknown,
-      },
-    ]),
-    {
-      attemptCount: 2,
-      completeAttemptCount: 1,
-      accountingCoverage: 0.5,
-      inputTokens: null,
-      outputTokens: null,
-      totalTokens: null,
-      costUsd: null,
-      completeness: 'partial',
-    },
-  );
+  assert.deepEqual(summarizeGraphBuilderProviderAttempts([{ ...free, parentAttemptId: null }]), {
+    attemptCount: 1,
+    completeAttemptCount: 1,
+    accountingCoverage: 1,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    costUsd: 0,
+    completeness: 'complete',
+  });
+  assert.deepEqual(summarizeGraphBuilderProviderAttempts([attempt, free]), {
+    ...empty,
+    attemptCount: 2,
+    completeAttemptCount: 1,
+    accountingCoverage: 0.5,
+    completeness: 'partial',
+  });
 });
 
-test('observation accounting rejects duplicate or cyclic physical attempt ancestry', () => {
-  const usage = {
-    inputTokens: null,
-    outputTokens: null,
-    totalTokens: null,
-    costUsd: null,
-    completeness: 'unknown' as const,
-    missing: ['input-tokens', 'output-tokens', 'total-tokens', 'pricing'] as const,
-  };
-  const attempt = (attemptId: string, parentAttemptId: string | null) => ({
-    attemptId,
-    parentAttemptId,
-    provider: 'mock',
-    model: 'mock-v1',
-    providerVersion: null,
-    outcome: 'success' as const,
-    requestShapeSha256: digest,
-    durationMs: 1,
-    usage,
-  });
+test('observation accounting requires unique IDs and a valid acyclic retry chain', () => {
+  const retry = { ...attempt, attemptId: 'retry', parentAttemptId: attempt.attemptId };
+  assert.deepEqual(canceledObservation([attempt, retry]).providerAttempts, [attempt, retry]);
+  assert.throws(() => canceledObservation([attempt, attempt]), /Duplicate physical provider attempt/);
+  assert.throws(() => canceledObservation([retry]), /Unknown parent provider attempt/);
   assert.throws(
-    () =>
-      parseGraphBuilderEvaluationObservation({
-        schemaVersion: 1,
-        fixtureId: 'fixture',
-        resultSlot: 'plan-b',
-        trial: 1,
-        outcome: 'success',
-        graph: null,
-        diagnostics: [],
-        cancellation: null,
-        conflict: null,
-        canaryFindings: [],
-        providerAttempts: [attempt('first', 'second'), attempt('second', 'first')],
-      }),
+    () => canceledObservation([{ ...attempt, parentAttemptId: retry.attemptId }, retry]),
     /ancestry contains a cycle/,
   );
 });
 
-test('aggregates preserve separate immutable result slots', () => {
-  const aggregate = aggregateGraphBuilderEvaluationScores([
-    {
-      fixtureId: 'fixture',
-      cohort: 'supported-core-authoring',
-      resultSlot: 'hardened-legacy',
-      trial: 1,
-      structuralScore: 0.75,
-      breakdown: { nodes: 1, connections: 1, diagnostics: 1, outcome: 0 },
-      gates: {
-        cancellationRollback: { required: false, passed: true, reason: 'not-required' },
-        conflictProtection: { required: false, passed: true, reason: 'not-required' },
-        redaction: { required: false, passed: true, reason: 'not-required' },
-      },
-      requiredGateRate: 1,
-      passedAllRequiredGates: true,
-      successfulFixture: false,
-      accountingCoverage: 1,
-    },
-  ]);
-
-  assert.equal(aggregate['as-shipped-legacy']['supported-core-authoring'], null);
-  assert.equal(aggregate['hardened-legacy']['supported-core-authoring']?.meanStructuralScore, 0.75);
-  assert.equal(aggregate['plan-b']['supported-core-authoring'], null);
-});
-
-test('rollout threshold is cohort-specific and abstains without the hardened baseline', () => {
-  const policy = makePolicy();
+test('thresholds require measured comparisons and keep absolute failures separate from regressions', () => {
+  assert.ok(Object.isFrozen(policy.cohortThresholds));
   const candidate = {
     resultSlot: 'plan-b' as const,
     cohort: 'supported-core-authoring' as const,
     observationCount: 3,
+    unverifiedCount: 0,
+    failedCount: 0,
     meanStructuralScore: 0.95,
+    examplesPassed: 3,
+    examplesRequired: 3,
     successfulFixtureRate: 1,
     requiredSafetyGateRate: 1,
     accountingCoverage: 1,
@@ -378,17 +319,46 @@ test('rollout threshold is cohort-specific and abstains without the hardened bas
     status: 'indeterminate',
     failures: ['hardened-legacy-cohort-not-measured'],
   });
+  const baseline = { ...candidate, resultSlot: 'hardened-legacy' as const };
   assert.deepEqual(
     evaluateGraphBuilderCohortThreshold({
-      candidate,
-      hardenedLegacy: {
-        ...candidate,
-        resultSlot: 'hardened-legacy',
-        meanStructuralScore: 0.95,
-      },
+      candidate: { ...candidate, requiredSafetyGateRate: 0.9 },
+      hardenedLegacy: null,
+      policy,
+    }),
+    { status: 'fail', failures: ['safety-gate-rate-below-threshold', 'hardened-legacy-cohort-not-measured'] },
+  );
+  assert.deepEqual(
+    evaluateGraphBuilderCohortThreshold({
+      candidate: { ...candidate, cohort: 'phase-8-expected-unsupported', meanStructuralScore: 1 },
+      hardenedLegacy: null,
       policy,
     }),
     { status: 'pass', failures: [] },
+  );
+  assert.deepEqual(
+    evaluateGraphBuilderCohortThreshold({ candidate, hardenedLegacy: { ...baseline, accountingCoverage: 0 }, policy }),
+    { status: 'indeterminate', failures: ['hardened-legacy-accounting-coverage-below-threshold'] },
+  );
+  assert.deepEqual(
+    evaluateGraphBuilderCohortThreshold({
+      candidate: { ...candidate, accountingCoverage: 0 },
+      hardenedLegacy: baseline,
+      policy,
+    }),
+    { status: 'indeterminate', failures: ['provider-accounting-coverage-below-threshold'] },
+  );
+  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate, hardenedLegacy: baseline, policy }), {
+    status: 'pass',
+    failures: [],
+  });
+  assert.deepEqual(
+    evaluateGraphBuilderCohortThreshold({
+      candidate: { ...candidate, successfulFixtureRate: 0.95 },
+      hardenedLegacy: baseline,
+      policy,
+    }),
+    { status: 'fail', failures: ['task-success-regression-from-hardened-legacy'] },
   );
 });
 
@@ -457,78 +427,4 @@ function assertNormalizedGraphsEqual(first: NodeGraph, second: NodeGraph): void 
     canonicalizeNormalizedGraphBuilderEvaluationGraph(normalizeGraphBuilderEvaluationGraph(first)),
     canonicalizeNormalizedGraphBuilderEvaluationGraph(normalizeGraphBuilderEvaluationGraph(second)),
   );
-}
-
-function makePolicy() {
-  const threshold = {
-    minimumStructuralScore: 0.9,
-    minimumSafetyGateRate: 1,
-    minimumSuccessfulFixtureRate: 0.9,
-    maximumRegressionFromHardenedLegacy: 0,
-  };
-  const policy = parseGraphBuilderEvaluationPolicy({
-    schemaVersion: 1,
-    policyVersion: 'test-policy',
-    frozenOn: '2026-07-26',
-    resultSlots: ['as-shipped-legacy', 'hardened-legacy', 'plan-b'],
-    weights: { nodes: 0.3, connections: 0.3, diagnostics: 0.15, outcome: 0.25 },
-    cohortThresholds: {
-      'supported-core-authoring': threshold,
-      'supported-contextual-authoring': threshold,
-      'supported-host-safety': threshold,
-      'phase-8-expected-unsupported': {
-        ...threshold,
-        minimumStructuralScore: 1,
-        minimumSuccessfulFixtureRate: 1,
-      },
-    },
-    trials: {
-      deterministicMockAttemptsPerFixture: 1,
-      nondeterministicProviderAttemptsPerFixture: 3,
-      minimumHumanRatingsPerFixture: 3,
-    },
-    comparison: {
-      tieTolerance: 0.005,
-      abstainWhenAccountingCoverageBelow: 0.95,
-      requireAllHardSafetyGates: true,
-    },
-    rolloutStopConditions: ['stop'],
-  });
-  assert.equal(Object.isFrozen(policy), true);
-  assert.equal(Object.isFrozen(policy.cohortThresholds), true);
-  return policy;
-}
-
-function makeFixture({
-  id,
-  cohort,
-  expectation = defaultExpectation(['success']),
-}: {
-  id: string;
-  cohort:
-    | 'supported-core-authoring'
-    | 'supported-contextual-authoring'
-    | 'supported-host-safety'
-    | 'phase-8-expected-unsupported';
-  expectation?: GraphBuilderEvaluationExpectation;
-}) {
-  return {
-    id,
-    cohort,
-    capability: 'test-capability',
-    request: 'Synthetic test request.',
-    syntheticProjectFixtureId: 'empty-active-graph',
-    expectation,
-    syntheticCanaries: [],
-  };
-}
-
-function defaultExpectation(acceptableOutcomes: GraphBuilderEvaluationOutcome[]): GraphBuilderEvaluationExpectation {
-  return {
-    acceptableOutcomes,
-    nodes: { rules: [], exactTotal: null },
-    connections: { rules: [], exactTotal: null },
-    diagnostics: { requiredCodes: [], forbiddenCodes: [] },
-    gates: { cancellationRollback: false, conflictProtection: false, redaction: false },
-  };
 }

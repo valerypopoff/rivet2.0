@@ -8,13 +8,13 @@ import { createGraphBuilderAuthoringCatalog } from '../features/graphBuilder/aut
 import {
   captureGraphBuilderEditorContext,
   prepareGraphBuilderCommit,
-  publishGraphBuilderHistorySnapshotState,
   tryCommitGraphBuilderDraftState,
   type GraphBuilderCommitOutcome,
 } from '../features/graphBuilder/editorGateway.js';
 import { graphBuilderBaseIdentityMatches, type GraphBuilderBaseIdentity } from '../features/graphBuilder/identity.js';
 import { runLegacyGraphBuilderDraft } from '../features/graphBuilder/legacyDraftRunner.js';
 import { createBundledLegacyGraphBuilderAgentExecutor } from '../features/graphBuilder/legacyGraphCreatorAgentExecutor.js';
+import { legacyGraphCreatorProject } from '../legacyGraphBuilderAsset.js';
 import { revalidateLegacyGraphBuilderStartup } from '../features/graphBuilder/legacySessionStartup.js';
 import type { GraphBuilderPreview, GraphBuilderSessionViewState } from '../features/graphBuilder/sessionController.js';
 import { waitForGraphBuilderStartupTask } from '../features/graphBuilder/startupTask.js';
@@ -211,6 +211,7 @@ export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback:
         }
 
         const executeAgent = createBundledLegacyGraphBuilderAgentExecutor({
+          projectSource: legacyGraphCreatorProject,
           assistModel: context.assistModel,
           runtimeSettings,
           onChatV2CallFinished: (event) => {
@@ -398,11 +399,6 @@ export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback:
       });
       outcome = store.set(tryCommitGraphBuilderDraftState, {
         prepared,
-        publishHistorySnapshot: (activeGraphId, snapshot) =>
-          store.set(publishGraphBuilderHistorySnapshotState, {
-            activeGraphId,
-            snapshot,
-          }),
       });
     } catch {
       outcome = {

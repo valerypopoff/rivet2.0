@@ -1,0 +1,380 @@
+version: 4
+data:
+  graphs:
+    main:
+      metadata:
+        description: ""
+        id: main
+        name: Main
+      nodes:
+        '[after]:compare "After lastDay"':
+          data:
+            comparisonFunction: ">"
+          outgoingConnections:
+            - output->"After last day" expiredChoice/if
+            - 'output->"Preview: valid, not revoked or expired"
+              previewValidLicense/b'
+          visualData: 470/-260/190/null//
+        '[assetId]:graphInput "Input: assetId"':
+          data:
+            dataType: string
+            id: assetId
+            useDefaultValueInput: false
+          outgoingConnections:
+            - 'data->"Receipt: assetId | decision" receiptText/assetId'
+          visualData: 0/130/330/null/transparent/var(--node-color-3)
+        '[before]:compare "Before firstDay"':
+          data:
+            comparisonFunction: <
+          outgoingConnections:
+            - output->"Before first day" embargoChoice/if
+          visualData: 470/-520/190/null//
+        '[clearanceAllowed]:compare "Cleared or editorial"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Clearance or editorial exception" clearanceChoice/if
+          visualData: 470/0/190/null//
+        '[clearanceChoice]:ifElse "Clearance or editorial exception"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Exclusive partner restriction" exclusiveChoice/false
+          visualData: 1410/-260/205/null//
+        '[clearanceText]:text "Decision: CLEARANCE"':
+          data:
+            normalizeLineEndings: false
+            text: CLEARANCE
+          outgoingConnections:
+            - output->"Clearance or editorial exception" clearanceChoice/false
+          visualData: 0/910/330/null/transparent/var(--node-color-4)
+        '[cleared]:graphInput "Input: cleared"':
+          data:
+            dataType: boolean
+            id: cleared
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Cleared or editorial" clearanceAllowed/a
+          visualData: 0/-1170/330/null/transparent/var(--node-color-3)
+        '[creditChoice]:ifElse "Editorial: credit ready?"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Editorial credit rule" editorialChoice/true
+          visualData: 470/520/205/null//
+        '[creditOrPublish]:compare "Reached CREDIT or PUBLISH"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Editorial and reached credit or publish"
+              needsCreditResult/b
+          visualData: 5640/-130/190/null//
+        '[creditOutput]:graphOutput "Output: needsCredit"':
+          data:
+            dataType: boolean
+            id: needsCredit
+          visualData: 6580/0/330/null/transparent/var(--node-color-3)
+        '[creditReady]:graphInput "Input: creditReady"':
+          data:
+            dataType: boolean
+            id: creditReady
+            useDefaultValueInput: false
+          outgoingConnections:
+            - 'data->"Editorial: credit ready?" creditChoice/if'
+          visualData: 0/-650/330/null/transparent/var(--node-color-3)
+        '[creditText]:text "Decision: CREDIT"':
+          data:
+            normalizeLineEndings: false
+            text: CREDIT
+          outgoingConnections:
+            - output->"Decision is CREDIT" isCredit/b
+            - 'output->"Editorial: credit ready?" creditChoice/false'
+          visualData: 0/650/330/null/transparent/var(--node-color-4)
+        '[decisionOutput]:graphOutput "Output: decision"':
+          data:
+            dataType: string
+            id: decision
+          visualData: 5170/390/330/null/transparent/var(--node-color-3)
+        '[editorialChoice]:ifElse "Editorial credit rule"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Clearance or editorial exception" clearanceChoice/true
+          visualData: 940/-260/205/null//
+        '[editorial]:graphInput "Input: editorial"':
+          data:
+            dataType: boolean
+            id: editorial
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Cleared or editorial" clearanceAllowed/b
+            - data->"Editorial and reached credit or publish" needsCreditResult/a
+            - data->"Editorial credit rule" editorialChoice/if
+          visualData: 0/-910/330/null/transparent/var(--node-color-3)
+        '[embargoChoice]:ifElse "Before first day"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Revocation" revokedChoice/false
+          visualData: 3760/0/205/null//
+        '[embargoText]:text "Decision: EMBARGO"':
+          data:
+            normalizeLineEndings: false
+            text: EMBARGO
+          outgoingConnections:
+            - output->"Before first day" embargoChoice/true
+          visualData: 0/2210/330/null/transparent/var(--node-color-4)
+        '[exclusiveChoice]:ifElse "Exclusive partner restriction"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Territory restriction" territoryChoice/true
+          visualData: 1880/-130/205/null//
+        '[exclusivePartner]:compare "Exclusive and partner"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Exclusive partner restriction" exclusiveChoice/if
+          visualData: 470/260/190/null//
+        '[exclusiveText]:text "Decision: EXCLUSIVE"':
+          data:
+            normalizeLineEndings: false
+            text: EXCLUSIVE
+          outgoingConnections:
+            - output->"Exclusive partner restriction" exclusiveChoice/true
+          visualData: 0/1170/330/null/transparent/var(--node-color-4)
+        '[exclusive]:graphInput "Input: exclusive"':
+          data:
+            dataType: boolean
+            id: exclusive
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Exclusive and partner" exclusivePartner/a
+          visualData: 0/-390/330/null/transparent/var(--node-color-3)
+        '[expiredChoice]:ifElse "After last day"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Before first day" embargoChoice/false
+          visualData: 3290/0/205/null//
+        '[expiredText]:text "Decision: EXPIRED"':
+          data:
+            normalizeLineEndings: false
+            text: EXPIRED
+          outgoingConnections:
+            - output->"After last day" expiredChoice/true
+          visualData: 0/1950/330/null/transparent/var(--node-color-4)
+        '[firstDay]:graphInput "Input: firstDay"':
+          data:
+            dataType: number
+            id: firstDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Before firstDay" before/b
+            - 'data->"Preview: on or after firstDay" previewStarted/b'
+            - 'data->"Window reversed: firstDay > lastDay" reversed/a'
+          visualData: 0/-2470/330/null/transparent/var(--node-color-3)
+        '[internalChoice]:ifElse "Internal use bypass"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"After last day" expiredChoice/false
+          visualData: 2820/0/205/null//
+        '[internalText]:text "Decision: INTERNAL"':
+          data:
+            normalizeLineEndings: false
+            text: INTERNAL
+          outgoingConnections:
+            - output->"Internal use bypass" internalChoice/true
+          visualData: 0/1690/330/null/transparent/var(--node-color-4)
+        '[internal]:graphInput "Input: internal"':
+          data:
+            dataType: boolean
+            id: internal
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Internal use bypass" internalChoice/if
+            - 'data->"Preview: internal or eligible external" previewUse/a'
+          visualData: 0/-1690/330/null/transparent/var(--node-color-3)
+        '[invalidChoice]:ifElse "First rule: reversed window"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Decision is CREDIT" isCredit/a
+            - output->"Decision is PUBLISH" isPublish/a
+            - 'output->"Output: decision" decisionOutput/value'
+            - 'output->"Receipt: assetId | decision" receiptText/decision'
+          visualData: 4700/0/205/null//
+        '[invalidText]:text "Decision: INVALID"':
+          data:
+            normalizeLineEndings: false
+            text: INVALID
+          outgoingConnections:
+            - 'output->"First rule: reversed window" invalidChoice/true'
+          visualData: 0/2730/330/null/transparent/var(--node-color-4)
+        '[isCredit]:compare "Decision is CREDIT"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Reached CREDIT or PUBLISH" creditOrPublish/a
+          visualData: 5170/-390/190/null//
+        '[isPublish]:compare "Decision is PUBLISH"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Reached CREDIT or PUBLISH" creditOrPublish/b
+          visualData: 5170/-130/190/null//
+        '[lastDay]:graphInput "Input: lastDay"':
+          data:
+            dataType: number
+            id: lastDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"After lastDay" after/b
+            - 'data->"Window reversed: firstDay > lastDay" reversed/b'
+          visualData: 0/-2210/330/null/transparent/var(--node-color-3)
+        '[needsCreditResult]:compare "Editorial and reached credit or publish"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - 'output->"Output: needsCredit" creditOutput/value'
+          visualData: 6110/0/190/null//
+        '[partner]:graphInput "Input: partner"':
+          data:
+            dataType: boolean
+            id: partner
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Exclusive and partner" exclusivePartner/b
+          visualData: 0/-130/330/null/transparent/var(--node-color-3)
+        '[previewBadLicense]:compare "Preview: reversed or revoked"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - 'output->"Preview: valid, not revoked or expired"
+              previewValidLicense/a'
+          visualData: 940/0/190/null//
+        '[previewExternal]:compare "Preview: in territory and started"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - 'output->"Preview: internal or eligible external" previewUse/b'
+          visualData: 940/260/190/null//
+        '[previewOutput]:graphOutput "Output: mayPreview"':
+          data:
+            dataType: boolean
+            id: mayPreview
+          visualData: 2350/130/330/null/transparent/var(--node-color-3)
+        '[previewResult]:compare "May preview"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - 'output->"Output: mayPreview" previewOutput/value'
+          visualData: 1880/130/190/null//
+        '[previewStarted]:compare "Preview: on or after firstDay"':
+          data:
+            comparisonFunction: ">="
+          outgoingConnections:
+            - 'output->"Preview: in territory and started" previewExternal/b'
+          visualData: 470/780/190/null//
+        '[previewUse]:compare "Preview: internal or eligible external"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"May preview" previewResult/b
+          visualData: 1410/260/190/null//
+        '[previewValidLicense]:compare "Preview: valid, not revoked or expired"':
+          data:
+            comparisonFunction: nor
+          outgoingConnections:
+            - output->"May preview" previewResult/a
+          visualData: 1410/0/190/null//
+        '[publishText]:text "Decision: PUBLISH"':
+          data:
+            normalizeLineEndings: false
+            text: PUBLISH
+          outgoingConnections:
+            - output->"Decision is PUBLISH" isPublish/b
+            - output->"Editorial credit rule" editorialChoice/false
+            - 'output->"Editorial: credit ready?" creditChoice/true'
+          visualData: 0/390/330/null/transparent/var(--node-color-4)
+        '[receiptOutput]:graphOutput "Output: receipt"':
+          data:
+            dataType: string
+            id: receipt
+          visualData: 5640/130/330/null/transparent/var(--node-color-3)
+        '[receiptText]:text "Receipt: assetId | decision"':
+          data:
+            normalizeLineEndings: false
+            text: "{{assetId}}|{{decision}}"
+          outgoingConnections:
+            - 'output->"Output: receipt" receiptOutput/value'
+          visualData: 5170/130/330/null/transparent/var(--node-color-4)
+        '[regionText]:text "Decision: REGION"':
+          data:
+            normalizeLineEndings: false
+            text: REGION
+          outgoingConnections:
+            - output->"Territory restriction" territoryChoice/false
+          visualData: 0/1430/330/null/transparent/var(--node-color-4)
+        '[reversed]:compare "Window reversed: firstDay > lastDay"':
+          data:
+            comparisonFunction: ">"
+          outgoingConnections:
+            - 'output->"First rule: reversed window" invalidChoice/if'
+            - 'output->"Preview: reversed or revoked" previewBadLicense/a'
+          visualData: 470/-780/190/null//
+        '[revokedChoice]:ifElse "Revocation"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - 'output->"First rule: reversed window" invalidChoice/false'
+          visualData: 4230/0/205/null//
+        '[revokedText]:text "Decision: REVOKED"':
+          data:
+            normalizeLineEndings: false
+            text: REVOKED
+          outgoingConnections:
+            - output->"Revocation" revokedChoice/true
+          visualData: 0/2470/330/null/transparent/var(--node-color-4)
+        '[revoked]:graphInput "Input: revoked"':
+          data:
+            dataType: boolean
+            id: revoked
+            useDefaultValueInput: false
+          outgoingConnections:
+            - 'data->"Preview: reversed or revoked" previewBadLicense/b'
+            - data->"Revocation" revokedChoice/if
+          visualData: 0/-1950/330/null/transparent/var(--node-color-3)
+        '[territoryChoice]:ifElse "Territory restriction"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Internal use bypass" internalChoice/false
+          visualData: 2350/-130/205/null//
+        '[territoryOK]:graphInput "Input: territoryOK"':
+          data:
+            dataType: boolean
+            id: territoryOK
+            useDefaultValueInput: false
+          outgoingConnections:
+            - 'data->"Preview: in territory and started" previewExternal/a'
+            - data->"Territory restriction" territoryChoice/if
+          visualData: 0/-1430/330/null/transparent/var(--node-color-3)
+        '[today]:graphInput "Input: today"':
+          data:
+            dataType: number
+            id: today
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"After lastDay" after/a
+            - data->"Before firstDay" before/a
+            - 'data->"Preview: on or after firstDay" previewStarted/a'
+          visualData: 0/-2730/330/null/transparent/var(--node-color-3)
+  metadata:
+    description: Synthetic workflow tree evaluation
+    id: synthetic-rights
+    mainGraphId: main
+    title: Workflow rights
+  plugins: []
+  references: []

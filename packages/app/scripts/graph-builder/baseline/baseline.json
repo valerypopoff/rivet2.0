@@ -1,0 +1,64 @@
+{
+  "model": "gpt-6.1-terra",
+  "policy": 12,
+  "overlaps": 3,
+  "obstructedWires": 177,
+  "nodes": 500,
+  "connections": 651,
+  "runs": {
+    "bracket-1": {
+      "calls": 10,
+      "ms": 136616,
+      "inputTokens": 71964,
+      "outputTokens": 8340
+    },
+    "bracket-2": {
+      "calls": 10,
+      "ms": 136784,
+      "inputTokens": 71571,
+      "outputTokens": 8347
+    },
+    "bracket-3": {
+      "calls": 10,
+      "ms": 123566,
+      "inputTokens": 79025,
+      "outputTokens": 7428
+    },
+    "rights-1": {
+      "calls": 3,
+      "ms": 130283,
+      "inputTokens": 18772,
+      "outputTokens": 8514
+    },
+    "rights-2": {
+      "calls": 5,
+      "ms": 229613,
+      "inputTokens": 27583,
+      "outputTokens": 16010
+    },
+    "rights-3": {
+      "calls": 12,
+      "ms": 157082,
+      "inputTokens": 102812,
+      "outputTokens": 10707
+    },
+    "voucher-1": {
+      "calls": 9,
+      "ms": 119151,
+      "inputTokens": 62710,
+      "outputTokens": 8246
+    },
+    "voucher-2": {
+      "calls": 11,
+      "ms": 133368,
+      "inputTokens": 85980,
+      "outputTokens": 8849
+    },
+    "voucher-3": {
+      "calls": 10,
+      "ms": 112943,
+      "inputTokens": 74963,
+      "outputTokens": 8087
+    }
+  }
+}

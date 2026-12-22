@@ -33,14 +33,15 @@ test('preview renders exact delta totals instead of bounded detail-array lengths
       },
       diagnostics: [],
       draftRevision: 1,
-      summary: 'Prepared a large graph.',
+      examples: { status: 'no-examples' },
+      summary: 'I executed this graph.',
     },
   };
 
-  const html = renderToStaticMarkup(
-    <GraphBuilderSessionPanel clarificationAnswer="" onClarificationAnswerChange={() => undefined} state={state} />,
-  );
+  const html = renderToStaticMarkup(<GraphBuilderSessionPanel state={state} />);
 
+  assert.match(html, /Behavior unverified/);
+  assert.doesNotMatch(html, /I executed this graph/);
   assert.match(html, />1 graph changed</);
   assert.match(html, />100 nodes added</);
   assert.match(html, />99 connections added</);
@@ -103,9 +104,7 @@ test('conflicted sessions retain the deterministic semantic delta instead of onl
     },
   };
 
-  const html = renderToStaticMarkup(
-    <GraphBuilderSessionPanel clarificationAnswer="" onClarificationAnswerChange={() => undefined} state={state} />,
-  );
+  const html = renderToStaticMarkup(<GraphBuilderSessionPanel state={state} />);
 
   assert.match(html, /Retained private-draft preview/);
   assert.match(html, /Updated nodes/);
@@ -135,9 +134,7 @@ test('terminal budget and validation diagnostics remain visible', () => {
     },
   };
 
-  const html = renderToStaticMarkup(
-    <GraphBuilderSessionPanel clarificationAnswer="" onClarificationAnswerChange={() => undefined} state={state} />,
-  );
+  const html = renderToStaticMarkup(<GraphBuilderSessionPanel state={state} />);
 
   assert.match(html, /Graph Builder budget exhausted/);
   assert.match(html, /A required input is not connected/);

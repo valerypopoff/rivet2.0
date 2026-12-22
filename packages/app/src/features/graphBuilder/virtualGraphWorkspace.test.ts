@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type GraphId, type NodeId, type ProjectId } from '@valerypopoff/rivet2-core';
+import * as YAML from 'yaml';
+import { type GraphId, type NodeId, type PortId, type ProjectId } from '@valerypopoff/rivet2-core';
+import { captureGraphBuilderEditScope } from './editScope.js';
 import { type GraphBuilderAuthoringProject, type GraphDiagnostic } from '../../domain/graphBuilder/index.js';
 import {
   createVirtualGraphWorkspace,
@@ -109,6 +111,67 @@ function titleDiff(
   });
 }
 
+test('selection protects the whole normalized candidate including crossing wires and changes beyond the delta sample', () => {
+  const base = project();
+  const graph = base.graphs[activeGraphId]!;
+  for (let i = 0; i < 65; i++) {
+    graph.nodes.push({
+      ...structuredClone(graph.nodes[0]!),
+      id: `node-${i + 2}` as NodeId,
+      title: `Neighbor ${i}`,
+      data: { text: '' },
+    });
+  }
+  const selected = graph.nodes.slice(0, -1).map((node) => node.id);
+  const wire = {
+    outputNodeId: selected[0]!,
+    outputId: 'output' as PortId,
+    inputNodeId: graph.nodes.at(-1)!.id,
+    inputId: 'text' as PortId,
+  };
+  graph.connections.push(wire);
+  const scope = captureGraphBuilderEditScope(base, activeGraphId, { kind: 'selected-nodes', nodeIds: selected });
+  selected.push(wire.inputNodeId); // later selection changes cannot expand the grant
+  const workspace = createVirtualGraphWorkspace({ project: base, scope });
+  const context = workspace.getPolicyWorkspaceContext(activeGraphId);
+  assert.equal(context.documents[0]!.access, 'selected-nodes');
+  assert.equal(context.overview.selectedNodeCount, 65);
+  const path = context.activeDocumentPath;
+  const source = workspace.readDocument(path).contents;
+  const forged = structuredClone(base);
+  for (const node of forged.graphs[activeGraphId]!.nodes) node.title = 'Changed';
+  assert.equal(scope.permits(forged), false);
+  forged.graphs[activeGraphId]!.nodes.at(-1)!.title = 'Neighbor 64';
+  assert.equal(scope.permits(forged), true);
+  forged.graphs[activeGraphId]!.connections.length = 0;
+  assert.equal(scope.permits(forged), false);
+
+  assert.throws(
+    () => captureGraphBuilderEditScope(base, activeGraphId, { kind: 'selected-nodes', nodeIds: [] }),
+    /selected nodes/u,
+  );
+  assert.throws(
+    () => captureGraphBuilderEditScope(base, activeGraphId, { kind: 'additional-graphs', graphIds: [activeGraphId] }),
+    /additional graph/u,
+  );
+  const rejected = createVirtualGraphWorkspace({
+    project: base,
+    scope,
+    normalizeCandidate: ({ candidate }) => {
+      candidate.graphs[activeGraphId]!.nodes.at(-1)!.visualData.x++;
+      return candidate;
+    },
+  });
+  const patch = { patchId: 'change-selected', expectedDraftRevision: 0, unifiedDiff: titleDiff(workspace, 'Allowed') };
+  const result = rejected.applyUnifiedDiff(patch);
+  assert.equal(result.disposition, 'rejected');
+  assert.equal(result.diagnostics[0]!.ruleId, 'outside-edit-scope');
+  assert.deepEqual(rejected.getDraft(), base);
+  assert.equal(workspace.applyUnifiedDiff(patch).disposition, 'applied');
+  assert.equal(workspace.getDraft().graphs[activeGraphId]!.nodes[0]!.title, 'Allowed');
+  assert.notEqual(workspace.readDocument(path).contents, source);
+});
+
 test('virtual graph documents are deterministic, full-fidelity, and reveal only inert secret-like configuration', () => {
   const first = createVirtualGraphWorkspace({ project: project() });
   const second = createVirtualGraphWorkspace({ project: project() });
@@ -142,6 +205,7 @@ test('virtual graph documents are deterministic, full-fidelity, and reveal only 
     'activeDocumentPath',
     'delta',
     'documents',
+    'overview',
     'version',
   ]);
   assert.deepEqual(context.delta, { graphDeltas: [] });
@@ -172,6 +236,8 @@ test('secret protection is value-aware for safe LLM lookup policy fields and ine
   assert.equal(shouldProtectVirtualGraphSecretField('apiKey', 'actual-key', secretName), true);
   assert.equal(shouldProtectVirtualGraphSecretField('headers', [{ Authorization: 'secret' }], secretName), true);
   assert.equal(shouldProtectVirtualGraphSecretField('headers', [], secretName), false);
+  assert.equal(shouldProtectVirtualGraphSecretField('includeHeaders', true), false);
+  assert.equal(shouldProtectVirtualGraphSecretField('includeHeaders', 'secret'), true);
   assert.equal(shouldProtectVirtualGraphSecretField('password', '', secretName), false);
   assert.equal(shouldProtectVirtualGraphSecretField('token', null, secretName), false);
   assert.equal(shouldProtectVirtualGraphSecretField('apiKeySource', 'environment', secretName), false);
@@ -328,6 +394,45 @@ test('full-document replacement uses the same atomic transaction and patch ident
   );
 });
 
+test('a replacement can omit protected fields but cannot change them or omit an editable list', () => {
+  const base = project();
+  const graph = base.graphs[activeGraphId]!;
+  Object.assign(graph.metadata!, { apiKey: 'private-header-secret' });
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const workspace = createVirtualGraphWorkspace({
+    project: base,
+    scope: captureGraphBuilderEditScope(base, activeGraphId),
+  });
+  const {
+    version,
+    graph: { nodes, connections },
+  } = YAML.parse(workspace.readDocument(path).contents);
+  nodes[0].title = 'Replaced';
+  const edit = (patchId: string, fields: object) =>
+    workspace.replaceDocument({
+      path,
+      patchId,
+      expectedDraftRevision: workspace.getDraftRevision(),
+      contents: YAML.stringify({ version, graph: { nodes, connections, ...fields } }),
+    });
+  for (const [key, value] of Object.entries({ id: 'other', name: 'Renamed', description: 'private-edit' })) {
+    const blocked = edit(key, { metadata: { [key]: value } });
+    assert.equal(blocked.disposition, 'rejected');
+    assert.ok(blocked.diagnostics[0]!.message.includes('graph.metadata.' + key));
+    assert.doesNotMatch(JSON.stringify(blocked), /private-edit|private-header-secret/);
+  }
+  assert.equal(edit('custom', { customGraphField: { retained: false } }).disposition, 'rejected');
+  for (const key of ['nodes', 'connections']) assert.equal(edit(key, { [key]: undefined }).disposition, 'rejected');
+  assert.deepEqual(workspace.getDraft(), base);
+  for (const header of [{ metadata: { id: activeGraphId } }, {}]) {
+    nodes[0].title += '!';
+    assert.equal(edit(nodes[0].title, header).disposition, 'applied');
+    const expected = structuredClone(base);
+    expected.graphs[activeGraphId]!.nodes[0]!.title = nodes[0].title;
+    assert.deepEqual(workspace.getDraft(), expected);
+  }
+});
+
 test('full-document parsing accepts the complete valid ChartNode envelope', () => {
   const inputProject = project();
   Object.assign(inputProject.graphs[activeGraphId]!.nodes[0]!, {
@@ -356,12 +461,21 @@ test('full-document parsing accepts the complete valid ChartNode envelope', () =
   assert.equal(node.visualData.zIndex, 3);
 });
 
-test('full-document parsing rejects malformed ChartNode envelope fields atomically', () => {
+test('full-document parsing rejects malformed nodes and connections atomically', () => {
   const cases: ReadonlyArray<{
     name: string;
     replace: (contents: string) => string;
     expected: RegExp;
   }> = [
+    {
+      name: 'unquoted If Else port',
+      replace: (contents) =>
+        contents.replace(
+          'connections: []',
+          'connections: [{outputNodeId: source, outputId: output, inputNodeId: switch, inputId: true}]',
+        ),
+      expected: /invalid connection at index 0.*Quote IDs/u,
+    },
     {
       name: 'description',
       replace: (contents) => contents.replace('description: Preserved node envelope', 'description: 42'),
@@ -455,6 +569,17 @@ test('syntax, revision, path, and exact-context failures reject without mutating
   });
   assert.equal(staleContext.disposition, 'rejected');
   assert.match(staleContext.diagnostics[0]!.message, /does not exactly match/u);
+
+  const shifted = workspace.applyUnifiedDiff({
+    patchId: 'shifted',
+    expectedDraftRevision: 0,
+    unifiedDiff: [`--- a/${path}`, `+++ b/${path}`, '@@ -0,0 +1,1 @@', '+inserted', '@@ -2,1 +1,0 @@', '-removed'].join(
+      '\n',
+    ),
+  });
+  assert.equal(shifted.disposition, 'rejected');
+  assert.equal(shifted.diagnostics[0]!.ruleId, 'diff-context-mismatch');
+  assert.match(shifted.diagnostics[0]!.message, /Hunk 2.*require new start 2/);
 
   const unknown = workspace.applyUnifiedDiff({
     patchId: 'unknown',
@@ -627,7 +752,8 @@ test('internal documents may exceed the provider envelope while cursor reads rem
   assert.ok(read.totalLineCount > 0);
   assert.ok(Buffer.byteLength(read.contents, 'utf8') <= 12 * 1024);
   assert.equal(read.truncated, true);
-  assert.ok(Buffer.byteLength(context.activeDocument.content, 'utf8') <= 64 * 1024);
+  assert.equal(context.activeDocument.content, '');
+  assert.equal(context.activeDocument.nextOffset, 0);
   assert.equal(context.activeDocument.truncated, true);
   assert.ok(context.activeDocument.totalLines >= context.activeDocument.endLine);
 
@@ -667,9 +793,7 @@ test('full replacement accepts documents above the provider envelope and rejects
   assert.equal((workspace.getDraft().graphs[activeGraphId]!.nodes[0]!.data as Record<string, unknown>).text, largeText);
   assert.equal(workspace.getPolicyWorkspaceContext(activeGraphId).activeDocument.truncated, true);
 
-  const oversizedContents = workspace
-    .getPolicyWorkspaceContext(activeGraphId)
-    .activeDocument.content.replace(/text: [x]*/u, `text: ${'y'.repeat(4 * 1024 * 1024)}`);
+  const oversizedContents = largeContents.replace(/text: [x]*/u, `text: ${'y'.repeat(4 * 1024 * 1024)}`);
   assert.ok(Buffer.byteLength(oversizedContents, 'utf8') > 4 * 1024 * 1024);
   const oversized = workspace.replaceDocument({
     patchId: 'oversized-replacement',
@@ -702,4 +826,112 @@ test('semantic-equivalent YAML edits are reported as no-ops without advancing re
   assert.deepEqual(result.delta, { graphDeltas: [] });
   assert.equal(workspace.getDraftRevision(), 0);
   assert.equal(workspace.hasDraftChanges(), false);
+});
+
+test('helper batches are authorized, replayable, atomic and confined to host-created documents', () => {
+  const base = project();
+  base.graphs[activeGraphId]!.metadata!.name = 'Reports/Main';
+  const create = { type: 'create-graphs', baseRevision: 0, names: ['Totals', '顧客'] } as const;
+  const change = { ...create, names: [...create.names] };
+  const workspace = (scope: Parameters<typeof captureGraphBuilderEditScope>[2]) =>
+    createVirtualGraphWorkspace({
+      project: base,
+      scope: captureGraphBuilderEditScope(base, activeGraphId, scope),
+    });
+  for (const locked of [workspace(undefined), workspace({ kind: 'selected-nodes', nodeIds: ['node-1' as NodeId] })]) {
+    assert.equal(locked.editHelpers('denied', change).disposition, 'rejected');
+    assert.deepEqual(locked.getDraft(), base);
+  }
+  const existing = Array.from({ length: 30 }, (_, i) => ('existing-' + i) as GraphId);
+  for (const id of existing) base.graphs[id] = { metadata: { id, name: id }, nodes: [], connections: [] };
+  const limited = workspace({ kind: 'additional-graphs', graphIds: existing, allowCreateGraphs: true });
+  assert.equal(limited.getPolicyWorkspaceContext(activeGraphId).helperSlots, 1);
+  assert.equal(limited.editHelpers('overflow', change).disposition, 'rejected');
+  assert.equal(limited.editHelpers('fits', { ...change, names: ['Totals'] }).disposition, 'applied');
+  assert.equal(limited.getPolicyWorkspaceContext(activeGraphId).helperSlots, 0);
+  const ws = workspace({ kind: 'current-graph', allowCreateGraphs: true });
+  for (const name of ['main', ' TOTALS ', '../parent', 'folder/child']) {
+    assert.equal(
+      ws.editHelpers('invalid-' + name.trim(), { ...change, names: ['Totals', name] }).disposition,
+      'rejected',
+    );
+    assert.equal(ws.getDraftRevision(), 0);
+    assert.deepEqual(ws.getDraft(), base);
+  }
+  assert.equal(ws.editHelpers('create', change).disposition, 'applied');
+  const draft = ws.getDraft();
+  const [one, two] = ws.helperIds();
+  assert.ok(one && two && one !== two);
+  assert.equal(draft.graphs[two]!.metadata?.name, 'Reports/顧客');
+  assert.equal(ws.getProjectDelta().graphDeltas.length, 2);
+  assert.equal(ws.editHelpers('create', change).disposition, 'replayed');
+  assert.deepEqual(ws.getDraft(), draft);
+  assert.throws(() => ws.editHelpers('create', { ...change, names: ['different'] }), /different content/);
+  assert.equal(ws.editHelpers('stale', { ...change, names: ['extra'] }).disposition, 'rejected');
+  const discard = { type: 'discard-created-graphs', baseRevision: 1, graphIds: [one, two] } as const;
+  assert.equal(ws.editHelpers('protected', { ...discard, graphIds: [one, activeGraphId] }).disposition, 'rejected');
+  const path = getVirtualGraphDocumentPath(one);
+  assert.equal(ws.readDocument(path).graphId, one);
+  draft.graphs[one]!.metadata!.name = 'Unauthorized rename';
+  assert.equal(ws.permits(draft), false);
+  assert.equal(ws.editHelpers('discard', { ...discard, graphIds: [one, two] }).disposition, 'applied');
+  assert.throws(() => ws.readDocument(path), /Unknown virtual/);
+  assert.deepEqual(ws.getDraft(), base);
+  assert.deepEqual(ws.getProjectDelta().graphDeltas, []);
+  assert.equal(ws.getDraftRevision(), 2);
+});
+
+test('composition retries preserve host identities, scope, secrets and untouched records', () => {
+  const base = project();
+  const workspace = (scope: Parameters<typeof captureGraphBuilderEditScope>[2]) =>
+    createVirtualGraphWorkspace({
+      project: base,
+      scope: captureGraphBuilderEditScope(base, activeGraphId, scope),
+      compose: (draft, graphs, resolve) => {
+        for (const g of graphs)
+          draft.graphs[resolve(g.target)]!.nodes.push({
+            id: 'added' as NodeId,
+            title: 'New',
+            type: 'text',
+            data: { text: 'hello' },
+            visualData: { x: 0, y: 0, width: 180 },
+          });
+      },
+    });
+  const graph = { target: 'active', nodes: [], connections: [] };
+  const proposal = {
+    type: 'compose' as const,
+    baseRevision: 0,
+    graphs: [graph, { ...graph, target: 'new:a', name: 'Helper' }],
+  };
+  const selected = workspace({ kind: 'selected-nodes', nodeIds: ['node-1' as NodeId] });
+  assert.equal(selected.compose('only-selected', { ...proposal, graphs: [graph] }).disposition, 'rejected');
+  assert.equal(workspace(undefined).compose('unauthorized', proposal).disposition, 'rejected');
+  const ws = workspace({ kind: 'current-graph', allowCreateGraphs: true });
+  const protectedField = ws.compose('secret', {
+    ...proposal,
+    graphs: [{ ...graph, nodes: [{ id: 'token', type: 'text', settings: { password: 'never-export' } }] }],
+  });
+  assert.equal(protectedField.disposition, 'rejected');
+  assert.doesNotMatch(JSON.stringify(protectedField), /never-export/);
+  assert.deepEqual(ws.getDraft(), base);
+  const applied = ws.compose('create', proposal);
+  assert.equal(applied.disposition, 'applied');
+  const draft = ws.getDraft();
+  assert.deepEqual(draft.graphs[activeGraphId]!.nodes[0], base.graphs[activeGraphId]!.nodes[0]);
+  assert.equal(ws.helperIds().length, 1);
+  assert.equal(ws.compose('create', proposal).disposition, 'replayed');
+  assert.equal(ws.compose('stale', proposal).disposition, 'rejected');
+  assert.equal(
+    ws.compose('expired', {
+      type: 'repair-compose',
+      baseRevision: 1,
+      patchId: 'create',
+      target: 'active',
+      replacement: { id: 'added', type: 'text' },
+    }).disposition,
+    'rejected',
+  );
+  assert.equal(ws.getDraftRevision(), 1);
+  assert.deepEqual(ws.getDraft(), draft);
 });

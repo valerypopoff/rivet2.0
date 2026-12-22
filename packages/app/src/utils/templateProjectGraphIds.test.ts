@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type ChartNode, type GraphId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
+import {
+  type ChartNode,
+  type GraphId,
+  type NodePrefabId,
+  type Project,
+  type ProjectId,
+} from '@valerypopoff/rivet2-core';
 import { remapTemplateProjectGraphIds } from './templateProjectGraphIds.js';
 
 function makeNode(type: string, data: Record<string, unknown>, options: { variants?: unknown[] } = {}): ChartNode {
@@ -27,7 +33,10 @@ test('remapTemplateProjectGraphIds updates same-project graph ids across support
     eval: 'eval-copy',
   } as Record<GraphId, GraphId>;
 
-  const project: Pick<Project, 'metadata' | 'graphs'> = {
+  const id = 'call' as NodePrefabId;
+  const sourceNode = makeNode('subGraph', { graphId: 'sub' });
+  const project: Project = {
+    nodePrefabs: { [id]: { id, sourceNode } },
     metadata: {
       id: 'project-1' as ProjectId,
       title: 'Template',
@@ -44,9 +53,13 @@ test('remapTemplateProjectGraphIds updates same-project graph ids across support
         connections: [],
         nodes: [
           makeNode('subGraph', { graphId: 'sub' as GraphId }),
-          makeNode('graphReference', { graphId: 'sub' as GraphId }, {
-            variants: [{ id: 'alt', data: { graphId: 'loop' as GraphId } }],
-          }),
+          makeNode(
+            'graphReference',
+            { graphId: 'sub' as GraphId },
+            {
+              variants: [{ id: 'alt', data: { graphId: 'loop' as GraphId } }],
+            },
+          ),
           makeNode('loopUntil', { targetGraph: 'loop' as GraphId }),
           makeNode('cron', { targetGraph: 'cron' as GraphId }),
           makeNode('delegateFunctionCall', {
@@ -61,6 +74,7 @@ test('remapTemplateProjectGraphIds updates same-project graph ids across support
             projectId: 'external-project' as ProjectId,
             graphId: 'external-graph' as GraphId,
           }),
+          makeNode('subGraph', { graphId: 'sub', targetProjectId: 'external-project' }),
         ],
       },
     },
@@ -71,6 +85,7 @@ test('remapTemplateProjectGraphIds updates same-project graph ids across support
   const nodes = project.graphs['main-copy' as GraphId]!.nodes;
 
   assert.equal(project.metadata.mainGraphId, 'main-copy');
+  assert.deepEqual(sourceNode.data, { graphId: 'sub-copy' });
   assert.equal((nodes[0]!.data as any).graphId, 'sub-copy');
   assert.equal((nodes[1]!.data as any).graphId, 'sub-copy');
   assert.equal((nodes[1]!.variants?.[0] as any)?.data.graphId, 'loop-copy');
@@ -81,6 +96,7 @@ test('remapTemplateProjectGraphIds updates same-project graph ids across support
   assert.equal((nodes[5]!.data as any).toolCallHandlers[0].value, 'tool-copy');
   assert.equal((nodes[5]!.data as any).onMessageCreationSubgraphId, 'message-copy');
   assert.equal((nodes[6]!.data as any).graphId, 'external-graph');
+  assert.equal((nodes[7]!.data as any).graphId, 'sub');
 });
 
 test('unmapped graph ids that match inherited object keys remain opaque strings', () => {

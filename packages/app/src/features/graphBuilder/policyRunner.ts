@@ -27,7 +27,7 @@ import { loadGraphBuilderPolicyProjectAsset } from '../../graphBuilderAssets.js'
 import {
   GRAPH_BUILDER_LIMITS,
   GRAPH_BUILDER_PROTOCOL_VERSION,
-  canonicalGraphBuilderStringify,
+  canonicalGraphBuilderAuthoringStringify,
   parseGraphBuilderTransactionalDecision,
   type GraphBuilderTransactionalDecision,
 } from '../../domain/graphBuilder/index.js';
@@ -73,6 +73,7 @@ export type GraphBuilderPolicyRunnerExecuteOptions = {
   runtimeSettings: Readonly<RuntimeSettings>;
   abortSignal: AbortSignal;
   onActivity?: () => void;
+  onChatV2CallFinished?: (event: ChatV2CallFinishedEvent) => void;
 };
 
 export interface GraphBuilderPolicyRunner {
@@ -464,6 +465,12 @@ function injectModelConfiguration(
   }
 }
 
+/** Check the bundled policy before starting a comparison that runs Legacy first. */
+export function validateGraphBuilderPolicySetup(project: Project, model?: GraphBuilderPolicyAssistModel): void {
+  const { llmNode } = assertAndClonePolicyProject(project, getActiveVariant().name);
+  if (model) injectModelConfiguration(llmNode, sanitizeModelConfiguration(model));
+}
+
 function validateAndSerializeTurn(turn: GraphBuilderPolicyTurn): string {
   if (
     turn.protocolVersion !== GRAPH_BUILDER_PROTOCOL_VERSION ||
@@ -477,14 +484,28 @@ function validateAndSerializeTurn(turn: GraphBuilderPolicyTurn): string {
 
   let serialized: string;
   try {
-    serialized = canonicalGraphBuilderStringify(turn);
+    // The host envelopes multiple separately validated reads and diagnostics.
+    // Keep the whole-request byte budget without reapplying per-setting limits.
+    serialized = canonicalGraphBuilderAuthoringStringify(turn);
   } catch (error) {
     throw policyError('invalid-turn', 'Graph Builder policy turn is not bounded portable JSON.', error);
   }
   if (utf8Encoder.encode(serialized).byteLength > GRAPH_BUILDER_LIMITS.maxPortableBytes) {
     throw policyError('invalid-turn', 'Graph Builder policy turn exceeds the request-size limit.');
   }
-  return serialized;
+  // Provider caches match a prefix. Keep the validated, canonical subtrees intact
+  // and put changing IDs, budgets and read results after the reusable context.
+  const { protocolVersion, policyVersion, workspace, userRequest, transcript, ...tail } = JSON.parse(
+    serialized,
+  ) as GraphBuilderPolicyTurn;
+  return JSON.stringify({
+    protocolVersion,
+    policyVersion,
+    workspace: { starterTemplates: workspace.starterTemplates, ...workspace },
+    userRequest,
+    transcript,
+    ...tail,
+  });
 }
 
 function assertNoDuplicateJsonObjectKeys(text: string): void {
@@ -749,6 +770,7 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
       onChatV2CallFinished(event) {
         if (event.nodeId === (variant.manifest.llmNodeId as NodeId)) {
           observedCalls.push(event);
+          options.onChatV2CallFinished?.(structuredClone(event));
         }
       },
     });
@@ -782,7 +804,8 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
       decision = parseDecisionOutput(outputs['decision' as PortId]);
     } catch (error) {
       if (error instanceof GraphBuilderPolicyRunnerError && error.code === 'invalid-decision') {
-        throw policyError('invalid-decision', error.message, error, usage);
+        // Preserve the original validation issue for the next repair turn.
+        throw policyError('invalid-decision', error.message, error.cause, usage);
       }
       throw error;
     }

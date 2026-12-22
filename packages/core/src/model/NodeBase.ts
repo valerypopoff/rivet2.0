@@ -118,6 +118,14 @@ export type NodeInputDefinition = {
   splitRunBehavior?: 'split' | 'preserve-array';
 };
 
+/** Use effective connections after Data Bus compilation when checking execution readiness. */
+export function findMissingRequiredInputs(
+  inputs: readonly NodeInputDefinition[],
+  isConnected: (portId: PortId) => boolean,
+): NodeInputDefinition[] {
+  return inputs.filter((input) => input.required && !isConnected(input.id));
+}
+
 /** Represents an output definition of a node. */
 export type NodeOutputDefinition = {
   /** The unique identifier of the output. Unique within a single node. */

@@ -1,4 +1,5 @@
 import { type DataValue, getScalarTypeOf } from './DataValue.js';
+import { findMissingRequiredInputs } from './NodeBase.js';
 import type {
   ChartNode,
   NodeConnection,
@@ -23,16 +24,14 @@ export type ExecutionState = {
 
 export type OutputNodeResult = GraphOutputNodeResult;
 
-export function getStartNodes(
-  state: ExecutionState,
-  graphNodes: ChartNode[],
-  runToNodeIds?: NodeId[],
-): ChartNode[] {
+export function getStartNodes(state: ExecutionState, graphNodes: ChartNode[], runToNodeIds?: NodeId[]): ChartNode[] {
   if (runToNodeIds) {
     return graphNodes.filter((node) => runToNodeIds.includes(node.id));
   }
 
-  return state.executionPlan?.startNodes ?? graphNodes.filter((node) => getOutputNodesFrom(state, node).nodes.length === 0);
+  return (
+    state.executionPlan?.startNodes ?? graphNodes.filter((node) => getOutputNodesFrom(state, node).nodes.length === 0)
+  );
 }
 
 export function getInputNodesTo(state: ExecutionState, node: ChartNode): ChartNode[] {
@@ -146,9 +145,7 @@ export function getMissingRequiredInputs(state: ExecutionState, node: ChartNode)
     }
   }
 
-  return state.definitions[node.id]!.inputs.filter((input) => {
-    return input.required && !connectedInputIds.has(input.id);
-  });
+  return findMissingRequiredInputs(state.definitions[node.id]!.inputs, (id) => connectedInputIds.has(id));
 }
 
 export function getWaitingForInputNode(

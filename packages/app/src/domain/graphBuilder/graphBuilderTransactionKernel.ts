@@ -182,7 +182,7 @@ function connectionDescriptor(connection: NodeConnection): GraphBuilderConnectio
   };
 }
 
-function connectionKey(connection: GraphBuilderConnectionDescriptor): string {
+export function graphBuilderConnectionKey(connection: GraphBuilderConnectionDescriptor): string {
   return graphBuilderStringTupleKey(
     connection.outputNodeId,
     connection.outputId,
@@ -404,7 +404,9 @@ function calculateConnectionDelta(
   const added: GraphBuilderConnectionDescriptor[] = [];
 
   for (const connection of after.map(connectionDescriptor)) {
-    const index = remainingBefore.findIndex((candidate) => connectionKey(candidate) === connectionKey(connection));
+    const index = remainingBefore.findIndex(
+      (candidate) => graphBuilderConnectionKey(candidate) === graphBuilderConnectionKey(connection),
+    );
     if (index >= 0) {
       remainingBefore.splice(index, 1);
     } else {
@@ -1176,7 +1178,9 @@ export class GraphBuilderTransactionKernel {
         graph.connections = graph.connections.filter(
           (connection) => connection.inputNodeId !== nodeId && connection.outputNodeId !== nodeId,
         );
-        removedConnections.forEach((connection) => context.touched.connectionKeys.add(connectionKey(connection)));
+        removedConnections.forEach((connection) =>
+          context.touched.connectionKeys.add(graphBuilderConnectionKey(connection)),
+        );
         context.touched.nodeIds.add(nodeId);
         break;
       }
@@ -1184,7 +1188,7 @@ export class GraphBuilderTransactionKernel {
         const connection = endpointConnection(operation, resolveNodeReference);
         this.#validateNewConnection(context, connection, operationIndex);
         graph.connections.push(connection);
-        context.touched.connectionKeys.add(connectionKey(connection));
+        context.touched.connectionKeys.add(graphBuilderConnectionKey(connection));
         context.touched.nodeIds.add(connection.outputNodeId);
         context.touched.nodeIds.add(connection.inputNodeId);
         break;
@@ -1193,7 +1197,7 @@ export class GraphBuilderTransactionKernel {
         const connection = endpointConnection(operation, resolveNodeReference);
         const matches = graph.connections
           .map((candidate, index) => ({ candidate, index }))
-          .filter(({ candidate }) => connectionKey(candidate) === connectionKey(connection));
+          .filter(({ candidate }) => graphBuilderConnectionKey(candidate) === graphBuilderConnectionKey(connection));
         if (matches.length !== 1) {
           throw new OperationRejectedError([
             createDiagnostic({
@@ -1211,7 +1215,7 @@ export class GraphBuilderTransactionKernel {
           ]);
         }
         graph.connections.splice(matches[0]!.index, 1);
-        context.touched.connectionKeys.add(connectionKey(connection));
+        context.touched.connectionKeys.add(graphBuilderConnectionKey(connection));
         context.touched.nodeIds.add(connection.outputNodeId);
         context.touched.nodeIds.add(connection.inputNodeId);
         break;
@@ -1292,7 +1296,11 @@ export class GraphBuilderTransactionKernel {
       ]);
     }
 
-    if (graph.connections.some((candidate) => connectionKey(candidate) === connectionKey(connection))) {
+    if (
+      graph.connections.some(
+        (candidate) => graphBuilderConnectionKey(candidate) === graphBuilderConnectionKey(connection),
+      )
+    ) {
       throw new OperationRejectedError([
         createDiagnostic({
           key: `connect:duplicate:${operationIndex}`,
@@ -1325,7 +1333,7 @@ export class GraphBuilderTransactionKernel {
     const touchedForConnection: MutableTouchedScope = {
       graphIds: new Set(context.touched.graphIds),
       nodeIds: new Set([...context.touched.nodeIds, connection.outputNodeId, connection.inputNodeId]),
-      connectionKeys: new Set([...context.touched.connectionKeys, connectionKey(connection)]),
+      connectionKeys: new Set([...context.touched.connectionKeys, graphBuilderConnectionKey(connection)]),
       operationIndices: new Set(context.touched.operationIndices),
     };
     const touched = toTouchedScope(touchedForConnection);
@@ -1365,7 +1373,7 @@ export class GraphBuilderTransactionKernel {
       ) {
         throw new OperationRejectedError([
           createDiagnostic({
-            key: `settings:invalidated-port:${operationIndex}:${connectionKey(connection)}`,
+            key: `settings:invalidated-port:${operationIndex}:${graphBuilderConnectionKey(connection)}`,
             ruleId: 'settings-preserve-connections',
             graphId: this.#activeGraphId,
             nodeId,
@@ -1387,7 +1395,7 @@ export class GraphBuilderTransactionKernel {
         if (validation.completeness !== 'complete') {
           diagnostics.push(
             createDiagnostic({
-              key: `settings:incomplete-connection-validation:${operationIndex}:${connectionKey(connection)}`,
+              key: `settings:incomplete-connection-validation:${operationIndex}:${graphBuilderConnectionKey(connection)}`,
               ruleId: 'connection-validation-completeness',
               graphId: this.#activeGraphId,
               nodeId,
@@ -1446,7 +1454,7 @@ export class GraphBuilderTransactionKernel {
     } catch {
       throw new OperationRejectedError([
         createDiagnostic({
-          key: `connection:validation-failed:${operationIndex}:${connectionKey(connection)}`,
+          key: `connection:validation-failed:${operationIndex}:${graphBuilderConnectionKey(connection)}`,
           ruleId: 'connection-validation',
           graphId: this.#activeGraphId,
           operationIndex,

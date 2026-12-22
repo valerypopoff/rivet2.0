@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
-import { seedHostedEditorProject } from './hostedEditorStorage';
+import { seedHostedEditorProject, type SeedHostedEditorProjectOptions } from './hostedEditorStorage';
 
 type ActiveElementDescriptor = {
   tag: string | null;
@@ -204,7 +204,7 @@ export async function openNodeTestProject(
   page: Page,
   name: string,
   nodes: unknown[] = [],
-  options: { workflowEvents?: boolean } = {},
+  options: { workflowEvents?: boolean; extraGraphs?: SeedHostedEditorProjectOptions['extraGraphs'] } = {},
 ) {
   const projectId = name + '-project';
   const fileName = name + '.rivet-project';
@@ -237,6 +237,7 @@ export async function openNodeTestProject(
   );
   await seedHostedEditorProject(page, {
     graph: { nodes },
+    extraGraphs: options.extraGraphs,
     graphId: name + '-graph',
     loaded: true,
     projectId,

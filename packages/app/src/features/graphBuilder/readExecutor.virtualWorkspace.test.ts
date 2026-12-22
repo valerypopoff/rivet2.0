@@ -9,7 +9,7 @@ import {
   type ProjectId,
 } from '@valerypopoff/rivet2-core';
 import type { GraphBuilderAuthoringProject, GraphBuilderReadResult } from '../../domain/graphBuilder/index.js';
-import { createGraphBuilderAuthoringCatalog } from './authoringCatalog.js';
+import { createGraphBuilderAuthoringCatalog, type GraphBuilderSettingDescriptor } from './authoringCatalog.js';
 import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 import { createGraphBuilderReadExecutor } from './readExecutor.js';
 import { createVirtualGraphWorkspace, getVirtualGraphDocumentPath } from './virtualGraphWorkspace.js';
@@ -86,7 +86,7 @@ function createHarness() {
       workspace.readDocument(path, startLine, lineCount, startOffset),
   });
 
-  return { executor, project, workspace };
+  return { executor, project, workspace, catalog };
 }
 
 async function execute(
@@ -165,84 +165,120 @@ test('read-virtual-document exposes complete source text through bounded windows
     },
     2,
   );
-  assert.deepEqual(unknown.status === 'failed' ? unknown.error : undefined, {
-    code: 'unknown-document',
-    message: 'Unknown virtual graph document "graphs/unknown.yaml".',
-  });
+  assert.equal(unknown.status, 'failed');
+  assert.equal(unknown.error.code, 'unknown-document');
+  assert.doesNotMatch(unknown.error.message, /graphs\/unknown\.yaml/);
 });
 
-test('get-node-templates returns complete canonical Code, LLM Chat, and Text nodes with no secret material', async () => {
-  const harness = createHarness();
-  const result = await execute(harness, {
-    type: 'get-node-templates',
-    authoringChoiceIds: ['registered:codeNew', 'registered:llmChatV2', 'registered:text'],
-  });
+type Template = {
+  authoringChoiceId: string;
+  status: string;
+  node: ChartNode;
+  spec: {
+    description: string;
+    usage?: string;
+    settings: GraphBuilderSettingDescriptor[];
+    ports: { inputs: { id: string; required?: boolean }[]; outputs: { id: string; title?: string }[] };
+  };
+};
 
+async function templates(
+  harness: ReturnType<typeof createHarness>,
+  authoringChoiceIds: string[],
+  authoringSettings?: Record<string, string | string[] | number | boolean>,
+) {
+  const result = await execute(harness, { type: 'get-node-templates', authoringChoiceIds, authoringSettings });
   assert.equal(result.status, 'ok');
-  if (result.status !== 'ok') {
-    return;
-  }
-  const templates = (result.payload as { templates: Array<Record<string, unknown>> }).templates;
-  assert.equal(templates.length, 3);
-  assert.deepEqual(
-    templates.map((template) => ({
-      authoringChoiceId: template.authoringChoiceId,
-      status: template.status,
-      type: (template.node as ChartNode | undefined)?.type,
-      id: (template.node as ChartNode | undefined)?.id,
-    })),
-    [
-      {
-        authoringChoiceId: 'registered:codeNew',
-        status: 'ok',
-        type: 'codeNew',
-        id: 'NEW_NODE_1',
-      },
-      {
-        authoringChoiceId: 'registered:llmChatV2',
-        status: 'ok',
-        type: 'llmChatV2',
-        id: 'NEW_NODE_2',
-      },
-      {
-        authoringChoiceId: 'registered:text',
-        status: 'ok',
-        type: 'text',
-        id: 'NEW_NODE_3',
-      },
-    ],
-  );
-
-  const code = templates[0]!.node as ChartNode;
-  const llm = templates[1]!.node as ChartNode;
-  const text = templates[2]!.node as ChartNode;
-  assert.match((code.data as { code: string }).code, /return value;/u);
-  assert.equal((llm.data as { provider: string }).provider, 'openai');
-  assert.equal((llm.data as { model: string }).model, 'gpt-5');
-  assert.equal((text.data as { text: string }).text, '{{input}}');
   assert.doesNotMatch(JSON.stringify(result), /must-never-reach-the-model/u);
-  assert.ok(templates.every((template) => typeof template.spec === 'object'));
+  return (result.payload as unknown as { templates: Template[] }).templates;
+}
 
-  const configured = await execute(
-    harness,
-    {
-      type: 'get-node-templates',
-      authoringChoiceIds: ['registered:codeNew'],
-      authoringSettings: {
-        code: 'const summary = {{wholeBookSummary}};\nreturn { summary };',
-      },
-    },
-    1,
+test('every registered built-in returns a usable default template and ports from that same instance', async () => {
+  const harness = createHarness();
+  const choices = harness.catalog.listEntries().map((entry) => entry.authoringChoiceId);
+  for (let start = 0; start < choices.length; start += 16) {
+    const batch = choices.slice(start, start + 16);
+    const results = await templates(harness, batch);
+    assert.deepEqual(
+      results.map((item) => item.authoringChoiceId),
+      batch,
+    );
+    for (const [index, item] of results.entries()) {
+      assert.equal(item.status, 'ok', item.authoringChoiceId);
+      assert.equal(item.node.id, `NEW_NODE_${index + 1}`);
+      assert.ok(item.spec.description && item.spec.ports, item.authoringChoiceId);
+      if (item.node.type === 'destructure') {
+        const { pathPortIds } = item.node.data as { pathPortIds: string[] };
+        assert.deepEqual(
+          item.spec.ports.outputs.map(({ id }) => id),
+          pathPortIds,
+        );
+      }
+    }
+  }
+});
+
+test('configured templates use editor options, runtime constraints and the configured dynamic ports', async () => {
+  const harness = createHarness();
+  const [text] = await templates(harness, ['registered:text'], { text: 'Hello, {{name}}' });
+  assert.equal((text!.node.data as { normalizeLineEndings: boolean }).normalizeLineEndings, false);
+  const [normalized] = await templates(harness, ['registered:text'], { normalizeLineEndings: true });
+  assert.equal((normalized!.node.data as { normalizeLineEndings: boolean }).normalizeLineEndings, true);
+  const code = 'const summary = {{wholeBookSummary}};\nreturn { summary };';
+  const [configured] = await templates(harness, ['registered:codeNew'], { code });
+  assert.equal((configured!.node.data as { code: string }).code, code);
+  assert.deepEqual(
+    configured!.spec.ports.inputs.map(({ id }) => id),
+    ['wholeBookSummary'],
   );
-  assert.equal(configured.status, 'ok');
+  assert.deepEqual(
+    configured!.spec.ports.outputs.map(({ id }) => id),
+    ['output', 'field:summary'],
+  );
+  assert.match(configured!.spec.usage!, /require/u);
+
+  const [profileChat] = await templates(harness, ['registered:llmChatV2'], { configurationMode: 'profile' });
+  assert.equal(profileChat!.spec.ports.inputs.find(({ id }) => id === 'llmProfile')?.required, true);
+
+  const [query] = await templates(harness, ['registered:queryWorkflowEvents'], {
+    useQueryInput: true,
+    catchQueryFailures: true,
+  });
+  assert.match(query!.spec.usage!, /Rivet Server Node/u);
+  assert.equal(query!.spec.ports.inputs.find(({ id }) => id === 'query')?.required, true);
+  assert.ok(query!.spec.ports.outputs.some(({ id }) => id === 'error'));
+
+  const paths = ['$.customer.name', '$.customer.age'];
+  const [split] = await templates(harness, ['registered:destructure'], { paths });
+  const ids = (split!.node.data as { pathPortIds: string[] }).pathPortIds;
+  assert.equal(new Set(ids).size, paths.length);
+  assert.deepEqual(
+    split!.spec.ports.outputs.map(({ id, title }) => [id, title]),
+    paths.map((path, i) => [ids[i], path]),
+  );
+  assert.equal(harness.workspace.getDraftRevision(), 0);
+});
+
+test('template controls validate enum and numeric choices without expanding existing-node or secret access', async () => {
+  const harness = createHarness();
+  const [compare] = await templates(harness, ['registered:compare'], { comparisonFunction: '<=' });
+  assert.ok(compare!.spec.settings.find(({ key }) => key === 'comparisonFunction')?.allowedValues?.includes('<='));
+  const [llm] = await templates(harness, ['registered:llmChatV2']);
+  assert.equal(llm!.spec.settings.find(({ key }) => key === 'temperature')?.min, 0);
   assert.equal(
-    configured.status === 'ok'
-      ? (
-          (configured.payload as unknown as { templates: Array<{ node: ChartNode }> }).templates[0]!.node.data as {
-            code: string;
-          }
-        ).code
-      : undefined,
-    'const summary = {{wholeBookSummary}};\nreturn { summary };',
+    llm!.spec.settings.some(({ key }) => /headers|apiKey/iu.test(key)),
+    false,
   );
+  for (const [type, settings] of [
+    ['compare', { comparisonFunction: 'unknown' }],
+    ['graphReference', { graphId: 'not-a-project-graph' }],
+    ['llmChatV2', { temperature: -1 }],
+    ['llmChatV2', { apiKey: 'must-never-reach-the-model' }],
+    ['llmChatV2', { autoContinueToolCalls: true, useToolCalling: false }],
+  ] as const) {
+    const [rejected] = await templates(harness, [`registered:${type}`], settings);
+    assert.equal(rejected!.status, 'unsupported');
+    assert.equal(rejected!.node, undefined);
+  }
+  assert.equal(harness.catalog.getEntry('registered:compare')!.capabilities.inspectSafeProjection, false);
 });

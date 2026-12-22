@@ -1,11 +1,10 @@
-import { type GraphId, type NodeGraph } from '@valerypopoff/rivet2-core';
+import { emptyNodeGraph, type GraphId, type NodeGraph, type NodeId } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import * as YAML from 'yaml';
 import {
   GRAPH_BUILDER_LIMITS,
   canonicalGraphBuilderAuthoringStringify,
   calculateGraphBuilderDraftDelta,
-  compareGraphBuilderStrings,
   GraphBuilderUnifiedDiffError,
   hashGraphBuilderString,
   isNormalizedGraphBuilderVirtualDocumentPath,
@@ -15,13 +14,23 @@ import {
   toBoundedGraphBuilderIdentifier,
   type FreshGraphBuilderDocumentPatchResult,
   type GraphBuilderAuthoringProject,
+  type GraphBuilderDiffSyntaxRule,
   type GraphBuilderDocumentPatchResult,
   type GraphBuilderProjectDraftDelta,
+  type GraphBuilderTransactionalDecision,
+  type CompositionEdit,
+  type ComposeDecision,
   type ParsedGraphBuilderUnifiedDiff,
+  type PortableJsonObject,
   type GraphDiagnostic,
   type GraphValidationResult,
 } from '../../domain/graphBuilder/index.js';
-import { isGraphBuilderSecretFieldName } from './authoringCatalog.js';
+import type { CapturedGraphBuilderEditScope, GraphBuilderDocumentAccess } from './editScope.js';
+import { compositionDiagnostic, recoverComposition, type RejectedComposition } from './composition.js';
+import { findHelperReference, helperNameTaken } from './helperGraphs.js';
+import type { PortResolver } from './graphGeometry.js';
+import { compareReviewGraphs, type GraphReview } from './graphReview.js';
+import { isGraphBuilderSecretFieldName } from './secretFields.js';
 
 export const GRAPH_BUILDER_VIRTUAL_GRAPH_DOCUMENT_VERSION = 1 as const;
 export const GRAPH_BUILDER_VIRTUAL_GRAPH_DOCUMENT_DIRECTORY = 'graphs';
@@ -33,8 +42,7 @@ const MAX_RETAINED_PATCH_IDENTITIES = 128;
 const MAX_VIRTUAL_GRAPH_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const MAX_VIRTUAL_GRAPH_READ_LINES = 2_000;
 const MAX_VIRTUAL_GRAPH_READ_BYTES = 12 * 1024;
-const MAX_POLICY_ACTIVE_DOCUMENT_LINES = 2_000;
-const MAX_POLICY_ACTIVE_DOCUMENT_BYTES = 64 * 1024;
+const MAX_POLICY_ACTIVE_DOCUMENT_BYTES = 8 * 1024;
 const SAFE_SECRET_LOOKUP_POLICY_FIELDS = new Set([
   'apikeyenvvarname',
   'apikeyprogrammaticname',
@@ -62,6 +70,8 @@ type InternalVirtualGraphDocument = {
   digest: string;
   graphId: GraphId;
   lineOffsets: readonly number[];
+  nodeLines: readonly number[];
+  connectionsLine?: number;
   path: string;
   secretSlots: Map<string, SecretSlot>;
 };
@@ -79,6 +89,7 @@ type PatchLedgerEntry = {
 type ResolvedVirtualGraphDocumentEdit = {
   document: InternalVirtualGraphDocument;
   editedContents: string;
+  replacementBase?: NodeGraph;
 };
 
 export type VirtualGraphDocumentDescriptor = Readonly<{
@@ -105,15 +116,28 @@ export type VirtualGraphDocumentRead = VirtualGraphDocumentDescriptor &
 export type VirtualGraphPolicyWorkspaceContext = Readonly<{
   version: 1;
   activeDocumentPath: string;
-  delta: GraphBuilderProjectDraftDelta;
+  helperSlots?: number;
+  starterTemplates?: readonly PortableJsonObject[];
+  overview: ReturnType<typeof graphOverview>;
+  delta: {
+    graphDeltas: Array<{
+      graphId: string;
+      addedNodeCount: number;
+      removedNodeCount: number;
+      updatedNodeCount: number;
+      addedConnectionCount: number;
+      removedConnectionCount: number;
+    }>;
+  };
   documents: Array<{
     path: string;
     graphId: string;
     name: string;
-    digest: string;
-    totalLength: number;
-    totalLines: number;
-    access: 'editable';
+    created?: boolean;
+    digest?: string;
+    totalLength?: number;
+    totalLines?: number;
+    access: GraphBuilderDocumentAccess;
   }>;
   activeDocument: {
     path: string;
@@ -138,6 +162,7 @@ export type VirtualGraphWorkspaceNormalizationInput = Readonly<{
 }>;
 
 export type VirtualGraphWorkspaceValidationInput = Readonly<{
+  helperIds: GraphId[];
   base: AuthoringProject;
   candidate: AuthoringProject;
   changedGraphIds: readonly GraphId[];
@@ -146,11 +171,23 @@ export type VirtualGraphWorkspaceValidationInput = Readonly<{
 
 export type VirtualGraphWorkspaceOptions = Readonly<{
   project: AuthoringProject;
+  scope?: CapturedGraphBuilderEditScope;
+  resolvePorts?: (project: AuthoringProject, graphId: GraphId, nodeId: NodeId) => ReturnType<PortResolver>;
+  compose?: (
+    candidate: AuthoringProject,
+    graphs: ComposeDecision['graphs'],
+    resolve: (target: string) => GraphId,
+  ) => void;
   initialDraftRevision?: number;
   isSecretLikeKey?: (key: string) => boolean;
   normalizeCandidate?: (input: VirtualGraphWorkspaceNormalizationInput) => AuthoringProject;
   validateCandidate?: (input: VirtualGraphWorkspaceValidationInput) => GraphValidationResult;
 }>;
+
+export type HelperGraphDecision = Extract<
+  GraphBuilderTransactionalDecision,
+  { type: 'create-graphs' | 'discard-created-graphs' }
+>;
 
 export type ApplyVirtualGraphUnifiedDiffInput = Readonly<{
   expectedDraftRevision: number;
@@ -167,10 +204,11 @@ export type ReplaceVirtualGraphDocumentInput = Readonly<{
 
 export type VirtualGraphWorkspaceErrorCode =
   | 'invalid-project'
+  | 'outside-edit-scope'
   | 'invalid-document-path'
   | 'unknown-document'
   | 'invalid-read-window'
-  | 'invalid-unified-diff'
+  | GraphBuilderDiffSyntaxRule
   | 'diff-context-mismatch'
   | 'invalid-graph-document'
   | 'secret-placeholder-mismatch'
@@ -211,7 +249,7 @@ function normalizedVirtualDocumentPath(path: string): string {
   if (typeof path !== 'string' || !isNormalizedGraphBuilderVirtualDocumentPath(path)) {
     throw new VirtualGraphWorkspaceError(
       'invalid-document-path',
-      `Virtual graph document path "${path}" is not a normalized relative path.`,
+      'Use a normalized relative path from the current workspace.',
       { path },
     );
   }
@@ -273,7 +311,91 @@ function lineNumberAtOffset(lineOffsets: readonly number[], offset: number): num
 }
 
 function unicodePrefix(value: string, maxCodePoints: number): string {
-  return Array.from(value).slice(0, maxCodePoints).join('');
+  return typeof value === 'string'
+    ? Array.from(value.slice(0, maxCodePoints * 2))
+        .slice(0, maxCodePoints)
+        .join('')
+    : '';
+}
+
+// Index only the top-level sequence entries of our canonical YAML. A multiline
+// setting is always indented further than the node/connection sequence.
+function indexGraphLines(contents: string, offsets: readonly number[]) {
+  const nodeLines: number[] = [];
+  let inNodes = false;
+  let connectionsLine: number | undefined;
+  for (const [index, start] of offsets.entries()) {
+    if (contents.startsWith('  nodes:', start)) inNodes = true;
+    if (contents.startsWith('  connections:', start)) {
+      connectionsLine = index + 1;
+      break;
+    }
+    if (inNodes && contents.startsWith('    - ', start)) nodeLines.push(index + 1);
+  }
+  return { nodeLines, connectionsLine };
+}
+
+function graphOverview(
+  project: AuthoringProject,
+  graph: NodeGraph,
+  doc: InternalVirtualGraphDocument,
+  dataCount: number,
+  scope?: CapturedGraphBuilderEditScope,
+) {
+  const selected = new Set(graph.nodes.filter((node) => scope?.isSelected(node.id)).map((node) => node.id));
+  const adjacent = new Set<NodeId>();
+  for (const wire of graph.connections) {
+    if (selected.has(wire.inputNodeId)) adjacent.add(wire.outputNodeId);
+    if (selected.has(wire.outputNodeId)) adjacent.add(wire.inputNodeId);
+  }
+  const focus = (id: NodeId) => (selected.has(id) ? 0 : adjacent.has(id) ? 1 : 2);
+  const nodes = graph.nodes
+    .map((node, index) => ({
+      id: node.id,
+      type: node.type,
+      title: unicodePrefix(node.title, 96),
+      startLine: doc.nodeLines[index] ?? 1,
+      ...(selected.has(node.id) ? { selected: true } : {}),
+    }))
+    .sort((a, b) => focus(a.id) - focus(b.id))
+    .slice(0, 24);
+  const visible = new Set(nodes.map((node) => node.id));
+  const boundaries = graph.nodes.filter((node) => node.type === 'graphInput' || node.type === 'graphOutput');
+  const connections = graph.connections
+    .filter((wire) => visible.has(wire.inputNodeId) || visible.has(wire.outputNodeId))
+    .sort(
+      (a, b) =>
+        Math.min(focus(a.inputNodeId), focus(a.outputNodeId)) - Math.min(focus(b.inputNodeId), focus(b.outputNodeId)),
+    )
+    .slice(0, 24)
+    .map(({ inputNodeId, inputId, outputNodeId, outputId }) => ({ inputNodeId, inputId, outputNodeId, outputId }));
+  return {
+    description: unicodePrefix(graph.metadata?.description ?? '', 512),
+    graphCount: Object.keys(project.graphs).length,
+    resourceCounts: {
+      data: dataCount,
+      knowledgeStores: Object.keys(project.metadata.knowledgeStores ?? {}).length,
+      mcpServers: Object.keys(project.metadata.mcpServer?.mcpServers ?? {}).length,
+      nodePrefabs: Object.keys(project.nodePrefabs ?? {}).length,
+      referencedProjects: project.references?.length ?? 0,
+    },
+    nodeCount: graph.nodes.length,
+    selectedNodeCount: selected.size,
+    connectionCount: graph.connections.length,
+    ...(doc.connectionsLine ? { connectionsLine: doc.connectionsLine } : {}),
+    boundaryCount: boundaries.length,
+    boundaries: boundaries.slice(0, 24).map((node) => {
+      const data = node.data as { id?: string; dataType?: string };
+      return {
+        nodeId: node.id,
+        type: node.type,
+        name: unicodePrefix(data?.id ?? '', 128),
+        dataType: unicodePrefix(data?.dataType ?? 'any', 64),
+      };
+    }),
+    nodes,
+    connections,
+  };
 }
 
 function boundedDocumentWindow(
@@ -377,7 +499,8 @@ export function shouldProtectVirtualGraphSecretField(
   const compactKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
   if (
     (typeof value === 'string' && SAFE_SECRET_LOOKUP_POLICY_FIELDS.has(compactKey)) ||
-    (typeof value === 'boolean' && compactKey.startsWith('use') && compactKey.endsWith('input'))
+    (typeof value === 'boolean' &&
+      (key === 'includeHeaders' || (compactKey.startsWith('use') && compactKey.endsWith('input'))))
   ) {
     return false;
   }
@@ -670,7 +793,6 @@ function assertVirtualNodeEnvelope(
       variantIds.add(variant.id);
     });
   }
-
 }
 
 function assertVirtualGraphShape(value: unknown, graphId: GraphId, path: string): asserts value is NodeGraph {
@@ -724,7 +846,7 @@ function assertVirtualGraphShape(value: unknown, graphId: GraphId, path: string)
     ) {
       throw new VirtualGraphWorkspaceError(
         'invalid-graph-document',
-        `Virtual graph document "${path}" has an invalid connection at index ${index}.`,
+        `Virtual graph document "${path}" has an invalid connection at index ${index}. Use string outputNodeId, outputId, inputNodeId and inputId. Quote IDs like "true", "false" and "1" in YAML.`,
         { path },
       );
     }
@@ -745,12 +867,44 @@ function assertVirtualGraphShape(value: unknown, graphId: GraphId, path: string)
   });
 }
 
+// Replacements describe the entire editable body. Older clients may also echo
+// the header. Compare only against its public form, then let the normal secret
+// checks restore the original values. Never fill a missing nodes or connections list.
+function withHostGraphHeader(
+  graph: Record<string, unknown>,
+  current: NodeGraph,
+  isSecretLikeKey: (key: string) => boolean,
+  path: string,
+) {
+  const { graph: header } = redactGraphSecrets({ ...current, nodes: [], connections: [] }, isSecretLikeKey);
+  const { nodes, connections, ...provided } = graph;
+  if (isPlainRecord(provided.metadata)) {
+    provided.metadata = { ...header.metadata, ...provided.metadata };
+  }
+  if (
+    canonicalGraphBuilderAuthoringStringify({ ...header, ...provided }) !==
+    canonicalGraphBuilderAuthoringStringify(header)
+  ) {
+    const metadata = provided.metadata;
+    const field = isPlainRecord(metadata)
+      ? (['id', 'name', 'description'] as const).find((key) => metadata[key] !== header.metadata?.[key])
+      : undefined;
+    throw new VirtualGraphWorkspaceError(
+      'outside-edit-scope',
+      `Rivet owns ${field ? 'graph.metadata.' + field : 'the graph header'} in "${path}". Omit the header and supply only graph.nodes and graph.connections under version 1.`,
+      { path },
+    );
+  }
+  return { ...header, nodes, connections };
+}
+
 function parseVirtualGraphContents(
   contents: string,
   graphId: GraphId,
   path: string,
   secretSlots: ReadonlyMap<string, SecretSlot>,
   isSecretLikeKey: (key: string) => boolean,
+  replacementBase?: NodeGraph,
 ): NodeGraph {
   if (utf8ByteLength(contents) > MAX_VIRTUAL_GRAPH_DOCUMENT_BYTES) {
     throw new VirtualGraphWorkspaceError(
@@ -817,8 +971,28 @@ function parseVirtualGraphContents(
       { path },
     );
   }
-  assertVirtualGraphShape(parsed.graph, graphId, path);
-  return restoreGraphSecrets(parsed.graph, secretSlots, isSecretLikeKey, path);
+  const graph =
+    replacementBase && isPlainRecord(parsed.graph)
+      ? withHostGraphHeader(parsed.graph, replacementBase, isSecretLikeKey, path)
+      : parsed.graph;
+  assertVirtualGraphShape(graph, graphId, path);
+  return restoreGraphSecrets(graph, secretSlots, isSecretLikeKey, path);
+}
+
+// Core restores optional fields as undefined. YAML omits them. Reuse the
+// detached records for unchanged metadata and nodes, so a round trip cannot
+// manufacture a metadata edit or a new validation issue on another branch.
+function restoreUnchangedRecords(edited: NodeGraph, current: NodeGraph) {
+  function retain<T>(before: T | undefined, after: T): T {
+    return before &&
+      after &&
+      canonicalGraphBuilderAuthoringStringify(before) === canonicalGraphBuilderAuthoringStringify(after)
+      ? before
+      : after;
+  }
+  edited.metadata = retain(current.metadata, edited.metadata);
+  const nodes = new Map(current.nodes.map((node) => [node.id, node]));
+  edited.nodes = edited.nodes.map((node) => retain(nodes.get(node.id), node));
 }
 
 function parseVirtualGraphUnifiedDiff(unifiedDiff: string): ParsedGraphBuilderUnifiedDiff {
@@ -826,7 +1000,7 @@ function parseVirtualGraphUnifiedDiff(unifiedDiff: string): ParsedGraphBuilderUn
     return parseGraphBuilderUnifiedDiff(unifiedDiff);
   } catch (cause) {
     if (cause instanceof GraphBuilderUnifiedDiffError) {
-      throw new VirtualGraphWorkspaceError('invalid-unified-diff', cause.message, {
+      throw new VirtualGraphWorkspaceError(cause.ruleId, cause.message, {
         cause,
         ...(cause.path === undefined ? {} : { path: cause.path }),
       });
@@ -846,20 +1020,24 @@ function applyParsedUnifiedDiff(baseContents: string, diff: ParsedGraphBuilderUn
 
   for (const [hunkIndex, hunk] of diff.hunks.entries()) {
     const expectedSourceIndex = sourceHunkIndex(hunk.oldStart, hunk.oldCount);
-    const expectedOutputIndex = sourceHunkIndex(hunk.newStart, hunk.newCount);
-    if (
-      expectedSourceIndex < sourceIndex ||
-      expectedSourceIndex > source.length ||
-      expectedOutputIndex !== output.length + (expectedSourceIndex - sourceIndex)
-    ) {
+    if (expectedSourceIndex < sourceIndex || expectedSourceIndex > source.length) {
       throw new VirtualGraphWorkspaceError(
         'diff-context-mismatch',
-        `Unified diff hunk ${hunkIndex + 1} has a stale or overlapping line range for "${diff.path}".`,
+        `Hunk ${hunkIndex + 1} starts outside the remaining source. Use ordered, non-overlapping ranges in the ${source.length}-line document.`,
         { path: diff.path },
       );
     }
-    output.push(...source.slice(sourceIndex, expectedSourceIndex));
-    sourceIndex = expectedSourceIndex;
+    // Empty ranges point just before the next line. Account for changes in earlier hunks.
+    const outputIndex = output.length + (expectedSourceIndex - sourceIndex);
+    const expectedNewStart = hunk.newCount === 0 ? outputIndex : outputIndex + 1;
+    if (hunk.newStart !== expectedNewStart) {
+      throw new VirtualGraphWorkspaceError(
+        'diff-context-mismatch',
+        `Hunk ${hunkIndex + 1} declares new start ${hunk.newStart}. Its old range and preceding edits require new start ${expectedNewStart}.`,
+        { path: diff.path },
+      );
+    }
+    while (sourceIndex < expectedSourceIndex) output.push(source[sourceIndex++]!);
 
     for (const line of hunk.lines) {
       if (line.kind === 'add') {
@@ -870,7 +1048,10 @@ function applyParsedUnifiedDiff(baseContents: string, diff: ParsedGraphBuilderUn
       if (!sourceLine || sourceLine.text !== line.text || sourceLine.hasNewline === line.noNewline) {
         throw new VirtualGraphWorkspaceError(
           'diff-context-mismatch',
-          `Unified diff hunk ${hunkIndex + 1} does not exactly match "${diff.path}" at source line ${sourceIndex + 1}.`,
+          `Hunk ${hunkIndex + 1} does not exactly match source line ${sourceIndex + 1}. ` +
+            (sourceLine && sourceLine.text === line.text
+              ? 'Check the no-newline marker.'
+              : 'Copy unchanged and removed lines exactly, including indentation.'),
           { path: diff.path },
         );
       }
@@ -880,7 +1061,7 @@ function applyParsedUnifiedDiff(baseContents: string, diff: ParsedGraphBuilderUn
       sourceIndex += 1;
     }
   }
-  output.push(...source.slice(sourceIndex));
+  while (sourceIndex < source.length) output.push(source[sourceIndex++]!);
   return joinTextLines(output);
 }
 
@@ -888,7 +1069,11 @@ function emptyProjectDelta(): GraphBuilderProjectDraftDelta {
   return { graphDeltas: [] };
 }
 
-function projectDelta(before: AuthoringProject, after: AuthoringProject): GraphBuilderProjectDraftDelta {
+function projectDelta(
+  before: AuthoringProject,
+  after: AuthoringProject,
+  helpers?: ReadonlyMap<GraphId, NodeGraph>,
+): GraphBuilderProjectDraftDelta {
   const beforeGraphIds = Object.keys(before.graphs).sort();
   const afterGraphIds = Object.keys(after.graphs).sort();
   if (JSON.stringify(beforeGraphIds) !== JSON.stringify(afterGraphIds)) {
@@ -901,29 +1086,28 @@ function projectDelta(before: AuthoringProject, after: AuthoringProject): GraphB
     const graphId = rawGraphId as GraphId;
     const beforeGraph = before.graphs[graphId]!;
     const afterGraph = after.graphs[graphId]!;
-    if (canonicalGraphBuilderAuthoringStringify(beforeGraph) === canonicalGraphBuilderAuthoringStringify(afterGraph)) {
+    const created = helpers?.has(graphId);
+    if (
+      !created &&
+      canonicalGraphBuilderAuthoringStringify(beforeGraph) === canonicalGraphBuilderAuthoringStringify(afterGraph)
+    ) {
       return [];
     }
-    return [calculateGraphBuilderDraftDelta(before, after, graphId)];
+    return [
+      {
+        ...calculateGraphBuilderDraftDelta(before, after, graphId),
+        ...(created && { graphChange: 'created' as const }),
+        graphName: unicodePrefix(afterGraph.metadata?.name || graphId, 128),
+      },
+    ];
   });
-  if (graphDeltas.length > 32) {
+  if (graphDeltas.length > GRAPH_BUILDER_LIMITS.maxGraphsPerDraft) {
     throw new VirtualGraphWorkspaceError(
       'invalid-project',
-      'A virtual graph patch may not change more than 32 graphs.',
+      `A virtual graph patch may not change more than ${GRAPH_BUILDER_LIMITS.maxGraphsPerDraft} graphs.`,
     );
   }
   return { graphDeltas };
-}
-
-function changedGraphIds(before: AuthoringProject, after: AuthoringProject): GraphId[] {
-  return Object.keys(before.graphs)
-    .filter(
-      (rawGraphId) =>
-        canonicalGraphBuilderAuthoringStringify(before.graphs[rawGraphId as GraphId]) !==
-        canonicalGraphBuilderAuthoringStringify(after.graphs[rawGraphId as GraphId]),
-    )
-    .sort()
-    .map((graphId) => graphId as GraphId);
 }
 
 function diagnostic(input: {
@@ -958,7 +1142,15 @@ export class VirtualGraphWorkspace {
   readonly #normalizeCandidate: NonNullable<VirtualGraphWorkspaceOptions['normalizeCandidate']>;
   readonly #validateCandidate: NonNullable<VirtualGraphWorkspaceOptions['validateCandidate']>;
   readonly #patchLedger = new Map<string, PatchLedgerEntry>();
-  #documents = new Map<string, InternalVirtualGraphDocument>();
+  readonly #resolvePorts?: VirtualGraphWorkspaceOptions['resolvePorts'];
+  readonly #compose?: VirtualGraphWorkspaceOptions['compose'];
+  #rejectedComposition?: RejectedComposition;
+  readonly #scope?: CapturedGraphBuilderEditScope;
+  // Empty, host-owned shells extend validation only. The editor snapshot never changes.
+  #helpers = new Map<GraphId, NodeGraph>();
+  readonly #graphIds = new Map<string, GraphId>();
+  readonly #documents = new Map<string, InternalVirtualGraphDocument>();
+  #projectDelta: GraphBuilderProjectDraftDelta | undefined = emptyProjectDelta();
   #draft: AuthoringProject;
   #draftRevision: number;
 
@@ -990,11 +1182,63 @@ export class VirtualGraphWorkspace {
         diagnostics: [],
         blockingDiagnosticKeys: [],
       }));
-    this.#documents = this.#buildDocuments(this.#draft);
+    this.#scope = options.scope;
+    this.#compose = options.compose;
+    this.#resolvePorts = options.resolvePorts;
+    for (const id of Object.keys(this.#draft.graphs).sort() as GraphId[]) {
+      if (this.#draft.graphs[id]!.metadata?.id !== id) {
+        throw new VirtualGraphWorkspaceError(
+          'invalid-project',
+          `Project graph "${id}" must retain the same metadata ID in the virtual workspace.`,
+        );
+      }
+      this.#graphIds.set(normalizedVirtualDocumentPath(getVirtualGraphDocumentPath(id)), id);
+    }
   }
 
   getDraft(): AuthoringProject {
     return cloneDeep(this.#draft);
+  }
+
+  getValidationBase(): AuthoringProject {
+    return cloneDeep(this.#validationBase());
+  }
+
+  #validationBase(helpers = this.#helpers): AuthoringProject {
+    if (!helpers.size) return this.#base;
+    return { ...this.#base, graphs: { ...this.#base.graphs, ...Object.fromEntries(helpers) } };
+  }
+
+  helperIds(): GraphId[] {
+    return [...this.#helpers.keys()];
+  }
+
+  access(id: GraphId): GraphBuilderDocumentAccess {
+    return this.#helpers.has(id) ? 'editable' : this.#scope?.access(id) ?? 'editable';
+  }
+
+  permits(candidate: AuthoringProject): boolean {
+    return this.#scope?.permits(candidate, this.#helpers) ?? true;
+  }
+
+  getReviewGraph(graphId: GraphId, revision: number): GraphReview | undefined {
+    if (
+      revision !== this.#draftRevision ||
+      !this.getProjectDraftDelta().graphDeltas.some((delta) => delta.graphId === graphId)
+    )
+      return undefined;
+    const forDisplay = (graph: NodeGraph) => {
+      const copy = cloneDeep(graph);
+      visitGraphSecretLikeFields(copy, this.#isSecretLikeKey, ({ record, key }) => {
+        record[key] = '[redacted]';
+      });
+      return copy;
+    };
+    return compareReviewGraphs(
+      forDisplay(this.#helpers.get(graphId) ?? this.#base.graphs[graphId]!),
+      forDisplay(this.#draft.graphs[graphId]!),
+      this.#resolvePorts ? (nodeId) => this.#resolvePorts!(this.#draft, graphId, nodeId) : undefined,
+    );
   }
 
   getDraftRevision(): number {
@@ -1006,72 +1250,90 @@ export class VirtualGraphWorkspace {
   }
 
   getProjectDelta(): GraphBuilderProjectDraftDelta {
-    return projectDelta(this.#base, this.#draft);
+    this.#projectDelta ??= projectDelta(this.#validationBase(), this.#draft, this.#helpers);
+    return cloneDeep(this.#projectDelta);
   }
 
   getProjectDraftDelta(): GraphBuilderProjectDraftDelta {
     return this.getProjectDelta();
   }
 
-  getPolicyWorkspaceContext(activeGraphId: GraphId): VirtualGraphPolicyWorkspaceContext {
+  getPolicyWorkspaceContext(activeGraphId: GraphId, dataCount = 0): VirtualGraphPolicyWorkspaceContext {
     const activeDocumentPath = getVirtualGraphDocumentPath(activeGraphId);
-    const activeDocument = this.#documents.get(activeDocumentPath);
-    if (!activeDocument) {
-      throw new VirtualGraphWorkspaceError(
-        'unknown-document',
-        `Active graph "${activeGraphId}" has no virtual graph document.`,
-        { path: activeDocumentPath },
-      );
+    const document = this.#document(activeDocumentPath);
+    const graph = this.#draft.graphs[activeGraphId]!;
+    const inline =
+      document.contents.length <= MAX_POLICY_ACTIVE_DOCUMENT_BYTES &&
+      utf8ByteLength(document.contents) <= MAX_POLICY_ACTIVE_DOCUMENT_BYTES;
+    const editable: GraphId[] = [activeGraphId];
+    const others: GraphId[] = [];
+    for (const id of this.#graphIds.values()) {
+      if (id === activeGraphId) continue;
+      if (this.access(id) === 'read-only') others.push(id);
+      else editable.push(id);
     }
-    const activeWindow = boundedDocumentWindow(
-      activeDocument.contents,
-      activeDocument.lineOffsets,
-      1,
-      MAX_POLICY_ACTIVE_DOCUMENT_LINES,
-      MAX_POLICY_ACTIVE_DOCUMENT_BYTES,
-    );
+    const graphIds = [...editable, ...others].slice(0, GRAPH_BUILDER_LIMITS.maxGraphsPerDraft);
+    const delta = this.getProjectDelta();
     return {
       version: GRAPH_BUILDER_VIRTUAL_GRAPH_DOCUMENT_VERSION,
       activeDocumentPath,
-      delta: this.getProjectDelta(),
-      documents: [...this.#documents.values()]
-        .sort((left, right) => compareGraphBuilderStrings(left.path, right.path))
-        .map((document) => ({
-          path: document.path,
-          graphId: document.graphId,
-          name: unicodePrefix(
-            this.#draft.graphs[document.graphId]!.metadata?.name ?? document.graphId,
-            GRAPH_BUILDER_LIMITS.maxDeltaNodeTitleLength,
-          ),
-          digest: document.digest,
-          totalLength: document.contents.length,
-          totalLines: document.lineOffsets.length,
-          access: 'editable' as const,
+      ...(this.#scope?.helperLimit && { helperSlots: this.#scope.helperLimit - this.#helpers.size }),
+      overview: graphOverview(this.#draft, graph, document, dataCount, this.#scope),
+      delta: {
+        graphDeltas: delta.graphDeltas.map((change) => ({
+          graphId: change.graphId,
+          addedNodeCount: change.addedNodeCount ?? change.addedNodes.length,
+          removedNodeCount: change.removedNodeCount ?? change.removedNodes.length,
+          updatedNodeCount: change.updatedNodeCount ?? change.updatedNodes.length,
+          addedConnectionCount: change.addedConnectionCount ?? change.addedConnections.length,
+          removedConnectionCount: change.removedConnectionCount ?? change.removedConnections.length,
         })),
+      },
+      documents: graphIds.map((graphId) => {
+        const path = getVirtualGraphDocumentPath(graphId);
+        const loaded = this.#documents.get(path);
+        return {
+          path,
+          graphId,
+          name: unicodePrefix(this.#draft.graphs[graphId]!.metadata?.name ?? graphId, 128),
+          access: this.access(graphId),
+          ...(this.#helpers.has(graphId) && { created: true }),
+          ...(loaded
+            ? { digest: loaded.digest, totalLength: loaded.contents.length, totalLines: loaded.lineOffsets.length }
+            : {}),
+        };
+      }),
       activeDocument: {
-        path: activeDocument.path,
-        digest: activeDocument.digest,
-        startOffset: activeWindow.startOffset,
-        endOffset: activeWindow.endOffset,
-        totalLength: activeWindow.totalLength,
-        ...(activeWindow.nextOffset === undefined ? {} : { nextOffset: activeWindow.nextOffset }),
-        totalLines: activeWindow.totalLineCount,
+        path: document.path,
+        digest: document.digest,
+        startOffset: 0,
+        endOffset: inline ? document.contents.length : 0,
+        totalLength: document.contents.length,
+        ...(!inline ? { nextOffset: 0 } : {}),
+        totalLines: document.lineOffsets.length,
         startLine: 1,
-        endLine: activeWindow.endLine,
-        content: activeWindow.contents,
-        truncated: activeWindow.truncated,
+        endLine: inline ? document.lineOffsets.length : 0,
+        content: inline ? document.contents : '',
+        truncated: !inline,
       },
     };
   }
 
+  nodeResources(graphId: GraphId) {
+    const doc = this.#document(getVirtualGraphDocumentPath(graphId));
+    return this.#draft.graphs[graphId]!.nodes.map((node, index) => ({
+      kind: 'node',
+      id: node.id,
+      displayName: unicodePrefix(node.title, 128),
+      type: node.type,
+      selected: this.#scope?.isSelected(node.id) ?? false,
+      startLine: doc.nodeLines[index] ?? 1,
+    }));
+  }
+
   readDocument(path: string, startLine = 1, lineCount?: number, startOffset?: number): VirtualGraphDocumentRead {
     const normalizedPath = normalizedVirtualDocumentPath(path);
-    const document = this.#documents.get(normalizedPath);
-    if (!document) {
-      throw new VirtualGraphWorkspaceError('unknown-document', `Unknown virtual graph document "${normalizedPath}".`, {
-        path: normalizedPath,
-      });
-    }
+    const document = this.#document(normalizedPath);
     if (
       !Number.isSafeInteger(startLine) ||
       startLine < 1 ||
@@ -1126,7 +1388,7 @@ export class VirtualGraphWorkspace {
   }
 
   applyUnifiedDiff(input: ApplyVirtualGraphUnifiedDiffInput): GraphBuilderDocumentPatchResult {
-    return this.#applyResolvedDocumentEdit({
+    return this.#applyEdit({
       patchId: input.patchId,
       expectedDraftRevision: input.expectedDraftRevision,
       patchIdentity: {
@@ -1136,14 +1398,7 @@ export class VirtualGraphWorkspace {
       },
       resolveEdit: () => {
         const parsedDiff = parseVirtualGraphUnifiedDiff(input.unifiedDiff);
-        const document = this.#documents.get(parsedDiff.path);
-        if (!document) {
-          throw new VirtualGraphWorkspaceError(
-            'unknown-document',
-            `Unified diff targets unknown virtual graph document "${parsedDiff.path}".`,
-            { path: parsedDiff.path },
-          );
-        }
+        const document = this.#document(parsedDiff.path, true);
         return {
           document,
           editedContents: applyParsedUnifiedDiff(document.contents, parsedDiff),
@@ -1157,7 +1412,7 @@ export class VirtualGraphWorkspace {
   }
 
   replaceDocument(input: ReplaceVirtualGraphDocumentInput): GraphBuilderDocumentPatchResult {
-    return this.#applyResolvedDocumentEdit({
+    return this.#applyEdit({
       patchId: input.patchId,
       expectedDraftRevision: input.expectedDraftRevision,
       patchIdentity: {
@@ -1175,25 +1430,210 @@ export class VirtualGraphWorkspace {
             { path },
           );
         }
-        const document = this.#documents.get(path);
-        if (!document) {
-          throw new VirtualGraphWorkspaceError(
-            'unknown-document',
-            `Replacement targets unknown virtual graph document "${path}".`,
-            { path },
-          );
-        }
-        return { document, editedContents: input.contents };
+        const document = this.#document(path, true);
+        return { document, editedContents: input.contents, replacementBase: this.#draft.graphs[document.graphId] };
       },
     });
   }
 
-  #applyResolvedDocumentEdit(input: {
-    expectedDraftRevision: number;
-    patchId: string;
-    patchIdentity: unknown;
-    resolveEdit: () => ResolvedVirtualGraphDocumentEdit;
-  }): GraphBuilderDocumentPatchResult {
+  editHelpers(patchId: string, decision: HelperGraphDecision): GraphBuilderDocumentPatchResult {
+    return this.#applyEdit({
+      patchId,
+      expectedDraftRevision: decision.baseRevision,
+      patchIdentity: decision,
+      helpers: decision,
+    });
+  }
+
+  compose(patchId: string, decision: CompositionEdit): GraphBuilderDocumentPatchResult {
+    return this.#applyEdit({
+      patchId,
+      expectedDraftRevision: decision.baseRevision,
+      patchIdentity: decision,
+      composition: decision,
+    });
+  }
+
+  #allocateHelpers(names: string[], helpers: Map<GraphId, NodeGraph>, graphs: AuthoringProject['graphs']) {
+    const scope = this.#scope;
+    if (!scope?.helperLimit) {
+      throw new VirtualGraphWorkspaceError(
+        'outside-edit-scope',
+        'Enable Allow creating helper graphs in a whole-graph scope.',
+      );
+    }
+    const changed: GraphId[] = [];
+
+    if (!names.length || helpers.size + names.length > scope.helperLimit)
+      throw new VirtualGraphWorkspaceError(
+        'outside-edit-scope',
+        'Too many helper graphs for the remaining helper slots.',
+      );
+    const activeName = graphs[scope.activeGraphId]!.metadata?.name ?? '';
+    const prefix = activeName.slice(0, activeName.lastIndexOf('/') + 1);
+    const occupied = Object.values(graphs).map((g) => g.metadata?.name ?? '');
+    for (const raw of names) {
+      const leaf = raw.trim();
+      const name = prefix + leaf;
+      if (!leaf || name.length > 128 || leaf === '.' || leaf === '..' || /[\\/\x00-\x1f\x7f]/.test(leaf))
+        throw new VirtualGraphWorkspaceError(
+          'invalid-project',
+          'Use a simple helper name without a folder path (128 characters including the current folder).',
+        );
+      if (helperNameTaken(occupied, name))
+        throw new VirtualGraphWorkspaceError(
+          'invalid-project',
+          'A graph or folder already has that name. Choose a unique helper name or use the existing graph.',
+        );
+      occupied.push(name);
+      const graph = emptyNodeGraph();
+      const id = graph.metadata!.id!;
+      if (Object.hasOwn(graphs, id))
+        throw new VirtualGraphWorkspaceError('invalid-project', 'Graph ID collision. Retry creation.');
+      graph.metadata!.name = name;
+      helpers.set(id, graph);
+      graphs[id] = graph;
+      changed.push(id);
+    }
+
+    return changed;
+  }
+
+  #stageComposition(edit: CompositionEdit, patchId: string) {
+    if (!this.#compose || !this.#scope) throw new Error('Composition is unavailable.');
+    const proposal = recoverComposition(edit, this.#rejectedComposition);
+    const rejectSecret = () => {
+      throw new VirtualGraphWorkspaceError(
+        'secret-placeholder-mismatch',
+        'A composition may not introduce protected fields.',
+      );
+    };
+    visitSecretLikeFields(proposal, [], this.#isSecretLikeKey, rejectSecret);
+    this.#rejectedComposition = { patchId, proposal: cloneDeep(proposal) };
+    const helpers = new Map(this.#helpers);
+    const current = { ...this.#draft, graphs: { ...this.#draft.graphs } };
+    const names = proposal.graphs.filter((g) => g.target.startsWith('new:'));
+    if (
+      proposal.graphs.some((g) => g.target.startsWith('new:') !== (g.name !== undefined)) ||
+      names.some((g) => g.target === 'new:')
+    )
+      throw new Error('Only new:alias graphs require a name.');
+    const added = names.length
+      ? this.#allocateHelpers(
+          names.map((g) => g.name!),
+          helpers,
+          current.graphs,
+        )
+      : [];
+    const shells = new Map(added.map((id) => [id, helpers.get(id)!]));
+    const aliases = new Map(names.map((g, i) => [g.target, added[i]!]));
+    const resolve = (target: string): GraphId => {
+      const id =
+        target === 'active'
+          ? this.#scope!.activeGraphId
+          : aliases.get(target) ?? (target.startsWith('graph:') ? (target.slice(6) as GraphId) : undefined);
+      if (!id || !Object.hasOwn(current.graphs, id))
+        throw new Error('Unknown composition target ' + target + '. Use active, graph:ID or new:alias.');
+      return id;
+    };
+    const changedGraphIds = proposal.graphs.map((g) => resolve(g.target));
+    if (new Set(changedGraphIds).size !== changedGraphIds.length)
+      throw new Error('Specify each composition target only once.');
+    if (changedGraphIds.some((id) => !shells.has(id) && this.access(id) !== 'editable'))
+      throw new VirtualGraphWorkspaceError('outside-edit-scope', 'Compose only into editable whole graphs.');
+    const candidate = cloneDeep(current);
+    this.#compose(candidate, proposal.graphs, resolve);
+    for (const id of changedGraphIds) {
+      const additions = candidate.graphs[id]!.nodes.slice(current.graphs[id]!.nodes.length);
+      visitSecretLikeFields(additions, [], this.#isSecretLikeKey, rejectSecret);
+    }
+    const targets = new Map(changedGraphIds.map((id, index) => [id, proposal.graphs[index]!]));
+    return { candidate, current, changedGraphIds, helpers, shells, targets };
+  }
+
+  #applyHelperChange(decision: HelperGraphDecision, patchId: string, canonicalPatch: string) {
+    const scope = this.#scope;
+    if (!scope?.helperLimit)
+      throw new VirtualGraphWorkspaceError(
+        'outside-edit-scope',
+        'Enable Allow creating helper graphs in a whole-graph scope.',
+      );
+    const helpers = new Map(this.#helpers);
+    const graphs = { ...this.#draft.graphs };
+    let changed: GraphId[] = [];
+    if (decision.type === 'create-graphs') {
+      changed = this.#allocateHelpers(decision.names, helpers, graphs);
+    } else {
+      const ids = decision.graphIds as GraphId[];
+      if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !helpers.has(id)))
+        throw new VirtualGraphWorkspaceError(
+          'outside-edit-scope',
+          'Discard only distinct helper IDs created in this draft.',
+        );
+      const caller = findHelperReference(this.#draft, new Set(ids));
+      if (caller)
+        throw new VirtualGraphWorkspaceError(
+          'invalid-project',
+          'Remove references from ' + caller + ' before discarding the helpers.',
+        );
+      for (const id of ids) {
+        helpers.delete(id);
+        delete graphs[id];
+        changed.push(id);
+      }
+    }
+    const candidate = { ...this.#draft, graphs };
+    canonicalGraphBuilderAuthoringStringify(candidate);
+    if (!scope.permits(candidate, helpers))
+      throw new VirtualGraphWorkspaceError('outside-edit-scope', 'The helper change would exceed the edit scope.');
+    const paths = changed.map((id) => normalizedVirtualDocumentPath(getVirtualGraphDocumentPath(id)));
+    const result: FreshGraphBuilderDocumentPatchResult = {
+      disposition: 'applied',
+      patchId,
+      baseRevision: this.#draftRevision,
+      draftRevision: this.#draftRevision + 1,
+      diagnostics: [],
+      delta: {
+        graphDeltas: changed.map((id) => ({
+          graphId: id,
+          graphName: (helpers.get(id) ?? this.#helpers.get(id))!.metadata!.name!,
+          graphChange: helpers.has(id) ? 'created' : 'discarded',
+          addedNodes: [],
+          removedNodes: [],
+          updatedNodes: [],
+          addedConnections: [],
+          removedConnections: [],
+        })),
+      },
+    };
+    const accepted = validatedResult(result);
+    this.#rememberPatch(patchId, canonicalPatch, result);
+    this.#helpers = helpers;
+    this.#draft = candidate;
+    this.#draftRevision = result.draftRevision;
+    this.#projectDelta = undefined;
+    changed.forEach((id, i) => {
+      const path = paths[i]!;
+      if (helpers.has(id)) this.#graphIds.set(path, id);
+      else {
+        this.#graphIds.delete(path);
+        this.#documents.delete(path);
+      }
+    });
+    return accepted;
+  }
+
+  #applyEdit(
+    input: {
+      expectedDraftRevision: number;
+      patchId: string;
+      patchIdentity: unknown;
+    } & (
+      | { resolveEdit: () => ResolvedVirtualGraphDocumentEdit }
+      | { helpers: HelperGraphDecision }
+      | { composition: CompositionEdit }
+    ),
+  ): GraphBuilderDocumentPatchResult {
     if (
       typeof input.patchId !== 'string' ||
       input.patchId.length === 0 ||
@@ -1246,40 +1686,69 @@ export class VirtualGraphWorkspace {
       return validatedResult(result);
     }
 
-    let document: InternalVirtualGraphDocument;
-    let editedContents: string;
-    try {
-      ({ document, editedContents } = input.resolveEdit());
-    } catch (cause) {
-      result = this.#rejectedPatchResult(input.patchId, cause);
-      this.#rememberPatch(input.patchId, canonicalPatch, result);
-      return validatedResult(result);
+    if ('helpers' in input) {
+      try {
+        return this.#applyHelperChange(input.helpers, input.patchId, canonicalPatch);
+      } catch (cause) {
+        const rejected = this.#rejectedPatchResult(input.patchId, cause);
+        this.#rememberPatch(input.patchId, canonicalPatch, rejected);
+        return validatedResult(rejected);
+      }
     }
 
+    let document: InternalVirtualGraphDocument | undefined;
+    let helpers = this.#helpers;
+    let shells = new Map<GraphId, NodeGraph>();
+    let targets: Map<GraphId, ComposeDecision['graphs'][number]> | undefined;
+    let current = this.#draft;
     let normalizedCandidate: AuthoringProject;
     let attemptedDelta: GraphBuilderProjectDraftDelta | undefined;
     let normalizedChangedGraphIds: GraphId[];
+    let updatedDocuments: InternalVirtualGraphDocument[];
     try {
-      const editedGraph = parseVirtualGraphContents(
-        editedContents,
-        document.graphId,
-        document.path,
-        document.secretSlots,
-        this.#isSecretLikeKey,
-      );
-      const candidate = cloneDeep(this.#draft);
-      candidate.graphs[document.graphId] = editedGraph;
+      let candidate: AuthoringProject;
+      let changedGraphIds: GraphId[];
+      if ('composition' in input) {
+        ({ candidate, current, changedGraphIds, helpers, shells, targets } = this.#stageComposition(
+          input.composition,
+          input.patchId,
+        ));
+      } else {
+        const edit = input.resolveEdit();
+        document = edit.document;
+        const editedGraph = parseVirtualGraphContents(
+          edit.editedContents,
+          document.graphId,
+          document.path,
+          document.secretSlots,
+          this.#isSecretLikeKey,
+          edit.replacementBase,
+        );
+        candidate = cloneDeep(current);
+        restoreUnchangedRecords(editedGraph, candidate.graphs[document.graphId]!);
+        candidate.graphs[document.graphId] = editedGraph;
+        changedGraphIds = [document.graphId];
+      }
       normalizedCandidate = cloneDeep(
         this.#normalizeCandidate({
-          base: cloneDeep(this.#base),
-          candidate: cloneDeep(candidate),
-          changedGraphIds: [document.graphId],
-          current: cloneDeep(this.#draft),
+          base: cloneDeep(this.#validationBase(helpers)),
+          candidate,
+          changedGraphIds,
+          current: cloneDeep(current),
         }),
       );
       canonicalGraphBuilderAuthoringStringify(normalizedCandidate);
-      attemptedDelta = projectDelta(this.#draft, normalizedCandidate);
-      normalizedChangedGraphIds = changedGraphIds(this.#draft, normalizedCandidate);
+      if (this.#scope && !this.#scope.permits(normalizedCandidate, helpers)) {
+        throw new VirtualGraphWorkspaceError(
+          'outside-edit-scope',
+          'Edit only the authorized graphs or selected nodes and connections between them.',
+        );
+      }
+      attemptedDelta = projectDelta(current, normalizedCandidate, shells);
+      normalizedChangedGraphIds = attemptedDelta.graphDeltas.map((change) => change.graphId as GraphId);
+      updatedDocuments = normalizedChangedGraphIds.map((id) =>
+        this.#serializeDocument(normalizedCandidate.graphs[id]!, id),
+      );
     } catch (cause) {
       result = this.#rejectedPatchResult(input.patchId, cause);
       this.#rememberPatch(input.patchId, canonicalPatch, result);
@@ -1290,10 +1759,11 @@ export class VirtualGraphWorkspace {
     try {
       validation = parseGraphValidationResult(
         this.#validateCandidate({
-          base: cloneDeep(this.#base),
+          base: cloneDeep(this.#validationBase(helpers)),
           candidate: cloneDeep(normalizedCandidate),
           changedGraphIds: normalizedChangedGraphIds,
-          current: cloneDeep(this.#draft),
+          helperIds: [...helpers.keys()],
+          current: cloneDeep(current),
         }),
       );
     } catch (cause) {
@@ -1302,7 +1772,7 @@ export class VirtualGraphWorkspace {
         new VirtualGraphWorkspaceError(
           'invalid-project',
           `Virtual graph candidate validation failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          { cause, path: document.path },
+          { cause, path: document?.path },
         ),
         attemptedDelta,
       );
@@ -1311,12 +1781,14 @@ export class VirtualGraphWorkspace {
     }
 
     if (validation.completeness !== 'complete' || validation.blockingDiagnosticKeys.length > 0) {
-      const diagnostics = [...validation.diagnostics];
+      const diagnostics = validation.diagnostics.map((d) =>
+        compositionDiagnostic(d, targets?.get(d.graphId as GraphId)),
+      );
       if (validation.completeness !== 'complete') {
         diagnostics.push(
           diagnostic({
             code: 'candidate-validation-incomplete',
-            graphId: document.graphId,
+            graphId: document?.graphId,
             message: 'Virtual graph candidate validation did not complete.',
             repairHint: 'Repair the graph or request the missing host context before applying another edit.',
           }),
@@ -1351,57 +1823,56 @@ export class VirtualGraphWorkspace {
     }
 
     const previousRevision = this.#draftRevision;
-    const nextDocuments = this.#buildDocuments(normalizedCandidate);
-    this.#draft = normalizedCandidate;
-    this.#documents = nextDocuments;
-    this.#draftRevision += 1;
     result = {
       disposition: 'applied',
       patchId: input.patchId,
       baseRevision: previousRevision,
-      draftRevision: this.#draftRevision,
+      draftRevision: previousRevision + 1,
       delta: attemptedDelta,
       diagnostics: validation.diagnostics,
     };
+    // Finish protocol validation before publishing any part of the new revision.
+    const accepted = validatedResult(result);
     this.#rememberPatch(input.patchId, canonicalPatch, result);
-    return validatedResult(result);
+    this.#helpers = helpers;
+    for (const id of shells.keys()) this.#graphIds.set(getVirtualGraphDocumentPath(id), id);
+    this.#draft = normalizedCandidate;
+    this.#draftRevision = result.draftRevision;
+    this.#projectDelta = undefined;
+    for (const updated of updatedDocuments) this.#documents.set(updated.path, updated);
+    return accepted;
   }
 
-  #buildDocuments(project: AuthoringProject): Map<string, InternalVirtualGraphDocument> {
-    const documents = new Map<string, InternalVirtualGraphDocument>();
-    for (const rawGraphId of Object.keys(project.graphs).sort()) {
-      const graphId = rawGraphId as GraphId;
-      const graph = project.graphs[graphId]!;
-      if (graph.metadata?.id !== graphId) {
-        throw new VirtualGraphWorkspaceError(
-          'invalid-project',
-          `Project graph "${graphId}" must retain the same metadata ID in the virtual workspace.`,
-        );
-      }
-      const path = normalizedVirtualDocumentPath(getVirtualGraphDocumentPath(graphId));
-      const serialized = canonicalVirtualGraphContents(graph, this.#isSecretLikeKey);
-      documents.set(path, {
-        contents: serialized.contents,
-        digest: hashGraphBuilderString(serialized.contents),
-        graphId,
-        lineOffsets: buildLineOffsets(serialized.contents),
-        path,
-        secretSlots: serialized.secretSlots,
-      });
+  #serializeDocument(graph: NodeGraph, graphId: GraphId): InternalVirtualGraphDocument {
+    const { contents, secretSlots } = canonicalVirtualGraphContents(graph, this.#isSecretLikeKey);
+    const lineOffsets = buildLineOffsets(contents);
+    return {
+      contents,
+      secretSlots,
+      graphId,
+      lineOffsets,
+      path: getVirtualGraphDocumentPath(graphId),
+      digest: hashGraphBuilderString(contents),
+      ...indexGraphLines(contents, lineOffsets),
+    };
+  }
+
+  #document(path: string, editing = false): InternalVirtualGraphDocument {
+    const graphId = this.#graphIds.get(path);
+    if (!graphId)
+      throw new VirtualGraphWorkspaceError(
+        'unknown-document',
+        'Unknown virtual graph document. Use an exact path from the workspace.',
+        { path },
+      );
+    if (editing && this.access(graphId) === 'read-only') {
+      throw new VirtualGraphWorkspaceError('outside-edit-scope', 'This graph is read-only for this request.', { path });
     }
-    return documents;
-  }
-
-  #documentDescriptors(): VirtualGraphDocumentDescriptor[] {
-    return [...this.#documents.values()]
-      .sort((left, right) => compareGraphBuilderStrings(left.path, right.path))
-      .map((document) => ({
-        digest: document.digest,
-        draftRevision: this.#draftRevision,
-        graphId: document.graphId,
-        lineCount: document.lineOffsets.length,
-        path: document.path,
-      }));
+    const cached = this.#documents.get(path);
+    if (cached) return cached;
+    const document = this.#serializeDocument(this.#draft.graphs[graphId]!, graphId);
+    this.#documents.set(path, document);
+    return document;
   }
 
   #rejectedPatchResult(
@@ -1441,6 +1912,8 @@ export class VirtualGraphWorkspace {
         'Virtual graph patch identity capacity has been exhausted for this bounded workspace.',
       );
     }
+    if (result.disposition !== 'rejected' || this.#rejectedComposition?.patchId !== patchId)
+      this.#rejectedComposition = undefined;
     this.#patchLedger.set(patchId, {
       canonicalPatch,
       result: cloneDeep(result),

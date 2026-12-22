@@ -36,13 +36,16 @@ function makeNode(
 }
 
 test('modern external Subgraphs never claim a coincident local graph ID', () => {
-  const caller = makeGraph('main', 'Caller', [makeNode('subGraph', { graphId: 'same-id', targetProjectId: 'other' })]);
+  const id = 'shared' as NodePrefabId;
+  const sourceNode = makeNode('subGraph', { graphId: 'same-id', targetProjectId: 'other' });
+  const caller = makeGraph('main', 'Caller', [makeNode('nodePrefabInstance', { prefabId: id })]);
   const project = makeProject([caller, makeGraph('same-id', 'Unrelated local graph')], 'main');
+  project.nodePrefabs = { [id]: { id, sourceNode } };
   assert.deepEqual([...getGraphIdsReferencingGraph(project, 'same-id' as GraphId)], []);
   const report = getGraphReachabilityReport(project);
   assert.deepEqual([...report.definite], ['main']);
   assert.deepEqual([...report.unreachable], ['same-id']);
-  (caller.nodes[0]!.data as { targetProjectId?: string }).targetProjectId = undefined;
+  (sourceNode.data as { targetProjectId?: string }).targetProjectId = undefined;
   assert.deepEqual([...getGraphIdsReferencingGraph(project, 'same-id' as GraphId)], ['main']);
 });
 

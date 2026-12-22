@@ -4,15 +4,16 @@ import {
   GRAPH_BUILDER_LIMITS,
   GRAPH_BUILDER_PROTOCOL_VERSION,
   canonicalGraphBuilderAuthoringStringify,
-  hashCanonicalGraphBuilderValue,
+  getGraphBuilderDecisionRepair,
+  hashCanonicalGraphBuilderAuthoringValue,
   parseGraphBuilderDecision,
   parseGraphBuilderDocumentPatchResult,
   parseGraphBuilderReadResult,
   parseGraphValidationResult,
   toBoundedGraphBuilderIdentifier,
   type GraphBuilderDecision,
+  type CompositionEdit,
   type GraphBuilderDocumentPatchResult,
-  type GraphBuilderProjection,
   type GraphBuilderProjectDraftDelta,
   type GraphBuilderReadRequest,
   type GraphBuilderReadResult,
@@ -22,24 +23,11 @@ import {
   type GraphValidationResult,
 } from '../../domain/graphBuilder/index.js';
 import type { GraphBuilderCommitOutcome } from './editorGateway.js';
+import type { GraphBuilderExampleCheck } from './exampleVerification.js';
 import type { GraphBuilderBaseIdentity } from './identity.js';
-import type { VirtualGraphPolicyWorkspaceContext } from './virtualGraphWorkspace.js';
+import type { HelperGraphDecision, VirtualGraphPolicyWorkspaceContext } from './virtualGraphWorkspace.js';
 
 type AuthoringProject = Omit<Project, 'data'>;
-type GraphBuilderDocumentEdit =
-  | {
-      kind: 'unified-diff';
-      patchId: string;
-      expectedDraftRevision: number;
-      unifiedDiff: string;
-    }
-  | {
-      kind: 'replacement';
-      patchId: string;
-      expectedDraftRevision: number;
-      path: string;
-      contents: string;
-    };
 
 export type GraphBuilderPolicyUsage = {
   inputTokens?: number;
@@ -57,7 +45,6 @@ export type GraphBuilderPolicyTurn = {
   phase: GraphBuilderPolicyPhase;
   userRequest: string;
   draftRevision: number;
-  projection: GraphBuilderProjection;
   workspace: VirtualGraphPolicyWorkspaceContext;
   transcript: GraphBuilderTranscriptItem[];
   contextResults: GraphBuilderReadResult[];
@@ -78,7 +65,16 @@ export type GraphBuilderPolicyExecutionResult = {
   usage: GraphBuilderPolicyUsage;
 };
 
+export type GraphBuilderMessage = { role: 'user' | 'assistant'; text: string; draftRevision?: number };
+
 export type GraphBuilderFullTranscriptItem =
+  | {
+      type: 'refinement';
+      turnId: string;
+      draftRevision: number;
+      previousSummary: string;
+      request: string;
+    }
   | {
       type: 'decision';
       turnId: string;
@@ -107,6 +103,7 @@ export type GraphBuilderFullTranscriptItem =
 export type GraphBuilderCompactedTranscriptItem = {
   type: 'compacted';
   originalType: GraphBuilderFullTranscriptItem['type'];
+  patchId?: string;
   turnId: string;
   draftRevision: number;
   digest: string;
@@ -151,6 +148,8 @@ export const DEFAULT_GRAPH_BUILDER_SESSION_LIMITS: GraphBuilderSessionLimits = {
 };
 
 export type GraphBuilderPreview = {
+  examples?: Exclude<GraphBuilderExampleCheck, { status: 'failed' }>;
+  canRefine?: boolean;
   delta: GraphBuilderProjectDraftDelta;
   diagnostics: GraphDiagnostic[];
   draftRevision: number;
@@ -232,12 +231,7 @@ export const NOOP_GRAPH_BUILDER_METRICS_SINK: GraphBuilderMetricsSink = Object.f
 
 export type GraphBuilderSessionControllerOptions = {
   base: GraphBuilderBaseIdentity;
-  buildProjection(input: {
-    delta: GraphDraftDelta;
-    diagnostics: GraphDiagnostic[];
-    draft: AuthoringProject;
-    draftRevision: number;
-  }): GraphBuilderProjection;
+  initialDiagnostics?: readonly GraphDiagnostic[];
   buildWorkspaceContext(): VirtualGraphPolicyWorkspaceContext;
   commit(input: { draft: AuthoringProject; draftRevision: number; summary: string }): GraphBuilderCommitOutcome;
   executePolicy(
@@ -246,6 +240,8 @@ export type GraphBuilderSessionControllerOptions = {
     reportActivity: () => void,
   ): Promise<GraphBuilderPolicyExecutionResult>;
   kernel: {
+    compose?(patchId: string, decision: CompositionEdit): GraphBuilderDocumentPatchResult;
+    editHelpers?(patchId: string, decision: HelperGraphDecision): GraphBuilderDocumentPatchResult;
     applyDocumentPatch(input: {
       patchId: string;
       expectedDraftRevision: number;
@@ -258,7 +254,6 @@ export type GraphBuilderSessionControllerOptions = {
       contents: string;
     }): GraphBuilderDocumentPatchResult;
     getDraft(): AuthoringProject;
-    getDraftDelta(): GraphDraftDelta;
     getProjectDraftDelta(): GraphBuilderProjectDraftDelta;
     getDraftRevision(): number;
     hasDraftChanges(): boolean;
@@ -279,6 +274,7 @@ export type GraphBuilderSessionControllerOptions = {
   request: string;
   sessionId?: string;
   validateDraft(draft: AuthoringProject): GraphValidationResult;
+  verifyExamples?(draft: AuthoringProject, signal: AbortSignal): Promise<GraphBuilderExampleCheck>;
   verifyIdentity(): {
     matches: boolean;
     currentFingerprint: string;
@@ -294,6 +290,8 @@ type ClarificationState = {
 };
 
 type DocumentCoverage = {
+  graphId: string;
+  access: string;
   digest: string;
   intervals: DocumentInterval[];
   totalLength: number;
@@ -305,10 +303,10 @@ export class GraphBuilderSessionController {
   readonly #request: string;
   readonly #sessionId: string;
   readonly #startedAt = Date.now();
-  readonly #hardDeadlineAt: number;
+  #hardDeadlineAt: number;
+  #reviewStartedAt?: number;
   readonly #abortController = new AbortController();
   readonly #listeners = new Set<(state: GraphBuilderSessionViewState) => void>();
-  readonly #turnPatchLedger = new Map<string, GraphBuilderDocumentEdit>();
   readonly #usedResumeTokens = new Map<string, string>();
   readonly #usage: GraphBuilderPolicyUsage[] = [];
   #deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -320,17 +318,19 @@ export class GraphBuilderSessionController {
   #policyAttempts = 0;
   #repairAttempts = 0;
   #consecutiveRepairAttempts = 0;
+  #lastVerificationFailure?: string;
+  #sameFailureCount = 0;
   #turnSequence = 0;
   #transcript: GraphBuilderTranscriptItem[] = [];
   #contextResults: GraphBuilderReadResult[] = [];
   #documentCoverage = new Map<string, DocumentCoverage>();
   #documentCoverageRevision: number | undefined;
   #diagnostics: GraphDiagnostic[] = [];
-  #lastSummary: string | undefined;
   #clarification: ClarificationState | undefined;
 
   constructor(options: GraphBuilderSessionControllerOptions) {
     this.#options = options;
+    this.#diagnostics = [...(options.initialDiagnostics ?? [])];
     this.#limits = validateSessionLimits({
       ...DEFAULT_GRAPH_BUILDER_SESSION_LIMITS,
       ...options.limits,
@@ -354,6 +354,33 @@ export class GraphBuilderSessionController {
 
   get sessionId(): string {
     return this.#sessionId;
+  }
+
+  /** Only expose user-visible exchanges. Reads, patches and model instructions stay private. */
+  getConversation(): GraphBuilderMessage[] {
+    const messages: GraphBuilderMessage[] = [{ role: 'user', text: this.#request }];
+    for (const item of this.#transcript) {
+      if (item.type === 'decision' && item.decision.type === 'clarify')
+        messages.push({ role: 'assistant', text: item.decision.question });
+      if (item.type === 'clarification-answer') messages.push({ role: 'user', text: item.answer });
+      if (item.type === 'refinement')
+        messages.push(
+          { role: 'assistant', text: item.previousSummary, draftRevision: item.draftRevision },
+          { role: 'user', text: item.request },
+        );
+    }
+    if (this.#state.status === 'ready-for-preview' || this.#state.status === 'committing') {
+      messages.push({
+        role: 'assistant',
+        text: this.#state.preview.summary,
+        draftRevision: this.#state.preview.draftRevision,
+      });
+    }
+    return messages;
+  }
+
+  getDiagnostics(): readonly GraphDiagnostic[] {
+    return cloneDeep(this.#diagnostics);
   }
 
   getState(): GraphBuilderSessionViewState {
@@ -451,12 +478,47 @@ export class GraphBuilderSessionController {
     });
   }
 
-  apply(): Promise<void> {
+  refine(input: string): Promise<void> {
+    const reviewed = this.#state;
+    const request = input.trim();
     return this.#enqueue(async () => {
-      if (this.#state.status !== 'ready-for-preview') {
+      if (reviewed.status !== 'ready-for-preview' || this.#state !== reviewed || !reviewed.preview.canRefine) return;
+      if (!request || request.length > GRAPH_BUILDER_LIMITS.maxStringLength) return;
+      if (!this.#recheckIdentity(reviewed.preview)) return;
+      const draftRevision = reviewed.preview.draftRevision;
+      if (draftRevision !== this.#options.kernel.getDraftRevision()) {
+        this.#fail('stale-preview', 'The draft changed after verification. Generate a fresh preview.');
+        return;
+      }
+      this.#transcript.push({
+        type: 'refinement',
+        turnId: toBoundedGraphBuilderIdentifier(`${this.#sessionId}:refine:${this.#turnSequence}`),
+        draftRevision,
+        previousSummary: reviewed.preview.summary,
+        request,
+      });
+      // Pause the automated-work clock during review. Keep all usage counters.
+      if (this.#reviewStartedAt !== undefined) this.#hardDeadlineAt += Math.max(0, Date.now() - this.#reviewStartedAt);
+      this.#reviewStartedAt = undefined;
+      this.#contextResults = [];
+      this.#startDeadlineTimer();
+      await this.#runPolicyLoop('editing');
+    });
+  }
+
+  apply(): Promise<void> {
+    // Bind the click to this exact preview. A queued refinement can produce
+    // another preview before this operation runs, even at the same revision.
+    const reviewed = this.#state;
+    return this.#enqueue(async () => {
+      if (this.#state !== reviewed || this.#state.status !== 'ready-for-preview') {
         return;
       }
       const preview = this.#state.preview;
+      if (preview.draftRevision !== this.#options.kernel.getDraftRevision()) {
+        this.#fail('stale-preview', 'The draft changed after verification. Generate a fresh preview.');
+        return;
+      }
       if (!this.#recheckIdentity(preview)) {
         return;
       }
@@ -503,7 +565,7 @@ export class GraphBuilderSessionController {
     this.#abortController.abort('Graph Builder draft discarded');
     this.#terminate({
       status: 'discarded',
-      ...(this.#lastSummary ? { summary: this.#lastSummary } : {}),
+      ...(this.#state.status === 'ready-for-preview' ? { summary: this.#state.preview.summary } : {}),
     });
     return Promise.resolve();
   }
@@ -519,6 +581,7 @@ export class GraphBuilderSessionController {
 
   async #runPolicyLoop(initialPhase: GraphBuilderPolicyPhase): Promise<void> {
     let phase = initialPhase;
+    let progress: string | undefined;
 
     while (!this.#terminal && !this.#abortController.signal.aborted) {
       if (!this.#checkHardLimits()) {
@@ -533,15 +596,8 @@ export class GraphBuilderSessionController {
       const turnId = toBoundedGraphBuilderIdentifier(`${this.#sessionId}:turn:${nextTurnSequence}`);
       const attemptId = toBoundedGraphBuilderIdentifier(`${turnId}:attempt:${nextPolicyAttempt}`);
       const draftRevision = this.#options.kernel.getDraftRevision();
-      let projection: GraphBuilderProjection;
       let workspace: VirtualGraphPolicyWorkspaceContext;
       try {
-        projection = this.#options.buildProjection({
-          delta: this.#options.kernel.getDraftDelta(),
-          diagnostics: this.#diagnostics,
-          draft: this.#options.kernel.getDraft(),
-          draftRevision,
-        });
         workspace = this.#options.buildWorkspaceContext();
         this.#synchronizeDocumentCoverage(workspace, draftRevision);
       } catch (error) {
@@ -570,11 +626,12 @@ export class GraphBuilderSessionController {
         phase,
         userRequest: this.#request,
         draftRevision,
-        projection,
         workspace,
         transcript: compacted.items,
         contextResults: this.#contextResults,
-        diagnostics: this.#diagnostics,
+        diagnostics: [...this.#diagnostics]
+          .sort((a, b) => Number(a.severity === 'error') - Number(b.severity === 'error'))
+          .slice(-8),
         remainingBudget: this.#remainingBudget(nextPolicyAttempt),
         contextMode: transcriptContextMode(compacted),
       };
@@ -585,7 +642,7 @@ export class GraphBuilderSessionController {
         });
         return;
       }
-      // Projection, transcript compaction, and canonical byte measurement are
+      // Workspace preparation, transcript compaction, and canonical byte measurement are
       // synchronous. Recheck the wall clock before reserving a physical call
       // because a timer cannot fire while those operations own the event loop.
       if (!this.#checkHardDeadline()) {
@@ -597,7 +654,7 @@ export class GraphBuilderSessionController {
         status: phase,
         sessionId: this.#sessionId,
         policyAttempts: this.#policyAttempts,
-        progress: progressForPhase(phase),
+        progress: progress ?? progressForPhase(phase),
       });
 
       let execution: GraphBuilderPolicyExecutionResult;
@@ -632,11 +689,7 @@ export class GraphBuilderSessionController {
           return;
         }
         if (isRepairablePolicyExecutionError(error)) {
-          this.#recordPolicyRepairDiagnostic(
-            turnId,
-            'invalid-policy-decision',
-            'The provider response did not match the Graph Builder decision contract.',
-          );
+          this.#recordInvalidDecision(safelyReadProperty(error, 'cause'));
           if (!this.#consumeRepairAttempt()) {
             return;
           }
@@ -683,22 +736,22 @@ export class GraphBuilderSessionController {
       if (!this.#recheckIdentity()) {
         return;
       }
+      progress = undefined;
       let decision: GraphBuilderDecision;
       try {
         decision = parseGraphBuilderDecision(safelyReadProperty(execution, 'decision'));
       } catch (error) {
-        this.#recordPolicyRepairDiagnostic(
-          turnId,
-          'invalid-policy-decision',
-          'The provider response did not match the Graph Builder decision contract.',
-        );
+        this.#recordInvalidDecision(error);
         if (!this.#consumeRepairAttempt()) {
           return;
         }
         phase = 'repairing';
         continue;
       }
-      this.#transcript.push({ type: 'decision', turnId, draftRevision, decision });
+      // Keep the current draft as the single source of truth. Echoing large
+      // replacement bodies or complete deltas can exhaust the next review.
+      const item = { type: 'decision' as const, turnId, draftRevision, decision };
+      this.#transcript.push('baseRevision' in decision ? compactTranscriptItem(item) : item);
 
       if (decision.type === 'request-context') {
         const results = await this.#executeReadBatch(decision.requests, turn);
@@ -710,14 +763,13 @@ export class GraphBuilderSessionController {
         continue;
       }
 
-      if (decision.type === 'apply-patch' || decision.type === 'replace-document') {
+      if ('baseRevision' in decision) {
         if (
           decision.type === 'replace-document' &&
           decision.baseRevision === draftRevision &&
           !this.#hasCompleteDocumentCoverage(decision.path, draftRevision, turn.workspace)
         ) {
           this.#recordPolicyRepairDiagnostic(
-            turnId,
             'replacement-requires-complete-document',
             `Read the complete current ${decision.path} document before replacing it. Use nextOffset continuation reads until the current revision is fully covered.`,
           );
@@ -727,31 +779,22 @@ export class GraphBuilderSessionController {
           phase = 'repairing';
           continue;
         }
-        let patch: GraphBuilderDocumentEdit;
-        try {
-          patch = this.#getOrCreateDocumentEdit(turnId, decision);
-        } catch (error) {
-          this.#fail('patch-identity-error', 'The policy reused a patch identity inconsistently.', undefined, error);
-          return;
-        }
         let result: GraphBuilderDocumentPatchResult;
         try {
-          result = parseGraphBuilderDocumentPatchResult(
-            patch.kind === 'unified-diff'
-              ? this.#options.kernel.applyDocumentPatch(patch)
-              : this.#options.kernel.replaceDocument(patch),
-          );
+          result = parseGraphBuilderDocumentPatchResult(this.#applyEdit(turnId, decision));
         } catch (error) {
           this.#fail('patch-protocol-error', 'The proposed virtual-document patch was invalid.', undefined, error);
           return;
         }
         const resultRevision = result.disposition === 'replayed' ? result.original.draftRevision : result.draftRevision;
-        this.#transcript.push({
-          type: 'patch-result',
-          turnId,
-          draftRevision: resultRevision,
-          result,
-        });
+        this.#transcript.push(
+          compactTranscriptItem({
+            type: 'patch-result',
+            turnId,
+            draftRevision: resultRevision,
+            result,
+          }),
+        );
         const freshResult = result.disposition === 'replayed' ? result.original : result;
         this.#diagnostics = freshResult.diagnostics;
 
@@ -765,19 +808,31 @@ export class GraphBuilderSessionController {
 
         if (freshResult.disposition === 'applied') {
           this.#consecutiveRepairAttempts = 0;
+          const changes = freshResult.delta.graphDeltas;
+          const verb =
+            decision.type === 'create-graphs'
+              ? 'Created'
+              : decision.type === 'discard-created-graphs'
+                ? 'Discarded'
+                : 'Updated';
+          if (changes[0]?.graphName)
+            progress =
+              verb +
+              ' ' +
+              (changes.length === 1 ? changes[0].graphName : changes.length + ' graphs') +
+              '. Reviewing draft…';
         }
-        this.#lastSummary =
-          decision.summary?.trim() || deterministicSummary(this.#options.kernel.getProjectDraftDelta());
         this.#contextResults = [];
 
-        phase = 'reviewing';
-        continue;
+        if (!('complete' in decision && decision.complete)) {
+          phase = 'reviewing';
+          continue;
+        }
       }
 
-      if (decision.type === 'ready') {
+      if (decision.type === 'ready' || 'baseRevision' in decision) {
         if (!this.#options.kernel.hasDraftChanges()) {
           this.#recordPolicyRepairDiagnostic(
-            turnId,
             'ready-without-draft-changes',
             'The policy reported readiness, but the accepted draft matches the captured base.',
           );
@@ -787,7 +842,7 @@ export class GraphBuilderSessionController {
           phase = 'repairing';
           continue;
         }
-        if (this.#tryEnterPreview(decision.summary)) {
+        if (await this.#tryEnterPreview()) {
           return;
         }
         phase = 'repairing';
@@ -797,7 +852,6 @@ export class GraphBuilderSessionController {
       if (decision.type === 'no-change') {
         if (this.#options.kernel.hasDraftChanges()) {
           this.#recordPolicyRepairDiagnostic(
-            turnId,
             'no-change-with-draft-changes',
             'The policy reported no change while the private draft still differs from the captured base.',
           );
@@ -942,8 +996,21 @@ export class GraphBuilderSessionController {
           return undefined;
         }
       }
-      const results = this.#fitReadResultsToNextPolicyTurn(rawResults, turn);
-      this.#recordDocumentReadCoverage(results, requests, turn.workspace, draftRevision);
+      // A first read materializes the digest of a previously unopened graph. Only
+      // credit ranges delivered to the policy against that host-owned digest.
+      let workspace = turn.workspace;
+      if (
+        requests.some(
+          (request) =>
+            request.type === 'read-virtual-document' &&
+            workspace.documents.some((doc) => doc.path === request.path && doc.digest === undefined),
+        )
+      ) {
+        workspace = this.#options.buildWorkspaceContext();
+        this.#synchronizeDocumentCoverage(workspace, draftRevision);
+      }
+      const results = this.#fitReadResultsToNextPolicyTurn(rawResults, { ...turn, workspace });
+      this.#recordDocumentReadCoverage(results, requests, workspace, draftRevision);
       for (const result of results) {
         this.#transcript.push({
           type: 'read-result',
@@ -1013,15 +1080,26 @@ export class GraphBuilderSessionController {
       if (activeReadRequestIds.has(item.result.requestId)) {
         return [];
       }
-      return [item.draftRevision === currentRevision ? item : compactTranscriptItem(item)];
+      if (item.draftRevision === currentRevision) return [item];
+      // Only exact document bodies may survive a revision. Catalogs and
+      // dynamic ports can change when another graph's interface changes.
+      const result = item.result;
+      const path = result.status === 'ok' ? safelyReadProperty(result.payload, 'path') : undefined;
+      const known = typeof path === 'string' ? this.#documentCoverage.get(path) : undefined;
+      if (
+        known &&
+        typeof path === 'string' &&
+        virtualDocumentReadInterval(result, path, item.draftRevision, known.totalLength, known.digest)
+      )
+        return [item];
+      return [compactTranscriptItem(item)];
     });
   }
 
   #synchronizeDocumentCoverage(workspace: VirtualGraphPolicyWorkspaceContext, draftRevision: number): void {
-    if (this.#documentCoverageRevision !== draftRevision) {
-      this.#documentCoverage.clear();
-      this.#documentCoverageRevision = draftRevision;
-    }
+    // Revision guards the write. Reads survive unrelated edits only while
+    // identity, access and exact contents still match.
+    this.#documentCoverageRevision = draftRevision;
 
     const currentPaths = new Set(workspace.documents.map((document) => document.path));
     for (const path of this.#documentCoverage.keys()) {
@@ -1030,9 +1108,21 @@ export class GraphBuilderSessionController {
       }
     }
     for (const descriptor of workspace.documents) {
+      if (descriptor.digest === undefined || descriptor.totalLength === undefined) {
+        this.#documentCoverage.delete(descriptor.path);
+        continue;
+      }
       const current = this.#documentCoverage.get(descriptor.path);
-      if (!current || current.digest !== descriptor.digest || current.totalLength !== descriptor.totalLength) {
+      if (
+        !current ||
+        current.graphId !== descriptor.graphId ||
+        current.access !== descriptor.access ||
+        current.digest !== descriptor.digest ||
+        current.totalLength !== descriptor.totalLength
+      ) {
         this.#documentCoverage.set(descriptor.path, {
+          graphId: descriptor.graphId,
+          access: descriptor.access,
           digest: descriptor.digest,
           intervals: [],
           totalLength: descriptor.totalLength,
@@ -1069,30 +1159,28 @@ export class GraphBuilderSessionController {
       if (request?.type !== 'read-virtual-document') {
         continue;
       }
-      for (const descriptor of workspace.documents) {
-        const interval = virtualDocumentReadInterval(
-          result,
-          descriptor.path,
-          draftRevision,
-          descriptor.totalLength,
-          descriptor.digest,
-        );
-        const requestedStartOffset = request.startOffset;
-        const payload = result.status === 'ok' ? result.payload : undefined;
-        const resultStartLine =
-          payload != null && typeof payload === 'object' && !Array.isArray(payload)
-            ? safelyReadProperty(payload, 'startLine')
-            : undefined;
-        if (
-          interval &&
-          descriptor.path === request.path &&
-          (requestedStartOffset === undefined
-            ? resultStartLine === (request.startLine ?? 1)
-            : interval[0] === requestedStartOffset)
-        ) {
-          this.#addDocumentCoverageInterval(descriptor.path, interval);
-          break;
-        }
+      const descriptor = workspace.documents.find((doc) => doc.path === request.path);
+      if (descriptor?.digest === undefined || descriptor.totalLength === undefined) continue;
+      const interval = virtualDocumentReadInterval(
+        result,
+        descriptor.path,
+        draftRevision,
+        descriptor.totalLength,
+        descriptor.digest,
+      );
+      const requestedStartOffset = request.startOffset;
+      const payload = result.status === 'ok' ? result.payload : undefined;
+      const resultStartLine =
+        payload != null && typeof payload === 'object' && !Array.isArray(payload)
+          ? safelyReadProperty(payload, 'startLine')
+          : undefined;
+      if (
+        interval &&
+        (requestedStartOffset === undefined
+          ? resultStartLine === (request.startLine ?? 1)
+          : interval[0] === requestedStartOffset)
+      ) {
+        this.#addDocumentCoverageInterval(descriptor.path, interval);
       }
     }
   }
@@ -1127,70 +1215,97 @@ export class GraphBuilderSessionController {
     );
   }
 
-  #getOrCreateDocumentEdit(
-    turnId: string,
-    decision: Extract<GraphBuilderDecision, { type: 'apply-patch' | 'replace-document' }>,
-  ): GraphBuilderDocumentEdit {
-    const previous = this.#turnPatchLedger.get(turnId);
-    if (previous) {
-      const contentMatches =
-        decision.type === 'apply-patch'
-          ? previous.kind === 'unified-diff' && previous.unifiedDiff === decision.unifiedDiff
-          : previous.kind === 'replacement' &&
-            previous.path === decision.path &&
-            previous.contents === decision.content;
-      if (previous.expectedDraftRevision !== decision.baseRevision || !contentMatches) {
-        throw new Error('A policy turn reused its identity with different patch content.');
-      }
-      return previous;
+  // The workspace owns revision checks and idempotency for every kind of edit.
+  // Keeping a second copy of all replacement documents here would defeat compaction.
+  #applyEdit(turnId: string, decision: Extract<GraphBuilderDecision, { baseRevision: number }>) {
+    const kernel = this.#options.kernel;
+    const patchId = toBoundedGraphBuilderIdentifier(turnId + ':patch');
+    const expectedDraftRevision = decision.baseRevision;
+    switch (decision.type) {
+      case 'compose':
+      case 'repair-compose':
+        if (!kernel.compose) throw new Error('This runtime does not support composition.');
+        return kernel.compose(patchId, decision);
+      case 'apply-patch':
+        return kernel.applyDocumentPatch({ patchId, expectedDraftRevision, unifiedDiff: decision.unifiedDiff });
+      case 'replace-document':
+        return kernel.replaceDocument({
+          patchId,
+          expectedDraftRevision,
+          path: decision.path,
+          contents: decision.content,
+        });
+      case 'create-graphs':
+      case 'discard-created-graphs':
+        if (!kernel.editHelpers) throw new Error('This runtime does not support helper graphs.');
+        return kernel.editHelpers(patchId, decision);
     }
-
-    const common = {
-      patchId: toBoundedGraphBuilderIdentifier(`${turnId}:patch`),
-      // Let the workspace turn stale model revisions into an ordinary
-      // rejected edit with a current-revision repair diagnostic. Treating
-      // this as a controller protocol failure would make a recoverable model
-      // mistake terminate the entire session.
-      expectedDraftRevision: decision.baseRevision,
-    };
-    const patch =
-      decision.type === 'apply-patch'
-        ? { ...common, kind: 'unified-diff' as const, unifiedDiff: decision.unifiedDiff }
-        : {
-            ...common,
-            kind: 'replacement' as const,
-            path: decision.path,
-            contents: decision.content,
-          };
-    this.#turnPatchLedger.set(turnId, patch);
-    return patch;
   }
 
-  #tryEnterPreview(summary: string): boolean {
+  async #tryEnterPreview(): Promise<boolean> {
     if (!this.#recheckIdentity()) {
       return true;
     }
+    const draftRevision = this.#options.kernel.getDraftRevision();
     const draft = this.#options.kernel.getDraft();
     let validation: GraphValidationResult;
+    let examples: GraphBuilderExampleCheck | undefined;
     try {
       validation = parseGraphValidationResult(this.#options.validateDraft(draft));
+      if (
+        validation.completeness === 'complete' &&
+        !validation.blockingDiagnosticKeys.length &&
+        this.#options.verifyExamples &&
+        this.#checkHardDeadline()
+      ) {
+        const signal = this.#abortController.signal;
+        examples = await waitForAbort(this.#options.verifyExamples(draft, signal), signal);
+      }
     } catch (error) {
+      if (this.#terminal) return true;
       this.#fail('validation-failed', 'Graph Builder could not validate the prepared draft.', undefined, error);
       return true;
     }
-    this.#diagnostics = validation.diagnostics;
-    if (!this.#checkHardDeadline()) {
+    if (this.#terminal || !this.#checkHardDeadline() || !this.#recheckIdentity()) return true;
+    if (draftRevision !== this.#options.kernel.getDraftRevision()) {
+      this.#fail('stale-verification', 'The draft changed during verification. Generate a fresh preview.');
       return true;
     }
-    if (validation.completeness !== 'complete' || validation.blockingDiagnosticKeys.length > 0) {
+    this.#diagnostics = validation.diagnostics;
+    if (
+      examples?.status === 'failed' ||
+      validation.completeness !== 'complete' ||
+      validation.blockingDiagnosticKeys.length > 0
+    ) {
+      if (examples?.status === 'failed')
+        this.#diagnostics = [...examples.diagnostics, ...this.#diagnostics].slice(
+          0,
+          GRAPH_BUILDER_LIMITS.maxArrayItems,
+        );
+      // A cosmetic patch resets the consecutive patch budget, but it does not
+      // demonstrate progress on a repeatedly failing final check.
+      const signature = JSON.stringify(
+        this.#diagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => d.diagnosticKey)
+          .sort(),
+      );
+      this.#sameFailureCount = signature === this.#lastVerificationFailure ? this.#sameFailureCount + 1 : 1;
+      this.#lastVerificationFailure = signature;
+      if (this.#sameFailureCount >= 3) {
+        this.#fail('repair-stalled', 'The same verification checks failed three times. No changes were applied.');
+        return true;
+      }
       return !this.#consumeRepairAttempt();
     }
     const delta = this.#options.kernel.getProjectDraftDelta();
     const preview: GraphBuilderPreview = {
       delta,
       diagnostics: this.#diagnostics,
-      draftRevision: this.#options.kernel.getDraftRevision(),
-      summary: summary.trim() || deterministicSummary(delta),
+      draftRevision,
+      examples: examples ?? { status: 'no-examples' },
+      canRefine: this.#limits.maxPolicyAttempts > this.#policyAttempts && !this.#usageBudgetExhaustedBeforeCall(),
+      summary: deterministicSummary(delta),
     };
     if (!this.#checkHardDeadline()) {
       return true;
@@ -1199,6 +1314,9 @@ export class GraphBuilderSessionController {
     // is not bounded by provider/read inactivity or the active-work deadline.
     this.#clearInactivityTimer();
     this.#clearDeadlineTimer();
+    this.#reviewStartedAt = Date.now();
+    this.#lastVerificationFailure = undefined;
+    this.#sameFailureCount = 0;
     this.#setState({ status: 'ready-for-preview', sessionId: this.#sessionId, preview });
     return true;
   }
@@ -1285,7 +1403,7 @@ export class GraphBuilderSessionController {
     return {
       policyAttempts: Math.max(0, this.#limits.maxPolicyAttempts - policyAttempts),
       repairAttempts: Math.max(0, this.#limits.maxRepairAttempts - this.#consecutiveRepairAttempts),
-      milliseconds: Math.max(0, this.#limits.maxWallTimeMs - this.#elapsedMs()),
+      milliseconds: Math.min(this.#limits.maxWallTimeMs, Math.max(0, this.#hardDeadlineAt - Date.now())),
       inputTokens: Math.max(0, this.#limits.maxInputTokens - (totals.inputTokens ?? 0)),
       outputTokens: Math.max(0, this.#limits.maxOutputTokens - (totals.outputTokens ?? 0)),
       costUsd: Math.max(0, this.#limits.maxCostUsd - (totals.costUsd ?? 0)),
@@ -1456,9 +1574,15 @@ export class GraphBuilderSessionController {
     return Math.max(0, Date.now() - this.#startedAt);
   }
 
-  #recordPolicyRepairDiagnostic(turnId: string, ruleId: string, message: string): void {
+  #recordInvalidDecision(error: unknown): void {
+    const { ruleId, message } = getGraphBuilderDecisionRepair(error);
+    this.#recordPolicyRepairDiagnostic(ruleId, message);
+  }
+
+  #recordPolicyRepairDiagnostic(ruleId: string, message: string): void {
     const diagnostic: GraphDiagnostic = {
-      diagnosticKey: toBoundedGraphBuilderIdentifier(`policy-repair:${turnId}`),
+      // Each rejected decision supersedes the previous one. Keep unrelated draft diagnostics.
+      diagnosticKey: 'policy-repair',
       ruleId,
       rulesVersion: this.#options.base.validationRulesVersion,
       severity: 'error',
@@ -1612,15 +1736,21 @@ function transcriptContextMode(
 }
 
 function compactTranscriptItem(item: GraphBuilderTranscriptItem): GraphBuilderTranscriptItem {
-  if (item.type === 'compacted' || item.type === 'clarification-answer') {
+  if (
+    item.type === 'compacted' ||
+    item.type === 'clarification-answer' ||
+    item.type === 'refinement' ||
+    (item.type === 'decision' && item.decision.type === 'clarify')
+  ) {
     return cloneDeep(item);
   }
   return {
     type: 'compacted',
     originalType: item.type,
+    ...(item.type === 'patch-result' ? { patchId: item.result.patchId } : {}),
     turnId: item.turnId,
     draftRevision: item.draftRevision,
-    digest: hashCanonicalGraphBuilderValue(item),
+    digest: hashCanonicalGraphBuilderAuthoringValue(item),
     summary: transcriptItemSummary(item),
   };
 }
@@ -1630,6 +1760,15 @@ function transcriptItemSummary(item: GraphBuilderFullTranscriptItem): string {
     case 'decision':
       if (item.decision.type === 'request-context') {
         return `Decision requested ${item.decision.requests.length} context reads.`;
+      }
+      if (item.decision.type === 'compose') {
+        return (
+          'Compose targets: ' +
+          item.decision.graphs
+            .map((g) => g.target + (g.name ? ' (' + g.name + ')' : ''))
+            .join(', ')
+            .slice(0, 512)
+        );
       }
       if (item.decision.type === 'apply-patch') {
         return `Decision proposed a virtual-document patch for revision ${item.decision.baseRevision.toString(10)}.`;
@@ -1644,8 +1783,9 @@ function transcriptItemSummary(item: GraphBuilderFullTranscriptItem): string {
       const result = item.result.disposition === 'replayed' ? item.result.original : item.result;
       return `Patch ${item.result.patchId} completed with ${result.disposition}.`;
     }
+    case 'refinement':
     case 'clarification-answer':
-      return 'Clarification answer retained in full.';
+      return 'User response retained in full.';
   }
 }
 
@@ -1707,9 +1847,9 @@ function deterministicSummary(delta: GraphBuilderProjectDraftDelta | undefined):
       'connection removed',
       'connections removed',
     ),
-    pluralize(graphDeltas.length, 'graph changed', 'graphs changed'),
   ].filter((part) => !part.startsWith('0 '));
-  return parts.length > 0 ? `Prepared ${parts.join(', ')}.` : 'Prepared a validated graph change.';
+  const graphs = pluralize(graphDeltas.length, 'graph', 'graphs');
+  return parts.length ? `${parts.join(', ')} in ${graphs}.` : `${graphs} changed.`;
 }
 
 function pluralize(count: number, singular: string, plural: string): string {

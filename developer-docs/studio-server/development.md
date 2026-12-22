@@ -104,6 +104,25 @@ uses the running application. Confirm the host, port and compiled assets
 before diagnosing a failure. Use `yarn studio-server:ui:ci --list` to inspect
 CI coverage separately.
 
+For [Transactional Graph Builder](../GRAPH-BUILDER-DOMAIN.md#edit-scope),
+run `yarn studio-server:ui:observe graph-builder-edit-scope.spec.ts` against
+the current web build. The isolated hosted editor fixture checks the empty
+selection, Shift-click selection, required additional graph choice, validation
+of [local test examples](../GRAPH-BUILDER-DOMAIN.md#optional-local-examples)
+and reset of permissions and examples on close. A scripted custom provider
+also exercises clarification, the [review workspace](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history),
+the Ctrl+Enter follow-up shortcut and one undo after Apply.
+
+The helper scenarios submit one complete composition per preview, with no
+extra provider turn. They open a blank project and a project with an unrelated
+workflow through the workflow tree. They exercise private review, cancellation,
+Apply, Undo, Redo and Ctrl+S. The fixture serves the saved contents again after
+the tab closes and verifies the caller and helper in the reopened editor.
+Keep the hosted load and save routes in this test. Loading supplies the
+revision required for a normal save. The provider and hosted API are
+simulated, so no model credentials or real projects are needed. For the
+optional full-corpus layout check, follow the [offline replay guide](../GRAPH-BUILDER-EVALUATION.md#offline-workflow-reconstruction).
+
 For packages/studio-server-web changes:
 
 1. `yarn workspace @valerypopoff/rivet-studio-server-web run build`
@@ -701,6 +720,10 @@ independently without moving the title or the active section.
 The Project Settings case in `modal-sizing.spec.ts` uses 40 incoming references
 and verifies fixed header/navigation geometry and fully visible final actions
 on wide, narrow and short viewports, scrolling only the active content panel.
+The Transactional Graph Builder positioner overrides the shared width variables
+to allow up to 1420px for the conversation and graph comparison. The same
+viewport gutters apply. Its workspace consumes the Run shortcut so that
+Ctrl+Enter or Cmd+Enter in the composer sends a message without running the project.
 Project connections and Workflow events use content sizing in this same owner.
 They keep the ordinary width as a minimum and grow within the same viewport
 gutters. The map uses the diagram's preferred width. Workflow events uses the

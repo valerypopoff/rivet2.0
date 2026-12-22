@@ -84,7 +84,8 @@ function createPolicyLlmNode(id, responseFormat, x, y) {
     model: 'gpt-5',
     apiKeySource: 'environment',
     customProviderApiKeyEnvVarName: '',
-    temperature: 0,
+    // Clear the Chat node default. Some models reject any explicit temperature.
+    temperature: undefined,
     maxTokens: 32_768,
     responseFormat,
     responseSchemaName: responseFormat === 'json_schema' ? 'graph_builder_decision' : '',

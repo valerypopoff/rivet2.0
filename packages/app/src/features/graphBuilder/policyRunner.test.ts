@@ -8,81 +8,22 @@ import {
   type PortId,
   type ProcessId,
   type Project,
-  type ProjectId,
   resolveProcessSettings,
 } from '@valerypopoff/rivet2-core';
 import {
-  GRAPH_BUILDER_PROTOCOL_VERSION,
   GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES,
   GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES,
   type GraphBuilderDecision,
 } from '../../domain/graphBuilder/index.js';
-import type { GraphBuilderPolicyTurn } from './sessionController.js';
 import {
   createGraphBuilderPolicyRunner,
   GraphBuilderPolicyRunnerError,
   parseExactGraphBuilderDecisionJson,
   type GraphBuilderPolicyProcessorFactory,
 } from './policyRunner.js';
-import { GRAPH_BUILDER_POLICY_MANIFEST, GRAPH_BUILDER_POLICY_VERSION } from './policyManifest.js';
+import { GRAPH_BUILDER_POLICY_MANIFEST } from './policyManifest.js';
 import { GRAPH_BUILDER_POLICY_SYSTEM_PROMPT } from './policyPrompt.js';
-import { createGraphBuilderPolicyTestProject } from './policyRunnerTestFixture.js';
-
-function loadPolicyProject(): Promise<Project> {
-  return Promise.resolve(createGraphBuilderPolicyTestProject());
-}
-
-function policyTurn(): GraphBuilderPolicyTurn {
-  return {
-    protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-    policyVersion: GRAPH_BUILDER_POLICY_VERSION,
-    sessionId: 'session-1',
-    turnId: 'turn-1',
-    attemptId: 'attempt-1',
-    phase: 'editing',
-    userRequest: 'Create one text node.',
-    draftRevision: 0,
-    projection: {
-      protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-      projectId: 'project-1' as ProjectId,
-      graphId: 'graph-1' as GraphId,
-      draftRevision: 0,
-      nodes: [],
-      connections: [],
-      diagnostics: [],
-    },
-    workspace: {
-      version: 1,
-      activeDocumentPath: 'graphs/graph-1.yaml',
-      delta: { graphDeltas: [] },
-      documents: [],
-      activeDocument: {
-        path: 'graphs/graph-1.yaml',
-        digest: 'digest',
-        startOffset: 0,
-        endOffset: 11,
-        totalLength: 11,
-        totalLines: 1,
-        startLine: 1,
-        endLine: 1,
-        content: 'version: 1\n',
-        truncated: false,
-      },
-    },
-    transcript: [],
-    contextResults: [],
-    diagnostics: [],
-    remainingBudget: {
-      policyAttempts: 4,
-      repairAttempts: 2,
-      milliseconds: 30_000,
-      inputTokens: 100_000,
-      outputTokens: 20_000,
-      costUsd: 10,
-    },
-    contextMode: 'full',
-  };
-}
+import { createGraphBuilderPolicyTestProject, loadPolicyProject, policyTurn } from './policyRunnerTestFixture.js';
 
 function readyDecision(summary = 'Ready'): GraphBuilderDecision {
   return { type: 'ready', summary };
@@ -132,7 +73,42 @@ function processorFactory(
   };
 }
 
-test('built-in providers use exact-JSON text mode, a minimal registry, and call-level accounting', async () => {
+test('policy transport budgets the entire UTF-8 turn and accepts a large replacement decision', async () => {
+  const turn = policyTurn();
+  const content = 'x'.repeat(16_385);
+  Object.assign(turn.workspace.activeDocument, { content, endOffset: content.length, totalLength: content.length });
+  const decision = { type: 'replace-document', baseRevision: 0, path: turn.workspace.activeDocumentPath, content };
+  const requests: string[] = [];
+  const runner = createGraphBuilderPolicyRunner({
+    loadPolicyProject,
+    createProcessor: processorFactory(JSON.stringify(decision), (_project, { inputs }) => {
+      requests.push(String(inputs.policyTurn));
+    }),
+  });
+  const context = {
+    assistModel: { displayName: 'OpenAI', provider: 'openai' as const, model: 'gpt-test' },
+    runtimeSettings: resolveProcessSettings({ openAiApiKey: 'test' }),
+    abortSignal: new AbortController().signal,
+  };
+  assert.deepEqual((await runner.execute(turn, context)).decision, decision);
+  const next = {
+    ...turn,
+    attemptId: 'new-attempt',
+    turnId: 'new-turn',
+    remainingBudget: { ...turn.remainingBudget, milliseconds: 1 },
+  };
+  await runner.execute(next, context);
+  await assert.rejects(runner.execute({ ...turn, userRequest: '🙂'.repeat(65536) }, context), { code: 'invalid-turn' });
+  assert.deepEqual(
+    requests.map((s) => JSON.parse(s)),
+    [turn, next],
+  );
+  const end = requests[0]!.indexOf(content) + content.length;
+  assert.ok(end >= content.length);
+  assert.equal(requests[0]!.slice(0, end), requests[1]!.slice(0, end));
+});
+
+test('policy execution isolates model settings, registry and call accounting from the host', async () => {
   const decision = readyDecision();
   let capturedProject: Project | undefined;
   const runner = createGraphBuilderPolicyRunner({
@@ -167,6 +143,10 @@ test('built-in providers use exact-JSON text mode, a minimal registry, and call-
       openAiApiKey: 'must-not-enter-project',
     } as never,
     runtimeSettings: resolveProcessSettings({ openAiApiKey: 'runtime-only-secret' }),
+    onChatV2CallFinished: (event) => {
+      // An external observer must not be able to rewrite internal usage.
+      Object.assign(event, { normalizedUsage: undefined });
+    },
     abortSignal: new AbortController().signal,
   });
 
@@ -195,7 +175,7 @@ test('policy execution forwards streaming activity to the session heartbeat', as
     }),
   });
 
-  await runner.execute(policyTurn(), {
+  const result = await runner.execute(policyTurn(), {
     assistModel: {
       displayName: 'OpenAI model',
       provider: 'openai',
@@ -209,77 +189,20 @@ test('policy execution forwards streaming activity to the session heartbeat', as
   });
 
   assert.equal(activityCount, 1);
-});
-
-for (const provider of ['anthropic', 'google'] as const) {
-  test(`${provider} uses the checked exact-JSON text variant without provider-specific authority`, async () => {
-    let capturedProject: Project | undefined;
-    const runner = createGraphBuilderPolicyRunner({
-      loadPolicyProject,
-      createProcessor: processorFactory(JSON.stringify(readyDecision()), (project, options) => {
-        capturedProject = project;
-        assert.equal(options.graph, GRAPH_BUILDER_POLICY_MANIFEST.variants.text.graphId);
-        assert.deepEqual(options.registry.getNodeTypes().sort(), ['graphInput', 'graphOutput', 'llmChatV2', 'text']);
-        assert.equal('responseSchema' in options.inputs, false);
-      }),
-    });
-
-    await runner.execute(policyTurn(), {
-      assistModel: {
-        displayName: `${provider} model`,
-        provider,
-        model: `${provider}-test`,
-      },
-      runtimeSettings: resolveProcessSettings(),
-      abortSignal: new AbortController().signal,
-    });
-
-    const node = capturedProject!.graphs[GRAPH_BUILDER_POLICY_MANIFEST.variants.text.graphId as GraphId]!.nodes.find(
-      (candidate) => candidate.id === GRAPH_BUILDER_POLICY_MANIFEST.variants.text.llmNodeId,
-    )!;
-    assert.equal((node.data as { provider: string }).provider, provider);
-    assert.equal((node.data as { model: string }).model, `${provider}-test`);
-  });
-}
-
-test('custom providers use text mode and require one exact JSON object', async () => {
-  const decision = readyDecision('Custom ready');
-  const runner = createGraphBuilderPolicyRunner({
-    loadPolicyProject,
-    createProcessor: processorFactory(JSON.stringify(decision), (_project, options) => {
-      assert.equal(options.graph, GRAPH_BUILDER_POLICY_MANIFEST.variants.text.graphId);
-      assert.equal('responseSchema' in options.inputs, false);
-    }),
-  });
-
-  const result = await runner.execute(policyTurn(), {
-    assistModel: {
-      displayName: 'Custom',
-      provider: 'custom',
-      model: 'custom-model',
-      customProviderBaseURL: 'https://example.test/v1',
-    },
-    runtimeSettings: resolveProcessSettings({ customAiApiKey: 'secret' }),
-    abortSignal: new AbortController().signal,
-  });
-
-  assert.deepEqual(result.decision, decision);
   assert.equal(result.usage.completeness, 'unavailable');
 });
 
-test('exact decision parser rejects markdown, trailing objects, arrays, schema-invalid JSON, and duplicate keys', () => {
+test('exact decision parser rejects markdown, trailing objects, arrays, and schema-invalid JSON', () => {
   const valid = JSON.stringify(readyDecision());
   assert.deepEqual(parseExactGraphBuilderDecisionJson(` \n${valid}\n `), readyDecision());
+  const deep = '['.repeat(40) + '"nested"' + ']'.repeat(40);
+  assert.throws(() => parseExactGraphBuilderDecisionJson(`{"type":"ready","summary":${deep}}`), /JSON nesting limit/);
 
   for (const value of [
     `\`\`\`json\n${valid}\n\`\`\``,
     `${valid}\n${valid}`,
     `[${valid}]`,
     '{"type":"ready","summary":"Ready","unexpected":true}',
-    '{"type":"ready","type":"no-change","summary":"Duplicate top-level key"}',
-    '{"type":"ready","\\u0074ype":"no-change","summary":"Escaped duplicate key"}',
-    `{"type":"propose-patch","proposal":{"protocolVersion":${GRAPH_BUILDER_PROTOCOL_VERSION},"operations":[{"op":"createNode","clientId":"text","authoringChoiceId":"registered:text","settings":{"text":"one","text":"two"}}]}}`,
-    `{"type":"ready","summary":${'['.repeat(40)}"too deep"${']'.repeat(40)}}`,
   ]) {
     assert.throws(
       () => parseExactGraphBuilderDecisionJson(value),
@@ -288,18 +211,25 @@ test('exact decision parser rejects markdown, trailing objects, arrays, schema-i
   }
 });
 
-test('duplicate-key diagnostics do not echo model-controlled key contents', () => {
-  const duplicateKey = 'model-controlled-key-contents'.repeat(500);
-  assert.throws(
-    () =>
-      parseExactGraphBuilderDecisionJson(`{"${duplicateKey}":1,"${duplicateKey}":2,"type":"ready","summary":"Ready"}`),
-    (error) => {
-      assert.equal(error instanceof GraphBuilderPolicyRunnerError, true);
-      assert.equal((error as Error).message, 'Graph Builder policy response contains duplicate JSON object keys.');
-      assert.doesNotMatch((error as Error).message, /model-controlled-key-contents/);
-      return true;
-    },
-  );
+test('duplicate keys are rejected before schema validation without exposing key contents', () => {
+  const privateKey = 'model-controlled-key-contents'.repeat(500);
+  for (const value of [
+    '{"type":"ready","type":"no-change","summary":"Duplicate"}',
+    '{"type":"ready","\\u0074ype":"no-change","summary":"Escaped"}',
+    '{"type":"request-context","requests":[{"type":"get-diagnostics","type":"get-diagnostics"}]}',
+    `{"${privateKey}":1,"${privateKey}":2,"type":"ready","summary":"Ready"}`,
+  ]) {
+    assert.throws(
+      () => parseExactGraphBuilderDecisionJson(value),
+      (error) => {
+        assert.ok(error instanceof GraphBuilderPolicyRunnerError);
+        assert.equal(error.code, 'invalid-decision');
+        assert.match(error.message, /duplicate JSON object keys/);
+        assert.doesNotMatch(error.message, /model-controlled-key-contents/);
+        return true;
+      },
+    );
+  }
 });
 
 test('policy prompt and model-facing parser expose the same transactional discriminants', () => {

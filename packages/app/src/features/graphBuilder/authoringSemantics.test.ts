@@ -249,6 +249,35 @@ test('transactional authoring rejects a Data Bus relay cycle before accepting th
   );
 });
 
+test('an explicit Subgraph adapter keeps its own target restrictions as the draft grows', () => {
+  const base = project();
+  const catalog = createGraphBuilderAuthoringCatalog({
+    registry: registerBuiltInNodes(new NodeRegistration()),
+    project: base,
+    referencedProjects: {},
+    safeSettingsAdapters: {
+      subGraph: {
+        settings: [
+          { key: 'graphId', valueKind: 'string-enum', description: 'Allowed helper', allowedValues: [childGraphId] },
+        ],
+      },
+    },
+  });
+  const target = 'new-graph' as GraphId;
+  base.graphs[target] = { metadata: { id: target, name: 'New' }, nodes: [], connections: [] };
+  assert.deepEqual(catalog.getEntry('registered:subGraph', base)?.settings[0]?.allowedValues, [childGraphId]);
+  assert.throws(
+    () =>
+      catalog.createNode({
+        authoringChoiceId: 'registered:subGraph',
+        allocatedNodeId: 'call' as NodeId,
+        project: base,
+        settings: { graphId: target },
+      }),
+    /graphId/,
+  );
+});
+
 test('Subgraph output pruning is an independently authored, default-off boolean setting', () => {
   const inputProject = project();
   const { catalog } = setup(inputProject);
@@ -2207,4 +2236,89 @@ test('every built-in catalog choice has bounded runtime help without source or f
     JSON.stringify(registeredEntries.map((entry) => entry.description)),
     /packages[\\/]core[\\/]src|node-reference[\\/]|getEditors|getUIData/,
   );
+});
+test('preview checks the effective output path and required inputs only after edits are assembled', () => {
+  const source = node('text', 'source', { text: 'hello' });
+  const bus = node('dataBus', 'bus');
+  const encode = node('toJson', 'encode', { indented: true });
+  const output = node('graphOutput', 'output', { id: 'result', dataType: 'string' });
+  const base = project(
+    [source, bus, encode, output],
+    [
+      { outputNodeId: source.id, outputId: 'output' as PortId, inputNodeId: bus.id, inputId: 'input1' as PortId },
+      { outputNodeId: bus.id, outputId: 'output1' as PortId, inputNodeId: encode.id, inputId: 'data' as PortId },
+      { outputNodeId: encode.id, outputId: 'json' as PortId, inputNodeId: output.id, inputId: 'value' as PortId },
+    ],
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const check = { base, candidate, activeGraphId, touchedScope: touched() };
+  const issues = () => semantics.validateForPreview(check).diagnostics.map((d) => d.ruleId);
+  assert.deepEqual(issues(), []);
+  const graph = candidate.graphs[activeGraphId]!;
+  graph.nodes[0]!.disabled = true;
+  assert.deepEqual(issues(), ['missing-required-input']);
+  graph.nodes[0]!.disabled = false;
+  graph.nodes[2]!.disabled = true;
+  assert.deepEqual(issues(), ['disconnected-graph-output']);
+  graph.nodes[2]!.disabled = false;
+  graph.nodes[3]!.disabled = true;
+  assert.deepEqual(issues(), ['disabled-graph-output']);
+  graph.nodes[3]!.disabled = false;
+  graph.connections.pop();
+  assert.deepEqual(semantics.validateCandidate(check).blockingDiagnosticKeys, []);
+  assert.deepEqual(issues(), ['disconnected-graph-output']);
+  const relay = node('passthrough', 'relay');
+  graph.nodes.push(relay);
+  graph.connections.push({
+    outputNodeId: relay.id,
+    outputId: 'output1' as PortId,
+    inputNodeId: output.id,
+    inputId: 'value' as PortId,
+  });
+  assert.ok(issues().includes('missing-passthrough-input'));
+});
+
+test('only unchanged defects survive preview as warnings and wider edits outside the selection are flagged', () => {
+  const original = node('expression', 'existing', { expression: '(' });
+  const focus = node('text', 'focus', { text: 'hello' });
+  const other = node('toJson', 'other', { indented: true });
+  const base = project(
+    [original, focus, other],
+    [{ outputNodeId: focus.id, outputId: 'obsolete' as PortId, inputNodeId: other.id, inputId: 'data' as PortId }],
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const graph = candidate.graphs[activeGraphId]!;
+  const verify = () =>
+    semantics.validateForPreview({
+      base,
+      candidate,
+      activeGraphId,
+      touchedScope: touched(),
+      selectedNodeIds: [focus.id],
+    });
+  graph.nodes.push(node('codeNew', 'script', { code: 'return 1;' }));
+  let result = verify();
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  assert.deepEqual(
+    result.diagnostics.map((d) => [d.ruleId, d.severity]),
+    [
+      ['connection-port-existence', 'warning'],
+      ['invalid-source', 'warning'],
+      ['outside-selection', 'warning'],
+    ],
+  );
+  graph.nodes[0]!.data = { expression: 'privateValue +' };
+  graph.nodes[3]!.data = { code: 'return ;}' };
+  graph.nodes.push(node('text', 'invalid', { text: 'abc', normalizeLineEndings: 'yes' }));
+  result = verify();
+  assert.deepEqual(
+    result.diagnostics.filter((d) => d.severity === 'error').map((d) => d.nodeId),
+    ['existing', 'script', 'invalid'],
+  );
+  assert.ok(result.diagnostics.some((d) => d.ruleId === 'invalid-settings'));
+  assert.doesNotMatch(JSON.stringify(result), /privateValue/);
+  graph.connections[0]!.outputId = 'another-obsolete' as PortId;
+  assert.equal(verify().diagnostics[0]?.severity, 'error');
 });

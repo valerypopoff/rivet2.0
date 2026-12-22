@@ -46,6 +46,7 @@
     "check:graph-builder-node-specs": "yarn workspace @valerypopoff/rivet2-core run build:esm && tsx scripts/checks/check-graph-builder-node-specs.mjs",
     "check:graph-builder-assets": "node scripts/checks/check-legacy-graph-creator-rollback.mjs && yarn check:graph-builder-policy && yarn check:graph-builder-node-specs",
     "check:graph-builder-evaluation": "tsx scripts/checks/check-graph-builder-evaluation.mjs",
+    "evaluate:graph-builder": "tsx packages/app/scripts/graph-builder/cli.ts",
     "check:promo-catalog": "tsx scripts/checks/check-promo-catalog.mts",
     "check:pnp": "node scripts/checks/check-pnp-install-state.mjs",
     "check:pnp:fresh": "node scripts/checks/check-pnp-install-state.mjs --fresh",

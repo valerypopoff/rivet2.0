@@ -68,26 +68,28 @@ export type AiAssistPromptModalProps = {
   working?: boolean;
 };
 
-export function AiAssistPromptModal({
-  bodyExtra,
-  footerExtra,
-  generateDisabled = false,
-  generateLabel = 'Generate',
-  isDisabled = false,
-  isOpen,
-  isReadonly = false,
-  minimumRows = 4,
-  missingConfiguration,
-  modelDisplayName,
-  onCancel,
-  onClose,
-  onGenerate,
-  onPromptChange,
-  placeholder = 'What should Rivet generate?',
+export function AiAssistPromptInput({
   prompt,
-  title,
-  working = false,
-}: AiAssistPromptModalProps) {
+  onPromptChange,
+  generateDisabled,
+  onGenerate,
+  placeholder,
+  isDisabled,
+  isReadonly,
+  minimumRows,
+  working,
+}: Pick<
+  AiAssistPromptModalProps,
+  | 'prompt'
+  | 'onPromptChange'
+  | 'generateDisabled'
+  | 'onGenerate'
+  | 'placeholder'
+  | 'isDisabled'
+  | 'isReadonly'
+  | 'minimumRows'
+  | 'working'
+>) {
   const {
     fontSize,
     handleKeyDown: handleMultilineEditorFontSizeKeyDown,
@@ -109,27 +111,64 @@ export function AiAssistPromptModal({
   };
 
   return (
+    <div className="ai-assist-textarea-shell">
+      <TextArea
+        className="text-area"
+        isDisabled={isDisabled || working}
+        isReadOnly={isReadonly}
+        minimumRows={minimumRows}
+        onChange={(e) => onPromptChange(e.target.value)}
+        onKeyDown={handleKeyDown}
+        onWheel={(e) => handleMultilineEditorFontSizeWheel(e.nativeEvent)}
+        placeholder={placeholder}
+        resize="vertical"
+        style={{ fontSize }}
+        value={prompt}
+      />
+    </div>
+  );
+}
+
+export function AiAssistPromptModal({
+  bodyExtra,
+  footerExtra,
+  generateDisabled = false,
+  generateLabel = 'Generate',
+  isDisabled = false,
+  isOpen,
+  isReadonly = false,
+  minimumRows = 4,
+  missingConfiguration,
+  modelDisplayName,
+  onCancel,
+  onClose,
+  onGenerate,
+  onPromptChange,
+  placeholder = 'What should Rivet generate?',
+  prompt,
+  title,
+  working = false,
+}: AiAssistPromptModalProps) {
+  return (
     <ModalTransition>
       {isOpen && (
         <Modal autoFocus={false} onClose={onClose} width="large">
           <AppModalHeader title={title} onClose={onClose} />
           <ModalBody>
             <div css={styles} className="ai-assist-modal-panel">
-              <div className="ai-assist-textarea-shell">
-                <TextArea
-                  className="text-area"
-                  isDisabled={isDisabled || working}
-                  isReadOnly={isReadonly}
-                  minimumRows={minimumRows}
-                  onChange={(e) => onPromptChange(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onWheel={(e) => handleMultilineEditorFontSizeWheel(e.nativeEvent)}
-                  placeholder={placeholder}
-                  resize="vertical"
-                  style={{ fontSize }}
-                  value={prompt}
-                />
-              </div>
+              <AiAssistPromptInput
+                {...{
+                  prompt,
+                  onPromptChange,
+                  generateDisabled,
+                  onGenerate,
+                  placeholder,
+                  isDisabled,
+                  isReadonly,
+                  minimumRows,
+                  working,
+                }}
+              />
               <div className="ai-assist-model-note">
                 <span>
                   Using <strong>{modelDisplayName}</strong>. To change it, go to Settings &gt; LLM.

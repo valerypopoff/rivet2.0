@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { GraphId } from '@valerypopoff/rivet2-core';
+import { createGraphBuilderAuthoringCatalog } from '../authoringCatalog.js';
+import { createAppGraphBuilderAuthoringSemantics } from '../authoringSemantics.js';
 import { canonicalGraphBuilderAuthoringStringify } from '../../../domain/graphBuilder/index.js';
+import { checkedGraphBuilderDevelopmentFixtures } from './assets.js';
+import { graphBuilderSyntheticProjectFixtureIdSchema } from './contracts.js';
 import {
-  checkedGraphBuilderDevelopmentFixtures,
-  graphBuilderSyntheticProjectFixtureIdSchema,
   materializeGraphBuilderEvaluationFixture,
   materializeGraphBuilderSyntheticProject,
-} from './index.js';
+} from './syntheticProjects.js';
 
 test('every closed synthetic fixture ID materializes a deterministic isolated project', () => {
   const fixtureBySyntheticId = new Map(
@@ -49,47 +51,38 @@ test('every closed synthetic fixture ID materializes a deterministic isolated pr
   }
 });
 
-test('synthetic projects have closed graph topology with live connection endpoints', () => {
+test('fixture seeds pass authoring validation and every requested edit has a live target', () => {
   for (const fixture of checkedGraphBuilderDevelopmentFixtures.fixtures) {
     const materialization = materializeGraphBuilderEvaluationFixture(fixture);
-    for (const graph of Object.values(materialization.project.graphs)) {
-      const nodeIds = new Set(graph.nodes.map((node) => node.id));
-      const nodesById = Object.fromEntries(graph.nodes.map((node) => [node.id, node]));
-      assert.equal(nodeIds.size, graph.nodes.length, `${fixture.syntheticProjectFixtureId} has duplicate node IDs`);
-      for (const connection of graph.connections) {
-        assert.ok(nodeIds.has(connection.outputNodeId), `Missing output node in ${fixture.syntheticProjectFixtureId}`);
-        assert.ok(nodeIds.has(connection.inputNodeId), `Missing input node in ${fixture.syntheticProjectFixtureId}`);
-        const outputNode = nodesById[connection.outputNodeId]!;
-        const inputNode = nodesById[connection.inputNodeId]!;
-        const outputIds = materialization.registry
-          .createDynamicImpl(outputNode)
-          .getOutputDefinitions(
-            graph.connections,
-            nodesById,
-            materialization.project,
-            materialization.referencedProjects,
-          )
-          .map((definition) => definition.id);
-        const inputIds = materialization.registry
-          .createDynamicImpl(inputNode)
-          .getInputDefinitionsIncludingBuiltIn(
-            graph.connections,
-            nodesById,
-            materialization.project,
-            materialization.referencedProjects,
-          )
-          .map((definition) => definition.id);
+    const { registry, project, referencedProjects, activeGraphId } = materialization;
+    const catalog = createGraphBuilderAuthoringCatalog(materialization);
+    const validation = createAppGraphBuilderAuthoringSemantics({
+      registry,
+      catalog,
+      referencedProjects,
+    }).validateCandidate({
+      base: project,
+      candidate: project,
+      touchedScope: { graphIds: Object.keys(project.graphs), nodeIds: [], connectionKeys: [], operationIndices: [] },
+    });
+    assert.equal(validation.completeness, 'complete', fixture.id);
+    assert.deepEqual(validation.blockingDiagnosticKeys, [], fixture.id);
+    for (const update of fixture.expectation.changes?.updates ?? []) {
+      const target = project.graphs[(update.graphId ?? activeGraphId) as GraphId]!;
+      assert.ok(
+        target?.nodes.some((node) => node.id === update.nodeId),
+        fixture.id,
+      );
+      if (update.disconnectInput) {
         assert.ok(
-          outputIds.includes(connection.outputId),
-          `Missing output port ${connection.outputId} in ${fixture.syntheticProjectFixtureId}`,
-        );
-        assert.ok(
-          inputIds.includes(connection.inputId),
-          `Missing input port ${connection.inputId} in ${fixture.syntheticProjectFixtureId}`,
+          target.connections.some(
+            (wire) => wire.inputNodeId === update.nodeId && wire.inputId === update.disconnectInput,
+          ),
+          fixture.id,
         );
       }
     }
-    assertProjectGraphKeysMatchMetadata(materialization.project.graphs);
+    assertProjectGraphKeysMatchMetadata(project.graphs);
     for (const referencedProject of Object.values(materialization.referencedProjects)) {
       assertProjectGraphKeysMatchMetadata(referencedProject.graphs);
     }

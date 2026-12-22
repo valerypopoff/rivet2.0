@@ -5,23 +5,32 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   captureGraphBuilderEditorContext,
   prepareGraphBuilderCommit,
-  publishGraphBuilderHistorySnapshotState,
   tryCommitGraphBuilderDraftState,
 } from '../features/graphBuilder/editorGateway.js';
-import { createPlanBGraphBuilderSessionRuntime } from '../features/graphBuilder/planBSessionRuntime.js';
+import type { GraphBuilderExample } from '../features/graphBuilder/exampleContracts.js';
+import type { GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
+import { graphBuilderBaseIdentityMatches } from '../features/graphBuilder/identity.js';
+import {
+  createPlanBGraphBuilderSessionRuntime,
+  type PlanBGraphBuilderSessionRuntime,
+} from '../features/graphBuilder/planBSessionRuntime.js';
 import { createGraphBuilderPolicyRunner } from '../features/graphBuilder/policyRunner.js';
 import {
   isGraphBuilderTerminalViewState,
+  type GraphBuilderMessage,
   type GraphBuilderSessionController,
   type GraphBuilderSessionViewState,
 } from '../features/graphBuilder/sessionController.js';
 import { waitForGraphBuilderStartupTask } from '../features/graphBuilder/startupTask.js';
 import { useEnvironmentProvider } from '../providers/ProvidersContext.js';
+import { selectedNodesState } from '../state/graphBuilder.js';
 import { activeGraphBuilderSessionOwnerState } from '../state/graphBuilderAi.js';
 import { settingsState } from '../state/settings.js';
 import { fillMissingSettingsFromEnvironmentVariables } from '../utils/tauri.js';
 
 type PlanBGraphBuilderSession = {
+  conversation?: GraphBuilderMessage[];
+  getReviewGraph?: PlanBGraphBuilderSessionRuntime['getReviewGraph'];
   capturedModelDisplayName?: string;
   sessionId?: string;
   state?: GraphBuilderSessionViewState;
@@ -81,11 +90,16 @@ export function usePlanBGraphBuilder() {
   }, [disposeController]);
 
   const start = useCallback(
-    async (request: string): Promise<void> => {
+    async (
+      request: string,
+      editScope: GraphBuilderEditScope,
+      examples: readonly GraphBuilderExample[] = [],
+    ): Promise<void> => {
       if (controllerRef.current || startupAbortRef.current || !request.trim()) {
         return;
       }
 
+      const selectedNodeIds = [...store.get(selectedNodesState)];
       let initialContext: ReturnType<typeof captureGraphBuilderEditorContext>;
       try {
         initialContext = captureGraphBuilderEditorContext(store);
@@ -167,14 +181,7 @@ export function usePlanBGraphBuilder() {
         }
 
         const context = captureGraphBuilderEditorContext(store, sessionId);
-        if (
-          !context.eligibility.eligible ||
-          context.base.projectCanonicalIdentity !== initialContext.base.projectCanonicalIdentity ||
-          context.base.registryContractCanonicalIdentity !== initialContext.base.registryContractCanonicalIdentity ||
-          context.base.referencedProjectsCanonicalIdentity !==
-            initialContext.base.referencedProjectsCanonicalIdentity ||
-          context.base.policyConfigFingerprint !== initialContext.base.policyConfigFingerprint
-        ) {
+        if (!context.eligibility.eligible || !graphBuilderBaseIdentityMatches(initialContext.base, context.base)) {
           setSession({
             capturedModelDisplayName: initialContext.assistModel.displayName,
             sessionId,
@@ -185,11 +192,14 @@ export function usePlanBGraphBuilder() {
         }
 
         const policyRunner = createGraphBuilderPolicyRunner();
-        const { controller } = createPlanBGraphBuilderSessionRuntime({
+        const { controller, getReviewGraph } = createPlanBGraphBuilderSessionRuntime({
           sessionId,
           request: request.trim(),
+          examples,
           base: context.base,
           activeGraphId: context.base.activeGraphId,
+          editScope,
+          selectedNodeIds,
           authoringProject: context.snapshot.authoringProject,
           referencedProjects: context.referencedProjects,
           registry: context.registry,
@@ -208,14 +218,7 @@ export function usePlanBGraphBuilder() {
           verifyIdentity: () => {
             const live = captureGraphBuilderEditorContext(store, sessionId);
             return {
-              matches:
-                live.eligibility.eligible &&
-                live.base.projectCanonicalIdentity === context.base.projectCanonicalIdentity &&
-                live.base.registryContractCanonicalIdentity === context.base.registryContractCanonicalIdentity &&
-                live.base.referencedProjectsCanonicalIdentity === context.base.referencedProjectsCanonicalIdentity &&
-                live.base.policyConfigFingerprint === context.base.policyConfigFingerprint &&
-                live.base.validationRulesVersion === context.base.validationRulesVersion &&
-                live.base.protocolVersion === context.base.protocolVersion,
+              matches: live.eligibility.eligible && graphBuilderBaseIdentityMatches(context.base, live.base),
               currentFingerprint: live.base.projectFingerprint,
             };
           },
@@ -230,11 +233,6 @@ export function usePlanBGraphBuilder() {
             });
             return store.set(tryCommitGraphBuilderDraftState, {
               prepared,
-              publishHistorySnapshot: (activeGraphId, snapshot) =>
-                store.set(publishGraphBuilderHistorySnapshotState, {
-                  activeGraphId,
-                  snapshot,
-                }),
             });
           },
         });
@@ -253,6 +251,10 @@ export function usePlanBGraphBuilder() {
             capturedModelDisplayName: context.assistModel.displayName,
             sessionId,
             state: nextState,
+            conversation: controller.getConversation(),
+            ...('preview' in nextState || ('retainedPreview' in nextState && nextState.retainedPreview)
+              ? { getReviewGraph }
+              : {}),
           });
           if (isGraphBuilderTerminalViewState(nextState)) {
             releaseOwnership(sessionId);
@@ -287,6 +289,10 @@ export function usePlanBGraphBuilder() {
     if (controller && state?.status === 'awaiting-user') {
       await controller.resume(state.resumeToken, answer);
     }
+  }, []);
+
+  const refine = useCallback(async (request: string) => {
+    await controllerRef.current?.refine(request);
   }, []);
 
   const apply = useCallback(async () => {
@@ -335,6 +341,7 @@ export function usePlanBGraphBuilder() {
     cancel,
     discard,
     reset,
+    refine,
     resume,
     start,
   };

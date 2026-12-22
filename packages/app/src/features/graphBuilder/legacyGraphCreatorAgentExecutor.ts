@@ -6,12 +6,13 @@ import {
   type ChatV2CallFinishedObserver,
   type RuntimeSettings,
 } from '@valerypopoff/rivet2-core';
-import { legacyGraphCreatorProject } from '../../legacyGraphBuilderAsset.js';
 import { createAiAssistVercelGeneratorChatNodeDefinition } from '../../utils/aiAssistVercelGenerator.js';
 import type { ResolvedAiAssistModelSettings } from '../../utils/aiAssistModelSettings.js';
 import type { LegacyGraphBuilderAgentExecutor } from './legacyDraftRunner.js';
 
 export type CreateBundledLegacyGraphBuilderAgentExecutorOptions = {
+  /** The checked-in Graph Creator asset, loaded by Vite or the Node evaluation command. */
+  projectSource: string;
   assistModel: ResolvedAiAssistModelSettings;
   onChatV2CallFinished?: ChatV2CallFinishedObserver;
   runtimeSettings: Readonly<RuntimeSettings>;
@@ -26,7 +27,7 @@ export type CreateBundledLegacyGraphBuilderAgentExecutorOptions = {
 export function createBundledLegacyGraphBuilderAgentExecutor(
   options: CreateBundledLegacyGraphBuilderAgentExecutorOptions,
 ): LegacyGraphBuilderAgentExecutor {
-  const [helperProject] = deserializeProject(legacyGraphCreatorProject);
+  const [helperProject] = deserializeProject(options.projectSource);
   const registry = registerBuiltInNodes(new NodeRegistration());
   registry.register(createAiAssistVercelGeneratorChatNodeDefinition(options.assistModel));
 

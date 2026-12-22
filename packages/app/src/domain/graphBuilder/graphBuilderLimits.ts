@@ -8,6 +8,7 @@ export const GRAPH_BUILDER_LIMITS = {
   maxDiagnosticMessageLength: 2_000,
   maxDiagnostics: 256,
   maxDictionaryEntries: 128,
+  maxGraphsPerDraft: 32,
   maxIdentifierLength: 160,
   maxObjectDepth: 16,
   maxPatchOperations: 128,

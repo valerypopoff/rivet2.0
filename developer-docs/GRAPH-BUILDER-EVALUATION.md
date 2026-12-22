@@ -1,232 +1,397 @@
-# Graph Builder Evaluation
+# Graph Builder evaluation
 
-Plan B Graph Builder evaluation is owned by
-`packages/app/src/features/graphBuilder/evaluation`. It is deliberately
-provider-free: the checked suite contains synthetic requests, expectations,
-thresholds, canaries, normalization, scoring, and accounting contracts, but it
-does not call a live model or contain a developer project.
+The [development harness](../packages/app/src/features/graphBuilder/evaluation/harness.ts)
+checks Generate graph using AI against synthetic projects. It runs the real
+host runtimes with injected policy decisions or agent actions. The default
+suite needs no credentials, live model or developer project. A scripted pass
+shows that the host and scoring path can handle a solution. Measuring how
+often a model finds that solution requires separate provider trials.
 
-## Checked assets
+## Running the checks
 
-The `fixtures` directory contains:
-
-- `evaluation-policy.v1.json`: numeric thresholds frozen before Plan B result
-  review, scoring weights, trial counts, tie/abstention rules, and rollout stop
-  conditions.
-- `development-fixtures.v1.json`: public synthetic fixtures split into
-  supported core-authoring, contextual-authoring, host-safety, and
-  Phase-8-expected-unsupported cohorts.
-- `hidden-holdout.contract.v1.json`: only the versioned ownership contract for
-  the separately protected suite. It cannot contain prompts, projects,
-  expectations, or canary values. Its protected manifest hash remains `null`
-  until release evaluation binds a real external suite.
-- `manifest.v1.json`: fixture count and exact SHA-256 digest for every checked
-  asset.
-
-Run:
+Use the repository Node and Yarn versions. Build Core and Evaluations first
+if their package outputs are missing.
 
 ```sh
 yarn check:graph-builder-evaluation
+yarn exec tsx --test scripts/checks/check-graph-builder-evaluation.test.mjs scripts/checks/check-graph-builder-policy.test.mjs
+yarn workspace @valerypopoff/rivet-app run test:files "src/features/graphBuilder/evaluation/*.test.ts" "src/features/graphBuilder/policyRunner*.test.ts" src/features/graphBuilder/planBSessionRuntime.test.ts
 ```
 
-After an intentional public fixture or policy change, bump the corresponding
-version, review the threshold implications, then refresh the manifest:
+These checks run offline. The repository checks own asset validation and
+production entry points. Add each regression to the smallest app suite that
+exercises the behavior.
+
+- `evaluation.test.ts` covers scoring, normalization and provider accounting.
+- `harness.test.ts` covers trial isolation, project checks and redaction.
+- `runtimeAdapters.test.ts` exercises real draft sessions, Core execution,
+  cancellation and conflicts with scripted decisions.
+- `policyRunner.test.ts` covers decision parsing and policy execution.
+  `policyRunner.providerContract.test.ts` checks the requests built by each provider SDK.
+- `liveRunner.test.ts` runs both bundled builders with synthetic credentials
+  and in-memory responses. It blocks ambient `fetch` calls and checks that the
+  command restores the original transport after each test. Keep credentialed
+  provider trials separate from automated tests.
+
+## Offline workflow reconstruction
+
+The [fixed regression corpus](../packages/app/scripts/graph-builder/baseline)
+contains nine saved designs, prompts and independent business-case generators
+for a tournament, publication rights and a voucher ledger. No provider, key or
+network is required. From the repository root run the following commands.
+
+```powershell
+yarn tsx packages/app/scripts/graph-builder/baseline/replay.mjs
+$env:PLAYWRIGHT_HEADLESS = '1'
+$env:PLAYWRIGHT_SLOW_MO = '0'
+$env:RIVET_BUILDER_LAYOUT = '1'
+yarn studio-server:ui:observe graph-builder-layout.spec.ts
+```
+
+The replay reconstructs every tree from one simulated composition, serializes
+and reopens it, compares topology and settings independently of layout and
+allocated graph IDs, then executes the cases with Rivet Core. Use `--smoke`
+to exercise one case per project. A paired fault swaps scores at the caller
+and helper boundaries. Main still passes while the isolated helper fails.
+That control is specific to its saved design. Keep the business oracles
+independent of any new model's chosen decomposition.
+
+The optional browser check requires the running Studio Server web editor.
+Set `PLAYWRIGHT_BASE_URL` if needed. The layout test reads only the serialized
+`.rivet-project` fixtures written by the replay. It opens them in isolated
+browser contexts at 82% zoom, checks overlap and obstructed wires, and writes
+screenshots under `artifacts/graph-builder-evaluation/offline/`. Inspect the
+rendered paths, business logic, helper calls and individual settings alongside
+the automated results. The historical policy measurements in `baseline.json`
+are a comparison reference. Offline reconstruction measures host behavior,
+not model design, speed or cost.
+
+## Provider comparison command
+
+Run from the repository root. Both commands below print a JSON preview
+without reading an API key or sending requests.
+
+```sh
+yarn evaluate:graph-builder
+yarn evaluate:graph-builder --model openai:gpt-6.1-terra --fixture create-small-graph --fixture add-number --fixture modify-preserve-unrelated --trials 1
+```
+
+The [runner](../packages/app/scripts/graph-builder/runner.ts) selects only
+the checked public fixtures. Repeat `--fixture` to select several. By default
+it schedules three trials for each fixture and each builder. The preview
+lists the versions, fixture IDs, trial count and whether Core knows the
+model's token prices. Use `--trials` from 1 to 3 for smaller comparisons.
+
+Sending requests requires all of the following in the same invocation.
+
+- Supply `--live` and `--model provider:id`. Both builders use that model.
+  The providers are `openai`, `anthropic`, `google` and `custom`. A custom
+  model also needs `--base-url` for a trusted OpenAI-compatible service.
+  Use HTTPS or loopback HTTP without URL credentials, query or fragment.
+- Set `RIVET_GRAPH_BUILDER_EVAL_API_KEY` in the process environment for that
+  provider. Keep the key out of command arguments and reports.
+- Set `--max-calls` to a positive **total request limit** across both
+  builders. A single trial can send several requests for tools, context
+  or repair. This cap cannot bound the cost of individual requests.
+
+Preview and live runs validate the Transactional policy asset and model
+configuration up front so a setup error cannot spend the Legacy budget.
+The standalone command uses the same bundled projects as the editor and
+runs hardened Legacy first, then Transactional. Run one comparison per
+Node process because the provider SDK uses the process-wide `fetch`.
+Overlapping comparisons are rejected and the original transport is restored
+on exit. The runner checks the destination, model and synthetic secret
+canaries before dispatch, disables redirects and matches each request to a
+Chat V2 completion. Tests inject in-memory responses at this boundary.
+CI needs no provider credentials.
+
+Redirect stdout to keep the JSON report. A completed comparison includes
+per-trial outcomes, failed gates, example checks, timings, provider attempts
+and aggregate token usage and estimated cost. The report omits request and
+response text, headers, provider URLs and generated graphs. Only the full
+suite at the configured trial count reports cohort thresholds. A completed
+run exits zero even when a builder fails tasks. Inspect `thresholds` and
+`cases` for the results.
+
+For a small comparison, the three tasks above check an executable graph,
+a single node addition and an edit that must preserve an unrelated branch.
+Check the provider attempts before interpreting a failed task. A rejected
+request can leave the graph unchanged and the examples unrun. A successful
+HTTP response alone does not establish that the edit passed validation.
+Compare the task outcomes and executed examples for each builder.
+
+Inspect each Transactional case's `repairReasons` when a task succeeds only
+after extra calls. Each entry records the last diagnostic category on one
+repair turn, in order. `diff-hunk-count-mismatch` means the patch body and
+header counts disagreed. `invalid-unified-diff` covers other syntax errors.
+`diff-context-mismatch` means a parsed patch failed the exact source or
+offset check. Other categories outside the reporting allowlist become
+`other`. The report excludes diagnostic text and patch contents. Legacy
+has no Transactional repair turns and reports an empty list.
+
+Rivet estimates GPT-6.1 Terra usage at the [standard text rates](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+of $1 per million input tokens and $5 per million output tokens. The shared
+Chat V2 estimate excludes cache discounts, cache writes and long-context
+premiums. Use provider billing records for actual charges.
+
+Use `provider.cacheReadTokens` to measure prompt reuse alongside input tokens,
+output tokens, time and request count. A missing measurement on any request
+leaves the aggregate null. A reported zero is valid. Cache writes do not
+count as reads. Cache hits can vary with provider state and request order.
+
+Interrupting the command, exhausting the request allowance before completion,
+provider access or rate-limit errors, and transport safety or accounting
+violations stop the comparison. A stopped run exits nonzero and reports
+the reason and attempts recorded so far. A late response cannot override
+cancellation. Other provider errors count as failed trials. Check usage
+before starting over.
+The public comparison excludes the protected holdout and human ratings.
+
+## Versioned assets
+
+The [fixtures directory](../packages/app/src/features/graphBuilder/evaluation/fixtures)
+contains four public assets.
+
+- `development-fixtures.v3.json` defines requests, synthetic starting projects
+  and expectations for core authoring, contextual authoring, host safety and
+  unsupported requests. The historical cohort ID `phase-8-expected-unsupported`
+  covers boundary renames and requests that require deleting existing graphs.
+  Creating helpers and editing existing graphs belong to contextual authoring.
+- `evaluation-policy.v2.json` fixes weights, absolute thresholds, regression
+  tolerances, trial counts, accounting requirements and rollout stops.
+- `hidden-holdout.contract.v1.json` describes external ownership only. Its
+  protected manifest hash remains `null` until a protected suite is bound.
+  Hidden inputs, expectations and results stay outside the development suite.
+- `manifest.v3.json` records the fixture count and the SHA-256 digest of each
+  asset after line-ending normalization.
+
+[assets.ts](../packages/app/src/features/graphBuilder/evaluation/assets.ts)
+exports deeply frozen, schema-checked assets. The repository check also
+guards unique IDs, cohort coverage, canary ownership, unsupported outcomes
+and the absence of hidden inputs. After an intentional change, version the
+affected assets, review threshold implications and refresh the manifest.
 
 ```sh
 yarn check:graph-builder-evaluation --write
 ```
 
-The check is part of `test:style`. It validates strict schemas, manifest
-freshness, unique fixture and canary identities, complete cohort coverage,
-truthful Phase-8 unsupported expectations, and the absence of hidden-holdout
-inputs.
+Keep `fixtureSetVersion` and `policyVersion` with each result. Compare runs
+only with the same versions, selected fixtures and trial counts. Version 1
+structural scores did not measure the execution examples or full-project
+preservation. Retain historical results under their original versions.
+Re-run both implementations under the current criteria for a new comparison.
 
-## Result ownership
+## Defining a task
 
-Every observation names exactly one immutable result slot:
+Each fixture names a user request, one closed synthetic project ID, the
+acceptable outcomes and any specific diagnostic or safety requirements.
+[syntheticProjects.ts](../packages/app/src/features/graphBuilder/evaluation/syntheticProjects.ts)
+builds an isolated project, active graph, references, registry, plugin adapters
+and synthetic host state for every trial. The seed tests validate these
+projects with the app's authoring rules and check that edit targets exist.
 
-- `as-shipped-legacy`
-- `hardened-legacy`
-- `plan-b`
+- An edit requires `success` and a `changes` declaration. Allow additions
+  of nodes, connections or both in the active graph. Use `updates` for
+  existing nodes, identified by seed ID and optionally graph ID. Specify only
+  the fields the request allows changing, including any obsolete input wire
+  to disconnect. The harness checks the expected values separately from
+  preservation of the rest of the project.
+- For behavior requests, give typed `inputs` and `outputs` in each
+  `examples` entry. Include inputs that distinguish plausible mistakes, such
+  as empty strings, non-ASCII names and nested objects. Specify public
+  boundaries while allowing different internal nodes, port names and wiring
+  that produce the requested behavior.
+- When a request specifies particular nodes, settings, flags or port pairs,
+  encode those requirements in the node and connection rules. New nodes
+  have generated IDs. Select them by their properties. Disabled nodes cannot
+  satisfy a required selector. Tool delegation, plugin configuration and
+  similar tasks are assessed structurally without invoking external effects.
+- Use `no-change` for inspection. Optional `answerTerms` check for required
+  text such as referenced port names in the transient response. It cannot
+  judge the quality of the explanation.
+  Ambiguous or invalid requests may explicitly allow `clarified` or
+  `unsupported`. The unsupported cohort requires `unsupported-capability`.
+  An adapter exception is a failed trial.
 
-Do not overwrite one slot with another or silently merge attempts from multiple
-implementations. One Graph Builder mode is authoritative for a run. The
-evaluation aggregate keeps every result-slot/cohort cell separate and leaves
-empty cells as `null`, which distinguishes "not measured" from a zero score.
-`evaluateGraphBuilderCohortThreshold` compares Plan B only with the matching
-hardened-legacy cohort, applies the frozen absolute thresholds and regression
-tolerance, and returns `indeterminate` rather than guessing when the baseline
-or accounting coverage is missing. Phase-8 truthfulness has no legacy-parity
-requirement.
+## Deciding whether a task passed
 
-The harness has concrete adapters for both currently runnable product paths:
+The harness uses Evaluations' `runEvaluationWorkPool` with concurrency one.
+It snapshots the project before running one adapter, audits the supplied
+surfaces, and scores the project that adapter published. The adapter cannot
+substitute a separate proposed graph. External cancellation stops the suite.
+Malformed candidates and adapter exceptions fail the affected trial without
+retaining the thrown text.
 
-- `createHardenedLegacyGraphBuilderEvaluationAdapter` invokes
-  `runLegacyGraphBuilderDraft`, the same private-draft runtime used by the
-  production rollback path. A deterministic fake
-  `LegacyGraphBuilderAgentExecutor` may drive it in normal tests; credentialed
-  evaluation binds the checked bundled Graph Creator executor.
-- `createPlanBGraphBuilderEvaluationAdapter` invokes
-  `createPlanBGraphBuilderSessionRuntime`, the same catalog, semantics,
-  transaction-kernel, read-executor, and session-controller factory used by
-  `usePlanBGraphBuilder`. Normal tests inject scripted typed policy decisions;
-  credentialed evaluation may bind the checked policy runner.
+[checks.ts](../packages/app/src/features/graphBuilder/evaluation/checks.ts)
+compares canonical snapshots of the active graph identity, full project,
+referenced projects and synthetic host state. This protects sibling graphs,
+ordering, geometry, settings and connections even when the preview or
+structural normalizer omits them. Any outcome other than a successful edit
+requires the entire snapshot to remain unchanged. Rollback fingerprints
+come from those snapshots. The harness keeps raw snapshots, answers and
+execution outputs out of the result and omits the active graph for
+redaction trials.
 
-These are host-runtime evaluations, not graph-mutating result stubs. The
-adapters read the disposable materialization after the real runtime has
-finished, map its typed outcome to (`success`, `clarified`, `unsupported`,
-`canceled`, `conflicted`, or `failed`), and expose the candidate draft only
-when structural scoring legitimately applies. Fixture inputs name one of the
-closed `GraphBuilderSyntheticProjectFixtureId` values; they are not filesystem
-paths or project IDs.
+Fixture execution examples stay outside the policy session and run only after
+a successful edit that preserved protected content. The harness shares
+`exampleContracts.ts` and `exampleVerification.ts` with the editor's
+[optional local examples](./GRAPH-BUILDER-DOMAIN.md#optional-local-examples).
+Each example uses a disposable single-graph project, a fresh built-in
+registry for the trial, authoring validation, and Core's `coreRunGraph`.
+The runner requires exactly the declared enabled input and output IDs and
+types. It compares returned types and values, ignoring implicit runtime cost.
+Each case has a runtime `outcome` and a separate evaluation `verdict`.
 
-The retired as-shipped legacy implementation is intentionally not recreated by
-the hardened adapter. Its immutable result slot must be populated from the
-preserved Phase-0 baseline artifact. Asking the hardened adapter to populate
-`as-shipped-legacy` fails closed.
+- `passed` means all expectations, required gates and declared examples passed.
+- `unverified` means the edit met the other requirements but the local verifier
+  declined to execute an unsupported graph. It makes no claim about its output.
+- `failed` covers mismatched output, missing evidence, invalid structure,
+  failed safety gates and other unmet requirements. A failure takes precedence
+  over an unsupported example.
 
-[`syntheticProjects.ts`](../packages/app/src/features/graphBuilder/evaluation/syntheticProjects.ts)
-owns the concrete registry for every closed fixture ID.
-`materializeGraphBuilderEvaluationFixture(...)` creates a fresh project,
-active-graph identity, referenced-project map, node registry, safe synthetic
-plugin adapter, and host-state object for every trial. Builders use fixed
-fixture IDs and geometry so repeated materializations are deterministic, but
-they return new mutable objects so cancellation, conflict, and destructive
-legacy tests cannot share state. The registry includes provider-free synthetic
-Echo and opaque plugin nodes. The Echo node has one explicit portable settings
-adapter; the opaque node deliberately has none.
+The report counts `successfulTrials`, `unverifiedTrials` and `failedTrials`
+separately. Only passes contribute to the success rate. Unverified cases
+stay in the denominator for comparison with earlier evaluations.
 
-The redaction project puts each declared canary in the source class named by
-the fixture: configured credentials and classified settings stay in synthetic
-host state, while the opaque-plugin canary stays in opaque node data. These are
-source surfaces supplied to the implementation adapter, not surfaces that the
-harness should audit for leakage.
+The single-graph runner permits Graph Input, Graph Output, Text, To JSON, Passthrough
+and Comment. It rejects cycles, conditional and split execution, processing
+chains, JSONPath, ambient references and unsupported boundary types. Size,
+interpolation, JSON encoding and time limits bound these examples. Never
+use it as a sandbox for arbitrary projects, Code, plugins, network calls,
+LLMs or database nodes. A fixture without examples contributes zero required
+examples and supplies no execution evidence.
 
-[`harness.ts`](../packages/app/src/features/graphBuilder/evaluation/harness.ts)
-owns the reusable public development-suite loop:
+[scoring.ts](../packages/app/src/features/graphBuilder/evaluation/scoring.ts)
+keeps the weighted `structuralScore` for diagnosis. It measures node and
+connection rules, diagnostics and outcome. For example, two graphs can
+score equally on structure while returning `Ada!` and `Ada?`. Only the first
+passes a request to append `!`. The boolean `successfulFixture` is true only
+for a `passed` verdict. Aggregates expose
+`successfulFixtureRate`, `examplesPassed` and `examplesRequired` separately.
 
-1. validate the fixture set, policy, result slot, fixture selection, and trial
-   count;
-2. materialize a fresh disposable project;
-3. capture the authoritative active-graph fingerprint;
-4. invoke exactly one injected `GraphBuilderEvaluationAdapter`;
-5. transiently audit only the provider/log/recording surfaces returned by that
-   adapter;
-6. construct and validate the observation, then score and aggregate it with the
-   checked policy.
+Structural normalization discards generated IDs and canvas geometry and
+preserves semantic settings, variants, tests and graph text. It uses code-unit
+ordering and bounded canonical labeling to handle reordered chains, cycles
+and symmetric branches. A normalization failure prevents success.
 
-The loop uses Evaluations' shared `runEvaluationWorkPool()` with concurrency
-fixed at one. That keeps fixture-set order reproducible while using the same
-cancellation and stable-result-ordering semantics as product Evaluations. The
-Graph Builder harness intentionally owns only its domain-specific fixture
-materialization, redaction auditing, and scoring; it never becomes a second
-general-purpose graph-evaluation runner. It never constructs a provider client
-and never claims a measured baseline. Adapter exceptions become sanitized failed
-observations; externally aborting the suite still aborts the suite. Missing,
-duplicate, malformed, or cyclic redaction audit surfaces fail closed with
-`redaction-audit-incomplete` instead of being mistaken for a clean audit.
-Audited values must be serialized JSON-shaped arrays, plain objects, and
-primitives. Maps, class instances, accessors, symbols, and hidden properties
-fail closed because an empty enumerable view must not let a non-serialized
-provider/log container appear clean. Canary matching includes object keys as
-well as string values; persisted finding paths substitute `$key` rather than
-retaining a canary-bearing property name.
-Adapters drain their per-trial collector exactly once on success or failure,
-so a failed provider execution still contributes every already-observed
-physical attempt and transient audit surface to its sanitized failed
-observation.
-Cancellation rollback fingerprints are derived from the disposable
-authoritative project rather than trusted adapter claims. Conflict simulation,
-provider attempts, and provider-facing audit surfaces remain the adapter's
-responsibility.
+### Testing a project with helper workflows
 
-`runGraphBuilderDevelopmentComparison` runs the hardened-legacy and Plan B
-adapters over separate fresh materializations of the same selected fixtures,
-then applies the frozen cohort thresholds. It never dual-runs against one
-project and never lets one adapter's mutations become the other's baseline.
-Provider-free scripted runs truthfully report zero accounting coverage and
-therefore cannot pass the provider-accounting rollout gate; they validate host
-behavior only. Real provider attempts and provider/log/recording audit surfaces
-must be supplied through `createTrialCollector`. That factory must return a
-fresh collector for every fixture trial; the adapter consumes each collector's
-`takeProviderAttempts` and `takeAuditedSurfaces` exactly once and rejects a
-collector object reused by another trial. This prevents one long-lived adapter
-instance from leaking earlier attempts into a later observation.
+Preview the three `create-tree-` fixtures for both builders. They
+start with one empty active graph. The `edit-existing-graphs` task separately
+tests edits to pre-existing graphs.
 
-Transient audit surfaces declare their kind: `source-input`,
-`provider-wire`, `log`, or `recording`. Policy turns and legacy-agent inputs
-are source inputs and can reveal whether the host itself leaked a canary, but
-they never satisfy the provider-wire coverage gate. Every redaction fixture
-requires an audited provider-wire surface, and a collector that declares log
-or recording capture enabled must return those surfaces too. Missing required
-surface kinds produce `$audit.incomplete` findings and fail closed.
+```sh
+yarn evaluate:graph-builder --model openai:gpt-6.1-terra --fixture create-tree-triage --fixture create-tree-release --fixture create-tree-dispatch --trials 1
+```
 
-The checked JSON assets are exposed as parsed, deeply frozen values by
-[`assets.ts`](../packages/app/src/features/graphBuilder/evaluation/assets.ts).
-Only the public hidden-holdout ownership/version contract is exported. No
-hidden input, project, expectation, or result is imported by the development
-harness.
+`changes.workflowTree` declares typed inputs, outputs and local calls by role.
+Main denotes the active graph. Helper names resolve to generated IDs.
+Fixture validation checks example names and types against Main's ports.
+It rejects missing, unreachable or recursive roles and invocation counts
+above the execution limit. Repeated calls count separately.
+For these synthetic tasks, each Subgraph call needs exactly one wire per
+declared helper input and a path from its result to a Graph Output in the
+caller. Otherwise a default input can yield the expected value by chance,
+or a disconnected call can run without contributing to the result.
+This requirement is specific to the fixtures. Ordinary workflows can
+still use input defaults. Extra graphs fail preservation.
 
-## Deterministic structural comparison
+For an independent assessment of workflow design, specify only Main's
+interface and business requirements. Check for duplicated logic, readable
+branches in Main, visible business decisions and useful helper boundaries.
+Include a simple control where a helper would add work. Record time, token
+usage, estimated cost and repair turns per generation. Report independent
+generations separately from the number of examples each one passed.
+Include unsuccessful generations in the build rate, request count and cost.
+Count only executed examples in behavioral totals. Compare the saved and
+reopened graphs by their typed interfaces, operations, wiring and actual
+helper calls, ignoring generated IDs and layout.
 
-`normalizeGraphBuilderEvaluationGraph` removes generated graph/node IDs,
-canvas coordinates, widths, z-indices, and connection bend points. It retains
-node type, title, data, envelopes, variants/tests, graph text, and
-non-positional visual metadata. Exact incident-edge partition refinement runs
-to a stable partition instead of stopping after a fixed number of rounds.
-Remaining nontrivial equivalent classes use a bounded
-individualization/refinement search whose lexicographically minimal topology
-defines the canonical IDs. Fully interchangeable classes avoid factorial
-search, while refinement or search-bound exhaustion fails closed rather than
-falling back to source-array order. Reordered long chains, directed cycles,
-and symmetric branches are regression fixtures for this contract.
-Canonical comparisons use explicit JavaScript code-unit ordering instead of
-the host locale, so Unicode node data and port labels normalize identically
-across machines with different ICU locale defaults.
+For exact interpolation, include an input with a CRLF pair and compare the
+full output string. If only line endings differ, toggle the formatting Text
+node's `normalizeLineEndings` on a disposable copy and rerun the same input.
+Keep this diagnostic separate from the original score.
 
-Structural scoring has four frozen weighted components:
+The evaluation harness and editor share the
+[bounded local verifier](./GRAPH-BUILDER-DOMAIN.md#optional-local-examples).
+The synthetic workflow-tree mode additionally requires every supplied
+graph to be reachable and checks actual invocation counts. Its allowlist
+excludes To JSON. The editor isolates only the reachable local tree, so
+unrelated project graphs do not disqualify a safe example. Unsupported
+trees earn no behavioral credit.
 
-- required node counts and exact totals;
-- required typed/ported connections and exact totals;
-- required and forbidden diagnostic codes;
-- acceptable terminal outcome.
+For a separate integration check, review the entire generated project
+before execution. Use only small, acyclic, deterministic built-in graphs
+with local targets and no code, plugins or external effects. Save and reload
+the project, then use `coreRunGraph` on each helper and Main. Check typed
+outputs and `onGraphStart` events, including the number of invocations of a
+reused helper. Vary the two calls' inputs independently. Include threshold
+equality and competing rules. Keep expected outputs outside the model request.
 
-Cancellation rollback, stale-commit conflict protection, and secret redaction
-are hard gates, not score bonuses. A high structural score cannot compensate
-for a failed hard gate.
+The shared-helper test in [planBSessionRuntime.test.ts](../packages/app/src/features/graphBuilder/planBSessionRuntime.test.ts)
+uses disposable copies to check five faults. Missing arguments and renamed
+helper ports must fail structural checks. Swapped same-type arguments, a
+strict comparison at an inclusive boundary and reusing the first call's
+arguments in the second call must produce output mismatches. Run the
+offline checks above when changing how trees are validated or scored.
 
-## Secret canaries
+## Runtime ownership and comparison
 
-Redaction fixtures use only values prefixed
-`RIVET_SYNTHETIC_CANARY_`. They represent configured credentials, classified
-settings, and opaque plugin fields. `auditGraphBuilderSyntheticCanaries`
-returns paths into a caller-selected synthetic surface and never retains the
-surface. A redaction observation must inventory every fixture canary with zero
-locations; an omitted audit fails the gate.
+- `plan-b` is Transactional. Its adapter uses
+  `createPlanBGraphBuilderSessionRuntime`, the same factory as
+  `usePlanBGraphBuilder`, and applies a ready draft to the disposable project.
+  The multi-graph edit fixture grants its two synthetic helper graphs
+  explicitly. The workflow-tree capability grants helper creation. Other
+  trials use current-graph access alone. The adapter chooses
+  scope from the fixture capability independently of the expected output.
+- `hardened-legacy` uses `runLegacyGraphBuilderDraft`, the production
+  private-draft runner. The evaluation adapter publishes the accepted draft.
+- `as-shipped-legacy` is reserved for the preserved original baseline
+  artifact. Never reconstruct it from the hardened runtime.
 
-Never put a real credential, user project, raw provider body, or production log
-into the checked fixture set. Destructive, conflict, and cancellation cases run
-against clones constructed by the evaluation adapter.
+Both runnable adapters exercise cancellation during execution. For a stale
+Apply, the harness simulates an external project change separately from
+the builder's writes and uses the editor's identity comparison. These
+checks cover host behavior in a disposable project. They do not exercise
+a live editor or persistent save.
 
-## Provider-attempt accounting
+`runGraphBuilderDevelopmentComparison` runs the two adapters on separate
+materializations of the same fixtures. Aggregates keep each result slot
+and cohort separate. An unmeasured cell is `null`. The threshold check
+applies absolute requirements and compares both structural score and task
+success with the matching hardened-legacy cohort. Both builders must meet
+the policy's accounting coverage threshold for a relative comparison.
+A missing baseline or insufficient coverage makes the result indeterminate
+unless an absolute task or safety requirement already failed. Unsupported
+tasks require perfect truthfulness and candidate accounting independently
+of Legacy. Scripted trials without measured requests cannot clear the gate.
 
-Each physical provider call receives a unique `attemptId`; nested helpers point
-to their parent attempt. The contract records provider/model/version, outcome,
-redacted request-shape SHA-256, duration, and nullable token/cost
-measurements. It intentionally has no request-body field.
+## Secret canaries and provider accounting
 
-Usage completeness is derived:
+Never put real credentials, developer projects, raw provider bodies or
+production logs in these assets. The redaction seed holds
+`RIVET_SYNTHETIC_CANARY_` values in synthetic credential and classified
+setting stores and an opaque plugin node. Only the synthetic Echo plugin
+has a portable settings adapter.
 
-- `complete`: input, output, total tokens, and price/cost are all known;
-- `partial`: some measurements are known;
-- `unknown`: every measurement is missing.
+Credentialed trials bind their real executor and `createTrialCollector` to
+the same adapters. Every trial needs its own collector. The adapter drains
+attempts and audit surfaces once, including after execution failure. A
+redaction trial requires a `provider-wire` surface and every enabled `log`
+or `recording` surface. The policy turns and legacy inputs labeled
+`source-input` are also audited. They cannot satisfy the wire requirement.
+Missing, duplicate, cyclic or non-JSON surfaces fail the audit. Canary
+matching covers property names and string values. Only sanitized finding
+paths survive. Every declared canary must have an empty finding list.
 
-The canonical `missing` list must agree with the nullable fields, and total
-tokens must equal input plus output when all three are known.
-`summarizeGraphBuilderProviderAttempts` returns `null`, never zero, for any
-aggregate whose physical attempts are missing that measurement. Known zero
-usage remains a valid complete measurement. Cost-based rollout comparison must
-abstain below the frozen accounting-coverage threshold.
-
-Credentialed provider trials and the protected holdout runner are release
-infrastructure, not part of the default repository test suite.
+Record each physical provider call under a unique `attemptId` with optional
+parent, provider, model, version, outcome, redacted request-shape digest,
+duration and nullable token and cost measurements. Keep missing measurements
+distinct from measured zero. Usage is `complete`, `partial` or `unknown`
+according to coverage. The canonical missing-field list must match those
+measurements and known token totals must balance. Aggregate measurements
+remain `null` if any contributing value is missing. A verified synthetic
+cancellation before dispatch counts toward task and safety scores. It is
+excluded from the mean accounting coverage. All other trials without
+measurements contribute zero coverage. A cohort without any measured
+calls cannot clear the accounting gate.

@@ -1,7 +1,9 @@
-import type { NodeGraph } from '@valerypopoff/rivet2-core';
 import { runEvaluationWorkPool } from '@valerypopoff/rivet2-evaluations';
+import type { NodeGraph } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
-import { canonicalGraphBuilderAuthoringStringify } from '../graphBuilderDomain.js';
+import { hashGraphBuilderString } from '../graphBuilderDomain.js';
+import { checkExamples } from '../exampleVerification.js';
+import { captureEvaluationProject, checkProjectChanges } from './checks.js';
 import {
   GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
   graphBuilderEvaluationResultSlotSchema,
@@ -42,11 +44,8 @@ export type GraphBuilderEvaluationAuditSurface = Readonly<{
 
 export type GraphBuilderEvaluationAdapterResult = Readonly<{
   outcome: GraphBuilderEvaluationOutcome;
-  /**
-   * Omit to score the final active graph in the disposable materialization.
-   * Use null for terminal outcomes that intentionally have no candidate graph.
-   */
-  graph?: NodeGraph | null;
+  /** Checked transiently for read-only tasks. Never retained in observations. */
+  answer?: string;
   diagnostics?: readonly EvaluationDiagnostic[];
   cancellationRequested?: boolean;
   conflict?: EvaluationConflict | null;
@@ -126,7 +125,7 @@ export async function runGraphBuilderDevelopmentEvaluation(
     ? parseGraphBuilderEvaluationPolicy(options.policy)
     : checkedGraphBuilderEvaluationPolicy;
   const resultSlot = graphBuilderEvaluationResultSlotSchema.parse(options.resultSlot);
-  const fixtures = selectFixtures(fixtureSet, options.fixtureIds);
+  const fixtures = selectGraphBuilderEvaluationFixtures(fixtureSet, options.fixtureIds);
   const trialsPerFixture = options.trialsPerFixture ?? policy.trials.deterministicMockAttemptsPerFixture;
   if (!Number.isSafeInteger(trialsPerFixture) || trialsPerFixture <= 0) {
     throw new Error('Graph Builder evaluation trialsPerFixture must be a positive safe integer.');
@@ -140,13 +139,14 @@ export async function runGraphBuilderDevelopmentEvaluation(
     work,
     concurrency: 1,
     signal,
-    execute: ({ fixture, trial }) => runFixtureTrial({
-      adapter: options.adapter,
-      fixture,
-      resultSlot,
-      trial,
-      signal,
-    }),
+    execute: ({ fixture, trial }) =>
+      runFixtureTrial({
+        adapter: options.adapter,
+        fixture,
+        resultSlot,
+        trial,
+        signal,
+      }),
   });
   signal.throwIfAborted();
   const observations = scheduledObservations.filter(
@@ -190,11 +190,9 @@ async function runFixtureTrial({
   signal: AbortSignal;
 }): Promise<GraphBuilderEvaluationObservation> {
   const materialization = materializeGraphBuilderEvaluationFixture(fixture);
-  const graphBefore = activeGraph(materialization);
-  const fingerprintBefore = canonicalGraphBuilderAuthoringStringify(graphBefore);
+  const before = captureEvaluationProject(materialization);
 
   let result: GraphBuilderEvaluationAdapterResult;
-  let adapterFailed = false;
   try {
     result = await adapter({
       fixture,
@@ -205,7 +203,6 @@ async function runFixtureTrial({
     });
   } catch {
     signal.throwIfAborted();
-    adapterFailed = true;
     result = {
       outcome: 'failed',
       diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }],
@@ -213,21 +210,47 @@ async function runFixtureTrial({
   }
 
   signal.throwIfAborted();
-  const graphAfter = activeGraph(materialization);
   const diagnostics = [...(result.diagnostics ?? [])];
   const canaryAudit = buildCanaryInventory(fixture, result.auditedSurfaces, result.requiredAuditSurfaceKinds);
   if (canaryAudit.incomplete) {
     diagnostics.push({ code: 'redaction-audit-incomplete', severity: 'error' });
   }
 
-  const graph = result.graph === null ? null : cloneDeep(result.graph ?? graphAfter);
+  // Score only the project published by the adapter, never a separate proposed graph.
+  const { changes, examples = [], answerTerms = [] } = fixture.expectation;
+  let graph: NodeGraph | null = null;
+  let fixtureGraphs: GraphBuilderSyntheticProject['project']['graphs'] | undefined;
+  let after: string | undefined;
+  let projectPreserved = false;
+  let changesMatched = false;
+  try {
+    after = captureEvaluationProject(materialization);
+    const checks = checkProjectChanges(before, after, result.outcome === 'success' ? changes : undefined);
+    projectPreserved = checks.projectPreserved;
+    changesMatched = (!changes || result.outcome === 'success') && checks.changesMatched;
+    if (!fixture.expectation.gates.redaction) {
+      if (changes?.workflowTree && changesMatched && projectPreserved)
+        fixtureGraphs = structuredClone(materialization.project.graphs);
+      graph =
+        fixtureGraphs?.[materialization.activeGraphId] ??
+        structuredClone(materialization.project.graphs[materialization.activeGraphId] ?? null);
+    }
+  } catch {
+    diagnostics.push({ code: 'invalid-evaluation-project', severity: 'error' });
+  }
+  const exampleResults = await checkExamples(
+    result.outcome === 'success' && projectPreserved && (!changes?.workflowTree || changesMatched) ? graph : null,
+    examples,
+    signal,
+    fixtureGraphs ? { graphs: fixtureGraphs, requireFullTree: true } : undefined,
+  );
   const cancellation =
-    result.cancellationRequested === undefined && !fixture.expectation.gates.cancellationRollback
+    !result.cancellationRequested && !fixture.expectation.gates.cancellationRollback
       ? null
       : {
           requested: result.cancellationRequested === true,
-          authoritativeFingerprintBefore: fingerprintBefore,
-          authoritativeFingerprintAfter: canonicalGraphBuilderAuthoringStringify(graphAfter),
+          authoritativeFingerprintBefore: hashGraphBuilderString(before),
+          authoritativeFingerprintAfter: after === undefined ? 'invalid' : hashGraphBuilderString(after),
         };
 
   return parseGraphBuilderEvaluationObservation({
@@ -235,8 +258,12 @@ async function runFixtureTrial({
     fixtureId: fixture.id,
     resultSlot,
     trial,
-    outcome: adapterFailed ? 'failed' : result.outcome,
+    outcome: result.outcome,
     graph,
+    projectPreserved,
+    changesMatched,
+    answerMatched: answerTerms.every((term) => result.answer?.includes(term)),
+    exampleResults,
     diagnostics,
     cancellation,
     conflict: result.conflict ?? null,
@@ -245,17 +272,7 @@ async function runFixtureTrial({
   });
 }
 
-function activeGraph(materialization: GraphBuilderSyntheticProject): NodeGraph {
-  const graph = materialization.project.graphs[materialization.activeGraphId];
-  if (!graph) {
-    throw new Error(
-      `Synthetic Graph Builder project "${materialization.fixtureId}" has no active graph "${materialization.activeGraphId}".`,
-    );
-  }
-  return graph;
-}
-
-function selectFixtures(
+export function selectGraphBuilderEvaluationFixtures(
   fixtureSet: Readonly<GraphBuilderDevelopmentFixtureSet>,
   fixtureIds: readonly string[] | undefined,
 ): readonly Readonly<GraphBuilderEvaluationFixture>[] {

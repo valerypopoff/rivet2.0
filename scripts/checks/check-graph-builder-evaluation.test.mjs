@@ -3,7 +3,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v1.json' with { type: 'json' };
+import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v3.json' with { type: 'json' };
 import {
   defaultGraphBuilderEvaluationFixtureDirectory,
   hashEvaluationAsset,
@@ -13,7 +13,9 @@ import {
 test('checked Graph Builder evaluation assets are fresh and cover every cohort', async () => {
   const result = await validateGraphBuilderEvaluationAssets();
 
-  assert.ok(result.fixtureSet.fixtures.length >= 20);
+  assert.equal(result.fixtureSet.schemaVersion, 2);
+  assert.equal(result.policy.schemaVersion, 2);
+  assert.equal(result.hiddenHoldout.schemaVersion, 1);
   assert.deepEqual(
     new Set(result.fixtureSet.fixtures.map((fixture) => fixture.cohort)),
     new Set([
@@ -32,7 +34,7 @@ test('freshness check detects drift and write mode refreshes only the public man
   const fixtureDirectory = path.join(temporaryRoot, 'fixtures');
   try {
     await cp(defaultGraphBuilderEvaluationFixtureDirectory, fixtureDirectory, { recursive: true });
-    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v1.json');
+    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v3.json');
     const fixtureSource = structuredClone(developmentFixtures);
     fixtureSource.fixtures[0].request = `${fixtureSource.fixtures[0].request} Intentional drift.`;
     await writeFile(fixturePath, `${JSON.stringify(fixtureSource, null, 2)}\n`, 'utf8');

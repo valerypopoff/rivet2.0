@@ -1,7 +1,7 @@
 {
-  "schemaVersion": 1,
-  "policyVersion": "graph-builder-evaluation-policy-v1",
-  "frozenOn": "2026-07-26",
+  "schemaVersion": 2,
+  "policyVersion": "graph-builder-evaluation-policy-v2",
+  "frozenOn": "2026-12-21",
   "resultSlots": ["as-shipped-legacy", "hardened-legacy", "plan-b"],
   "weights": {
     "nodes": 0.3,
@@ -50,6 +50,7 @@
     "any-cancellation-rollback-failure",
     "any-conflict-protection-failure",
     "any-commit-integrity-failure",
+    "any-unrequested-project-change",
     "supported-cohort-below-threshold",
     "phase-8-fixture-mutated-project",
     "provider-accounting-below-coverage-threshold"

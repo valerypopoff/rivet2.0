@@ -244,20 +244,23 @@ const BUILDERS: Readonly<Record<GraphBuilderSyntheticProjectFixtureId, Synthetic
     return singleGraphProject(registry, [condition, candidate]);
   },
   'loop-with-directed-cycle': ({ registry }) => {
-    const source = node(registry, 'number', 'cycle-source', 'Cycle Source', 0, 0, { value: 1 });
+    const source = node(registry, 'text', 'cycle-source', 'Cycle Source', 0, 0, { text: 'start' });
     const worker = node(registry, 'text', 'worker', 'Worker', 350, 0, {
       text: '{{source}} {{cycle}}',
     });
     const relay = node(registry, 'passthrough', 'cycle-relay', 'Cycle Relay', 700, 0);
-    return singleGraphProject(
-      registry,
+    const result = BUILDERS['project-with-helper-graph']({ registry, opaquePluginField: undefined });
+    result.project.graphs[ACTIVE_GRAPH_ID] = graph(
+      ACTIVE_GRAPH_ID,
+      'Active Graph',
       [source, worker, relay],
       [
-        connection(source, 'value', worker, 'source'),
+        connection(source, 'output', worker, 'source'),
         connection(worker, 'output', relay, 'input1'),
         connection(relay, 'output1', worker, 'cycle'),
       ],
     );
+    return result;
   },
   'async-branch-with-output-nearby': ({ registry }) => {
     const trigger = node(registry, 'startBackgroundBranch', 'async-trigger', 'Start Async Branch', 0, 0);

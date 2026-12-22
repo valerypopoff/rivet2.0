@@ -12,7 +12,7 @@ import {
 import { nanoid } from 'nanoid/non-secure';
 import deepEqual from 'fast-deep-equal';
 import type { GraphsClipboardItem } from '../../state/clipboard.js';
-import { remapGraphNodeReferences } from '../../utils/templateProjectGraphIds.js';
+import { remapGraphNodeReferences, remapNodeGraphIds } from '../../utils/templateProjectGraphIds.js';
 
 function libraryStates(graphs: NodeGraph[]): ChartNode[] {
   return graphs.flatMap((graph) =>
@@ -168,7 +168,7 @@ export function prepareGraphPaste(options: Parameters<typeof buildPastedGraphs>[
       remapped.set(id, id);
       continue;
     }
-    remapGraphNodeReferences([{ nodes: [capturedDefinition.sourceNode], connections: [] }], graphIds);
+    remapNodeGraphIds(capturedDefinition.sourceNode, graphIds);
     let nextId = id;
     if (nodePrefabs[id] && !deepEqual(nodePrefabs[id], capturedDefinition)) {
       do {

@@ -528,26 +528,24 @@ change, regenerate both files together:
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy --write
 ```
 
-`check-graph-builder-evaluation.mjs` validates the frozen public fixture,
-threshold, holdout-contract, and manifest assets. It also guards the concrete
-execution seams: production and evaluation must both invoke
-`runLegacyGraphBuilderDraft` for hardened legacy and
-`createPlanBGraphBuilderSessionRuntime` for Plan B. The focused runtime-adapter
-suite drives those real host runtimes with deterministic fake policy/agent
-executors, so it needs no credentials and must report provider accounting as
-unknown rather than inventing attempts:
+`check-graph-builder-evaluation.mjs` validates the versioned public fixtures,
+thresholds, holdout contract and manifest. It also checks that production and
+evaluation use `runLegacyGraphBuilderDraft` for hardened legacy and
+`createPlanBGraphBuilderSessionRuntime` for Transactional. Run the
+[Graph Builder evaluation tests](GRAPH-BUILDER-EVALUATION.md) to exercise
+those runtimes, typed Core examples and project preservation without credentials.
+Scripted tests supply no real provider accounting.
 
 ```powershell
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/features/graphBuilder/evaluation/runtimeAdapters.test.ts
+node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app run test:files "src/features/graphBuilder/evaluation/*.test.ts"
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-evaluation
 ```
 
-Credentialed development comparisons may supply the bundled legacy executor,
-the checked Plan B policy runner, and their real attempt/audit collectors to
-the same adapters. Collectors are created and consumed per fixture trial; reuse
-is rejected so accounting cannot accumulate across observations. The retired
-as-shipped legacy slot is artifact-only; the checker and adapters must never
-synthesize it from hardened behavior.
+Use `yarn evaluate:graph-builder` to preview the public comparison offline.
+The [provider comparison command](GRAPH-BUILDER-EVALUATION.md#provider-comparison-command)
+binds the bundled legacy executor and the checked Transactional policy to the
+same adapters with separate collectors per trial. Keep credentialed runs
+outside CI. The retired as-shipped legacy slot requires the preserved artifact.
 
 `check-graph-builder-node-specs.mjs` constructs the built-in, project-aware
 authoring catalog through the same app adapter used by transactional Graph
@@ -555,19 +553,21 @@ Builder sessions and compares its compact portable metadata with
 [`graph-builder-node-specs.generated.json`](../packages/app/graphs/graph-builder-node-specs.generated.json).
 Its package command builds `@valerypopoff/rivet2-core` ESM first; do not invoke
 the `.mjs` file directly unless that output is already present and current.
-The same checker derives bounded summaries from the checked node-reference
-pages into
+The checker also uses the editor's exact node-reference slug map and the
+built-in nodes' editor definitions to generate
 [`graph-builder-node-help.generated.json`](../packages/app/graphs/graph-builder-node-help.generated.json).
-After editing a node reference overview, regenerate both files before the
-final style check. A summary change also changes the node specification
-and catalog fingerprint. Include both generated diffs with the source docs.
-The live catalog consumes that help map so every built-in has useful search/read
-context without loading source files or full documentation at runtime; the
-node-spec file remains the deterministic freshness and packaging snapshot.
-The asset contains choice IDs, display names, safe descriptions, independent
-capability flags, explicit settings descriptors, safe defaults, and the
-catalog fingerprint; it contains no source files, React editors, UI metadata,
-plugin-opaque node data, or credentials. Update and verify it with:
+It calls built-in editors on fresh nodes in an empty project with no
+provider discovery. Only bounded descriptions, reviewed control kinds,
+static choices, numeric limits and string-list port bindings are retained.
+The live catalog adds project-specific choices and short guidance for
+runtime requirements and complex nodes. It resolves defaults and ports
+on demand. Keep plugin editors, user settings, credentials and live model
+lists out of generation.
+
+The node-spec file is a deterministic snapshot of explicit authoring
+capabilities and the catalog fingerprint. Regenerate both assets after
+changing a node overview, control, binding or adapter. Verify freshness
+with the second command and include the resulting diffs.
 
 ```powershell
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-node-specs --write

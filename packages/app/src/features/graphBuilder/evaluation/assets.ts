@@ -1,5 +1,5 @@
-import developmentFixturesJson from './fixtures/development-fixtures.v1.json';
-import evaluationPolicyJson from './fixtures/evaluation-policy.v1.json';
+import developmentFixturesJson from './fixtures/development-fixtures.v3.json';
+import evaluationPolicyJson from './fixtures/evaluation-policy.v2.json';
 import hiddenHoldoutContractJson from './fixtures/hidden-holdout.contract.v1.json';
 import {
   parseGraphBuilderDevelopmentFixtureSet,

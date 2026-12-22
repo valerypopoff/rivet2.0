@@ -1,3 +1,4 @@
+import { createTestPolicyWorkspace, policyResult } from './policyRunnerTestFixture.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { type GraphId, type NodeGraph, type NodeId, type Project, type ProjectId } from '@valerypopoff/rivet2-core';
@@ -7,7 +8,6 @@ import {
   type GraphBuilderDecision,
   type GraphBuilderDocumentPatchResult,
   type GraphBuilderProjectDraftDelta,
-  type GraphBuilderProjection,
   type GraphBuilderReadResult,
   type GraphDraftDelta,
   type GraphValidationResult,
@@ -315,18 +315,6 @@ class NoOpAfterChangeFakeKernel {
   }
 }
 
-function policyResult(turn: GraphBuilderPolicyTurn, decision: GraphBuilderDecision): GraphBuilderPolicyExecutionResult {
-  return {
-    protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-    policyVersion: turn.policyVersion,
-    sessionId: turn.sessionId,
-    turnId: turn.turnId,
-    attemptId: turn.attemptId,
-    decision,
-    usage: { completeness: 'unavailable' },
-  };
-}
-
 function createController(options: {
   executePolicy: (
     turn: GraphBuilderPolicyTurn,
@@ -340,59 +328,19 @@ function createController(options: {
   ) => Promise<GraphBuilderReadResult>;
   verifyIdentity?: () => { matches: boolean; currentFingerprint: string };
   commit?: ConstructorParameters<typeof GraphBuilderSessionController>[0]['commit'];
-  buildProjection?: ConstructorParameters<typeof GraphBuilderSessionController>[0]['buildProjection'];
   buildWorkspaceContext?: ConstructorParameters<typeof GraphBuilderSessionController>[0]['buildWorkspaceContext'];
   limits?: Partial<GraphBuilderSessionLimits>;
   metricsSink?: GraphBuilderMetricsSink;
   request?: string;
   sessionId?: string;
   validateDraft?: ConstructorParameters<typeof GraphBuilderSessionController>[0]['validateDraft'];
+  verifyExamples?: ConstructorParameters<typeof GraphBuilderSessionController>[0]['verifyExamples'];
 }) {
   const kernel = options.kernel ?? new FakeKernel();
   let commitCount = 0;
   const controller = new GraphBuilderSessionController({
     base: baseIdentity(),
-    buildProjection:
-      options.buildProjection ??
-      (({ draftRevision }): GraphBuilderProjection => ({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        projectId,
-        graphId,
-        draftRevision,
-        nodes: [],
-        connections: [],
-        diagnostics: [],
-      })),
-    buildWorkspaceContext:
-      options.buildWorkspaceContext ??
-      (() => ({
-        version: 1,
-        activeDocumentPath: 'graphs/graph.yaml',
-        delta: { graphDeltas: [] },
-        documents: [
-          {
-            path: 'graphs/graph.yaml',
-            graphId,
-            name: 'Graph',
-            digest: 'digest',
-            totalLength: 11,
-            totalLines: 1,
-            access: 'editable',
-          },
-        ],
-        activeDocument: {
-          path: 'graphs/graph.yaml',
-          digest: 'digest',
-          startOffset: 0,
-          endOffset: 11,
-          totalLength: 11,
-          totalLines: 1,
-          startLine: 1,
-          endLine: 1,
-          content: 'version: 1\n',
-          truncated: false,
-        },
-      })),
+    buildWorkspaceContext: options.buildWorkspaceContext ?? createTestPolicyWorkspace,
     commit:
       options.commit ??
       (({ draftRevision, summary }) => {
@@ -420,6 +368,7 @@ function createController(options: {
       })),
     request: options.request ?? 'Create a text node',
     ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+    verifyExamples: options.verifyExamples,
     validateDraft:
       options.validateDraft ??
       (() => ({
@@ -490,7 +439,7 @@ test('a successful policy patch remains private until explicit Apply', async () 
   assert.equal(turns.length, 2);
   assert.equal(turns[1]!.phase, 'reviewing');
   assert.equal(turns[1]!.draftRevision, 1);
-  assert.ok(turns[1]!.transcript.some((item) => item.type === 'patch-result'));
+  assert.ok(turns[1]!.transcript.some((item) => item.type === 'compacted' && item.originalType === 'patch-result'));
   const prepared = controller.getState();
   assert.equal(prepared.status, 'ready-for-preview');
   assert.deepEqual(prepared.status === 'ready-for-preview' ? prepared.preview.delta : undefined, projectDelta());
@@ -524,8 +473,12 @@ test('an accepted document replacement enters review before exposing the aggrega
   assert.equal(turns.length, 2);
   assert.equal(turns[1]!.phase, 'reviewing');
   assert.equal(turns[1]!.draftRevision, 1);
-  assert.ok(turns[1]!.transcript.some((item) => item.type === 'decision' && item.decision.type === 'replace-document'));
-  assert.ok(turns[1]!.transcript.some((item) => item.type === 'patch-result'));
+  assert.ok(
+    turns[1]!.transcript.some(
+      (item) => item.type === 'compacted' && item.originalType === 'decision' && item.summary.includes('replacing'),
+    ),
+  );
+  assert.ok(turns[1]!.transcript.some((item) => item.type === 'compacted' && item.originalType === 'patch-result'));
   assert.deepEqual(kernel.replacedDocuments, [
     {
       path: 'graphs/graph.yaml',
@@ -546,6 +499,7 @@ test('document replacement requires complete current-document coverage visible t
     kernel,
     buildWorkspaceContext: () => ({
       version: 1,
+      overview: createTestPolicyWorkspace().overview,
       activeDocumentPath: path,
       delta: { graphDeltas: [] },
       documents: [
@@ -635,6 +589,7 @@ test('document replacement coverage survives transcript compaction across contin
     limits: { maxTranscriptBytes: 5_000 },
     buildWorkspaceContext: () => ({
       version: 1,
+      overview: createTestPolicyWorkspace().overview,
       activeDocumentPath: path,
       delta: { graphDeltas: [] },
       documents: [
@@ -892,7 +847,7 @@ test('preview exposes the cumulative base-to-draft delta after a final no-op pat
       if (policyCalls > 2) {
         return policyResult(turn, {
           type: 'ready',
-          summary: 'Prepared 1 node added.',
+          summary: 'The last patch made no changes.',
         });
       }
       return policyResult(turn, createPatchDecision(turn.draftRevision));
@@ -907,7 +862,7 @@ test('preview exposes the cumulative base-to-draft delta after a final no-op pat
   }
   assert.equal(policyCalls, 3);
   assert.deepEqual(state.preview.delta, projectDelta());
-  assert.equal(state.preview.summary, 'Prepared 1 node added.');
+  assert.equal(state.preview.summary, '1 node added in 1 graph.');
   assert.equal('draft' in state.preview, false);
 });
 
@@ -1285,17 +1240,29 @@ test('active-work inactivity stops once a preview is waiting for user review', a
   await controller.cancel();
 });
 
-test('preview review remains applyable after the automated-work wall-clock deadline', async () => {
+test('review pauses the work clock without restoring consumed time or policy attempts', async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const remaining: number[] = [];
   const { controller, getCommitCount } = createController({
-    executePolicy: async (turn) => policyResult(turn, createPatchOrReadyDecision(turn)),
-    limits: { maxInactivityMs: 10, maxWallTimeMs: 50 },
+    executePolicy: async (turn) => {
+      remaining.push(turn.remainingBudget.milliseconds);
+      now += 100;
+      return policyResult(turn, createPatchOrReadyDecision(turn));
+    },
+    limits: { maxPolicyAttempts: 3, maxWallTimeMs: 1_000 },
   });
 
   await controller.start();
   assert.equal(controller.getState().status, 'ready-for-preview');
-  await waitForTimer(75);
-  assert.equal(controller.getState().status, 'ready-for-preview');
-
+  now += 60_000;
+  await controller.refine('Check this again');
+  const reviewed = controller.getState();
+  assert.equal(reviewed.status, 'ready-for-preview');
+  assert.equal(reviewed.preview.canRefine, false);
+  await controller.refine('No budget for another edit');
+  assert.deepEqual(remaining, [1_000, 900, 800]);
+  now += 60_000;
   await controller.apply();
   assert.equal(controller.getState().status, 'committed');
   assert.equal(getCommitCount(), 1);
@@ -1383,20 +1350,12 @@ test('a zero usage budget prevents the first provider request', async () => {
 test('synchronous preflight that crosses the hard deadline cannot reserve a provider attempt', async () => {
   let policyCalls = 0;
   const { controller } = createController({
-    buildProjection: ({ draftRevision }) => {
+    buildWorkspaceContext: () => {
       const stopAt = Date.now() + 20;
       while (Date.now() < stopAt) {
         // Deliberately occupy the event loop so the deadline timer cannot run.
       }
-      return {
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        projectId,
-        graphId,
-        draftRevision,
-        nodes: [],
-        connections: [],
-        diagnostics: [],
-      };
+      return createTestPolicyWorkspace();
     },
     executePolicy: async (turn) => {
       policyCalls += 1;
@@ -1412,22 +1371,17 @@ test('synchronous preflight that crosses the hard deadline cannot reserve a prov
 
 test('synchronous delta construction that crosses the hard deadline cannot publish a preview', async () => {
   const baseKernel = new FakeKernel();
-  let deltaCalls = 0;
   const kernel: ConstructorParameters<typeof GraphBuilderSessionController>[0]['kernel'] = {
     applyDocumentPatch: (patch) => baseKernel.applyDocumentPatch(patch),
     replaceDocument: (patch) => baseKernel.replaceDocument(patch),
     getDraft: () => baseKernel.getDraft(),
-    getDraftDelta: () => {
-      deltaCalls += 1;
-      if (deltaCalls === 2) {
-        const stopAt = Date.now() + 130;
-        while (Date.now() < stopAt) {
-          // Deliberately occupy the final preview-construction boundary.
-        }
+    getProjectDraftDelta: () => {
+      const stopAt = Date.now() + 130;
+      while (Date.now() < stopAt) {
+        // Deliberately occupy the final preview-construction boundary.
       }
-      return baseKernel.getDraftDelta();
+      return baseKernel.getProjectDraftDelta();
     },
-    getProjectDraftDelta: () => baseKernel.getProjectDraftDelta(),
     getDraftRevision: () => baseKernel.getDraftRevision(),
     hasDraftChanges: () => baseKernel.hasDraftChanges(),
   };
@@ -1554,17 +1508,38 @@ test('token accounting rejects fractional or unsafe counts', async () => {
   }
 });
 
-test('invalid model decisions consume bounded controller-owned repair attempts', async () => {
-  const phases: GraphBuilderPolicyTurn['phase'][] = [];
-  let policyCalls = 0;
+test('a new patch repair replaces stale feedback without echoing invalid paths or provider errors', async () => {
+  const turns: GraphBuilderPolicyTurn[] = [];
   const { controller } = createController({
     executePolicy: async (turn) => {
-      phases.push(turn.phase);
-      policyCalls += 1;
-      if (policyCalls === 1) {
-        throw Object.assign(new Error('invalid JSON'), {
+      turns.push(turn);
+      if (turns.length === 1) {
+        throw Object.assign(new Error('private-provider-message'), {
           code: 'invalid-decision',
           usage: { completeness: 'unavailable' },
+        });
+      }
+      if (turns.length === 2) {
+        return policyResult(turn, {
+          type: 'request-context',
+          requests: [{ type: 'search-node-types', queries: ['private-query'], limit: 51 }],
+        });
+      }
+      if (turns.length === 3) {
+        return policyResult(turn, {
+          type: 'request-context',
+          requests: Array.from({ length: 17 }, (_, i) => ({
+            type: 'search-node-types',
+            queries: [String(i)],
+            limit: 1,
+          })),
+        });
+      }
+      if (turns.length === 4) {
+        return policyResult(turn, {
+          type: 'apply-patch',
+          baseRevision: 0,
+          unifiedDiff: '--- a/../private-path\n+++ b/../private-path\n@@ -1 +1 @@\n-before\n+after',
         });
       }
       return policyResult(turn, createPatchOrReadyDecision(turn));
@@ -1573,8 +1548,21 @@ test('invalid model decisions consume bounded controller-owned repair attempts',
 
   await controller.start();
   assert.equal(controller.getState().status, 'ready-for-preview');
-  assert.equal(policyCalls, 3);
-  assert.deepEqual(phases, ['gathering-context', 'repairing', 'reviewing']);
+  assert.deepEqual(
+    turns.map((turn) => turn.diagnostics.map((d) => d.ruleId)),
+    [
+      [],
+      ['invalid-policy-decision'],
+      ['invalid-policy-decision'],
+      ['invalid-policy-decision'],
+      ['invalid-unified-diff'],
+      [],
+    ],
+  );
+  assert.match(turns[2]!.diagnostics[0]!.message, /requests\[0\]\.limit.*50/);
+  assert.match(turns[3]!.diagnostics[0]!.message, /requests.*16/);
+  assert.match(turns[4]!.diagnostics[0]!.message, /normalized relative/);
+  assert.doesNotMatch(JSON.stringify(turns), /private-provider-message|private-path|private-query/);
 });
 
 test('an applied edit resets the consecutive repair budget while retaining total repair accounting', async () => {
@@ -1688,7 +1676,7 @@ test('deterministic preview summaries use exact totals when delta details are tr
       if (turn.draftRevision > 0) {
         return policyResult(turn, {
           type: 'ready',
-          summary: 'Prepared 100 nodes added, 99 connections added.',
+          summary: 'I ran the graph and verified one change.',
         });
       }
       return policyResult(turn, createPatchDecision(turn.draftRevision));
@@ -1700,7 +1688,7 @@ test('deterministic preview summaries use exact totals when delta details are tr
   assert.equal(state.status, 'ready-for-preview');
   assert.equal(
     state.status === 'ready-for-preview' ? state.preview.summary : undefined,
-    'Prepared 100 nodes added, 99 connections added.',
+    '100 nodes added, 99 connections added in 1 graph.',
   );
 });
 
@@ -1940,4 +1928,44 @@ test('remaining wall-time never exceeds its configured budget when the host cloc
   }
 
   assert.equal(observedRemainingMs, 1_000);
+});
+test('late verification cannot preview or apply a canceled or superseded draft', async () => {
+  for (const change of ['cancel', 'during', 'after']) {
+    const started = createDeferred<AbortSignal>();
+    const result = createDeferred<{ status: 'passed'; count: number }>();
+    const kernel = new FakeKernel();
+    const { controller, getCommitCount } = createController({
+      kernel,
+      executePolicy: async (turn) => policyResult(turn, createPatchOrReadyDecision(turn)),
+      verifyExamples: (_, signal) => {
+        started.resolve(signal);
+        return result.promise;
+      },
+    });
+    const session = controller.start();
+    const signal = await started.promise;
+    const advance = () =>
+      kernel.applyDocumentPatch({ patchId: 'another', expectedDraftRevision: 1, unifiedDiff: 'new edit' });
+    if (change === 'cancel') {
+      await controller.cancel();
+      assert.equal(signal.aborted, true);
+      await session;
+    }
+    if (change === 'during') advance();
+    result.resolve({ status: 'passed', count: 1 });
+    await session;
+    if (change === 'after') {
+      assert.equal(controller.getState().status, 'ready-for-preview');
+      advance();
+    }
+    await controller.apply();
+    assert.equal(getCommitCount(), 0);
+    const state = controller.getState();
+    if (change === 'cancel') assert.equal(state.status, 'canceled');
+    else {
+      assert.equal(state.status, 'failed');
+      assert.equal(state.result.status, 'failed');
+      assert.equal(state.result.failure.code, change === 'after' ? 'stale-preview' : 'stale-verification');
+    }
+  }
 });

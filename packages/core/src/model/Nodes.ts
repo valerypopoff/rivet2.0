@@ -28,6 +28,7 @@ export * from './nodes/CodeNode.js';
 
 import { codeNewNode } from './nodes/CodeNewNode.js';
 export * from './nodes/CodeNewNode.js';
+export { hasValidNodeSourceSyntax } from './nodes/nodeSourceSyntax.js';
 
 import { expressionNode } from './nodes/ExpressionNode.js';
 export * from './nodes/ExpressionNode.js';

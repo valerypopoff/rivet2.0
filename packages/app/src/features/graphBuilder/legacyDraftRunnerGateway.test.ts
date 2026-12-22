@@ -18,7 +18,6 @@ import { createGraphBuilderAuthoringCatalog } from './authoringCatalog.js';
 import {
   captureGraphBuilderEditorContext,
   prepareGraphBuilderCommit,
-  publishGraphBuilderHistorySnapshotState,
   tryCommitGraphBuilderDraftState,
 } from './editorGateway.js';
 import { runLegacyGraphBuilderDraft } from './legacyDraftRunner.js';
@@ -46,8 +45,6 @@ test('legacy preview is zero-write and Apply creates one atomic history entry', 
       ownerSessionId: sessionId,
       summary: result.preview.summary,
     }),
-    publishHistorySnapshot: (activeGraphId, snapshot) =>
-      store.set(publishGraphBuilderHistorySnapshotState, { activeGraphId, snapshot }),
   });
 
   assert.equal(outcome.status, 'committed');
@@ -72,8 +69,6 @@ test('legacy Apply conflicts after an intervening editor change and never overwr
       ownerSessionId: sessionId,
       summary: result.preview.summary,
     }),
-    publishHistorySnapshot: (activeGraphId, snapshot) =>
-      store.set(publishGraphBuilderHistorySnapshotState, { activeGraphId, snapshot }),
   });
 
   assert.equal(outcome.status, 'conflicted');

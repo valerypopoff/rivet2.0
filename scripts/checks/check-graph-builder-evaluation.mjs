@@ -19,7 +19,7 @@ export async function validateGraphBuilderEvaluationAssets({
   fixtureDirectory = defaultGraphBuilderEvaluationFixtureDirectory,
   write = false,
 } = {}) {
-  const manifestPath = path.join(fixtureDirectory, 'manifest.v1.json');
+  const manifestPath = path.join(fixtureDirectory, 'manifest.v3.json');
   let manifestSource = JSON.parse(await readFile(manifestPath, 'utf8'));
   let manifest = parseGraphBuilderEvaluationAssetManifest(manifestSource);
   const assetKinds = new Set(manifest.assets.map((asset) => asset.kind));

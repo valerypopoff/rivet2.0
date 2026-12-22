@@ -133,10 +133,11 @@ export function getGraphDependencyIndex(
     return existing;
   }
 
-  const graph = discovery.project.graphs[graphId];
-  if (!graph) {
-    return undefined;
-  }
+  const source = discovery.project.graphs[graphId];
+  if (!source) return undefined;
+
+  // Resolve library links once so both call targets and bus wiring match execution.
+  const graph = { ...source, nodes: resolveNodePrefabInstances(discovery.project as Project, source.nodes) };
 
   const nodesById = new Map<NodeId, ChartNode>();
   for (const node of graph.nodes) {
@@ -145,7 +146,7 @@ export function getGraphDependencyIndex(
     nodesById.set(node.id, node);
   }
 
-  const topologyConnections = getGraphDependencyTopologyConnections(discovery.project, graph);
+  const topologyConnections = getGraphDependencyTopologyConnections(graph);
 
   const connectionsByInputNodeId = new Map<NodeId, NodeConnection[]>();
   const connectionsByOutputNodeId = new Map<NodeId, NodeConnection[]>();
@@ -193,16 +194,14 @@ export function getGraphDependencyIndex(
  * usable while the user repairs it by retaining ordinary direct connections
  * but excluding bus-connected ones rather than inventing cross-channel paths.
  */
-function getGraphDependencyTopologyConnections(project: GraphDependencyProject, graph: NodeGraph): NodeConnection[] {
-  const effectiveNodes = resolveNodePrefabInstances(project as Project, graph.nodes);
-
+function getGraphDependencyTopologyConnections(graph: NodeGraph): NodeConnection[] {
   try {
     return compileDataBusTopology({
       connections: graph.connections,
-      graphNodes: effectiveNodes,
+      graphNodes: graph.nodes,
     }).connections;
   } catch {
-    const effectiveNodesById = new Map(effectiveNodes.map((node) => [node.id, node]));
+    const effectiveNodesById = new Map(graph.nodes.map((node) => [node.id, node]));
     return graph.connections.filter(
       (connection) =>
         !isDataBusTopologyNode(effectiveNodesById.get(connection.inputNodeId)) &&

@@ -1,6 +1,7 @@
 import {
   NODE_PREFAB_INSTANCE_TYPE,
   dataTypes,
+  type BuiltInNodeType,
   type ChartNode,
   type GraphId,
   type NodeId,
@@ -17,13 +18,15 @@ import {
   compareGraphBuilderStrings,
   GRAPH_BUILDER_LIMITS,
   GraphBuilderPortableJsonError,
-  hashCanonicalGraphBuilderValue,
+  hashCanonicalGraphBuilderAuthoringValue,
   parsePortableJson,
   type GraphBuilderAuthoringProject,
   type PortableJsonObject,
   type PortableJsonValue,
 } from '../../domain/graphBuilder/index.js';
 import { createAddedNode } from '../../domain/graphEditing/nodeActions.js';
+import { prepareGraphBuilderListEdits } from './nodeEdits.js';
+import { isGraphBuilderSecretFieldName } from './secretFields.js';
 
 export type GraphBuilderAuthoringChoiceFamily = 'registered' | 'referenced-graph-alias' | 'node-prefab';
 
@@ -49,6 +52,8 @@ export type GraphBuilderSettingDescriptor = Readonly<{
   valueKind: GraphBuilderSettingValueKind;
   description: string;
   allowedValues?: readonly string[];
+  min?: number;
+  max?: number;
   projection?: 'default' | 'on-demand';
 }>;
 
@@ -83,6 +88,9 @@ export type GraphBuilderAuthoringCatalogEntry = Readonly<{
   aliases: readonly string[];
   capabilities: GraphBuilderAuthoringCapabilities;
   settings: readonly GraphBuilderSettingDescriptor[];
+  /** Extra editor controls are for constructing a fresh template only. */
+  templateSettings?: readonly GraphBuilderSettingDescriptor[];
+  usage?: string;
   safeDefaults?: PortableJsonObject;
   referencedProjectId?: string;
   referencedGraphId?: string;
@@ -99,21 +107,6 @@ export type CreateGraphBuilderAuthoringCatalogOptions = {
   }>;
 };
 
-const SECRET_FIELD_NAMES = new Set(['token']);
-const SECRET_FIELD_FRAGMENTS = [
-  'accesstoken',
-  'apikey',
-  'authorization',
-  'authtoken',
-  'bearertoken',
-  'cookie',
-  'credential',
-  'headers',
-  'password',
-  'privatekey',
-  'refreshtoken',
-  'secret',
-] as const;
 const SETTING_VALUE_KINDS = new Set<GraphBuilderSettingValueKind>([
   'boolean',
   'number',
@@ -162,6 +155,83 @@ function getBuiltInDescription(nodeType: string): string {
     ownRecordValue(generatedBuiltInHelp.descriptions as Readonly<Record<string, string>>, nodeType) ??
     ''
   );
+}
+
+// Only facts a fresh control or port list cannot explain. Keep runtime-specific
+// requirements with the relevant template instead of growing the system prompt.
+const jsRuntime = 'Use Node execution for require or process. Browser execution provides fetch, console and Rivet.';
+const nativeFiles = 'Requires a host with a native file API and access to the requested path.';
+const mcpRuntime = 'Requires Node execution and a configured MCP server. Use an existing server ID.';
+const datasets = 'Requires a host dataset provider.';
+const usage: Partial<Record<BuiltInNodeType, string>> = {
+  codeNew: `${jsRuntime} The source "return { count: {{items}}.length }" exposes the whole result on output and a separate count port. Preserve existing field IDs on rename.`,
+  code: `${jsRuntime} Legacy Code takes typed inputs and returns typed outputs, e.g. return { output1: inputs.input1 }.`,
+  expression: jsRuntime,
+  jsMap: `${jsRuntime} Write the callback body with item, index and array, e.g. return item.name`,
+  jsFilter: `${jsRuntime} Return a predicate using item, index and array, e.g. return item.score > {{threshold}}`,
+  appendToDataset: datasets,
+  createDataset: datasets,
+  datasetNearestNeighbors: datasets,
+  getAllDatasets: datasets,
+  getDatasetRow: datasets,
+  loadDataset: datasets,
+  replaceDataset: datasets,
+  classifierEvaluate:
+    'Select Node execution for providers without browser support. Profile mode requires a classifier profile input.',
+  httpCall: 'Browser requests are subject to CORS. Use Node execution when the origin is blocked.',
+  mcpDiscovery: mcpRuntime,
+  mcpGetPrompt: mcpRuntime,
+  mcpToolCall: mcpRuntime,
+  readDirectory: nativeFiles,
+  readFile: nativeFiles,
+  readAllFiles: nativeFiles,
+  playAudio: 'Requires a host audio provider.',
+  externalCall: 'The host must register the named function.',
+  recordWorkflowEvent:
+    'Requires Rivet Server Node execution with event recording enabled. Check recorded for logging failures.',
+  queryWorkflowEvents:
+    'Requires the Rivet Server Node executor. Set query to JSON text, e.g. {"last":{"amount":24,"unit":"hours"}}. With useQueryInput, connect an object instead. Follow nextQuery while hasMore is true.',
+  subGraph:
+    'Set graphId to an existing graph ID and request its configured ports. Connect by boundary ID, which may differ from the title.',
+  loopUntil:
+    'Choose an existing targetGraph and a positive integer maxIterations. For inputEqual, set inputToCheck to a target output name and targetValue to its stopping value, e.g. "done".',
+  llmChatV2:
+    'Profile mode requires an llmProfile input. For automatic tool use enable useToolCalling and autoContinueToolCalls, connect tools and set a positive maxToolRounds. Leave credentials to the host.',
+  delegateFunctionCall:
+    'Use autoDelegate with matching handler graphs. passthroughErrors requires fallBackToExternalCall.',
+  destructure:
+    'Each JSONPath (e.g. $.customer.name) creates one output. Use the returned port ID, which is independent of the path text.',
+};
+
+const editorControls = new Map(
+  Object.entries(generatedBuiltInHelp.settings).map(([type, controls]) => {
+    const descriptors = (controls as GraphBuilderSettingDescriptor[]).map((descriptor) => {
+      validateDescriptor(descriptor);
+      return freezeSettingDescriptor(descriptor);
+    });
+    return [type, descriptors] as const;
+  }),
+);
+
+function builtInTemplateHelp(
+  nodeType: string,
+  settings: readonly GraphBuilderSettingDescriptor[],
+  project: GraphBuilderAuthoringProject,
+) {
+  const controls = editorControls.get(nodeType) ?? [];
+  const extra = controls.filter((control) => !settings.some(({ key }) => key === control.key));
+  if (nodeType === 'cron' || nodeType === 'graphReference') {
+    extra.push(
+      setting(nodeType === 'cron' ? 'targetGraph' : 'graphId', 'string-enum', 'Existing project graph ID.', {
+        allowedValues: Object.keys(project.graphs).sort(),
+      }),
+    );
+  }
+  const guidance = ownRecordValue(usage, nodeType);
+  return {
+    ...(extra.length ? { templateSettings: Object.freeze([...settings, ...extra]) } : {}),
+    ...(guidance ? { usage: guidance } : {}),
+  };
 }
 
 function setting(
@@ -269,15 +339,6 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
   ],
 };
 
-export function isGraphBuilderSecretFieldName(value: string): boolean {
-  const compact = value.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return (
-    SECRET_FIELD_NAMES.has(compact) ||
-    compact.endsWith('token') ||
-    SECRET_FIELD_FRAGMENTS.some((fragment) => compact.includes(fragment))
-  );
-}
-
 function assertSafePath(path: readonly string[]): void {
   if (path.length === 0 || path.some((segment) => segment.length === 0 || isGraphBuilderSecretFieldName(segment))) {
     throw new Error(`Unsafe Graph Builder setting path: ${path.join('.') || '(empty)'}`);
@@ -363,6 +424,12 @@ function validateSettingValue(descriptor: GraphBuilderSettingDescriptor, value: 
       if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
         throw new Error(`Setting "${descriptor.key}" must be a finite safe number.`);
       }
+      if (
+        (descriptor.min !== undefined && value < descriptor.min) ||
+        (descriptor.max !== undefined && value > descriptor.max)
+      ) {
+        throw new Error(`Setting "${descriptor.key}" is outside its editor range.`);
+      }
       return value;
     case 'string':
       if (typeof value !== 'string') {
@@ -422,6 +489,14 @@ function validateDescriptor(descriptor: GraphBuilderSettingDescriptor): void {
   if (isGraphBuilderSecretFieldName(descriptor.key)) {
     throw new Error(`Secret-like Graph Builder setting "${descriptor.key}" cannot be exposed.`);
   }
+  for (const key of ['min', 'max'] as const) {
+    if (Object.hasOwn(descriptor, key) && (descriptor.valueKind !== 'number' || !Number.isFinite(descriptor[key]))) {
+      throw new Error(`Invalid ${key} for Graph Builder setting "${descriptor.key}".`);
+    }
+  }
+  if (descriptor.min !== undefined && descriptor.max !== undefined && descriptor.min > descriptor.max) {
+    throw new Error(`Invalid range for Graph Builder setting "${descriptor.key}".`);
+  }
   const path = dataPath ?? [descriptor.key];
   assertSafePath(path);
   if (descriptor.valueKind === 'string-enum' && (!allowedValues || allowedValues.length === 0)) {
@@ -444,6 +519,8 @@ function freezeSettingDescriptor(descriptor: GraphBuilderSettingDescriptor): Gra
     valueKind: descriptor.valueKind,
     description: descriptor.description,
     ...(allowedValues ? { allowedValues: Object.freeze([...allowedValues]) } : {}),
+    ...(Object.hasOwn(descriptor, 'min') ? { min: descriptor.min } : {}),
+    ...(Object.hasOwn(descriptor, 'max') ? { max: descriptor.max } : {}),
     ...(dataPath ? { dataPath: Object.freeze([...dataPath]) } : {}),
     ...(projection ? { projection } : {}),
   });
@@ -882,10 +959,26 @@ function freezeEntry(entry: GraphBuilderAuthoringCatalogEntry): GraphBuilderAuth
   });
 }
 
+// Registry capabilities stay fixed. The choices for local graph references
+// come from the same draft as the ports used for this read or validation.
+function draftSettings(
+  target: string | undefined,
+  settings: readonly GraphBuilderSettingDescriptor[],
+  project: GraphBuilderAuthoringProject,
+) {
+  if (!target) return settings;
+  return settings.map((field) =>
+    field.key === target && field.valueKind === 'string-enum'
+      ? { ...field, allowedValues: Object.keys(project.graphs).sort() }
+      : field,
+  );
+}
+
 export class GraphBuilderAuthoringCatalogSnapshot {
   readonly #registry: NodeRegistration<any, any>;
   readonly #referencedProjects: Record<ProjectId, Project>;
   readonly #entries: readonly GraphBuilderAuthoringCatalogEntry[];
+  readonly #localTargets = new Map<string, string>();
   readonly #entriesByChoiceId: ReadonlyMap<string, GraphBuilderAuthoringCatalogEntry>;
   readonly #adaptersByChoiceId: ReadonlyMap<string, GraphBuilderNodeAuthoringAdapter>;
   readonly #adaptersByNodeType: ReadonlyMap<string, GraphBuilderNodeAuthoringAdapter>;
@@ -960,9 +1053,17 @@ export class GraphBuilderAuthoringCatalogSnapshot {
             editLinkedPrefabInstance: false,
           },
           settings: adapter.settings ?? [],
+          ...(!plugin && !explicitAdapter
+            ? builtInTemplateHelp(nodeType, adapter.settings ?? [], options.project)
+            : {}),
           ...(safeDefaults && Object.keys(safeDefaults).length > 0 ? { safeDefaults } : {}),
         }),
       );
+      // Explicit adapters and plugins own their own allowed values.
+      if (!plugin && !explicitAdapter) {
+        if (nodeType === 'subGraph' || nodeType === 'graphReference') this.#localTargets.set(nodeType, 'graphId');
+        if (nodeType === 'loopUntil' || nodeType === 'cron') this.#localTargets.set(nodeType, 'targetGraph');
+      }
       adaptersByChoiceId.set(authoringChoiceId, adapter);
       if (canUseRichAdapter) {
         adaptersByNodeType.set(nodeType, adapter);
@@ -1038,7 +1139,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     this.#entriesByChoiceId = new Map(entries.map((entry) => [entry.authoringChoiceId, entry]));
     this.#adaptersByChoiceId = adaptersByChoiceId;
     this.#adaptersByNodeType = adaptersByNodeType;
-    this.fingerprint = hashCanonicalGraphBuilderValue({
+    this.fingerprint = hashCanonicalGraphBuilderAuthoringValue({
       authoringPreferences: this.authoringPreferences,
       entries: entries.map(({ safeDefaults, ...entry }) => ({ ...entry, safeDefaults: safeDefaults ?? null })),
     });
@@ -1048,8 +1149,21 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     return this.#entries;
   }
 
-  getEntry(authoringChoiceId: string): GraphBuilderAuthoringCatalogEntry | undefined {
-    return this.#entriesByChoiceId.get(authoringChoiceId);
+  getEntry(
+    authoringChoiceId: string,
+    project?: GraphBuilderAuthoringProject,
+  ): GraphBuilderAuthoringCatalogEntry | undefined {
+    const entry = this.#entriesByChoiceId.get(authoringChoiceId);
+    if (!entry || !project || entry.family !== 'registered') return entry;
+    const target = this.#localTargets.get(entry.nodeType);
+    if (!target) return entry;
+    return {
+      ...entry,
+      settings: draftSettings(target, entry.settings, project),
+      ...(entry.templateSettings && {
+        templateSettings: draftSettings(target, entry.templateSettings, project),
+      }),
+    };
   }
 
   resolveAuthoringChoiceId(value: string): string | undefined {
@@ -1103,6 +1217,29 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     return this.#adaptersByNodeType.has(nodeType);
   }
 
+  /** Check declared controls without applying edits, running adapters or exposing values. */
+  invalidSettings(node: ChartNode, project?: GraphBuilderAuthoringProject): string[] {
+    const choice = this.getNodeAuthoringChoiceId(node);
+    const entry = choice && this.getEntry(choice, project);
+    if (!entry || entry.family !== 'registered' || this.#registry.getPluginFor(node.type)) return [];
+    if (!node.data || typeof node.data !== 'object' || Array.isArray(node.data)) return ['data'];
+    const invalid: string[] = [];
+    if ((node.type === 'graphInput' || node.type === 'graphOutput') && !Object.hasOwn(node.data, 'dataType'))
+      invalid.push('dataType');
+    if (node.type === 'text' && !Object.hasOwn(node.data, 'text')) invalid.push('text');
+    for (const descriptor of entry.templateSettings ?? entry.settings) {
+      const value = getPathValue(node.data, descriptor.dataPath ?? [descriptor.key]);
+      if (value === undefined || descriptor.valueKind === 'portable-json') continue;
+      if (node.type === 'code' && descriptor.valueKind === 'string-array' && typeof value === 'string') continue;
+      try {
+        validateSettingValue(descriptor, value as PortableJsonValue);
+      } catch {
+        invalid.push(descriptor.key);
+      }
+    }
+    return invalid;
+  }
+
   getDirectNodeMutationRejectionReason(baseNode: ChartNode | undefined, candidateNode: ChartNode): string | undefined {
     if (candidateNode.type === 'delegateFunctionCall') {
       const configurationChanged =
@@ -1120,8 +1257,9 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     allocatedNodeId: NodeId;
     project: GraphBuilderAuthoringProject;
     settings?: PortableJsonObject;
+    forTemplate?: boolean;
   }): ChartNode {
-    const entry = this.#entriesByChoiceId.get(input.authoringChoiceId);
+    const entry = this.getEntry(input.authoringChoiceId, input.project);
     if (!entry || !entry.capabilities.createWithDefaults) {
       throw new Error(`Unknown or unsupported authoring choice "${input.authoringChoiceId}".`);
     }
@@ -1141,9 +1279,27 @@ export class GraphBuilderAuthoringCatalogSnapshot {
       appliedId: input.allocatedNodeId,
       applyDefaultColor: this.authoringPreferences.applyDefaultNodeColors,
     });
+    // Formatting a receipt or ID must preserve interpolated text verbatim.
+    // Explicit template settings below still take precedence.
+    if (input.forTemplate && nodeType === 'text' && !this.#registry.getPluginFor(nodeType)) {
+      node.data = { ...(node.data as object), normalizeLineEndings: false };
+    }
     assertGraphBuilderAuthoringValue(node);
 
     if (input.settings && Object.keys(input.settings).length > 0) {
+      if (input.forTemplate && entry.templateSettings) {
+        const configured = applySettings(
+          node,
+          input.project,
+          {
+            ...this.#adaptersByChoiceId.get(input.authoringChoiceId),
+            settings: entry.templateSettings,
+          },
+          input.settings,
+        );
+        prepareGraphBuilderListEdits(node, configured, []);
+        return configured;
+      }
       node = this.applyNodeSettings({
         authoringChoiceId: input.authoringChoiceId,
         node,
@@ -1173,7 +1329,8 @@ export class GraphBuilderAuthoringCatalogSnapshot {
       }
       throw new Error(`Node type "${input.node.type}" has no safe settings adapter.`);
     }
-    return applySettings(input.node, input.project, adapter, input.settings);
+    const settings = draftSettings(this.#localTargets.get(input.node.type), adapter.settings ?? [], input.project);
+    return applySettings(input.node, input.project, { ...adapter, settings }, input.settings);
   }
 
   projectNodeSafeSettings(
@@ -1206,9 +1363,14 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     if (!adapter || (adapter.settings?.length ?? 0) === 0) {
       return undefined;
     }
-    return projectSettings(node, project, adapter, {
-      includeOnDemand: options.includeOnDemand ?? false,
-    });
+    return projectSettings(
+      node,
+      project,
+      { ...adapter, settings: draftSettings(this.#localTargets.get(node.type), adapter.settings ?? [], project) },
+      {
+        includeOnDemand: options.includeOnDemand ?? false,
+      },
+    );
   }
 }
 
