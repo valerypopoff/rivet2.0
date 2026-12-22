@@ -1,27 +1,27 @@
 import { atom } from 'jotai';
-import { atomWithStorage } from 'jotai/utils';
-import { createHybridStorage } from './storage.js';
+import { graphBuilderReasoningOptions } from '../features/graphBuilder/modelSelection.js';
+import { resolveAiAssistModelSettings, type AiAssistModelSelectorValue } from '../utils/aiAssistModelSettings.js';
+import { aiAssistCustomModelState, aiAssistCustomProviderBaseURLState, selectedAssistModelState } from './ai.js';
 
-const { storage } = createHybridStorage('graphBuilderAi');
+// Only the open builder overrides Settings → LLM. The picker, startup,
+// revalidation and Apply must all see the same resolved configuration.
+export const graphBuilderModelSelectionState = atom<{ model: AiAssistModelSelectorValue; reasoning: string }>();
 
-export type GraphBuilderImplementationMode = 'legacy' | 'plan-b';
-
-export function normalizeGraphBuilderImplementationMode(value: unknown): GraphBuilderImplementationMode {
-  return value === 'plan-b' ? 'plan-b' : 'legacy';
-}
-
-const storedGraphBuilderImplementationModeState = atomWithStorage<unknown>('implementationMode', 'legacy', storage);
-
-/**
- * Developer rollback seam. The value is captured at session creation and never
- * switches an in-flight session between implementations.
- */
-export const graphBuilderImplementationModeState = atom(
-  (get) => normalizeGraphBuilderImplementationMode(get(storedGraphBuilderImplementationModeState)),
-  (_get, set, value: GraphBuilderImplementationMode) => {
-    set(storedGraphBuilderImplementationModeState, value);
-  },
-);
+export const graphBuilderModelState = atom((get) => {
+  const selection = get(graphBuilderModelSelectionState);
+  const selectedModel = selection?.model ?? get(selectedAssistModelState);
+  const model = resolveAiAssistModelSettings({
+    selectedModel,
+    customModel: get(aiAssistCustomModelState),
+    customProviderBaseURL: get(aiAssistCustomProviderBaseURLState),
+  });
+  const options = graphBuilderReasoningOptions(model);
+  const reasoning = options.find((option) => option.value === selection?.reasoning) ?? options[0]!;
+  const assistModel = reasoning.settings
+    ? { ...model, reasoning: reasoning.settings, displayName: `${model.displayName} · ${reasoning.label}` }
+    : model;
+  return { selectedModel, options, reasoning, assistModel };
+});
 
 /** Advisory only; canonical authoring fingerprints remain the CAS authority. */
 export const graphBuilderEditorRevisionState = atom(0);

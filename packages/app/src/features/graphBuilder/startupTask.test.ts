@@ -1,30 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { waitForGraphBuilderStartupTask } from './startupTask.js';
 
-test('startup wait returns promptly when an injected task ignores cancellation', async () => {
-  const abortController = new AbortController();
-  const neverSettles = new Promise<never>(() => undefined);
-  const waiting = waitForGraphBuilderStartupTask(neverSettles, abortController.signal);
+test('startup releases an abandoned task and observes its late rejection, even when already canceled', async () => {
+  for (const alreadyCanceled of [false, true]) {
+    const controller = new AbortController();
+    if (alreadyCanceled) controller.abort();
+    const task = Promise.withResolvers<never>();
+    const waiting = waitForGraphBuilderStartupTask(task.promise, controller.signal);
+    if (!alreadyCanceled) controller.abort();
+    assert.deepEqual(await waiting, { status: 'aborted' });
 
-  abortController.abort();
-
-  assert.deepEqual(await waiting, { status: 'aborted' });
-});
-
-test('startup wait observes a late rejection after cancellation', async () => {
-  const abortController = new AbortController();
-  let rejectTask: (error: unknown) => void = () => undefined;
-  const task = new Promise<never>((_resolve, reject) => {
-    rejectTask = reject;
-  });
-  const waiting = waitForGraphBuilderStartupTask(task, abortController.signal);
-
-  abortController.abort();
-  assert.deepEqual(await waiting, { status: 'aborted' });
-
-  rejectTask(new Error('late provider failure'));
-  await Promise.resolve();
+    task.reject(new Error('late provider failure'));
+    await setImmediate();
+  }
 });
 
 test('startup wait preserves successful values and task failures before cancellation', async () => {

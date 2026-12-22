@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { deserializeProject, getChatV2SystemTokenPricing, resolveProcessSettings } from '@valerypopoff/rivet2-core';
@@ -5,22 +6,24 @@ import {
   resolveAiAssistModelSettings,
   type ResolvedAiAssistModelSettings,
 } from '../../src/utils/aiAssistModelSettings.js';
-import { createBundledLegacyGraphBuilderAgentExecutor } from '../../src/features/graphBuilder/legacyGraphCreatorAgentExecutor.js';
 import {
   createGraphBuilderPolicyRunner,
   GRAPH_BUILDER_POLICY_VERSION,
   validateGraphBuilderPolicySetup,
 } from '../../src/features/graphBuilder/policyRunner.js';
 import {
-  checkedGraphBuilderDevelopmentFixtures as suite,
+  checkedGraphBuilderDevelopmentFixtures as publicSuite,
+  checkedGraphBuilderHiddenHoldoutContract as contract,
+  parseGraphBuilderDevelopmentFixtureSet,
   checkedGraphBuilderEvaluationPolicy as policy,
-  createHardenedLegacyGraphBuilderEvaluationAdapter,
-  createPlanBGraphBuilderEvaluationAdapter,
-  runGraphBuilderDevelopmentComparison,
+  createGraphBuilderEvaluationAdapter,
+  runGraphBuilderDevelopmentEvaluation,
+  evaluateGraphBuilderCohortThreshold,
   selectGraphBuilderEvaluationFixtures,
   summarizeGraphBuilderProviderAttempts,
   type GraphBuilderDevelopmentEvaluationRun,
 } from '../../src/features/graphBuilder/evaluation/index.js';
+import { graphBuilderReasoningOptions } from '../../src/features/graphBuilder/modelSelection.js';
 import { ProviderTrials } from './providerTrials.js';
 
 export class EvaluationInputError extends Error {}
@@ -58,6 +61,30 @@ function selectModel(model: string, baseURL?: string): ResolvedAiAssistModelSett
   });
 }
 
+// A private suite is a single sealed fixture manifest. Keep its paths,
+// fixture IDs and validation errors out of public CLI output.
+function loadHoldout() {
+  try {
+    const path =
+      process.env.RIVET_GRAPH_BUILDER_HOLDOUT ??
+      new URL('../../../../.data/graph-builder/holdout-v1.json', import.meta.url);
+    const source = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n');
+    if ('sha256:' + createHash('sha256').update(source).digest('hex') !== contract.protectedManifestSha256)
+      throw new Error();
+    const suite = parseGraphBuilderDevelopmentFixtureSet(JSON.parse(source));
+    if (
+      suite.fixtureSetVersion !== contract.suiteVersion ||
+      suite.fixtures.some((f) => publicSuite.fixtures.some((p) => p.id === f.id || p.request === f.request))
+    )
+      throw new Error();
+    return suite;
+  } catch {
+    throw new EvaluationInputError(
+      'Protected evaluation suite is missing, invalid or does not match the pinned digest. Check RIVET_GRAPH_BUILDER_HOLDOUT.',
+    );
+  }
+}
+
 function parseOptions(args: string[]) {
   const { values, tokens } = parseArgs({
     args,
@@ -65,6 +92,8 @@ function parseOptions(args: string[]) {
     options: {
       live: { type: 'boolean' },
       model: { type: 'string' },
+      reasoning: { type: 'string' },
+      holdout: { type: 'boolean' },
       'base-url': { type: 'string' },
       fixture: { type: 'string', multiple: true },
       trials: { type: 'string' },
@@ -79,7 +108,16 @@ function parseOptions(args: string[]) {
   }
   if (values.model === undefined && values['base-url'] !== undefined)
     throw new EvaluationInputError('A custom provider URL requires a model.');
-  const model = values.model === undefined ? undefined : selectModel(values.model, values['base-url']);
+  const selected = values.model === undefined ? undefined : selectModel(values.model, values['base-url']);
+  const effort = values.reasoning ?? 'default';
+  const choice =
+    selected && graphBuilderReasoningOptions(selected).find((option) => (option.value || 'default') === effort);
+  if (values.reasoning !== undefined && !choice)
+    throw new EvaluationInputError('Choose --model and a supported --reasoning level for that model.');
+  const model = selected && choice?.settings ? { ...selected, reasoning: choice.settings } : selected;
+  if (values.holdout && (values.fixture || values.trials !== undefined))
+    throw new EvaluationInputError('The protected evaluation must run all tasks and trials.');
+  const suite = values.holdout ? loadHoldout() : publicSuite;
   const trials =
     values.trials === undefined
       ? policy.trials.nondeterministicProviderAttemptsPerFixture
@@ -102,17 +140,24 @@ function parseOptions(args: string[]) {
     provider: model?.provider ?? null,
     model: model?.model ?? null,
     pricingAvailable: model ? !!getChatV2SystemTokenPricing(model.provider, model.model) : null,
-    fixtureIds,
+    reasoning: effort,
+    holdout: !!values.holdout,
+    fixtureIds: values.holdout ? [] : fixtureIds,
     trialsPerFixture: trials,
-    totalTrials: 2 * fixtureIds.length * trials,
+    totalTrials: fixtureIds.length * trials,
     maxCalls: maxCalls ?? null,
   };
   if (!values.live) return { live: false as const, plan, model };
   if (!model || !maxCalls) throw new EvaluationInputError('Live evaluation requires --model and --max-calls.');
-  return { live: true as const, plan, model, maxCalls };
+  return { live: true as const, plan, model, maxCalls, suite, fixtureIds };
 }
 
-function summarizeRun(run: GraphBuilderDevelopmentEvaluationRun, trials: ProviderTrials) {
+function summarizeRun(
+  run: GraphBuilderDevelopmentEvaluationRun,
+  trials: ProviderTrials,
+  fixtures: typeof publicSuite.fixtures,
+) {
+  const assisted = new Set(fixtures.filter((fixture) => fixture.localExamples).map((fixture) => fixture.id));
   const cases = run.observations.map((observation, index) => {
     const score = run.scores[index]!;
     const {
@@ -133,9 +178,26 @@ function summarizeRun(run: GraphBuilderDevelopmentEvaluationRun, trials: Provide
       changesMatched,
       answerMatched,
       exampleResults,
+      // Only host-owned categories belong in the public report.
+      reviewReasons: observation.diagnostics
+        .map((d) => d.code)
+        .filter((code) =>
+          ['layout-unmeasured', 'layout-obstruction', 'design-complexity', 'design-duplicate'].includes(code),
+        ),
+      missedInteraction: observation.diagnostics.find((d) =>
+        [
+          'expected-answer',
+          'expected-refine',
+          'initial-draft-failed',
+          'refinement-failed',
+          'local-examples-unverified',
+        ].includes(d.code),
+      )?.code,
       verdict: score.verdict,
       successful: score.successfulFixture,
       structuralScore: score.structuralScore,
+      readability: score.readability,
+      maintainability: score.maintainability,
       breakdown: score.breakdown,
       failedGates: Object.entries(score.gates)
         .filter(([, gate]) => gate.required && !gate.passed)
@@ -145,13 +207,25 @@ function summarizeRun(run: GraphBuilderDevelopmentEvaluationRun, trials: Provide
     };
   });
   return {
-    slot: run.resultSlot,
     successfulTrials: cases.filter((c) => c.successful).length,
     unverifiedTrials: cases.filter((c) => c.verdict === 'unverified').length,
     failedTrials: cases.filter((c) => c.verdict === 'failed').length,
     totalTrialDurationMs: cases.reduce((total, c) => total + c.durationMs, 0),
     provider: summarizeGraphBuilderProviderAttempts(cases.flatMap((c) => c.providerAttempts)),
-    cohorts: run.aggregates[run.resultSlot],
+    cohorts: run.aggregates,
+    tasks: [...Map.groupBy(cases, (c) => c.fixtureId)].map(([fixtureId, trials]) => ({
+      fixtureId,
+      trials: trials.length,
+      generation: assisted.has(fixtureId) ? 'example-assisted' : 'editor',
+      behaviorPassed: trials[0]!.exampleResults.length
+        ? trials.filter((t) => t.exampleResults.every((result) => result === 'passed')).length
+        : null,
+      examplesPerTrial: trials[0]!.exampleResults.length,
+      designWarnings: trials.filter((t) => t.maintainability === 'review').length,
+      layoutWarnings: trials.filter((t) => t.readability === 'review').length,
+      passed: trials.filter((t) => t.successful).length,
+      consistent: trials.length > 1 ? trials.every((t) => t.successful) : null,
+    })),
     cases,
   };
 }
@@ -163,12 +237,12 @@ const credentialKeys = {
   custom: 'customAiApiKey',
 } as const;
 
-// The SDK reads the process-wide fetch function. Only one comparison may
+// The SDK reads the process-wide fetch function. Only one evaluation may
 // own it at a time, even when called directly from a test or another script.
-let comparisonActive = false;
+let evaluationActive = false;
 
 // Node command only. The caller supplies the transport so tests run the same
-// policies and provider SDKs with a completely local HTTP response fixture.
+// policy and provider SDKs with a completely local HTTP response fixture.
 export async function runGraphBuilderEvaluationCommand(
   args: string[],
   options: {
@@ -179,8 +253,8 @@ export async function runGraphBuilderEvaluationCommand(
 ) {
   const config = parseOptions(args);
   const { plan } = config;
-  if (config.live && comparisonActive)
-    throw new EvaluationInputError('A comparison is already running in this process.');
+  if (config.live && evaluationActive)
+    throw new EvaluationInputError('An evaluation is already running in this process.');
   const policySource = readFileSync(
     new URL('../../graphs/graph-builder-policy.rivet-project', import.meta.url),
     'utf8',
@@ -192,53 +266,60 @@ export async function runGraphBuilderEvaluationCommand(
     throw new EvaluationInputError('The Transactional policy or model configuration is invalid.');
   }
   if (!config.live) return { status: 'dry-run' as const, plan };
-  const { model, maxCalls } = config;
+  const { model, maxCalls, suite, fixtureIds } = config;
   const apiKey = options.getKey()?.trim();
   if (!apiKey) throw new EvaluationInputError('Set RIVET_GRAPH_BUILDER_EVAL_API_KEY for the selected provider.');
   const runtimeSettings = resolveProcessSettings({ [credentialKeys[model.provider]]: apiKey });
   const trials = new ProviderTrials(model, maxCalls, options.send, options.signal);
   const settings = { assistModel: model, runtimeSettings, onChatV2CallFinished: trials.onCallFinished };
-  const projectSource = readFileSync(new URL('../../graphs/graph-creator.rivet-project', import.meta.url), 'utf8');
   const runner = createGraphBuilderPolicyRunner({ loadPolicyProject: async () => project });
-  const legacy = createHardenedLegacyGraphBuilderEvaluationAdapter({
-    createTrialCollector: trials.createTrialCollector,
-    executeAgent: createBundledLegacyGraphBuilderAgentExecutor({ ...settings, projectSource }),
-  });
-  const planB = createPlanBGraphBuilderEvaluationAdapter({
+  const adapter = createGraphBuilderEvaluationAdapter({
     createTrialCollector: trials.createTrialCollector,
     executePolicy: (turn, { abortSignal, reportActivity }) => {
-      if (turn.phase === 'repairing') trials.recordRepair(turn.diagnostics.at(-1)?.ruleId);
+      if (turn.phase === 'repairing')
+        trials.recordRepair(
+          turn.diagnostics.find((d) => d.ruleId.startsWith('example-') && d.severity === 'error')?.ruleId ??
+            turn.diagnostics.at(-1)?.ruleId,
+        );
       return runner.execute(turn, { ...settings, abortSignal, onActivity: reportActivity });
     },
   });
 
   const original = globalThis.fetch;
-  comparisonActive = true;
+  evaluationActive = true;
   globalThis.fetch = trials.fetch;
   try {
-    const result = await runGraphBuilderDevelopmentComparison({
-      hardenedLegacyAdapter: trials.wrap(legacy),
-      planBAdapter: trials.wrap(planB),
-      fixtureIds: plan.fixtureIds,
+    const result = await runGraphBuilderDevelopmentEvaluation({
+      adapter: trials.wrap(adapter),
+      fixtureSet: suite,
+      fixtureIds,
       trialsPerFixture: plan.trialsPerFixture,
       signal: trials.signal,
     });
     // Never serialize the harness observations, which can include generated graphs.
     const completeSuite =
-      plan.fixtureIds.length === suite.fixtures.length &&
+      fixtureIds.length === suite.fixtures.length &&
       plan.trialsPerFixture === policy.trials.nondeterministicProviderAttemptsPerFixture;
+    const summary = summarizeRun(result, trials, suite.fixtures);
     return {
       status: 'completed' as const,
       plan,
-      hardenedLegacy: summarizeRun(result.hardenedLegacy, trials),
-      transactional: summarizeRun(result.planB, trials),
-      thresholds: completeSuite ? result.thresholds : null,
+      ...summary,
+      ...(plan.holdout && { cases: [], tasks: [] }),
+      thresholds: completeSuite
+        ? Object.fromEntries(
+            Object.entries(result.aggregates).map(([cohort, candidate]) => [
+              cohort,
+              evaluateGraphBuilderCohortThreshold({ candidate, policy }),
+            ]),
+          )
+        : null,
     };
   } catch (error) {
     if (!trials.stopped) throw error;
-    return { status: 'stopped' as const, plan, reason: trials.stopped, attempts: trials.attempts };
+    return { status: 'stopped' as const, plan, reason: trials.stopped, attempts: plan.holdout ? [] : trials.attempts };
   } finally {
     globalThis.fetch = original;
-    comparisonActive = false;
+    evaluationActive = false;
   }
 }

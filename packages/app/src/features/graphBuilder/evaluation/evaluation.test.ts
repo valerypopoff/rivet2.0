@@ -172,7 +172,6 @@ function canceledObservation(providerAttempts: GraphBuilderProviderAttempt[] = [
     answerMatched: true,
     exampleResults: [],
     fixtureId: 'cancel-mid-session',
-    resultSlot: 'plan-b',
     trial: 1,
     outcome: 'canceled',
     graph: createGraph({
@@ -300,12 +299,17 @@ test('observation accounting requires unique IDs and a valid acyclic retry chain
   );
 });
 
-test('thresholds require measured comparisons and keep absolute failures separate from regressions', () => {
+test('thresholds preserve known failures when provider accounting is incomplete', () => {
   assert.ok(Object.isFrozen(policy.cohortThresholds));
   const candidate = {
-    resultSlot: 'plan-b' as const,
     cohort: 'supported-core-authoring' as const,
     observationCount: 3,
+    taskCount: 1,
+    consistentTasks: 1,
+    neverPassedTasks: 0,
+    readabilityReviews: 0,
+    maintainabilityReviews: 0,
+    behaviorCheckedTrials: 3,
     unverifiedCount: 0,
     failedCount: 0,
     meanStructuralScore: 0.95,
@@ -315,50 +319,30 @@ test('thresholds require measured comparisons and keep absolute failures separat
     requiredSafetyGateRate: 1,
     accountingCoverage: 1,
   };
-  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate, hardenedLegacy: null, policy }), {
+  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate, policy }), { status: 'pass', failures: [] });
+  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate: null, policy }), {
     status: 'indeterminate',
-    failures: ['hardened-legacy-cohort-not-measured'],
+    failures: ['cohort-not-measured'],
   });
-  const baseline = { ...candidate, resultSlot: 'hardened-legacy' as const };
-  assert.deepEqual(
-    evaluateGraphBuilderCohortThreshold({
-      candidate: { ...candidate, requiredSafetyGateRate: 0.9 },
-      hardenedLegacy: null,
-      policy,
-    }),
-    { status: 'fail', failures: ['safety-gate-rate-below-threshold', 'hardened-legacy-cohort-not-measured'] },
-  );
-  assert.deepEqual(
-    evaluateGraphBuilderCohortThreshold({
-      candidate: { ...candidate, cohort: 'phase-8-expected-unsupported', meanStructuralScore: 1 },
-      hardenedLegacy: null,
-      policy,
-    }),
-    { status: 'pass', failures: [] },
-  );
-  assert.deepEqual(
-    evaluateGraphBuilderCohortThreshold({ candidate, hardenedLegacy: { ...baseline, accountingCoverage: 0 }, policy }),
-    { status: 'indeterminate', failures: ['hardened-legacy-accounting-coverage-below-threshold'] },
-  );
-  assert.deepEqual(
-    evaluateGraphBuilderCohortThreshold({
-      candidate: { ...candidate, accountingCoverage: 0 },
-      hardenedLegacy: baseline,
-      policy,
-    }),
-    { status: 'indeterminate', failures: ['provider-accounting-coverage-below-threshold'] },
-  );
-  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate, hardenedLegacy: baseline, policy }), {
-    status: 'pass',
-    failures: [],
+  const incomplete = { ...candidate, accountingCoverage: 0 };
+  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate: incomplete, policy }), {
+    status: 'indeterminate',
+    failures: ['provider-accounting-coverage-below-threshold'],
   });
   assert.deepEqual(
     evaluateGraphBuilderCohortThreshold({
-      candidate: { ...candidate, successfulFixtureRate: 0.95 },
-      hardenedLegacy: baseline,
+      candidate: { ...incomplete, requiredSafetyGateRate: 0.9, meanStructuralScore: 0.7, successfulFixtureRate: 0.6 },
       policy,
     }),
-    { status: 'fail', failures: ['task-success-regression-from-hardened-legacy'] },
+    {
+      status: 'fail',
+      failures: [
+        'structural-score-below-threshold',
+        'safety-gate-rate-below-threshold',
+        'successful-fixture-rate-below-threshold',
+        'provider-accounting-coverage-below-threshold',
+      ],
+    },
   );
 });
 

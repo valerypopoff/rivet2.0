@@ -4,6 +4,7 @@ import {
   NodeRegistration,
   registerBuiltInNodes,
   type ChartNode,
+  type DataId,
   type GraphId,
   type NodeId,
   type ProjectId,
@@ -11,8 +12,12 @@ import {
 import type { GraphBuilderAuthoringProject, GraphBuilderReadResult } from '../../domain/graphBuilder/index.js';
 import { createGraphBuilderAuthoringCatalog, type GraphBuilderSettingDescriptor } from './authoringCatalog.js';
 import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
-import { createGraphBuilderReadExecutor } from './readExecutor.js';
-import { createVirtualGraphWorkspace, getVirtualGraphDocumentPath } from './virtualGraphWorkspace.js';
+import { createGraphBuilderReadExecutor, type GraphBuilderReadExecutorOptions } from './readExecutor.js';
+import {
+  createVirtualGraphWorkspace,
+  getVirtualGraphDocumentPath,
+  type VirtualGraphDocumentRead,
+} from './virtualGraphWorkspace.js';
 
 const activeGraphId = 'main' as GraphId;
 
@@ -33,6 +38,12 @@ function createProject(): GraphBuilderAuthoringProject {
       title: 'Read executor workspace test',
       description: '',
       mainGraphId: activeGraphId,
+      knowledgeStores: {
+        books: { displayName: 'Books', provider: 'test', config: { apiKey: 'must-not-leak' } },
+      },
+      mcpServer: {
+        mcpServers: { local: { command: 'secret-command', env: { PASSWORD: 'must-not-leak' } } },
+      },
     },
     graphs: {
       [activeGraphId]: {
@@ -58,7 +69,11 @@ function createProject(): GraphBuilderAuthoringProject {
   };
 }
 
-function createHarness() {
+function createHarness(
+  options: Partial<
+    Pick<GraphBuilderReadExecutorOptions, 'getDraftRevision' | 'getDiagnostics' | 'projectDataManifest'>
+  > = {},
+) {
   const project = createProject();
   const registry = registerBuiltInNodes(new NodeRegistration());
   const catalog = createGraphBuilderAuthoringCatalog({
@@ -75,18 +90,17 @@ function createHarness() {
   const workspace = createVirtualGraphWorkspace({ project });
   const executor = createGraphBuilderReadExecutor({
     activeGraphId,
-    projectDataContext: { manifest: [] },
     catalog,
     semantics,
     getDraft: () => workspace.getDraft(),
     getDraftRevision: () => workspace.getDraftRevision(),
     getDiagnostics: () => [],
-    getDraftDelta: () => undefined,
     readVirtualDocument: ({ path, startLine, lineCount, startOffset }) =>
       workspace.readDocument(path, startLine, lineCount, startOffset),
+    ...options,
   });
 
-  return { executor, project, workspace, catalog };
+  return { executor, workspace, catalog };
 }
 
 async function execute(
@@ -103,6 +117,58 @@ async function execute(
   });
 }
 
+test('resource reads return the public descriptors without credentials, commands or environment variables', async () => {
+  const harness = createHarness({
+    projectDataManifest: [
+      { id: 'dataset' as DataId, digest: 'sha256:test', metadata: { title: 'Dataset', apiKey: 'hidden' } },
+    ],
+  });
+  const result = await execute(harness, {
+    type: 'list-project-resources',
+    kinds: ['data', 'knowledge-store', 'mcp-server'],
+    limit: 20,
+  });
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(structuredClone(result.payload), {
+    resources: [
+      { kind: 'data', id: 'dataset', displayName: 'Dataset', digest: 'sha256:test' },
+      { kind: 'knowledge-store', id: 'books', displayName: 'Books', provider: 'test' },
+      { kind: 'mcp-server', id: 'local', displayName: 'local', disabled: false },
+    ],
+  });
+});
+
+test('revision changes before or during a read discard its payload and cancellation stops the read', async () => {
+  let revision = 0;
+  const harness = createHarness({
+    getDraftRevision: () => revision,
+    getDiagnostics: () => {
+      revision++;
+      return [];
+    },
+  });
+  const request = { type: 'get-diagnostics' } as const;
+  // The first read advances the draft while running. The same snapshot is stale on the second read.
+  for (const stage of ['during', 'before']) {
+    const result = await execute(harness, request);
+    assert.equal(result.status, 'failed', stage);
+    assert.equal(result.error.code, 'stale-read-context', stage);
+    assert.equal(revision, 1, stage);
+  }
+
+  await assert.rejects(
+    harness.executor.execute(request, {
+      requestId: 'canceled',
+      requestIndex: 0,
+      observedDraftRevision: revision,
+      draft: harness.workspace.getDraft(),
+      abortSignal: AbortSignal.abort(new Error('read canceled')),
+    }),
+    /read canceled/,
+  );
+  assert.equal(revision, 1);
+});
+
 test('read-virtual-document exposes complete source text through bounded windows without exposing host secrets', async () => {
   const harness = createHarness();
   const path = getVirtualGraphDocumentPath(activeGraphId);
@@ -114,22 +180,7 @@ test('read-virtual-document exposes complete source text through bounded windows
   });
 
   assert.equal(result.status, 'ok');
-  if (result.status !== 'ok') {
-    return;
-  }
-  const payload = result.payload as {
-    contents: string;
-    draftRevision: number;
-    endOffset: number;
-    graphId: string;
-    lineCount: number;
-    path: string;
-    startOffset: number;
-    startLine: number;
-    totalLength: number;
-    totalLineCount: number;
-    truncated: boolean;
-  };
+  const payload = result.payload as VirtualGraphDocumentRead;
   assert.equal(payload.path, path);
   assert.equal(payload.graphId, activeGraphId);
   assert.equal(payload.draftRevision, 0);
@@ -152,10 +203,9 @@ test('read-virtual-document exposes complete source text through bounded windows
     1,
   );
   assert.equal(continuation.status, 'ok');
-  assert.equal(
-    continuation.status === 'ok' ? (continuation.payload as { startOffset: number }).startOffset : undefined,
-    continuationOffset,
-  );
+  const rest = continuation.payload as VirtualGraphDocumentRead;
+  assert.equal(rest.startOffset, continuationOffset);
+  assert.equal(rest.contents, payload.contents.slice(continuationOffset));
 
   const unknown = await execute(
     harness,
@@ -259,7 +309,7 @@ test('configured templates use editor options, runtime constraints and the confi
   assert.equal(harness.workspace.getDraftRevision(), 0);
 });
 
-test('template controls validate enum and numeric choices without expanding existing-node or secret access', async () => {
+test('template controls validate enum and numeric choices without exposing secrets', async () => {
   const harness = createHarness();
   const [compare] = await templates(harness, ['registered:compare'], { comparisonFunction: '<=' });
   assert.ok(compare!.spec.settings.find(({ key }) => key === 'comparisonFunction')?.allowedValues?.includes('<='));
@@ -280,5 +330,4 @@ test('template controls validate enum and numeric choices without expanding exis
     assert.equal(rejected!.status, 'unsupported');
     assert.equal(rejected!.node, undefined);
   }
-  assert.equal(harness.catalog.getEntry('registered:compare')!.capabilities.inspectSafeProjection, false);
 });

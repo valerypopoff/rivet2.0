@@ -1,36 +1,24 @@
 import {
-  NODE_PREFAB_INSTANCE_TYPE,
-  resolveNodePrefabInstance,
   type ChartNode,
   type GraphId,
   type NodeId,
   type NodeInputDefinition,
   type NodeOutputDefinition,
-  type Project,
 } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import {
-  GRAPH_BUILDER_PROTOCOL_VERSION,
   compareGraphBuilderStrings,
-  parseGraphBuilderProjection,
   parseGraphBuilderReadResult,
   parsePortableJson,
   type GraphBuilderAuthoringProject,
-  type GraphBuilderProjectDataContext,
-  type GraphBuilderProjection,
   type GraphBuilderReadRequest,
   type GraphBuilderReadResult,
   type GraphDiagnostic,
-  type GraphDraftDelta,
   type PortableJsonObject,
   type PortableJsonValue,
 } from '../../domain/graphBuilder/index.js';
-import type {
-  GraphBuilderAuthoringCatalogEntry,
-  GraphBuilderAuthoringCatalogSnapshot,
-  GraphBuilderSafeSettingOmission,
-  GraphBuilderSafeSettingsProjection,
-} from './authoringCatalog.js';
+import type { GraphBuilderAuthoringCatalogEntry, GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
+import type { GraphBuilderProjectDataManifestEntry } from './editorSnapshot.js';
 import type { GraphBuilderDocumentAccess } from './editScope.js';
 import {
   getVirtualGraphDocumentPath,
@@ -39,7 +27,6 @@ import {
 } from './virtualGraphWorkspace.js';
 import type { AppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 
-const SUPPORTED_INSPECTION_FIELDS = new Set(['connections', 'envelope', 'identity', 'ports', 'settings']);
 const SUPPORTED_RESOURCE_KINDS = new Set([
   'data',
   'graph',
@@ -54,13 +41,12 @@ const MAX_PROJECTED_TEXT = 2_000;
 
 export type GraphBuilderReadExecutorOptions = {
   activeGraphId: GraphId;
-  projectDataContext: GraphBuilderProjectDataContext;
+  projectDataManifest?: readonly GraphBuilderProjectDataManifestEntry[];
   catalog: GraphBuilderAuthoringCatalogSnapshot;
   semantics: AppGraphBuilderAuthoringSemantics;
   getDraft: () => GraphBuilderAuthoringProject;
   getDraftRevision: () => number;
   getDiagnostics: () => readonly GraphDiagnostic[];
-  getDraftDelta: () => GraphDraftDelta | undefined;
   nodeResources?(): PortableJsonObject[];
   graphAccess?(id: GraphId): GraphBuilderDocumentAccess;
   readVirtualDocument?(input: {
@@ -69,11 +55,6 @@ export type GraphBuilderReadExecutorOptions = {
     lineCount?: number;
     startOffset?: number;
   }): PortableJsonValue;
-};
-
-export type ExecuteGraphBuilderReadBatchOptions = {
-  createRequestId: (requestIndex: number) => string;
-  abortSignal?: AbortSignal;
 };
 
 export type ExecuteGraphBuilderReadContext = {
@@ -147,36 +128,6 @@ function portablePayload(value: unknown): PortableJsonValue {
   });
 }
 
-function deriveRunMode(node: ChartNode): string {
-  if (node.disabled) {
-    return 'disabled';
-  }
-  if (node.isConditional && node.isSplitRun) {
-    return node.isSplitSequential ? 'conditional-sequential-split' : 'conditional-parallel-split';
-  }
-  if (node.isConditional) {
-    return 'conditional';
-  }
-  if (node.isSplitRun) {
-    return node.isSplitSequential ? 'sequential-split' : 'parallel-split';
-  }
-  return 'once';
-}
-
-function connectionProjection(connection: {
-  outputNodeId: NodeId;
-  outputId: string;
-  inputNodeId: NodeId;
-  inputId: string;
-}) {
-  return {
-    outputNodeId: connection.outputNodeId,
-    outputId: connection.outputId,
-    inputNodeId: connection.inputNodeId,
-    inputId: connection.inputId,
-  };
-}
-
 function portableDataType(dataType: string | readonly string[]): string | string[] {
   return typeof dataType === 'string' ? dataType : [...dataType];
 }
@@ -211,93 +162,6 @@ function omitUndefinedObjectProperties(value: unknown): unknown {
       child === undefined ? [] : [[key, omitUndefinedObjectProperties(child)]],
     ),
   );
-}
-
-function projectSafeSettings(
-  node: ChartNode,
-  project: GraphBuilderAuthoringProject,
-  catalog: GraphBuilderAuthoringCatalogSnapshot,
-  options: { includeOnDemand?: boolean } = {},
-): PortableJsonObject | undefined {
-  const projection = projectSafeSettingsDetailed(node, project, catalog, options);
-  if (!projection) {
-    return undefined;
-  }
-  return Object.keys(projection.safeSettings).length > 0 ? projection.safeSettings : undefined;
-}
-
-function projectSafeSettingsDetailed(
-  node: ChartNode,
-  project: GraphBuilderAuthoringProject,
-  catalog: GraphBuilderAuthoringCatalogSnapshot,
-  options: { includeOnDemand?: boolean } = {},
-): GraphBuilderSafeSettingsProjection | undefined {
-  if (node.type !== NODE_PREFAB_INSTANCE_TYPE) {
-    return catalog.projectNodeSafeSettingsDetailed(node, project, options);
-  }
-
-  const prefabId = (node.data as { prefabId?: unknown } | undefined)?.prefabId;
-  const resolved = resolveNodePrefabInstance(project as Project, node);
-  if (resolved.type === NODE_PREFAB_INSTANCE_TYPE) {
-    return {
-      safeSettings: typeof prefabId === 'string' ? { prefabId, sourceStatus: 'missing' } : { sourceStatus: 'missing' },
-      omittedSettings: [],
-    };
-  }
-
-  const sourceProjection = catalog.projectNodeSafeSettingsDetailed(resolved, project, options);
-  const sourceSettings = sourceProjection?.safeSettings;
-  const omittedSettings: GraphBuilderSafeSettingOmission[] =
-    sourceProjection?.omittedSettings.map((omission) => ({
-      key: `sourceSettings.${omission.key}`,
-      reason: omission.reason,
-    })) ?? [];
-  return {
-    safeSettings: {
-      ...(typeof prefabId === 'string' ? { prefabId } : {}),
-      sourceType: resolved.type,
-      ...(sourceSettings && Object.keys(sourceSettings).length > 0 ? { sourceSettings } : {}),
-    },
-    omittedSettings,
-  };
-}
-
-export function buildGraphBuilderProjection(input: {
-  project: GraphBuilderAuthoringProject;
-  activeGraphId: GraphId;
-  draftRevision: number;
-  catalog: GraphBuilderAuthoringCatalogSnapshot;
-  diagnostics: readonly GraphDiagnostic[];
-  delta?: GraphDraftDelta;
-}): GraphBuilderProjection {
-  const graph = Object.hasOwn(input.project.graphs, input.activeGraphId)
-    ? input.project.graphs[input.activeGraphId]
-    : undefined;
-  if (!graph) {
-    throw new Error(`Cannot project missing active graph "${input.activeGraphId}".`);
-  }
-
-  return parseGraphBuilderProjection({
-    protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-    projectId: input.project.metadata.id,
-    graphId: input.activeGraphId,
-    draftRevision: input.draftRevision,
-    nodes: graph.nodes.map((node) => {
-      const safeSettings = projectSafeSettings(node, input.project, input.catalog);
-      const authoringChoiceId = input.catalog.getNodeAuthoringChoiceId(node);
-      return {
-        nodeId: node.id,
-        type: node.type,
-        ...(authoringChoiceId ? { authoringChoiceId } : {}),
-        title: truncate(node.title),
-        runMode: deriveRunMode(node),
-        ...(safeSettings ? { safeSettings } : {}),
-      };
-    }),
-    connections: graph.connections.map(connectionProjection),
-    diagnostics: [...input.diagnostics].slice(0, 256),
-    ...(input.delta ? { delta: input.delta } : {}),
-  });
 }
 
 export class GraphBuilderReadExecutor {
@@ -368,32 +232,9 @@ export class GraphBuilderReadExecutor {
     }
   }
 
-  async executeBatch(
-    requests: readonly GraphBuilderReadRequest[],
-    options: ExecuteGraphBuilderReadBatchOptions,
-  ): Promise<GraphBuilderReadResult[]> {
-    const observedDraftRevision = this.#options.getDraftRevision();
-    const draft = this.#options.getDraft();
-    const abortSignal = options.abortSignal ?? new AbortController().signal;
-
-    const pending = requests.map((request, requestIndex) =>
-      this.execute(request, {
-        requestId: options.createRequestId(requestIndex),
-        requestIndex,
-        observedDraftRevision,
-        draft,
-        abortSignal,
-      }),
-    );
-
-    // Promise.all retains request order even if a future asynchronous read
-    // adapter completes out of order.
-    return Promise.all(pending);
-  }
-
   /** Reuse normal template validation and port resolution without sending the full editor spec. */
   getStarterTemplates(nodeTypes: readonly string[]): PortableJsonObject[] {
-    const descriptions = this.#describeNodes(this.#options.getDraft(), {
+    const descriptions = this.#describeTemplates(this.#options.getDraft(), {
       type: 'get-node-templates',
       authoringChoiceIds: nodeTypes.map((type) => `registered:${type}`),
     });
@@ -411,10 +252,8 @@ export class GraphBuilderReadExecutor {
     switch (request.type) {
       case 'search-node-types':
         return this.#searchNodeTypes(request.queries, request.limit);
-      case 'get-node-specs':
-        return { specs: this.#describeNodes(draft, request) };
       case 'get-node-templates':
-        return { templates: this.#describeNodes(draft, request) };
+        return { templates: this.#describeTemplates(draft, request) };
       case 'read-virtual-document':
         if (!this.#options.readVirtualDocument) {
           throw new UnsupportedGraphBuilderReadError(
@@ -428,19 +267,6 @@ export class GraphBuilderReadExecutor {
           ...(request.lineCount === undefined ? {} : { lineCount: request.lineCount }),
           ...(request.startOffset === undefined ? {} : { startOffset: request.startOffset }),
         });
-      case 'inspect-draft':
-        return this.#inspectDraft(draft, request.nodeIds, request.fields);
-      case 'inspect-draft-diff':
-        return (
-          this.#options.getDraftDelta() ?? {
-            graphId: this.#options.activeGraphId,
-            addedNodes: [],
-            removedNodes: [],
-            updatedNodes: [],
-            addedConnections: [],
-            removedConnections: [],
-          }
-        );
       case 'get-diagnostics':
         return this.#options.getDiagnostics().slice(0, 32);
       case 'list-project-resources':
@@ -474,21 +300,17 @@ export class GraphBuilderReadExecutor {
         nodeType: entry.nodeType,
         displayName: truncate(entry.displayName, 500),
         description: truncate(entry.description, 1_000),
-        capabilities: {
-          ...entry.capabilities,
-          configureSettings: !!entry.templateSettings || entry.capabilities.configureSettings,
-        },
+        capabilities: entry.capabilities,
         score,
       }));
     return { matches };
   }
 
-  #describeNodes(
+  #describeTemplates(
     draft: GraphBuilderAuthoringProject,
-    request: Extract<GraphBuilderReadRequest, { type: 'get-node-specs' | 'get-node-templates' }>,
+    request: Extract<GraphBuilderReadRequest, { type: 'get-node-templates' }>,
   ): PortableJsonObject[] {
     const { authoringChoiceIds, authoringSettings } = request;
-    const forTemplate = request.type === 'get-node-templates';
     const activeGraph = draft.graphs[this.#options.activeGraphId];
     if (!activeGraph) {
       throw new Error(`Active graph "${this.#options.activeGraphId}" does not exist.`);
@@ -497,7 +319,7 @@ export class GraphBuilderReadExecutor {
       authoringSettings !== undefined &&
       (authoringChoiceIds.length !== 1 || Object.keys(authoringSettings).length === 0)
     ) {
-      throw new Error('Configured node specifications require exactly one authoring choice and non-empty settings.');
+      throw new Error('Configured node templates require exactly one authoring choice and non-empty settings.');
     }
 
     const occupied = new Set(activeGraph.nodes.map((node) => node.id));
@@ -516,7 +338,6 @@ export class GraphBuilderReadExecutor {
         throw new Error(`Resolved authoring choice "${authoringChoiceId}" is absent from the catalog.`);
       }
 
-      const settings = forTemplate && entry.templateSettings ? entry.templateSettings : entry.settings;
       const base: PortableJsonObject = {
         authoringChoiceId,
         status: 'ok',
@@ -525,9 +346,9 @@ export class GraphBuilderReadExecutor {
         displayName: truncate(entry.displayName, 500),
         description: truncate(entry.description, 1_000),
         aliases: entry.aliases.map((alias) => truncate(alias, 500)),
-        capabilities: { ...entry.capabilities, configureSettings: settings.length > 0 },
-        ...(forTemplate && entry.usage ? { usage: entry.usage } : {}),
-        settings: settings.map((descriptor) => ({
+        capabilities: { ...entry.capabilities },
+        ...(entry.usage ? { usage: entry.usage } : {}),
+        settings: entry.settings.map((descriptor) => ({
           key: descriptor.key,
           valueKind: descriptor.valueKind,
           ...(descriptor.min !== undefined ? { min: descriptor.min } : {}),
@@ -541,21 +362,8 @@ export class GraphBuilderReadExecutor {
                   : {}),
               }
             : {}),
-          ...(descriptor.projection ? { projection: descriptor.projection } : {}),
         })),
-        ...(!forTemplate && entry.safeDefaults ? { safeDefaults: entry.safeDefaults } : {}),
       };
-
-      if (!forTemplate && !entry.capabilities.resolvePorts) {
-        return authoringSettings === undefined
-          ? base
-          : {
-              ...base,
-              configurationStatus: 'rejected',
-              configurationReason:
-                'The requested configuration was rejected because this authoring choice has no captured settings or port adapter.',
-            };
-      }
 
       let nodeId: NodeId;
       do {
@@ -566,39 +374,23 @@ export class GraphBuilderReadExecutor {
         node = this.#options.catalog.createNode({
           authoringChoiceId,
           allocatedNodeId: nodeId,
-          forTemplate,
           project: draft,
           ...(authoringSettings ? { settings: authoringSettings } : {}),
         });
       } catch {
-        if (forTemplate) {
-          return {
-            authoringChoiceId,
-            status: 'unsupported',
-            reason: authoringSettings
-              ? 'Configuration rejected. Request the default template and check spec.settings, allowed values and dependencies.'
-              : 'The captured authoring adapter could not construct this node template.',
-          };
-        }
         return {
-          ...base,
-          ...(authoringSettings !== undefined
-            ? {
-                configurationStatus: 'rejected',
-                configurationReason: 'The requested configuration was rejected by the captured authoring adapter.',
-              }
-            : {
-                portResolutionStatus: 'rejected',
-                portResolutionReason:
-                  'The default node could not be constructed through the captured authoring adapter.',
-              }),
+          authoringChoiceId,
+          status: 'unsupported',
+          reason: authoringSettings
+            ? 'Configuration rejected. Request the default template and check spec.settings, allowed values and dependencies.'
+            : 'The captured authoring adapter could not construct this node template.',
         };
       }
 
       // Omit optional undefined fields exactly as YAML does before checking
       // the entire object that would be sent, including its envelope.
-      const template = forTemplate ? omitUndefinedObjectProperties(node) : undefined;
-      if (forTemplate && containsSecretLikeObjectKey(template)) {
+      const template = omitUndefinedObjectProperties(node);
+      if (containsSecretLikeObjectKey(template)) {
         return {
           authoringChoiceId,
           status: 'unsupported',
@@ -608,14 +400,13 @@ export class GraphBuilderReadExecutor {
 
       if (entry.capabilities.resolvePorts) {
         if (authoringSettings) base.configurationStatus = 'resolved';
-        const ports = this.#resolveSpecPorts(draft, node, forTemplate);
+        const ports = this.#resolveSpecPorts(draft, node);
         if (ports) base.ports = ports;
         else {
           base.portResolutionStatus = 'rejected';
           base.portResolutionReason = 'Ports are unavailable through the captured pure authoring adapter.';
         }
       }
-      if (!forTemplate) return base;
 
       return {
         authoringChoiceId,
@@ -628,20 +419,16 @@ export class GraphBuilderReadExecutor {
     });
   }
 
-  #resolveSpecPorts(
-    draft: GraphBuilderAuthoringProject,
-    node: ChartNode,
-    includeDetails: boolean,
-  ): PortableJsonObject | undefined {
+  #resolveSpecPorts(draft: GraphBuilderAuthoringProject, node: ChartNode): PortableJsonObject | undefined {
     const candidate = cloneDeep(draft);
     const graphId = this.#options.activeGraphId;
     candidate.graphs[graphId]!.nodes.push(cloneDeep(node));
     const describe = (port: NodeInputDefinition | NodeOutputDefinition) => ({
       id: port.id,
       dataType: portableDataType(port.dataType),
-      ...(includeDetails && port.title && port.title !== port.id ? { title: truncate(port.title, 256) } : {}),
-      ...(includeDetails && 'required' in port && port.required ? { required: true } : {}),
-      ...(includeDetails && 'coerced' in port && port.coerced !== undefined ? { coerced: port.coerced } : {}),
+      ...(port.title && port.title !== port.id ? { title: truncate(port.title, 256) } : {}),
+      ...('required' in port && port.required ? { required: true } : {}),
+      ...('coerced' in port && port.coerced !== undefined ? { coerced: port.coerced } : {}),
     });
     try {
       const ports = this.#options.semantics.resolveRichPorts({ graphId, nodeId: node.id, project: candidate });
@@ -650,97 +437,6 @@ export class GraphBuilderReadExecutor {
       // Never send exception text or user data from a port implementation.
       return undefined;
     }
-  }
-
-  #inspectDraft(
-    draft: GraphBuilderAuthoringProject,
-    nodeIds: readonly string[],
-    fields: readonly string[],
-  ): PortableJsonValue {
-    const unsupportedFields = fields.filter((field) => !SUPPORTED_INSPECTION_FIELDS.has(field));
-    if (unsupportedFields.length > 0) {
-      throw new UnsupportedGraphBuilderReadError(
-        'unsupported-inspection-field',
-        `Unsupported draft inspection field(s): ${unsupportedFields.join(', ')}.`,
-      );
-    }
-    const graph = draft.graphs[this.#options.activeGraphId];
-    if (!graph) {
-      throw new Error(`Active graph "${this.#options.activeGraphId}" does not exist.`);
-    }
-    const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
-    const requestedFields = new Set(fields);
-    const missingNodeIds: string[] = [];
-    const nodes: PortableJsonValue[] = [];
-
-    for (const rawNodeId of nodeIds) {
-      const node = nodesById.get(rawNodeId as NodeId);
-      if (!node) {
-        missingNodeIds.push(rawNodeId);
-        continue;
-      }
-      const projection = Object.create(null) as PortableJsonObject;
-      projection.nodeId = node.id;
-      if (requestedFields.has('identity')) {
-        const authoringChoiceId = this.#options.catalog.getNodeAuthoringChoiceId(node);
-        projection.identity = {
-          nodeId: node.id,
-          type: node.type,
-          ...(authoringChoiceId ? { authoringChoiceId } : {}),
-        };
-      }
-      if (requestedFields.has('envelope')) {
-        projection.envelope = {
-          title: truncate(node.title),
-          runMode: deriveRunMode(node),
-          disabled: node.disabled ?? false,
-          isConditional: node.isConditional ?? false,
-          isSplitRun: node.isSplitRun ?? false,
-          splitRunMax: node.splitRunMax ?? null,
-        };
-      }
-      if (requestedFields.has('settings')) {
-        const settingsProjection = projectSafeSettingsDetailed(node, draft, this.#options.catalog, {
-          includeOnDemand: true,
-        });
-        if (!settingsProjection) {
-          projection.settingsProjectionStatus = 'unsupported';
-          projection.safeSettings = {};
-        } else {
-          projection.settingsProjectionStatus = settingsProjection.omittedSettings.length > 0 ? 'partial' : 'available';
-          projection.safeSettings = settingsProjection.safeSettings;
-          if (settingsProjection.omittedSettings.length > 0) {
-            projection.omittedSettings = [...settingsProjection.omittedSettings];
-          }
-        }
-      }
-      if (requestedFields.has('connections')) {
-        projection.connections = graph.connections
-          .filter((connection) => connection.inputNodeId === node.id || connection.outputNodeId === node.id)
-          .map(connectionProjection);
-      }
-      if (requestedFields.has('ports')) {
-        try {
-          const ports = this.#options.semantics.resolvePorts({
-            graphId: this.#options.activeGraphId,
-            nodeId: node.id,
-            project: draft,
-          });
-          projection.ports = {
-            inputs: ports.inputs.map((port) => ({ id: port.id, dataType: portableDataType(port.dataType) })),
-            outputs: ports.outputs.map((port) => ({ id: port.id, dataType: portableDataType(port.dataType) })),
-          };
-        } catch {
-          projection.ports = {
-            status: 'unsupported',
-            reason: 'Ports are unavailable through the captured pure authoring adapter.',
-          };
-        }
-      }
-      nodes.push(projection);
-    }
-
-    return { nodes, missingNodeIds };
   }
 
   #listProjectResources(
@@ -760,7 +456,7 @@ export class GraphBuilderReadExecutor {
     const resources: PortableJsonObject[] = [];
     const requested = new Set(kinds);
     if (requested.has('data')) {
-      for (const item of this.#options.projectDataContext.manifest) {
+      for (const item of this.#options.projectDataManifest ?? []) {
         const metadata =
           item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata)
             ? item.metadata

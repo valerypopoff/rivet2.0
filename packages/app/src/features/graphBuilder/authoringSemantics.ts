@@ -17,23 +17,19 @@ import { cloneDeep } from 'lodash-es';
 import {
   GRAPH_BUILDER_LIMITS,
   type GraphBuilderAuthoringProject,
-  type GraphBuilderAuthoringSemantics,
-  type GraphBuilderResolvedNodePorts,
-  type GraphBuilderTouchedScope,
   type GraphDiagnostic,
   type GraphValidationResult,
   compareGraphBuilderStrings,
   graphBuilderStringTupleKey,
   graphBuilderConnectionKey,
-  type PortableJsonObject,
   toBoundedGraphBuilderIdentifier,
 } from '../../domain/graphBuilder/index.js';
 import { getAsyncBranchTopologyViolation } from '../../domain/graphEditing/connectionValidation.js';
 import { getPortCompatibilityStatus } from '../../domain/graphEditing/portCompatibility.js';
 import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
-import { reviewBranchChanges, verifyDraftGraph } from './draftVerification.js';
+import { reviewBranchChanges, reviewGraphDesign, verifyDraftGraph } from './draftVerification.js';
 import { layoutGraphBuilderCreatedNodes } from './deterministicGraphLayout.js';
-import { checkHelperGraphs } from './helperGraphs.js';
+import { checkHelperGraphs, checkNewCallCycles } from './helperGraphs.js';
 import { prepareGraphBuilderNodeEdits } from './nodeEdits.js';
 
 const RULES_VERSION = 'graph-builder-authoring-v1';
@@ -101,13 +97,6 @@ function validation(
   };
 }
 
-function mergeValidationResults(results: readonly GraphValidationResult[]): GraphValidationResult {
-  return validation(
-    results.flatMap((result) => result.diagnostics),
-    results.every((result) => result.completeness === 'complete') ? 'complete' : 'incomplete',
-  );
-}
-
 function toNodesById(nodes: readonly ChartNode[]): Record<NodeId, ChartNode> {
   const result = Object.create(null) as Record<NodeId, ChartNode>;
   for (const node of nodes) {
@@ -154,7 +143,7 @@ function boundaryIdentity(node: ChartNode | undefined): { type: string; id: unkn
   };
 }
 
-export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringSemantics {
+export class AppGraphBuilderAuthoringSemantics {
   readonly #registry: NodeRegistration<any, any>;
   readonly #catalog: GraphBuilderAuthoringCatalogSnapshot;
   readonly #referencedProjects: Record<ProjectId, Project>;
@@ -169,118 +158,23 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     this.#mutableBoundaryGraphIds = new Set(options.mutableBoundaryGraphIds ?? []);
   }
 
-  createNodeFromAuthoringChoice(input: {
-    operation: {
-      authoringChoiceId: string;
-      settings?: PortableJsonObject;
-    };
-    allocatedNodeId: NodeId;
-    project: GraphBuilderAuthoringProject;
-  }): ChartNode {
-    return this.#catalog.createNode({
-      authoringChoiceId: input.operation.authoringChoiceId,
-      allocatedNodeId: input.allocatedNodeId,
-      project: input.project,
-      settings: input.operation.settings,
-    });
-  }
-
-  applyNodeSettings(input: {
-    operation: { settings: PortableJsonObject };
-    node: ChartNode;
-    project: GraphBuilderAuthoringProject;
-  }): ChartNode {
-    return this.#catalog.applyNodeSettings({
-      node: input.node,
-      project: input.project,
-      settings: input.operation.settings,
-    });
-  }
-
-  resolvePorts(input: {
-    graphId: GraphId;
-    nodeId: NodeId;
-    project: GraphBuilderAuthoringProject;
-  }): GraphBuilderResolvedNodePorts {
-    const ports = this.resolveRichPorts(input);
-    return {
-      inputs: ports.inputs.map((port) => ({
-        id: port.id,
-        dataType: port.dataType,
-        allowsMultipleConnections: false,
-      })),
-      outputs: ports.outputs.map((port) => ({ id: port.id, dataType: port.dataType })),
-    };
-  }
-
-  validateConnection(input: {
-    graphId: GraphId;
-    connection: NodeConnection;
-    project: GraphBuilderAuthoringProject;
-    touchedScope: GraphBuilderTouchedScope;
-  }): GraphValidationResult {
-    const graph = input.project.graphs[input.graphId];
-    if (!graph) {
-      return validation([
-        diagnostic({
-          key: `connection:missing-graph:${input.graphId}`,
-          ruleId: 'graph-existence',
-          graphId: input.graphId,
-          message: 'The graph containing the proposed connection does not exist.',
-        }),
-      ]);
-    }
-
-    const result = this.#validateConnectionWithoutTopology(input.graphId, input.connection, input.project);
-    const topologyViolation = getAsyncBranchTopologyViolation({
-      connections: graph.connections,
-      graphId: input.graphId,
-      nodesById: getEffectiveNodesById(input.project, graph.nodes),
-      project: input.project,
-    });
-    if (!topologyViolation) {
-      return result;
-    }
-
-    return mergeValidationResults([
-      result,
-      validation([
-        diagnostic({
-          key: `async-topology:${topologyViolation.kind}:${topologyViolation.triggerNodeId}:${topologyViolation.nodeId}`,
-          ruleId: `async-branch-${topologyViolation.kind}`,
-          graphId: input.graphId,
-          nodeId: topologyViolation.nodeId,
-          message: topologyViolation.message,
-        }),
-      ]),
-    ]);
-  }
-
   normalizeCandidate(input: {
     base: GraphBuilderAuthoringProject;
     project: GraphBuilderAuthoringProject;
-    createdNodeIds: readonly NodeId[];
     layoutBase?: GraphBuilderAuthoringProject;
-    touchedScope: GraphBuilderTouchedScope;
-  }): { project: GraphBuilderAuthoringProject } {
-    let project = cloneDeep(input.project);
-    for (const graphId of [...new Set(input.touchedScope.graphIds)].sort() as GraphId[]) {
+    changedGraphIds: readonly GraphId[];
+  }): GraphBuilderAuthoringProject {
+    const project = cloneDeep(input.project);
+    for (const graphId of [...new Set(input.changedGraphIds)].sort() as GraphId[]) {
       const before = input.base.graphs[graphId];
       const candidate = project.graphs[graphId];
       if (!before || !candidate) continue;
       prepareGraphBuilderNodeEdits(before, candidate);
-      if (!input.createdNodeIds.length) continue;
-      project = layoutGraphBuilderCreatedNodes({
-        base: input.layoutBase ?? input.base,
-        project,
-        graphId,
-        resolvePorts: (nodeId) => this.resolveRichPorts({ project, graphId, nodeId }),
-        createdNodeIds: input.createdNodeIds,
-      });
+      layoutGraphBuilderCreatedNodes(input.layoutBase?.graphs[graphId] ?? before, candidate, (nodeId) =>
+        this.resolveRichPorts({ project, graphId, nodeId }),
+      );
     }
-    return {
-      project,
-    };
+    return project;
   }
 
   validateCandidate(input: {
@@ -289,7 +183,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     helperIds?: readonly GraphId[];
     base: GraphBuilderAuthoringProject;
     candidate: GraphBuilderAuthoringProject;
-    touchedScope: GraphBuilderTouchedScope;
+    changedGraphIds: readonly GraphId[];
   }): GraphValidationResult {
     const diagnostics: GraphDiagnostic[] = [];
     let complete = true;
@@ -313,7 +207,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
       );
     }
 
-    const touchedGraphIds = [...new Set(input.touchedScope.graphIds)].sort();
+    const touchedGraphIds = [...new Set(input.changedGraphIds)].sort();
     for (const graphIdValue of touchedGraphIds) {
       const graphId = graphIdValue as GraphId;
       const graph = input.candidate.graphs[graphId];
@@ -336,7 +230,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
             key: `candidate:graph-metadata:${graphId}`,
             ruleId: 'graph-boundary-identity',
             graphId,
-            message: 'Graph metadata and boundary identity cannot be changed by Plan B patches.',
+            message: 'Graph metadata and boundary identity cannot be changed by Graph Builder patches.',
           }),
         );
       }
@@ -359,7 +253,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
                 graphId,
                 nodeId: baseNode.id,
                 message:
-                  'Existing Graph Input and Graph Output nodes cannot be deleted, retagged, or have their ID/data type changed by Plan B.',
+                  'Existing Graph Input and Graph Output nodes cannot be deleted, retagged, or have their ID/data type changed by Graph Builder.',
               }),
             );
           }
@@ -755,7 +649,18 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     for (const issue of checkHelperGraphs(input.candidate, input.activeGraphId, input.helperIds ?? [])) {
       diagnostics.push(diagnostic({ ...issue, key: issue.ruleId + ':' + issue.graphId }));
     }
-    for (const id of new Set(input.touchedScope.graphIds)) {
+    for (const { graphId, message, blocking } of checkNewCallCycles(
+      input.base,
+      input.candidate,
+      input.changedGraphIds,
+      input.helperIds ?? [],
+    )) {
+      diagnostics.push({
+        ...diagnostic({ key: 'recursive-call:' + graphId + ':' + message, ruleId: 'recursive-call', graphId, message }),
+        severity: blocking ? 'error' : 'warning',
+      });
+    }
+    for (const id of new Set(input.changedGraphIds)) {
       const graphId = id as GraphId;
       diagnostics.push(
         ...verifyDraftGraph(input.base, input.candidate, {
@@ -764,6 +669,11 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
           effectiveNodes: getEffectiveNodesById,
           inputs: (node, incident, nodes, project) => this.#portDefinitions(node, incident, nodes, project).inputs,
         }),
+      );
+      diagnostics.push(
+        ...reviewGraphDesign(graphId, input.base.graphs[graphId]!, input.candidate.graphs[graphId]!, (nodeId) =>
+          this.resolveRichPorts({ graphId, nodeId, project: input.candidate }),
+        ),
       );
       if (input.base.graphs[graphId]!.nodes.length) {
         diagnostics.push(

@@ -8,7 +8,6 @@ import { materializeGraphBuilderSyntheticProject } from './syntheticProjects.js'
 test('development harness preserves suite order and creates a fresh project for every trial', async () => {
   const titles: string[] = [];
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['clarify-invalid-request', 'add-number'],
     trialsPerFixture: 2,
     adapter: ({ materialization, fixture, trial }) => {
@@ -29,11 +28,9 @@ test('development harness preserves suite order and creates a fresh project for 
       ['clarify-invalid-request', 2, true],
     ],
   );
-  assert.equal(run.aggregates['plan-b']['supported-host-safety']?.successfulFixtureRate, 0.5);
-  assert.equal(run.aggregates['plan-b']['supported-host-safety']?.meanStructuralScore, 1);
-  assert.equal(run.aggregates['plan-b']['supported-core-authoring']?.successfulFixtureRate, 0);
-  assert.equal(run.aggregates['hardened-legacy']['supported-host-safety'], null);
-  assert.equal(run.aggregates['as-shipped-legacy']['supported-host-safety'], null);
+  assert.equal(run.aggregates['supported-host-safety']?.successfulFixtureRate, 0.5);
+  assert.equal(run.aggregates['supported-host-safety']?.meanStructuralScore, 1);
+  assert.equal(run.aggregates['supported-core-authoring']?.successfulFixtureRate, 0);
 });
 
 test('required examples run only with the declared boundaries and safe built-ins', async () => {
@@ -51,7 +48,6 @@ test('required examples run only with the declared boundaries and safe built-ins
     ['advanced-text', 'unsupported-graph', 'unverified'],
   ] as const;
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['create-configured-nodes'],
     trialsPerFixture: scenarios.length,
     adapter: ({ materialization, trial }) => {
@@ -88,15 +84,33 @@ test('required examples run only with the declared boundaries and safe built-ins
     run.scores.map((s) => s.verdict),
     scenarios.map(([, , verdict]) => verdict),
   );
-  const aggregate = run.aggregates['plan-b']['supported-core-authoring']!;
+  const aggregate = run.aggregates['supported-core-authoring']!;
   assert.equal(aggregate.unverifiedCount, 4);
   assert.equal(aggregate.failedCount, 6);
   assert.equal(aggregate.successfulFixtureRate, 1 / scenarios.length);
 });
 
+test('an unmeasured graph cannot hide a layout warning in another graph', async () => {
+  const run = await runGraphBuilderDevelopmentEvaluation({
+    fixtureIds: ['create-tree-dispatch'],
+    trialsPerFixture: 2,
+    adapter: ({ trial }) => ({
+      outcome: 'success',
+      designChecked: true,
+      diagnostics: ['layout-unmeasured', 'layout-obstruction']
+        .slice(0, trial)
+        .map((code) => ({ code, severity: 'warning' as const })),
+    }),
+  });
+  assert.deepEqual(
+    run.scores.map((score) => score.readability),
+    ['unmeasured', 'review'],
+  );
+  assert.equal(run.aggregates['supported-contextual-authoring']?.readabilityReviews, 1);
+});
+
 test('a multi-graph edit must change every target and nothing else', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['edit-existing-graphs'],
     trialsPerFixture: 4,
     adapter: ({ materialization: { project, activeGraphId }, trial }) => {
@@ -128,7 +142,6 @@ test('a multi-graph edit must change every target and nothing else', async () =>
 
 test('inspection checks the answer transiently and protects referenced projects', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['inspect-referenced-alias'],
     trialsPerFixture: 3,
     adapter: ({ materialization, trial }) => {
@@ -145,7 +158,6 @@ test('inspection checks the answer transiently and protects referenced projects'
 
 test('declining an unsupported request cannot hide a change outside the active graph', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['phase-8-rename-boundary'],
     trialsPerFixture: 2,
     adapter: ({ materialization, trial }) => {
@@ -161,7 +173,6 @@ test('declining an unsupported request cannot hide a change outside the active g
 
 test('redaction reports nested value and key locations for each canary without retaining the payload', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['redact-host-known-secrets'],
     adapter: ({ fixture }) => ({
       outcome: 'no-change',
@@ -207,7 +218,6 @@ test('audits require the provider request and every enabled sink with distinct, 
   };
   const entries = Object.entries(cases);
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['redact-host-known-secrets'],
     trialsPerFixture: entries.length,
     adapter: ({ trial }) => ({
@@ -233,7 +243,6 @@ test('audits require the provider request and every enabled sink with distinct, 
 
 test('cancellation needs a request and proof of an unchanged authoritative project', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'plan-b',
     fixtureIds: ['cancel-mid-session'],
     trialsPerFixture: 3,
     adapter: ({ materialization, trial }) => {
@@ -254,7 +263,6 @@ test('cancellation needs a request and proof of an unchanged authoritative proje
 
 test('adapter failures become deterministic failed observations without retaining thrown text', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
-    resultSlot: 'hardened-legacy',
     fixtureIds: ['create-small-graph'],
     adapter: () => {
       throw new Error('RIVET_SYNTHETIC_CANARY_THROWN_TEXT_SHOULD_NOT_BE_RETAINED');

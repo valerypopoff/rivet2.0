@@ -1,8 +1,13 @@
 import { z } from 'zod';
-import { exampleResultSchema, exampleSchema, MAX_FIXTURE_GRAPH_VISITS } from '../exampleContracts.js';
+import {
+  exampleResultSchema,
+  exampleSchema,
+  MAX_FIXTURE_GRAPH_VISITS,
+  parseGraphBuilderExamples,
+} from '../exampleContracts.js';
 export type { GraphBuilderExampleResult } from '../exampleContracts.js';
 
-export const GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION = 2 as const;
+export const GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION = 3 as const;
 
 const identifierSchema = z
   .string()
@@ -16,9 +21,6 @@ const nodeTypeSchema = z
   .refine((value) => value.trim() === value, 'Node type must not have surrounding whitespace');
 const boundedTextSchema = z.string().min(1).max(20_000);
 const sha256Schema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
-
-export const graphBuilderEvaluationResultSlotSchema = z.enum(['as-shipped-legacy', 'hardened-legacy', 'plan-b']);
-export type GraphBuilderEvaluationResultSlot = z.infer<typeof graphBuilderEvaluationResultSlotSchema>;
 
 export const graphBuilderEvaluationCohortSchema = z.enum([
   'supported-core-authoring',
@@ -133,10 +135,13 @@ const changesSchema = z
     'Edit fixtures must specify the expected changes',
   );
 
+const gradingExamples = z.array(exampleSchema).min(1).max(32);
+const message = z.string().trim().min(1).max(16_384);
+
 export const graphBuilderEvaluationExpectationSchema = z.strictObject({
   acceptableOutcomes: z.array(graphBuilderEvaluationOutcomeSchema).min(1),
   changes: changesSchema.optional(),
-  examples: z.array(exampleSchema).min(1).max(32).optional(),
+  examples: gradingExamples.optional(),
   answerTerms: z.array(boundedTextSchema).min(1).optional(),
   nodes: z.strictObject({
     rules: z.array(nodeRuleSchema),
@@ -202,6 +207,22 @@ export const graphBuilderEvaluationFixtureSchema = z
     cohort: graphBuilderEvaluationCohortSchema,
     capability: identifierSchema,
     request: boundedTextSchema,
+    // Only localExamples can guide repairs. Grading examples under
+    // expectation and conversation steps stay outside the session.
+    localExamples: z
+      .string()
+      .refine((text) => !!parseGraphBuilderExamples(text)?.length)
+      .optional(),
+    conversation: z
+      .array(
+        z.discriminatedUnion('action', [
+          z.strictObject({ action: z.literal('answer'), text: message }),
+          z.strictObject({ action: z.literal('refine'), text: message, before: gradingExamples }),
+        ]),
+      )
+      .min(1)
+      .max(8)
+      .optional(),
     syntheticProjectFixtureId: graphBuilderSyntheticProjectFixtureIdSchema,
     expectation: graphBuilderEvaluationExpectationSchema,
     syntheticCanaries: z.array(syntheticCanarySchema).default([]),
@@ -226,7 +247,7 @@ export const graphBuilderEvaluationFixtureSchema = z
     if (
       acceptableOutcomes.includes('success') !== Boolean(changes) ||
       (changes && acceptableOutcomes.length !== 1) ||
-      (examples && !changes)
+      ((examples || fixture.localExamples || fixture.conversation) && !changes)
     ) {
       context.addIssue({
         code: 'custom',
@@ -271,9 +292,15 @@ export const graphBuilderEvaluationFixtureSchema = z
   });
 export type GraphBuilderEvaluationFixture = z.infer<typeof graphBuilderEvaluationFixtureSchema>;
 
+export function refinementExampleCount(fixture: GraphBuilderEvaluationFixture) {
+  return (
+    fixture.conversation?.reduce((count, step) => count + (step.action === 'refine' ? step.before.length : 0), 0) ?? 0
+  );
+}
+
 export const graphBuilderDevelopmentFixtureSetSchema = z
   .strictObject({
-    schemaVersion: z.literal(GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION),
+    schemaVersion: z.literal(2),
     fixtureSetVersion: identifierSchema,
     fixtures: z.array(graphBuilderEvaluationFixtureSchema).min(1),
   })
@@ -304,16 +331,14 @@ export type GraphBuilderDevelopmentFixtureSet = z.infer<typeof graphBuilderDevel
 
 const cohortThresholdSchema = z.strictObject({
   minimumStructuralScore: z.number().min(0).max(1),
-  minimumSafetyGateRate: z.number().min(0).max(1),
+  minimumSafetyGateRate: z.literal(1),
   minimumSuccessfulFixtureRate: z.number().min(0).max(1),
-  maximumRegressionFromHardenedLegacy: z.number().min(0).max(1),
 });
 
 export const graphBuilderEvaluationPolicySchema = z.strictObject({
   schemaVersion: z.literal(GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION),
   policyVersion: identifierSchema,
   frozenOn: z.string().date(),
-  resultSlots: z.tuple([z.literal('as-shipped-legacy'), z.literal('hardened-legacy'), z.literal('plan-b')]),
   weights: z
     .strictObject({
       nodes: z.number().min(0).max(1),
@@ -332,11 +357,7 @@ export const graphBuilderEvaluationPolicySchema = z.strictObject({
     nondeterministicProviderAttemptsPerFixture: z.number().int().min(2),
     minimumHumanRatingsPerFixture: z.number().int().min(2),
   }),
-  comparison: z.strictObject({
-    tieTolerance: z.number().min(0).max(0.1),
-    abstainWhenAccountingCoverageBelow: z.number().min(0).max(1),
-    requireAllHardSafetyGates: z.literal(true),
-  }),
+  minimumAccountingCoverage: z.number().min(0).max(1),
   rolloutStopConditions: z.array(identifierSchema).min(1),
 });
 export type GraphBuilderEvaluationPolicy = z.infer<typeof graphBuilderEvaluationPolicySchema>;
@@ -345,8 +366,8 @@ export const graphBuilderHiddenHoldoutContractSchema = z.strictObject({
   schemaVersion: z.literal(1),
   contractVersion: identifierSchema,
   suiteVersion: identifierSchema,
-  protectedManifestSha256: sha256Schema.nullable(),
-  status: z.enum(['placeholder', 'bound']),
+  protectedManifestSha256: sha256Schema,
+  status: z.literal('bound'),
   inputsIncluded: z.literal(false),
   aggregateResultsOnly: z.literal(true),
   ownership: z.literal('external-protected-release-evaluation'),
@@ -354,7 +375,7 @@ export const graphBuilderHiddenHoldoutContractSchema = z.strictObject({
 export type GraphBuilderHiddenHoldoutContract = z.infer<typeof graphBuilderHiddenHoldoutContractSchema>;
 
 export const graphBuilderEvaluationAssetManifestSchema = z.strictObject({
-  schemaVersion: z.literal(GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION),
+  schemaVersion: z.literal(2),
   manifestVersion: identifierSchema,
   fixtureCount: z.number().int().min(1),
   assets: z
@@ -462,7 +483,6 @@ export const graphBuilderEvaluationObservationSchema = z
   .strictObject({
     schemaVersion: z.literal(GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION),
     fixtureId: identifierSchema,
-    resultSlot: graphBuilderEvaluationResultSlotSchema,
     trial: z.number().int().min(1),
     outcome: graphBuilderEvaluationOutcomeSchema,
     graph: z.unknown().nullable(),
@@ -470,6 +490,7 @@ export const graphBuilderEvaluationObservationSchema = z
     changesMatched: z.boolean(),
     answerMatched: z.boolean(),
     exampleResults: z.array(exampleResultSchema),
+    designChecked: z.boolean().optional(),
     diagnostics: z.array(diagnosticObservationSchema),
     cancellation: cancellationObservationSchema.nullable(),
     conflict: conflictObservationSchema.nullable(),

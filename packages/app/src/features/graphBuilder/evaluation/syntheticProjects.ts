@@ -131,12 +131,6 @@ const SYNTHETIC_ECHO_SETTINGS_ADAPTER = Object.freeze({
       ...(typeof settings.message === 'string' ? { message: settings.message } : {}),
     },
   }),
-  projectSafeSettings: ({ node }) => ({
-    message:
-      typeof (node.data as Record<string, unknown>).message === 'string'
-        ? ((node.data as Record<string, unknown>).message as string)
-        : '',
-  }),
 } satisfies GraphBuilderNodeAuthoringAdapter);
 
 const SYNTHETIC_SAFE_SETTINGS_ADAPTERS: Readonly<Record<string, GraphBuilderNodeAuthoringAdapter>> = Object.freeze({

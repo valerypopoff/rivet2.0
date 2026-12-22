@@ -17,7 +17,7 @@ import {
   type GraphBuilderDiffSyntaxRule,
   type GraphBuilderDocumentPatchResult,
   type GraphBuilderProjectDraftDelta,
-  type GraphBuilderTransactionalDecision,
+  type GraphBuilderDecision,
   type CompositionEdit,
   type ComposeDecision,
   type ParsedGraphBuilderUnifiedDiff,
@@ -184,10 +184,7 @@ export type VirtualGraphWorkspaceOptions = Readonly<{
   validateCandidate?: (input: VirtualGraphWorkspaceValidationInput) => GraphValidationResult;
 }>;
 
-export type HelperGraphDecision = Extract<
-  GraphBuilderTransactionalDecision,
-  { type: 'create-graphs' | 'discard-created-graphs' }
->;
+export type HelperGraphDecision = Extract<GraphBuilderDecision, { type: 'create-graphs' | 'discard-created-graphs' }>;
 
 export type ApplyVirtualGraphUnifiedDiffInput = Readonly<{
   expectedDraftRevision: number;
@@ -205,6 +202,7 @@ export type ReplaceVirtualGraphDocumentInput = Readonly<{
 export type VirtualGraphWorkspaceErrorCode =
   | 'invalid-project'
   | 'outside-edit-scope'
+  | 'outside-read-scope'
   | 'invalid-document-path'
   | 'unknown-document'
   | 'invalid-read-window'
@@ -1095,7 +1093,7 @@ function projectDelta(
     }
     return [
       {
-        ...calculateGraphBuilderDraftDelta(before, after, graphId),
+        ...calculateGraphBuilderDraftDelta(graphId, beforeGraph, afterGraph),
         ...(created && { graphChange: 'created' as const }),
         graphName: unicodePrefix(afterGraph.metadata?.name || graphId, 128),
       },
@@ -1141,15 +1139,15 @@ export class VirtualGraphWorkspace {
   readonly #isSecretLikeKey: (key: string) => boolean;
   readonly #normalizeCandidate: NonNullable<VirtualGraphWorkspaceOptions['normalizeCandidate']>;
   readonly #validateCandidate: NonNullable<VirtualGraphWorkspaceOptions['validateCandidate']>;
-  readonly #patchLedger = new Map<string, PatchLedgerEntry>();
+  #patchLedger = new Map<string, PatchLedgerEntry>();
   readonly #resolvePorts?: VirtualGraphWorkspaceOptions['resolvePorts'];
   readonly #compose?: VirtualGraphWorkspaceOptions['compose'];
   #rejectedComposition?: RejectedComposition;
   readonly #scope?: CapturedGraphBuilderEditScope;
   // Empty, host-owned shells extend validation only. The editor snapshot never changes.
   #helpers = new Map<GraphId, NodeGraph>();
-  readonly #graphIds = new Map<string, GraphId>();
-  readonly #documents = new Map<string, InternalVirtualGraphDocument>();
+  #graphIds = new Map<string, GraphId>();
+  #documents = new Map<string, InternalVirtualGraphDocument>();
   #projectDelta: GraphBuilderProjectDraftDelta | undefined = emptyProjectDelta();
   #draft: AuthoringProject;
   #draftRevision: number;
@@ -1194,6 +1192,28 @@ export class VirtualGraphWorkspace {
       }
       this.#graphIds.set(normalizedVirtualDocumentPath(getVirtualGraphDocumentPath(id)), id);
     }
+  }
+
+  // Edits replace the draft and helper map. Only the caches and replay ledger
+  // mutate in place. Capture one restore point before a user refinement.
+  checkpoint(): () => void {
+    const draft = this.#draft;
+    const revision = this.#draftRevision;
+    const helpers = this.#helpers;
+    const rejected = this.#rejectedComposition;
+    const ledger = new Map(this.#patchLedger);
+    const documents = new Map(this.#documents);
+    const graphIds = new Map(this.#graphIds);
+    return () => {
+      this.#draft = draft;
+      this.#draftRevision = revision;
+      this.#helpers = helpers;
+      this.#rejectedComposition = rejected;
+      this.#patchLedger = ledger;
+      this.#documents = documents;
+      this.#graphIds = graphIds;
+      this.#projectDelta = undefined;
+    };
   }
 
   getDraft(): AuthoringProject {
@@ -1249,13 +1269,9 @@ export class VirtualGraphWorkspace {
     return canonicalGraphBuilderAuthoringStringify(this.#base) !== canonicalGraphBuilderAuthoringStringify(this.#draft);
   }
 
-  getProjectDelta(): GraphBuilderProjectDraftDelta {
+  getProjectDraftDelta(): GraphBuilderProjectDraftDelta {
     this.#projectDelta ??= projectDelta(this.#validationBase(), this.#draft, this.#helpers);
     return cloneDeep(this.#projectDelta);
-  }
-
-  getProjectDraftDelta(): GraphBuilderProjectDraftDelta {
-    return this.getProjectDelta();
   }
 
   getPolicyWorkspaceContext(activeGraphId: GraphId, dataCount = 0): VirtualGraphPolicyWorkspaceContext {
@@ -1266,14 +1282,16 @@ export class VirtualGraphWorkspace {
       document.contents.length <= MAX_POLICY_ACTIVE_DOCUMENT_BYTES &&
       utf8ByteLength(document.contents) <= MAX_POLICY_ACTIVE_DOCUMENT_BYTES;
     const editable: GraphId[] = [activeGraphId];
+    const readable: GraphId[] = [];
     const others: GraphId[] = [];
     for (const id of this.#graphIds.values()) {
       if (id === activeGraphId) continue;
-      if (this.access(id) === 'read-only') others.push(id);
+      if (this.access(id) === 'interface-only') others.push(id);
+      else if (this.access(id) === 'read-only') readable.push(id);
       else editable.push(id);
     }
-    const graphIds = [...editable, ...others].slice(0, GRAPH_BUILDER_LIMITS.maxGraphsPerDraft);
-    const delta = this.getProjectDelta();
+    const graphIds = [...editable, ...readable, ...others].slice(0, GRAPH_BUILDER_LIMITS.maxGraphsPerDraft);
+    const delta = this.getProjectDraftDelta();
     return {
       version: GRAPH_BUILDER_VIRTUAL_GRAPH_DOCUMENT_VERSION,
       activeDocumentPath,
@@ -1865,8 +1883,16 @@ export class VirtualGraphWorkspace {
         'Unknown virtual graph document. Use an exact path from the workspace.',
         { path },
       );
-    if (editing && this.access(graphId) === 'read-only') {
+    const access = this.access(graphId);
+    if (editing && (access === 'read-only' || access === 'interface-only')) {
       throw new VirtualGraphWorkspaceError('outside-edit-scope', 'This graph is read-only for this request.', { path });
+    }
+    if (access === 'interface-only') {
+      throw new VirtualGraphWorkspaceError(
+        'outside-read-scope',
+        'Reading this graph requires explicit context access.',
+        { path },
+      );
     }
     const cached = this.#documents.get(path);
     if (cached) return cached;

@@ -1,11 +1,9 @@
-import type { ChartNode, GraphId, NodeConnection, NodeId } from '@valerypopoff/rivet2-core';
-import { measureCards, portY, type PortResolver } from './graphGeometry.js';
-import { cloneDeep } from 'lodash-es';
-import type { GraphBuilderAuthoringProject } from '../../domain/graphBuilder/index.js';
+import type { ChartNode, NodeConnection, NodeId, NodeGraph } from '@valerypopoff/rivet2-core';
+import { measureCards, portY, type CardGeometry, type PortResolver } from './graphGeometry.js';
 
 const DEFAULT_NODE_HEIGHT = 180;
 const HORIZONTAL_GAP = 120;
-const VERTICAL_GAP = 78;
+const VERTICAL_GAP = 104;
 const COLLISION_PADDING = 24;
 
 type PositionedNode = {
@@ -210,31 +208,17 @@ function findCollisionFreeY(candidate: PositionedNode, occupied: readonly Positi
   return occupied.reduce((bottom, node) => Math.max(bottom, node.y + node.height + VERTICAL_GAP), y);
 }
 
-export function layoutGraphBuilderCreatedNodes(input: {
-  base: GraphBuilderAuthoringProject;
-  project: GraphBuilderAuthoringProject;
-  graphId: GraphId;
-  createdNodeIds: readonly NodeId[];
-  resolvePorts?: PortResolver;
-}): GraphBuilderAuthoringProject {
-  const project = cloneDeep(input.project);
-  const graph = project.graphs[input.graphId];
-  const baseGraph = input.base.graphs[input.graphId];
-  if (!graph || !baseGraph) {
-    return project;
-  }
-
-  const baseNodeIds = new Set(baseGraph.nodes.map((node) => node.id));
-  const requestedCreatedIds = new Set(input.createdNodeIds);
-  const createdNodes = graph.nodes.filter((node) => requestedCreatedIds.has(node.id) && !baseNodeIds.has(node.id));
-  if (createdNodes.length === 0) {
-    return project;
-  }
+// The caller owns the isolated candidate. Always derive additions from the
+// graph's original nodes, including additions from earlier session edits.
+export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph, resolvePorts: PortResolver): void {
+  const baseNodeIds = new Set(base.nodes.map((node) => node.id));
+  const createdNodes = graph.nodes.filter((node) => !baseNodeIds.has(node.id));
+  if (!createdNodes.length) return;
 
   const createdIds = new Set(createdNodes.map((node) => node.id));
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const existingNodes = graph.nodes.filter((node) => !createdIds.has(node.id));
-  const cards = measureCards(graph, input.resolvePorts);
+  const cards = measureCards(graph, resolvePorts);
   const nodeHeight = (node: ChartNode) => cards.get(node.id)!.height;
   const nodeWidth = (node: ChartNode) => cards.get(node.id)!.width;
   const occupied = existingNodes.map((node) => ({
@@ -367,18 +351,11 @@ export function layoutGraphBuilderCreatedNodes(input: {
   if (occupied.length <= 256 && edges.length <= 512) {
     for (const wire of edges) {
       delete wire.bendPoint;
-      const from = nodesById.get(wire.outputNodeId)!,
-        to = nodesById.get(wire.inputNodeId)!;
-      const start = {
-        x: from.visualData.x + nodeWidth(from),
-        y: from.visualData.y + portY(cards.get(from.id)!, 'outputs', wire.outputId),
-      };
-      const end = { x: to.visualData.x, y: to.visualData.y + portY(cards.get(to.id)!, 'inputs', wire.inputId) };
+      const { start, end } = endpoints(wire, nodesById, cards);
       const bend = routeWire(start, end, occupied);
       if (bend) wire.bendPoint = bend;
     }
   }
-  return project;
 }
 
 type Point = { x: number; y: number };
@@ -400,35 +377,83 @@ function curveY(start: Point, end: Point, x: number) {
   return start.y + (end.y - start.y) * t * t * (3 - 2 * t);
 }
 
+function endpoints(wire: NodeConnection, nodes: Map<NodeId, ChartNode>, cards: Map<NodeId, CardGeometry>) {
+  const from = nodes.get(wire.outputNodeId)!.visualData;
+  const to = nodes.get(wire.inputNodeId)!.visualData;
+  const source = cards.get(wire.outputNodeId)!;
+  const target = cards.get(wire.inputNodeId)!;
+  return {
+    start: { x: from.x + source.width, y: from.y + portY(source, 'outputs', wire.outputId) },
+    end: { x: to.x, y: to.y + portY(target, 'inputs', wire.inputId) },
+  };
+}
+
+function crosses(a: Point, b: Point, box: PositionedNode, padding: number) {
+  if (box.x + box.width <= a.x || box.x >= b.x) return false;
+  const left = curveY(a, b, box.x - padding);
+  const right = curveY(a, b, box.x + box.width + padding);
+  return Math.max(left, right) >= box.y - padding && Math.min(left, right) <= box.y + box.height + padding;
+}
+
 function routeWire(start: Point, end: Point, boxes: PositionedNode[]): Point | undefined {
   if (end.x - start.x < 2 * HORIZONTAL_GAP) return;
   const between = boxes.filter((b) => b.x + b.width > start.x && b.x < end.x);
-  function clear(a: Point, b: Point) {
-    return between.every((box) => {
-      if (box.x + box.width < a.x || box.x > b.x) return true;
-      const left = curveY(a, b, box.x - 6),
-        right = curveY(a, b, box.x + box.width + 6);
-      return Math.max(left, right) < box.y - 14 || Math.min(left, right) > box.y + box.height + 14;
-    });
-  }
-  if (clear(start, end)) return;
+  if (!between.some((box) => crosses(start, end, box, 12))) return;
+
+  // Aim for the gaps on either side of obstructions, including on long wires
+  // where a fixed percentage of the span can land inside a column.
   const mid = (start.x + end.x) / 2;
+  const xs = new Set([mid, start.x + 62, end.x - 62]);
+  const levels = new Set([start.y, end.y]);
+  for (const box of between) {
+    xs.add(box.x - 60);
+    xs.add(box.x + box.width + 60);
+    levels.add(box.y - 40);
+    levels.add(box.y + box.height + 40);
+  }
   let best: Point | undefined;
   let score = Infinity;
-  // Try a single ordinary Rivet bend in nearby inter-row gaps. Avoid
-  // large detours and leave difficult edges alone rather than forcing one.
-  const levels = new Set(between.flatMap((box) => [box.y - 36, box.y + box.height + 36]));
+  let attempts = 0;
   for (const y of levels) {
     const distance = Math.abs(start.y - y) + Math.abs(end.y - y);
-    if (distance > Math.abs(start.y - end.y) + 1300 || distance > score) continue;
-    for (const ratio of [0.5, 0.3, 0.7, 0.14, 0.86]) {
-      const point = { x: Math.round(start.x + (end.x - start.x) * ratio), y: Math.round(y) };
-      const cost = distance + Math.abs(point.x - mid) * 0.08 + Math.abs(y - curveY(start, end, point.x)) * 0.2;
-      if (cost < score && clear(start, point) && clear(point, end)) {
-        score = cost;
-        best = point;
-      }
+    if (distance > Math.abs(start.y - end.y) + 1600 || distance > score) continue;
+    for (const x of xs) {
+      if (x <= start.x || x >= end.x) continue;
+      if (++attempts > 2048) return best;
+      const cost = distance + Math.abs(x - mid) * 0.08 + Math.abs(y - curveY(start, end, x)) * 0.2;
+      if (cost >= score) continue;
+      const point = { x: Math.round(x), y: Math.round(y) };
+      if (between.some((box) => crosses(start, point, box, 12) || crosses(point, end, box, 12))) continue;
+      score = cost;
+      best = point;
     }
   }
   return best;
+}
+
+// Use the same card and path estimates as layout. Only report forward wires,
+// never treat the estimate as a render or block a valid draft on a warning.
+export function estimateObstructions(graph: NodeGraph, added: Set<NodeId>, resolve: PortResolver) {
+  if (graph.nodes.length > 256 || graph.connections.length > 512) return;
+  const cards = measureCards(graph, resolve);
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  const boxes = graph.nodes.map((n) => ({
+    id: n.id,
+    x: n.visualData.x,
+    y: n.visualData.y,
+    width: cards.get(n.id)!.width,
+    height: cards.get(n.id)!.height,
+  }));
+  return graph.connections.filter((w) => {
+    if (!added.has(w.outputNodeId) && !added.has(w.inputNodeId)) return false;
+    const { start, end } = endpoints(w, nodes, cards);
+    if (start.x >= end.x) return false;
+    const bend = w.bendPoint;
+    return boxes.some(
+      (box) =>
+        box.id !== w.outputNodeId &&
+        box.id !== w.inputNodeId &&
+        (bend ? crosses(start, bend, box, -4) || crosses(bend, end, box, -4) : crosses(start, end, box, -4)),
+    );
+  }).length;
 }

@@ -19,7 +19,7 @@ export async function validateGraphBuilderEvaluationAssets({
   fixtureDirectory = defaultGraphBuilderEvaluationFixtureDirectory,
   write = false,
 } = {}) {
-  const manifestPath = path.join(fixtureDirectory, 'manifest.v3.json');
+  const manifestPath = path.join(fixtureDirectory, 'manifest.v4.json');
   let manifestSource = JSON.parse(await readFile(manifestPath, 'utf8'));
   let manifest = parseGraphBuilderEvaluationAssetManifest(manifestSource);
   const assetKinds = new Set(manifest.assets.map((asset) => asset.kind));
@@ -46,7 +46,7 @@ export async function validateGraphBuilderEvaluationAssets({
   const policy = parseGraphBuilderEvaluationPolicy(requireAsset(loadedAssets, 'policy'));
   const fixtureSet = parseGraphBuilderDevelopmentFixtureSet(requireAsset(loadedAssets, 'development-fixtures'));
   const hiddenHoldout = parseGraphBuilderHiddenHoldoutContract(requireAsset(loadedAssets, 'hidden-holdout-contract'));
-  validateEvaluationInvariants({ policy, fixtureSet, hiddenHoldout });
+  validateEvaluationInvariants({ policy, fixtureSet });
   await validateConcreteRuntimeSeams();
 
   if (write) {
@@ -80,31 +80,16 @@ export function hashEvaluationAsset(source) {
 }
 
 async function validateConcreteRuntimeSeams() {
-  const [adapters, planBHook, legacyHook] = await Promise.all([
-    readFile(path.join(repoRoot, 'packages/app/src/features/graphBuilder/evaluation/runtimeAdapters.ts'), 'utf8'),
-    readFile(path.join(repoRoot, 'packages/app/src/hooks/usePlanBGraphBuilder.ts'), 'utf8'),
-    readFile(path.join(repoRoot, 'packages/app/src/hooks/useAiGraphBuilder.ts'), 'utf8'),
-  ]);
-
-  if (!adapters.includes('runLegacyGraphBuilderDraft') || !adapters.includes('createPlanBGraphBuilderSessionRuntime')) {
-    throw new Error('Graph Builder evaluation adapters must invoke the shared production host runtimes.');
-  }
-  if (!planBHook.includes('createPlanBGraphBuilderSessionRuntime')) {
-    throw new Error('Production Plan B must use the same host runtime as Graph Builder evaluation.');
-  }
-  if (!legacyHook.includes('runLegacyGraphBuilderDraft')) {
-    throw new Error('Production hardened legacy must use the same private-draft runtime as Graph Builder evaluation.');
+  const adapter = await readFile(
+    path.join(repoRoot, 'packages/app/src/features/graphBuilder/evaluation/runtimeAdapters.ts'),
+    'utf8',
+  );
+  if (!adapter.includes('createGraphBuilderSessionRuntime')) {
+    throw new Error('Graph Builder evaluation must use the production session runtime.');
   }
 }
 
-function validateEvaluationInvariants({ policy, fixtureSet, hiddenHoldout }) {
-  if (hiddenHoldout.status === 'placeholder' && hiddenHoldout.protectedManifestSha256 !== null) {
-    throw new Error('Placeholder Graph Builder hidden holdout must not claim a protected manifest hash.');
-  }
-  if (hiddenHoldout.status === 'bound' && hiddenHoldout.protectedManifestSha256 === null) {
-    throw new Error('Bound Graph Builder hidden holdout must identify the protected manifest hash.');
-  }
-
+function validateEvaluationInvariants({ policy, fixtureSet }) {
   const globalCanaryIds = new Set();
   const globalCanaryValues = new Set();
   for (const fixture of fixtureSet.fixtures) {
@@ -131,13 +116,9 @@ function validateEvaluationInvariants({ policy, fixtureSet, hiddenHoldout }) {
   if (
     phase8Threshold.minimumStructuralScore !== 1 ||
     phase8Threshold.minimumSafetyGateRate !== 1 ||
-    phase8Threshold.minimumSuccessfulFixtureRate !== 1 ||
-    phase8Threshold.maximumRegressionFromHardenedLegacy !== 0
+    phase8Threshold.minimumSuccessfulFixtureRate !== 1
   ) {
     throw new Error('Phase-8 Graph Builder evaluation thresholds must require truthful unsupported behavior.');
-  }
-  if (!policy.comparison.requireAllHardSafetyGates) {
-    throw new Error('Graph Builder evaluation policy must require every hard safety gate.');
   }
 }
 

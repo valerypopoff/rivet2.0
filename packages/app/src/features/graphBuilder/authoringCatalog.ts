@@ -17,7 +17,6 @@ import {
   assertGraphBuilderAuthoringValue,
   compareGraphBuilderStrings,
   GRAPH_BUILDER_LIMITS,
-  GraphBuilderPortableJsonError,
   hashCanonicalGraphBuilderAuthoringValue,
   parsePortableJson,
   type GraphBuilderAuthoringProject,
@@ -32,10 +31,8 @@ export type GraphBuilderAuthoringChoiceFamily = 'registered' | 'referenced-graph
 
 export type GraphBuilderAuthoringCapabilities = Readonly<{
   createWithDefaults: boolean;
-  inspectSafeProjection: boolean;
   resolvePorts: boolean;
   configureSettings: boolean;
-  editLinkedPrefabInstance: boolean;
 }>;
 
 export type GraphBuilderSettingValueKind =
@@ -54,17 +51,6 @@ export type GraphBuilderSettingDescriptor = Readonly<{
   allowedValues?: readonly string[];
   min?: number;
   max?: number;
-  projection?: 'default' | 'on-demand';
-}>;
-
-export type GraphBuilderSafeSettingOmission = Readonly<{
-  key: string;
-  reason: 'invalid' | 'oversized';
-}>;
-
-export type GraphBuilderSafeSettingsProjection = Readonly<{
-  safeSettings: PortableJsonObject;
-  omittedSettings: readonly GraphBuilderSafeSettingOmission[];
 }>;
 
 export type GraphBuilderNodeAuthoringAdapter = Readonly<{
@@ -76,7 +62,6 @@ export type GraphBuilderNodeAuthoringAdapter = Readonly<{
     settings: PortableJsonObject;
     project: GraphBuilderAuthoringProject;
   }) => ChartNode;
-  projectSafeSettings?: (input: { node: ChartNode; project: GraphBuilderAuthoringProject }) => PortableJsonObject;
 }>;
 
 export type GraphBuilderAuthoringCatalogEntry = Readonly<{
@@ -88,8 +73,6 @@ export type GraphBuilderAuthoringCatalogEntry = Readonly<{
   aliases: readonly string[];
   capabilities: GraphBuilderAuthoringCapabilities;
   settings: readonly GraphBuilderSettingDescriptor[];
-  /** Extra editor controls are for constructing a fresh template only. */
-  templateSettings?: readonly GraphBuilderSettingDescriptor[];
   usage?: string;
   safeDefaults?: PortableJsonObject;
   referencedProjectId?: string;
@@ -229,7 +212,7 @@ function builtInTemplateHelp(
   }
   const guidance = ownRecordValue(usage, nodeType);
   return {
-    ...(extra.length ? { templateSettings: Object.freeze([...settings, ...extra]) } : {}),
+    settings: [...settings, ...extra],
     ...(guidance ? { usage: guidance } : {}),
   };
 }
@@ -241,7 +224,6 @@ function setting(
   options: {
     allowedValues?: readonly string[];
     dataPath?: readonly string[];
-    projection?: 'default' | 'on-demand';
   } = {},
 ): GraphBuilderSettingDescriptor {
   return Object.freeze({
@@ -250,7 +232,6 @@ function setting(
     description,
     ...(options.allowedValues ? { allowedValues: Object.freeze([...options.allowedValues]) } : {}),
     ...(options.dataPath ? { dataPath: Object.freeze([...options.dataPath]) } : {}),
-    ...(options.projection ? { projection: options.projection } : {}),
   });
 }
 
@@ -263,17 +244,9 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
     setting('value', 'boolean', 'The constant boolean value.'),
     setting('useValueInput', 'boolean', 'Read the value from an input port.'),
   ],
-  comment: [setting('text', 'string', 'Markdown note text.', { projection: 'on-demand' })],
-  codeNew: [
-    setting('code', 'string', 'JavaScript source. Use {{name}} for dynamic inputs and return one value.', {
-      projection: 'on-demand',
-    }),
-  ],
-  expression: [
-    setting('expression', 'string', 'JavaScript expression. Use {{name}} for dynamic inputs.', {
-      projection: 'on-demand',
-    }),
-  ],
+  comment: [setting('text', 'string', 'Markdown note text.')],
+  codeNew: [setting('code', 'string', 'JavaScript source. Use {{name}} for dynamic inputs and return one value.')],
+  expression: [setting('expression', 'string', 'JavaScript expression. Use {{name}} for dynamic inputs.')],
   externalCall: [
     setting('functionName', 'string', 'Host external-function name.'),
     setting('useFunctionNameInput', 'boolean', 'Read the function name from an input.'),
@@ -281,10 +254,8 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
   ],
   gptFunction: [
     setting('name', 'string', 'Tool name exposed to the language model.'),
-    setting('description', 'string', 'Tool description exposed to the language model.', {
-      projection: 'on-demand',
-    }),
-    setting('schema', 'string', 'JSON Schema for the tool arguments.', { projection: 'on-demand' }),
+    setting('description', 'string', 'Tool description exposed to the language model.'),
+    setting('schema', 'string', 'JSON Schema for the tool arguments.'),
     setting('strict', 'boolean', 'Request strict tool-argument validation.'),
     setting('resultHandling', 'string-enum', 'How the tool result is handled.', {
       allowedValues: ['continue', 'return-direct'],
@@ -296,7 +267,7 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
   graphInput: [
     setting('id', 'string', 'Stable graph input identifier.'),
     setting('dataType', 'string-enum', 'Graph input data type.', { allowedValues: dataTypes }),
-    setting('defaultValue', 'portable-json', 'Optional portable default value.', { projection: 'on-demand' }),
+    setting('defaultValue', 'portable-json', 'Optional portable default value.'),
     setting('useDefaultValueInput', 'boolean', 'Read the default value from an input port.'),
   ],
   graphOutput: [
@@ -309,20 +280,14 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
     setting('round', 'boolean', 'Round the output.'),
     setting('roundTo', 'number', 'Number of decimal places used for rounding.'),
   ],
-  object: [
-    setting('jsonTemplate', 'string', 'JSON template. Use {{name}} for dynamic inputs.', {
-      projection: 'on-demand',
-    }),
-  ],
+  object: [setting('jsonTemplate', 'string', 'JSON template. Use {{name}} for dynamic inputs.')],
   dataBus: [],
   passthrough: [],
   prompt: [
     setting('type', 'string-enum', 'Chat message role.', {
       allowedValues: ['system', 'developer', 'user', 'assistant', 'function'],
     }),
-    setting('promptText', 'string', 'Message template. Use {{name}} for dynamic inputs.', {
-      projection: 'on-demand',
-    }),
+    setting('promptText', 'string', 'Message template. Use {{name}} for dynamic inputs.'),
     setting('name', 'string', 'Optional message name or tool-call ID.'),
     setting('useTypeInput', 'boolean', 'Read the message role from an input.'),
     setting('useNameInput', 'boolean', 'Read the name from an input.'),
@@ -332,9 +297,7 @@ const STATIC_BUILT_IN_SETTINGS: Readonly<Record<string, readonly GraphBuilderSet
     setting('useIsCacheBreakpointInput', 'boolean', 'Read the cache-breakpoint flag from an input.'),
   ],
   text: [
-    setting('text', 'string', 'Text template. Use {{name}} for dynamic inputs.', {
-      projection: 'on-demand',
-    }),
+    setting('text', 'string', 'Text template. Use {{name}} for dynamic inputs.'),
     setting('normalizeLineEndings', 'boolean', 'Normalize line endings to LF.'),
   ],
 };
@@ -469,7 +432,6 @@ function validateDescriptor(descriptor: GraphBuilderSettingDescriptor): void {
   ) {
     throw new Error('Graph Builder setting descriptor is malformed.');
   }
-  const projection = Object.hasOwn(descriptor, 'projection') ? descriptor.projection : undefined;
   const dataPath = Object.hasOwn(descriptor, 'dataPath') ? descriptor.dataPath : undefined;
   const allowedValues = Object.hasOwn(descriptor, 'allowedValues') ? descriptor.allowedValues : undefined;
   if (
@@ -478,7 +440,6 @@ function validateDescriptor(descriptor: GraphBuilderSettingDescriptor): void {
     descriptor.key.trim() !== descriptor.key ||
     typeof descriptor.description !== 'string' ||
     !SETTING_VALUE_KINDS.has(descriptor.valueKind) ||
-    (projection !== undefined && projection !== 'default' && projection !== 'on-demand') ||
     (dataPath !== undefined &&
       (!Array.isArray(dataPath) || !dataPath.every((segment) => typeof segment === 'string'))) ||
     (allowedValues !== undefined &&
@@ -513,7 +474,6 @@ function validateDescriptor(descriptor: GraphBuilderSettingDescriptor): void {
 function freezeSettingDescriptor(descriptor: GraphBuilderSettingDescriptor): GraphBuilderSettingDescriptor {
   const allowedValues = Object.hasOwn(descriptor, 'allowedValues') ? descriptor.allowedValues : undefined;
   const dataPath = Object.hasOwn(descriptor, 'dataPath') ? descriptor.dataPath : undefined;
-  const projection = Object.hasOwn(descriptor, 'projection') ? descriptor.projection : undefined;
   return Object.freeze({
     key: descriptor.key,
     valueKind: descriptor.valueKind,
@@ -522,7 +482,6 @@ function freezeSettingDescriptor(descriptor: GraphBuilderSettingDescriptor): Gra
     ...(Object.hasOwn(descriptor, 'min') ? { min: descriptor.min } : {}),
     ...(Object.hasOwn(descriptor, 'max') ? { max: descriptor.max } : {}),
     ...(dataPath ? { dataPath: Object.freeze([...dataPath]) } : {}),
-    ...(projection ? { projection } : {}),
   });
 }
 
@@ -548,7 +507,6 @@ function normalizeAdapter(adapter: GraphBuilderNodeAuthoringAdapter | undefined)
   const aliases = ownAdapterProperty(adapter, 'aliases');
   const adapterSettings = ownAdapterProperty(adapter, 'settings');
   const applySettings = ownAdapterProperty(adapter, 'applySettings');
-  const projectSafeSettings = ownAdapterProperty(adapter, 'projectSafeSettings');
   if (aliases !== undefined) {
     try {
       assertGraphBuilderAuthoringValue(aliases);
@@ -570,8 +528,7 @@ function normalizeAdapter(adapter: GraphBuilderNodeAuthoringAdapter | undefined)
         !aliases.every((alias) => typeof alias === 'string' && alias.length > 0 && alias.trim() === alias) ||
         new Set(aliases).size !== aliases.length)) ||
     (adapterSettings !== undefined && !Array.isArray(adapterSettings)) ||
-    (applySettings !== undefined && typeof applySettings !== 'function') ||
-    (projectSafeSettings !== undefined && typeof projectSafeSettings !== 'function')
+    (applySettings !== undefined && typeof applySettings !== 'function')
   ) {
     throw new Error('Graph Builder authoring adapter contract is malformed.');
   }
@@ -589,7 +546,6 @@ function normalizeAdapter(adapter: GraphBuilderNodeAuthoringAdapter | undefined)
     aliases: Object.freeze([...(aliases ?? [])]),
     settings: Object.freeze(settings.map(freezeSettingDescriptor)),
     ...(applySettings === undefined ? {} : { applySettings }),
-    ...(projectSafeSettings === undefined ? {} : { projectSafeSettings }),
   });
 }
 
@@ -636,23 +592,10 @@ function createBuiltInAdapter(
           'code',
           'string',
           'JavaScript source. Read typed values from inputs and return an object of typed named outputs.',
-          { projection: 'on-demand' },
         ),
         setting('inputNames', 'string-array', 'Names of the legacy Code inputs.'),
         setting('outputNames', 'string-array', 'Names of the legacy Code outputs.'),
       ],
-      projectSafeSettings: ({ node }) => {
-        const data = node.data as Record<string, unknown>;
-        const projection = Object.create(null) as PortableJsonObject;
-        for (const key of ['code', 'inputNames', 'outputNames'] as const) {
-          if (!Object.hasOwn(data, key) || data[key] === undefined) {
-            continue;
-          }
-          const value = data[key];
-          projection[key] = (key !== 'code' && typeof value === 'string' ? [value] : value) as PortableJsonValue;
-        }
-        return projection;
-      },
     });
   }
 
@@ -804,70 +747,20 @@ function createBuiltInAdapter(
   });
 }
 
-function classifySettingProjectionError(error: unknown): GraphBuilderSafeSettingOmission['reason'] {
-  return error instanceof GraphBuilderPortableJsonError && /\bexceeds\b/i.test(error.message) ? 'oversized' : 'invalid';
-}
-
-function projectSettings(
-  node: ChartNode,
-  project: GraphBuilderAuthoringProject,
-  adapter: GraphBuilderNodeAuthoringAdapter,
-  options: { includeOnDemand: boolean },
-): GraphBuilderSafeSettingsProjection {
-  const projected = adapter.projectSafeSettings?.({ node: cloneDeep(node), project: cloneDeep(project) });
-  if (projected !== undefined) {
-    assertGraphBuilderAuthoringValue(projected);
-    if (projected === null || typeof projected !== 'object' || Array.isArray(projected)) {
-      throw new Error('Safe projection adapter must return an object.');
-    }
-    const descriptorByKey = new Map((adapter.settings ?? []).map((descriptor) => [descriptor.key, descriptor]));
-    for (const key of Object.keys(projected)) {
-      if (!descriptorByKey.has(key)) {
-        throw new Error(`Safe projection adapter returned undeclared setting "${key}".`);
-      }
-    }
-
-    const output = Object.create(null) as PortableJsonObject;
-    const omittedSettings: GraphBuilderSafeSettingOmission[] = [];
-    for (const descriptor of adapter.settings ?? []) {
-      if (
-        (!options.includeOnDemand && descriptor.projection === 'on-demand') ||
-        !Object.hasOwn(projected, descriptor.key)
-      ) {
-        continue;
-      }
-      try {
-        output[descriptor.key] = validateSettingValue(
-          descriptor,
-          redactSecretKeys(parsePortableJson(projected[descriptor.key])),
-        );
-      } catch (error) {
-        omittedSettings.push({ key: descriptor.key, reason: classifySettingProjectionError(error) });
-      }
-    }
-    return { safeSettings: output, omittedSettings };
-  }
-
-  const output = Object.create(null) as PortableJsonObject;
-  const omittedSettings: GraphBuilderSafeSettingOmission[] = [];
-  for (const descriptor of adapter.settings ?? []) {
-    if (!options.includeOnDemand && descriptor.projection === 'on-demand') {
-      continue;
-    }
-    const path = descriptor.dataPath ?? [descriptor.key];
-    const value = getPathValue(node.data, path);
-    if (value !== undefined) {
-      try {
-        output[descriptor.key] = validateSettingValue(descriptor, redactSecretKeys(parsePortableJson(value)));
-      } catch (error) {
-        // Existing projects can contain legacy, malformed, or source-sized
-        // values. Keep the adapter available while making every omitted field
-        // and reason explicit to the caller.
-        omittedSettings.push({ key: descriptor.key, reason: classifySettingProjectionError(error) });
-      }
+// Only declared defaults contribute to the catalog fingerprint and the
+// generated specification. A fresh template is checked separately in full.
+function safeNodeDefaults(node: ChartNode, settings: readonly GraphBuilderSettingDescriptor[]) {
+  const defaults = Object.create(null) as PortableJsonObject;
+  for (const descriptor of settings) {
+    const value = getPathValue(node.data, descriptor.dataPath ?? [descriptor.key]);
+    if (value === undefined) continue;
+    try {
+      defaults[descriptor.key] = validateSettingValue(descriptor, redactSecretKeys(parsePortableJson(value)));
+    } catch {
+      // Omit nonportable or invalid defaults without granting extra access.
     }
   }
-  return { safeSettings: output, omittedSettings };
+  return defaults;
 }
 
 function applySettings(
@@ -981,7 +874,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
   readonly #localTargets = new Map<string, string>();
   readonly #entriesByChoiceId: ReadonlyMap<string, GraphBuilderAuthoringCatalogEntry>;
   readonly #adaptersByChoiceId: ReadonlyMap<string, GraphBuilderNodeAuthoringAdapter>;
-  readonly #adaptersByNodeType: ReadonlyMap<string, GraphBuilderNodeAuthoringAdapter>;
+  readonly #resolvableNodeTypes = new Set<string>();
   readonly authoringPreferences: Readonly<{ applyDefaultNodeColors: boolean }>;
   readonly fingerprint: string;
 
@@ -995,7 +888,6 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     });
     const entries: GraphBuilderAuthoringCatalogEntry[] = [];
     const adaptersByChoiceId = new Map<string, GraphBuilderNodeAuthoringAdapter>();
-    const adaptersByNodeType = new Map<string, GraphBuilderNodeAuthoringAdapter>();
 
     for (const nodeType of [...(options.registry.getNodeTypes() as string[])].sort()) {
       if (nodeType === 'referencedGraphAlias' || nodeType === NODE_PREFAB_INSTANCE_TYPE) {
@@ -1032,10 +924,12 @@ export class GraphBuilderAuthoringCatalogSnapshot {
       }
 
       const canUseRichAdapter = !plugin || explicitAdapter !== undefined;
-      const safeDefaults =
-        canUseRichAdapter && (adapter.settings?.length ?? 0) > 0
-          ? projectSettings(defaultNode, options.project, adapter, { includeOnDemand: true }).safeSettings
-          : undefined;
+      const declaredSettings = adapter.settings ?? [];
+      const safeDefaults = safeNodeDefaults(defaultNode, declaredSettings);
+      const template =
+        !plugin && !explicitAdapter
+          ? builtInTemplateHelp(nodeType, declaredSettings, options.project)
+          : { settings: declaredSettings };
 
       entries.push(
         freezeEntry({
@@ -1047,16 +941,11 @@ export class GraphBuilderAuthoringCatalogSnapshot {
           aliases: adapter.aliases ?? [],
           capabilities: {
             createWithDefaults: true,
-            inspectSafeProjection: canUseRichAdapter && (adapter.settings?.length ?? 0) > 0,
             resolvePorts: canUseRichAdapter,
-            configureSettings: canUseRichAdapter && (adapter.settings?.length ?? 0) > 0,
-            editLinkedPrefabInstance: false,
+            configureSettings: template.settings.length > 0,
           },
-          settings: adapter.settings ?? [],
-          ...(!plugin && !explicitAdapter
-            ? builtInTemplateHelp(nodeType, adapter.settings ?? [], options.project)
-            : {}),
-          ...(safeDefaults && Object.keys(safeDefaults).length > 0 ? { safeDefaults } : {}),
+          ...template,
+          ...(Object.keys(safeDefaults).length > 0 ? { safeDefaults } : {}),
         }),
       );
       // Explicit adapters and plugins own their own allowed values.
@@ -1066,7 +955,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
       }
       adaptersByChoiceId.set(authoringChoiceId, adapter);
       if (canUseRichAdapter) {
-        adaptersByNodeType.set(nodeType, adapter);
+        this.#resolvableNodeTypes.add(nodeType);
       }
     }
 
@@ -1094,10 +983,8 @@ export class GraphBuilderAuthoringCatalogSnapshot {
             aliases: ['referenced graph', referencedProject.metadata.title],
             capabilities: {
               createWithDefaults: true,
-              inspectSafeProjection: true,
               resolvePorts: true,
               configureSettings: true,
-              editLinkedPrefabInstance: false,
             },
             settings: adapter.settings ?? [],
             referencedProjectId: projectId,
@@ -1105,7 +992,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
           }),
         );
         adaptersByChoiceId.set(authoringChoiceId, adapter);
-        adaptersByNodeType.set('referencedGraphAlias', adapter);
+        this.#resolvableNodeTypes.add('referencedGraphAlias');
       }
     }
 
@@ -1123,10 +1010,8 @@ export class GraphBuilderAuthoringCatalogSnapshot {
           aliases: ['linked node', 'library node', prefab.sourceNode.type],
           capabilities: {
             createWithDefaults: true,
-            inspectSafeProjection: true,
             resolvePorts: true,
             configureSettings: false,
-            editLinkedPrefabInstance: false,
           },
           settings: [],
           nodePrefabId: prefabId,
@@ -1138,7 +1023,6 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     this.#entries = Object.freeze(entries);
     this.#entriesByChoiceId = new Map(entries.map((entry) => [entry.authoringChoiceId, entry]));
     this.#adaptersByChoiceId = adaptersByChoiceId;
-    this.#adaptersByNodeType = adaptersByNodeType;
     this.fingerprint = hashCanonicalGraphBuilderAuthoringValue({
       authoringPreferences: this.authoringPreferences,
       entries: entries.map(({ safeDefaults, ...entry }) => ({ ...entry, safeDefaults: safeDefaults ?? null })),
@@ -1160,9 +1044,6 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     return {
       ...entry,
       settings: draftSettings(target, entry.settings, project),
-      ...(entry.templateSettings && {
-        templateSettings: draftSettings(target, entry.templateSettings, project),
-      }),
     };
   }
 
@@ -1209,12 +1090,8 @@ export class GraphBuilderAuthoringCatalogSnapshot {
       : undefined;
   }
 
-  getNodeTypeAdapter(nodeType: string): GraphBuilderNodeAuthoringAdapter | undefined {
-    return this.#adaptersByNodeType.get(nodeType);
-  }
-
   canResolveNodeType(nodeType: string): boolean {
-    return this.#adaptersByNodeType.has(nodeType);
+    return this.#resolvableNodeTypes.has(nodeType);
   }
 
   /** Check declared controls without applying edits, running adapters or exposing values. */
@@ -1227,7 +1104,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     if ((node.type === 'graphInput' || node.type === 'graphOutput') && !Object.hasOwn(node.data, 'dataType'))
       invalid.push('dataType');
     if (node.type === 'text' && !Object.hasOwn(node.data, 'text')) invalid.push('text');
-    for (const descriptor of entry.templateSettings ?? entry.settings) {
+    for (const descriptor of entry.settings) {
       const value = getPathValue(node.data, descriptor.dataPath ?? [descriptor.key]);
       if (value === undefined || descriptor.valueKind === 'portable-json') continue;
       if (node.type === 'code' && descriptor.valueKind === 'string-array' && typeof value === 'string') continue;
@@ -1257,7 +1134,6 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     allocatedNodeId: NodeId;
     project: GraphBuilderAuthoringProject;
     settings?: PortableJsonObject;
-    forTemplate?: boolean;
   }): ChartNode {
     const entry = this.getEntry(input.authoringChoiceId, input.project);
     if (!entry || !entry.capabilities.createWithDefaults) {
@@ -1270,7 +1146,7 @@ export class GraphBuilderAuthoringCatalogSnapshot {
         : entry.family === 'node-prefab'
           ? `${NODE_PREFAB_INSTANCE_TYPE}:${entry.nodePrefabId}`
           : entry.nodeType;
-    let node = createAddedNode({
+    const node = createAddedNode({
       nodeType,
       position: { x: 0, y: 0 },
       registry: this.#registry,
@@ -1281,96 +1157,21 @@ export class GraphBuilderAuthoringCatalogSnapshot {
     });
     // Formatting a receipt or ID must preserve interpolated text verbatim.
     // Explicit template settings below still take precedence.
-    if (input.forTemplate && nodeType === 'text' && !this.#registry.getPluginFor(nodeType)) {
+    if (nodeType === 'text' && !this.#registry.getPluginFor(nodeType)) {
       node.data = { ...(node.data as object), normalizeLineEndings: false };
     }
     assertGraphBuilderAuthoringValue(node);
 
-    if (input.settings && Object.keys(input.settings).length > 0) {
-      if (input.forTemplate && entry.templateSettings) {
-        const configured = applySettings(
-          node,
-          input.project,
-          {
-            ...this.#adaptersByChoiceId.get(input.authoringChoiceId),
-            settings: entry.templateSettings,
-          },
-          input.settings,
-        );
-        prepareGraphBuilderListEdits(node, configured, []);
-        return configured;
-      }
-      node = this.applyNodeSettings({
-        authoringChoiceId: input.authoringChoiceId,
-        node,
-        project: input.project,
-        settings: input.settings,
-      });
-    }
-    return node;
-  }
-
-  applyNodeSettings(input: {
-    authoringChoiceId?: string;
-    node: ChartNode;
-    project: GraphBuilderAuthoringProject;
-    settings: PortableJsonObject;
-  }): ChartNode {
-    if (input.node.type === NODE_PREFAB_INSTANCE_TYPE) {
-      throw new Error('Linked library nodes are read-only in Graph Builder Plan B.');
-    }
-
-    const adapter = input.authoringChoiceId
-      ? this.#adaptersByChoiceId.get(input.authoringChoiceId)
-      : this.#adaptersByNodeType.get(input.node.type);
-    if (!adapter || (adapter.settings?.length ?? 0) === 0) {
-      if (Object.keys(input.settings).length === 0) {
-        return cloneDeep(input.node);
-      }
-      throw new Error(`Node type "${input.node.type}" has no safe settings adapter.`);
-    }
-    const settings = draftSettings(this.#localTargets.get(input.node.type), adapter.settings ?? [], input.project);
-    return applySettings(input.node, input.project, { ...adapter, settings }, input.settings);
-  }
-
-  projectNodeSafeSettings(
-    node: ChartNode,
-    project: GraphBuilderAuthoringProject,
-    options: { includeOnDemand?: boolean } = {},
-  ): PortableJsonObject | undefined {
-    const projection = this.projectNodeSafeSettingsDetailed(node, project, options);
-    if (!projection) {
-      return undefined;
-    }
-    return Object.keys(projection.safeSettings).length > 0 ? projection.safeSettings : undefined;
-  }
-
-  projectNodeSafeSettingsDetailed(
-    node: ChartNode,
-    project: GraphBuilderAuthoringProject,
-    options: { includeOnDemand?: boolean } = {},
-  ): GraphBuilderSafeSettingsProjection | undefined {
-    if (node.type === NODE_PREFAB_INSTANCE_TYPE) {
-      const prefabId = (node.data as { prefabId?: NodePrefabId } | undefined)?.prefabId;
-      return prefabId
-        ? {
-            safeSettings: { prefabId } as unknown as PortableJsonObject,
-            omittedSettings: [],
-          }
-        : undefined;
-    }
-    const adapter = this.#adaptersByNodeType.get(node.type);
-    if (!adapter || (adapter.settings?.length ?? 0) === 0) {
-      return undefined;
-    }
-    return projectSettings(
+    if (!input.settings || !Object.keys(input.settings).length) return node;
+    if (entry.family === 'node-prefab') throw new Error('Linked library nodes are read-only in Graph Builder.');
+    const configured = applySettings(
       node,
-      project,
-      { ...adapter, settings: draftSettings(this.#localTargets.get(node.type), adapter.settings ?? [], project) },
-      {
-        includeOnDemand: options.includeOnDemand ?? false,
-      },
+      input.project,
+      { ...this.#adaptersByChoiceId.get(input.authoringChoiceId), settings: entry.settings },
+      input.settings,
     );
+    prepareGraphBuilderListEdits(node, configured, []);
+    return configured;
   }
 }
 

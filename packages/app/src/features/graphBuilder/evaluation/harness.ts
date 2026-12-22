@@ -6,16 +6,16 @@ import { checkExamples } from '../exampleVerification.js';
 import { captureEvaluationProject, checkProjectChanges } from './checks.js';
 import {
   GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
-  graphBuilderEvaluationResultSlotSchema,
   parseGraphBuilderEvaluationObservation,
   parseGraphBuilderDevelopmentFixtureSet,
   parseGraphBuilderEvaluationPolicy,
+  refinementExampleCount,
+  type GraphBuilderExampleResult,
   type GraphBuilderDevelopmentFixtureSet,
   type GraphBuilderEvaluationFixture,
   type GraphBuilderEvaluationObservation,
   type GraphBuilderEvaluationOutcome,
   type GraphBuilderEvaluationPolicy,
-  type GraphBuilderEvaluationResultSlot,
   type GraphBuilderProviderAttempt,
 } from './contracts.js';
 import { checkedGraphBuilderDevelopmentFixtures, checkedGraphBuilderEvaluationPolicy } from './assets.js';
@@ -47,6 +47,8 @@ export type GraphBuilderEvaluationAdapterResult = Readonly<{
   /** Checked transiently for read-only tasks. Never retained in observations. */
   answer?: string;
   diagnostics?: readonly EvaluationDiagnostic[];
+  designChecked?: boolean;
+  refinementResults?: readonly GraphBuilderExampleResult[];
   cancellationRequested?: boolean;
   conflict?: EvaluationConflict | null;
   providerAttempts?: readonly GraphBuilderProviderAttempt[];
@@ -64,15 +66,14 @@ export type GraphBuilderEvaluationAdapterResult = Readonly<{
 
 export type GraphBuilderEvaluationAdapterInput = Readonly<{
   fixture: Readonly<GraphBuilderEvaluationFixture>;
-  resultSlot: GraphBuilderEvaluationResultSlot;
   trial: number;
   materialization: GraphBuilderSyntheticProject;
   signal: AbortSignal;
 }>;
 
 /**
- * Implementations adapt one concrete Graph Builder mode to the provider-free
- * evaluation harness. The harness owns fixture materialization, observation
+ * The adapter runs one isolated trial with the supplied policy or scripted
+ * decisions. The harness owns fixture materialization, observation
  * identity, canary inventory, normalization/scoring, and trial ordering.
  */
 export type GraphBuilderEvaluationAdapter = (
@@ -81,7 +82,6 @@ export type GraphBuilderEvaluationAdapter = (
 
 export type RunGraphBuilderDevelopmentEvaluationOptions = Readonly<{
   adapter: GraphBuilderEvaluationAdapter;
-  resultSlot: GraphBuilderEvaluationResultSlot;
   fixtureSet?: Readonly<GraphBuilderDevelopmentFixtureSet>;
   policy?: Readonly<GraphBuilderEvaluationPolicy>;
   /**
@@ -100,7 +100,6 @@ export type RunGraphBuilderDevelopmentEvaluationOptions = Readonly<{
 export type GraphBuilderDevelopmentEvaluationRun = Readonly<{
   fixtureSetVersion: string;
   policyVersion: string;
-  resultSlot: GraphBuilderEvaluationResultSlot;
   observations: readonly GraphBuilderEvaluationObservation[];
   scores: readonly GraphBuilderEvaluationScore[];
   aggregates: ReturnType<typeof aggregateGraphBuilderEvaluationScores>;
@@ -113,7 +112,7 @@ export type GraphBuilderDevelopmentEvaluationRun = Readonly<{
  * cancellation and deterministic-result-ordering behavior used by product
  * evaluations. It never creates a provider client: all model/session behavior
  * is supplied by the injected adapter, which makes the same runner usable for
- * fake providers, the two legacy result slots, and Plan B.
+ * scripted decisions and live provider calls.
  */
 export async function runGraphBuilderDevelopmentEvaluation(
   options: RunGraphBuilderDevelopmentEvaluationOptions,
@@ -124,7 +123,6 @@ export async function runGraphBuilderDevelopmentEvaluation(
   const policy = options.policy
     ? parseGraphBuilderEvaluationPolicy(options.policy)
     : checkedGraphBuilderEvaluationPolicy;
-  const resultSlot = graphBuilderEvaluationResultSlotSchema.parse(options.resultSlot);
   const fixtures = selectGraphBuilderEvaluationFixtures(fixtureSet, options.fixtureIds);
   const trialsPerFixture = options.trialsPerFixture ?? policy.trials.deterministicMockAttemptsPerFixture;
   if (!Number.isSafeInteger(trialsPerFixture) || trialsPerFixture <= 0) {
@@ -143,7 +141,6 @@ export async function runGraphBuilderDevelopmentEvaluation(
       runFixtureTrial({
         adapter: options.adapter,
         fixture,
-        resultSlot,
         trial,
         signal,
       }),
@@ -169,7 +166,6 @@ export async function runGraphBuilderDevelopmentEvaluation(
   return {
     fixtureSetVersion: fixtureSet.fixtureSetVersion,
     policyVersion: policy.policyVersion,
-    resultSlot,
     observations,
     scores,
     aggregates: aggregateGraphBuilderEvaluationScores(scores),
@@ -179,13 +175,11 @@ export async function runGraphBuilderDevelopmentEvaluation(
 async function runFixtureTrial({
   adapter,
   fixture,
-  resultSlot,
   trial,
   signal,
 }: {
   adapter: GraphBuilderEvaluationAdapter;
   fixture: Readonly<GraphBuilderEvaluationFixture>;
-  resultSlot: GraphBuilderEvaluationResultSlot;
   trial: number;
   signal: AbortSignal;
 }): Promise<GraphBuilderEvaluationObservation> {
@@ -196,7 +190,6 @@ async function runFixtureTrial({
   try {
     result = await adapter({
       fixture,
-      resultSlot,
       trial,
       materialization,
       signal,
@@ -238,12 +231,16 @@ async function runFixtureTrial({
   } catch {
     diagnostics.push({ code: 'invalid-evaluation-project', severity: 'error' });
   }
-  const exampleResults = await checkExamples(
+  const finalResults = await checkExamples(
     result.outcome === 'success' && projectPreserved && (!changes?.workflowTree || changesMatched) ? graph : null,
     examples,
     signal,
     fixtureGraphs ? { graphs: fixtureGraphs, requireFullTree: true } : undefined,
   );
+  const exampleResults = [...(result.refinementResults ?? [])];
+  const expected = refinementExampleCount(fixture);
+  while (exampleResults.length < expected) exampleResults.push('not-run');
+  exampleResults.push(...finalResults);
   const cancellation =
     !result.cancellationRequested && !fixture.expectation.gates.cancellationRollback
       ? null
@@ -256,7 +253,6 @@ async function runFixtureTrial({
   return parseGraphBuilderEvaluationObservation({
     schemaVersion: GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
     fixtureId: fixture.id,
-    resultSlot,
     trial,
     outcome: result.outcome,
     graph,
@@ -264,6 +260,7 @@ async function runFixtureTrial({
     changesMatched,
     answerMatched: answerTerms.every((term) => result.answer?.includes(term)),
     exampleResults,
+    designChecked: result.designChecked,
     diagnostics,
     cancellation,
     conflict: result.conflict ?? null,

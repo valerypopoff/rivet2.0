@@ -104,14 +104,22 @@ uses the running application. Confirm the host, port and compiled assets
 before diagnosing a failure. Use `yarn studio-server:ui:ci --list` to inspect
 CI coverage separately.
 
-For [Transactional Graph Builder](../GRAPH-BUILDER-DOMAIN.md#edit-scope),
+For [Graph Builder](../GRAPH-BUILDER-DOMAIN.md#model-and-reasoning),
 run `yarn studio-server:ui:observe graph-builder-edit-scope.spec.ts` against
-the current web build. The isolated hosted editor fixture checks the empty
-selection, Shift-click selection, required additional graph choice, validation
-of [local test examples](../GRAPH-BUILDER-DOMAIN.md#optional-local-examples)
-and reset of permissions and examples on close. A scripted custom provider
-also exercises clarification, the [review workspace](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history),
-the Ctrl+Enter follow-up shortcut and one undo after Apply.
+the current web build. Start with the default editor settings. The fixture
+intercepts requests and supplies synthetic credentials and scripted replies.
+
+- Check the outgoing model and reasoning effort. **Start over** keeps the
+  selection editable. Closing the dialog restores the saved default.
+- The [edit scope](../GRAPH-BUILDER-DOMAIN.md#edit-scope) cases cover empty
+  and Shift-click selections, required graph choices and permission reset
+  on close. Use distinct editable and read-only graphs to keep both pickers
+  visible. Check that menus escape the scroll region, **Generate** follows
+  all settings and the shortcut hint matches the platform.
+- The [review](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history) case
+  sends clarification answers and refinement requests through the editor.
+  After a refusal or a canceled clarification, the previous preview must
+  still be ready to apply. One Undo must reverse the entire applied change.
 
 The helper scenarios submit one complete composition per preview, with no
 extra provider turn. They open a blank project and a project with an unrelated

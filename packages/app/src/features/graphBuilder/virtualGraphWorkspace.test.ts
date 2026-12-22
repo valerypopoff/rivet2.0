@@ -316,7 +316,7 @@ test('exact unified diffs apply atomically, preserve raw fields and secrets, and
   assert.equal(applied.delta.graphDeltas[0]?.updatedNodes[0]?.nodeId, 'node-1');
   assert.equal(workspace.getDraftRevision(), 1);
   assert.equal(workspace.hasDraftChanges(), true);
-  assert.deepEqual(workspace.getProjectDelta(), workspace.getProjectDraftDelta());
+  assert.deepEqual(workspace.getProjectDraftDelta(), applied.delta);
   assert.equal(normalizationCalls, 1);
   assert.equal(validationCalls, 1);
 
@@ -863,7 +863,7 @@ test('helper batches are authorized, replayable, atomic and confined to host-cre
   const [one, two] = ws.helperIds();
   assert.ok(one && two && one !== two);
   assert.equal(draft.graphs[two]!.metadata?.name, 'Reports/顧客');
-  assert.equal(ws.getProjectDelta().graphDeltas.length, 2);
+  assert.equal(ws.getProjectDraftDelta().graphDeltas.length, 2);
   assert.equal(ws.editHelpers('create', change).disposition, 'replayed');
   assert.deepEqual(ws.getDraft(), draft);
   assert.throws(() => ws.editHelpers('create', { ...change, names: ['different'] }), /different content/);
@@ -877,7 +877,7 @@ test('helper batches are authorized, replayable, atomic and confined to host-cre
   assert.equal(ws.editHelpers('discard', { ...discard, graphIds: [one, two] }).disposition, 'applied');
   assert.throws(() => ws.readDocument(path), /Unknown virtual/);
   assert.deepEqual(ws.getDraft(), base);
-  assert.deepEqual(ws.getProjectDelta().graphDeltas, []);
+  assert.deepEqual(ws.getProjectDraftDelta().graphDeltas, []);
   assert.equal(ws.getDraftRevision(), 2);
 });
 

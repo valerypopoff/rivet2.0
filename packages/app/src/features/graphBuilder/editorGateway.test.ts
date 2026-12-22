@@ -17,7 +17,7 @@ import {
 import { createStore } from 'jotai/vanilla';
 import { commandHistoryStackStatePerGraph, redoStackStatePerGraph } from '../../commands/Command.js';
 import { graphState } from '../../state/graph.js';
-import { activeGraphBuilderSessionOwnerState } from '../../state/graphBuilderAi.js';
+import { activeGraphBuilderSessionOwnerState, graphBuilderModelSelectionState } from '../../state/graphBuilderAi.js';
 import { selectedNodesState } from '../../state/graphBuilder.js';
 import { frozenNodeOutputsState, runningGraphsState, graphRunningState } from '../../state/dataFlow.js';
 import { projectNodeRegistryState } from '../../state/plugins.js';
@@ -382,6 +382,16 @@ test('commit returns a protocol error when prepared content becomes non-portable
   assert.equal(store.get(graphState).metadata?.name, 'Before');
   assert.equal(store.get(projectState).graphs[graphId]?.metadata?.name, 'Before');
   assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined);
+});
+
+test('Apply checks the reasoning configuration captured with the model', () => {
+  const store = createReadyStore();
+  const model = 'openai:gpt-6.1-terra';
+  store.set(graphBuilderModelSelectionState, { model, reasoning: 'low' });
+  const prepared = prepareChangedCommit(store);
+  store.set(graphBuilderModelSelectionState, { model, reasoning: 'high' });
+  assert.equal(store.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'conflicted');
+  assert.equal(store.get(graphState).metadata!.name, 'Before');
 });
 
 test('a stale authoritative graph conflicts without writes', () => {

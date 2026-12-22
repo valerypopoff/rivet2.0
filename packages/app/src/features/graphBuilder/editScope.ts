@@ -5,12 +5,13 @@ import {
   type GraphBuilderAuthoringProject,
 } from '../../domain/graphBuilder/index.js';
 
-export type GraphBuilderEditScope =
+export type GraphBuilderEditScope = (
   | { kind: 'selected-nodes'; nodeIds: readonly NodeId[] }
   | { kind: 'current-graph'; allowCreateGraphs?: boolean }
-  | { kind: 'additional-graphs'; graphIds: readonly GraphId[]; allowCreateGraphs?: boolean };
+  | { kind: 'additional-graphs'; graphIds: readonly GraphId[]; allowCreateGraphs?: boolean }
+) & { readGraphIds?: readonly GraphId[] };
 
-export type GraphBuilderDocumentAccess = 'editable' | 'selected-nodes' | 'read-only';
+export type GraphBuilderDocumentAccess = 'editable' | 'selected-nodes' | 'read-only' | 'interface-only';
 
 export const MAX_ADDITIONAL_GRAPHS = GRAPH_BUILDER_LIMITS.maxGraphsPerDraft - 1;
 
@@ -24,6 +25,8 @@ export function captureGraphBuilderEditScope(
   if (!active || !Object.hasOwn(base.graphs, activeGraphId)) throw new Error('The active graph is unavailable.');
   const selected = new Set(scope.kind === 'selected-nodes' ? scope.nodeIds : []);
   const focus = scope.kind === 'selected-nodes' ? selected : new Set(selectedNodeIds);
+  const readable = new Set(scope.readGraphIds);
+  if ([...readable].some((id) => !Object.hasOwn(base.graphs, id))) throw new Error('Invalid graph context.');
   const writable = new Set([activeGraphId]);
   if (scope.kind === 'selected-nodes') {
     const existing = new Set(active.nodes.map((node) => node.id));
@@ -75,7 +78,7 @@ export function captureGraphBuilderEditScope(
     activeGraphId,
     helperLimit,
     access(graphId: GraphId): GraphBuilderDocumentAccess {
-      if (!writable.has(graphId)) return 'read-only';
+      if (!writable.has(graphId)) return readable.has(graphId) ? 'read-only' : 'interface-only';
       return selected.size ? 'selected-nodes' : 'editable';
     },
     isSelected: (id: NodeId) => focus.has(id),

@@ -20,7 +20,7 @@ import {
 import * as YAML from 'yaml';
 import {
   GRAPH_BUILDER_PROTOCOL_VERSION,
-  parseGraphBuilderTransactionalDecision,
+  parseGraphBuilderDecision,
   type ComposeDecision,
   type GraphBuilderAuthoringProject,
 } from '../../domain/graphBuilder/index.js';
@@ -29,7 +29,7 @@ import { checkExamples, verifyExamples } from './exampleVerification.js';
 import { parseGraphBuilderExamples } from './exampleContracts.js';
 import type { GraphBuilderBaseIdentity } from './identity.js';
 import { prepareGraphBuilderNodeEdits } from './nodeEdits.js';
-import { createPlanBGraphBuilderSessionRuntime } from './planBSessionRuntime.js';
+import { createGraphBuilderSessionRuntime } from './sessionRuntime.js';
 import type { GraphBuilderPolicyTurn } from './sessionController.js';
 import { policyResult } from './policyRunnerTestFixture.js';
 
@@ -45,13 +45,23 @@ function instantiateNode(
   y: number,
   data: Record<string, unknown>,
 ): ChartNode {
-  const created = registry.createDynamic(type);
+  return configureNode(registry.createDynamic(type), id, title, x, y, data);
+}
+
+function configureNode(
+  template: ChartNode,
+  id: string,
+  title: string,
+  x: number,
+  y: number,
+  data: Record<string, unknown> = {},
+): ChartNode {
   return {
-    ...created,
+    ...template,
     id: id as NodeId,
     title,
-    visualData: { ...created.visualData, x, y },
-    data: { ...(created.data as Record<string, unknown>), ...data },
+    visualData: { ...template.visualData, x, y },
+    data: { ...(template.data as Record<string, unknown>), ...data },
   };
 }
 
@@ -119,29 +129,6 @@ function baseIdentity(): GraphBuilderBaseIdentity {
   };
 }
 
-function cloneTemplate(
-  templates: Array<{ authoringChoiceId: string; node: ChartNode; status: string }>,
-  authoringChoiceId: string,
-  id: string,
-  title: string,
-  x: number,
-  y: number,
-  data: Record<string, unknown>,
-): ChartNode {
-  const match = templates.find(
-    (template) => template.authoringChoiceId === authoringChoiceId && template.status === 'ok',
-  );
-  assert.ok(match, `expected canonical template ${authoringChoiceId}`);
-  const node = structuredClone(match.node);
-  return {
-    ...node,
-    id: id as NodeId,
-    title,
-    visualData: { ...node.visualData, x, y },
-    data: { ...(node.data as Record<string, unknown>), ...structuredClone(data) },
-  };
-}
-
 function connection(outputNodeId: string, outputId: string, inputNodeId: string, inputId: string): NodeConnection {
   return {
     outputNodeId: outputNodeId as NodeId,
@@ -151,13 +138,13 @@ function connection(outputNodeId: string, outputId: string, inputNodeId: string,
   };
 }
 
-test('Plan B reads the full private YAML, uses canonical templates, and accepts a broad parallel multi-stage replacement', async () => {
+test('Graph Builder reads the full private YAML, uses canonical templates, and accepts a broad parallel multi-stage replacement', async () => {
   const registry = registerBuiltInNodes(new NodeRegistration());
   const project = createProject(registry);
   const observedTurns: GraphBuilderPolicyTurn[] = [];
   let committedDraft: GraphBuilderAuthoringProject | undefined;
 
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
@@ -171,8 +158,7 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
       };
     },
     executePolicy: async (turn) => {
-      observedTurns.push(structuredClone(turn));
-      assert.doesNotMatch(JSON.stringify(turn), /host-owned-secret-value/u);
+      observedTurns.push(turn);
 
       if (turn.draftRevision === 0 && turn.contextResults.length === 0) {
         assert.equal(turn.phase, 'gathering-context');
@@ -208,30 +194,15 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
         const templateResult = turn.contextResults[1]!;
         assert.equal(documentResult.status, 'ok');
         assert.equal(templateResult.status, 'ok');
-        assert.ok(documentResult.status === 'ok' && templateResult.status === 'ok');
-        const documentPayload = documentResult.payload as unknown as {
-          contents: string;
-          path: string;
+        const documentPayload = documentResult.payload as { contents: string; path: string };
+        const { templates } = templateResult.payload as unknown as {
+          templates: Array<{ authoringChoiceId: string; node: ChartNode; status: string }>;
         };
-        const templates = (
-          templateResult.payload as unknown as {
-            templates: Array<{
-              authoringChoiceId: string;
-              node: ChartNode;
-              status: string;
-            }>;
-          }
-        ).templates;
-        assert.deepEqual(
-          templates.map(({ authoringChoiceId, status }) => ({ authoringChoiceId, status })),
-          [
-            { authoringChoiceId: 'registered:graphInput', status: 'ok' },
-            { authoringChoiceId: 'registered:codeNew', status: 'ok' },
-            { authoringChoiceId: 'registered:text', status: 'ok' },
-            { authoringChoiceId: 'registered:llmChatV2', status: 'ok' },
-          ],
-        );
-
+        const template = (type: string) => {
+          const entry = templates.find((t) => t.authoringChoiceId === 'registered:' + type);
+          assert.equal(entry?.status, 'ok', type);
+          return structuredClone(entry.node);
+        };
         const document = YAML.parse(documentPayload.contents) as {
           version: number;
           graph: GraphBuilderAuthoringProject['graphs'][GraphId];
@@ -239,126 +210,36 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
         const existingById = new Map(document.graph.nodes.map((node) => [node.id, node]));
         const stageOne = existingById.get('stage-one' as NodeId)!;
         stageOne.title = 'Build basic facts and whole-book prompt';
-        stageOne.visualData = { ...stageOne.visualData, x: 360, y: 0 };
         stageOne.data = {
           ...(stageOne.data as Record<string, unknown>),
-          code: [
-            'const bookContent = {{bookContent}};',
-            'const basicFacts = {{basicFacts}};',
-            'return JSON.stringify({',
-            '  basicFacts,',
-            '  requested: ["wholeBookSummary", "themes", "analysisNotes"],',
-            '  bookContent,',
-            '});',
-          ].join('\n'),
+          code: 'return JSON.stringify({ bookContent: {{bookContent}}, basicFacts: {{basicFacts}} });',
         };
 
-        const basicFactsInput = cloneTemplate(
-          templates,
-          'registered:graphInput',
-          'basic-facts',
-          'Basic facts',
-          0,
-          640,
-          {
+        document.graph.nodes = [
+          existingById.get('book-content' as NodeId)!,
+          existingById.get('chapters' as NodeId)!,
+          existingById.get('book-id' as NodeId)!,
+          existingById.get('source-version' as NodeId)!,
+          configureNode(template('graphInput'), 'basic-facts', 'Basic facts', 0, 640, {
             id: 'basicFacts',
             dataType: 'object',
             useDefaultValueInput: false,
-          },
-        );
-        const stageOneLlm = cloneTemplate(
-          templates,
-          'registered:llmChatV2',
-          'stage-one-llm',
-          'Generate basic analysis',
-          680,
-          0,
-          {},
-        );
-        const characterPrompt = cloneTemplate(
-          templates,
-          'registered:text',
-          'character-prompt',
-          'Build character prompt',
-          1_000,
-          0,
-          {
-            text: [
-              'Using this whole-book analysis:',
-              '{{summary}}',
-              'Generate mainCharacters and secondaryCharacters.',
-            ].join('\n'),
-          },
-        );
-        const timelinePrompt = cloneTemplate(
-          templates,
-          'registered:text',
-          'timeline-prompt',
-          'Build timeline prompt',
-          1_000,
-          260,
-          {
-            text: [
-              'Using this whole-book analysis:',
-              '{{summary}}',
-              'And these characters:',
-              '{{characters}}',
-              'Generate the timeline.',
-            ].join('\n'),
-          },
-        );
-        const chaptersPrompt = cloneTemplate(
-          templates,
-          'registered:text',
-          'chapters-prompt',
-          'Build chapter summaries prompt',
-          1_000,
-          520,
-          {
-            text: [
-              'Using this whole-book analysis:',
-              '{{summary}}',
-              'And these characters:',
-              '{{characters}}',
-              'Summarize every chapter in the manifest.',
-            ].join('\n'),
-          },
-        );
-        const characterLlm = cloneTemplate(
-          templates,
-          'registered:llmChatV2',
-          'character-llm',
-          'Generate characters',
-          1_340,
-          0,
-          {},
-        );
-        const timelineLlm = cloneTemplate(
-          templates,
-          'registered:llmChatV2',
-          'timeline-llm',
-          'Generate timeline',
-          1_340,
-          260,
-          {},
-        );
-        const chaptersLlm = cloneTemplate(
-          templates,
-          'registered:llmChatV2',
-          'chapters-llm',
-          'Generate chapter summaries',
-          1_340,
-          520,
-          {},
-        );
-        const merge = cloneTemplate(
-          templates,
-          'registered:codeNew',
-          'merge-analysis',
-          'Merge complete analysis',
-          1_680,
-          260,
-          {
+          }),
+          stageOne,
+          configureNode(template('llmChatV2'), 'stage-one-llm', 'Generate basic analysis', 680, 0),
+          configureNode(template('text'), 'character-prompt', 'Build character prompt', 1_000, 0, {
+            text: 'Identify the main characters in {{summary}}.',
+          }),
+          configureNode(template('text'), 'timeline-prompt', 'Build timeline prompt', 1_000, 260, {
+            text: 'Build the timeline for {{characters}} in {{summary}}.',
+          }),
+          configureNode(template('text'), 'chapters-prompt', 'Build chapter summaries prompt', 1_000, 520, {
+            text: 'Summarize chapters for {{characters}} in {{summary}}.',
+          }),
+          configureNode(template('llmChatV2'), 'character-llm', 'Generate characters', 1_340, 0),
+          configureNode(template('llmChatV2'), 'timeline-llm', 'Generate timeline', 1_340, 260),
+          configureNode(template('llmChatV2'), 'chapters-llm', 'Generate chapter summaries', 1_340, 520),
+          configureNode(template('codeNew'), 'merge-analysis', 'Merge complete analysis', 1_680, 260, {
             code: [
               'return {',
               '  basicFacts: {{basicFacts}},',
@@ -368,24 +249,7 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
               '  chapterSummaries: {{chapterSummaries}},',
               '};',
             ].join('\n'),
-          },
-        );
-
-        document.graph.nodes = [
-          existingById.get('book-content' as NodeId)!,
-          existingById.get('chapters' as NodeId)!,
-          existingById.get('book-id' as NodeId)!,
-          existingById.get('source-version' as NodeId)!,
-          basicFactsInput,
-          stageOne,
-          stageOneLlm,
-          characterPrompt,
-          timelinePrompt,
-          chaptersPrompt,
-          characterLlm,
-          timelineLlm,
-          chaptersLlm,
-          merge,
+          }),
           existingById.get('analysis-output' as NodeId)!,
         ];
         document.graph.connections = [
@@ -417,12 +281,6 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
         });
       }
 
-      assert.equal(turn.draftRevision, 1);
-      assert.equal(turn.phase, 'reviewing');
-      assert.equal(turn.contextResults.length, 0);
-      assert.equal(turn.workspace.delta.graphDeltas.length, 1);
-      assert.ok(turn.workspace.delta.graphDeltas[0]!.addedNodeCount >= 8);
-      assert.ok(turn.workspace.delta.graphDeltas[0]!.addedConnectionCount >= 16);
       return policyResult(turn, {
         type: 'ready',
         summary: 'Split complete book analysis into parallel multi-stage generation.',
@@ -438,59 +296,44 @@ test('Plan B reads the full private YAML, uses canonical templates, and accepts 
 
   await runtime.controller.start();
   const previewState = runtime.controller.getState();
-  assert.equal(
-    previewState.status,
-    'ready-for-preview',
-    JSON.stringify({
-      previewState,
-      turns: observedTurns.map((turn) => ({
-        diagnostics: turn.diagnostics,
-        draftRevision: turn.draftRevision,
-        phase: turn.phase,
-        transcript: turn.transcript,
-      })),
-    }),
-  );
-  if (previewState.status !== 'ready-for-preview') {
-    return;
-  }
+  assert.equal(previewState.status, 'ready-for-preview');
   assert.equal(previewState.preview.draftRevision, 1);
+  assert.doesNotMatch(JSON.stringify(observedTurns), /host-owned-secret-value/u);
+  assert.deepEqual(
+    observedTurns.map((t) => t.phase),
+    ['gathering-context', 'gathering-context', 'reviewing'],
+  );
+  const review = observedTurns.at(-1)!;
+  assert.equal(review.draftRevision, 1);
+  assert.deepEqual(review.contextResults, []);
   assert.equal(previewState.preview.delta.graphDeltas.length, 1);
-  assert.ok(previewState.preview.delta.graphDeltas[0]!.addedNodes.length >= 8);
-  assert.ok(previewState.preview.delta.graphDeltas[0]!.addedConnections.length >= 16);
+  const [delta] = previewState.preview.delta.graphDeltas;
+  assert.ok(delta);
+  assert.equal(delta.addedNodes.length, 9);
+  assert.equal(delta.addedConnections.length, 17);
+  assert.equal(review.workspace.delta.graphDeltas[0]!.addedNodeCount, delta.addedNodes.length);
+  assert.equal(review.workspace.delta.graphDeltas[0]!.addedConnectionCount, delta.addedConnections.length);
 
   const draft = runtime.getDraft();
   const graph = draft.graphs[activeGraphId]!;
-  assert.match(JSON.stringify(graph.nodes), /Generate chapter summaries/u);
-  assert.match(JSON.stringify(graph.nodes), /mainCharacters: \{\{characters\}\}/u);
-  assert.equal(graph.nodes.find((node) => node.id === ('basic-facts' as NodeId))?.type, 'graphInput');
-  assert.equal(
-    (graph.nodes.find((node) => node.id === ('stage-one' as NodeId))!.data as Record<string, unknown>).apiKey,
-    'host-owned-secret-value',
+  const nodes = new Map(graph.nodes.map((node) => [String(node.id), node]));
+  assert.equal(nodes.get('chapters-llm')?.title, 'Generate chapter summaries');
+  assert.match((nodes.get('merge-analysis')!.data as { code: string }).code, /mainCharacters: \{\{characters\}\}/u);
+  assert.equal(nodes.get('basic-facts')?.type, 'graphInput');
+  assert.equal((nodes.get('stage-one')!.data as Record<string, unknown>).apiKey, 'host-owned-secret-value');
+  assert.equal(nodes.has('old-prompt'), false);
+  assert.equal(nodes.has('old-llm'), false);
+  assert.deepEqual(
+    graph.connections
+      .filter((wire) => wire.outputNodeId === 'character-llm')
+      .map((wire) => [wire.outputId, wire.inputNodeId, wire.inputId])
+      .sort(),
+    [
+      ['response', 'chapters-prompt', 'characters'],
+      ['response', 'merge-analysis', 'characters'],
+      ['response', 'timeline-prompt', 'characters'],
+    ],
   );
-  assert.equal(
-    graph.nodes.some((node) => node.id === ('old-prompt' as NodeId)),
-    false,
-  );
-  assert.equal(
-    graph.nodes.some((node) => node.id === ('old-llm' as NodeId)),
-    false,
-  );
-  assert.ok(
-    graph.connections.some(
-      (candidate) =>
-        candidate.outputNodeId === ('character-llm' as NodeId) &&
-        candidate.inputNodeId === ('timeline-prompt' as NodeId),
-    ),
-  );
-  assert.ok(
-    graph.connections.some(
-      (candidate) =>
-        candidate.outputNodeId === ('character-llm' as NodeId) &&
-        candidate.inputNodeId === ('chapters-prompt' as NodeId),
-    ),
-  );
-  assert.doesNotMatch(JSON.stringify(observedTurns), /host-owned-secret-value/u);
 
   await runtime.controller.apply();
   assert.equal(runtime.controller.getState().status, 'committed');
@@ -510,7 +353,7 @@ test('large workspaces send a focused overview and can look up nodes, graph path
   );
   graph.connections.push(connection('n-138', 'output', 'n-139', 'missing'));
   const turns: GraphBuilderPolicyTurn[] = [];
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
@@ -560,7 +403,7 @@ test('large workspaces send a focused overview and can look up nodes, graph path
   assert.match(JSON.stringify(results[0]), /n-139/u);
   assert.match(JSON.stringify(results[1]), /n-80/u);
   assert.match(JSON.stringify(results[2]), /graphs\/helper-99.yaml/u);
-  assert.match(JSON.stringify(results[2]), /read-only/u);
+  assert.match(JSON.stringify(results[2]), /interface-only/u);
   assert.match(JSON.stringify(results[3]), /allowedValuesTruncated/u);
 });
 
@@ -577,16 +420,21 @@ test('reading a sibling grants replacement coverage but only an explicit grant a
     connections: [],
   };
   const replacement = 'new content '.repeat(9000);
-  for (const authorized of [false, true]) {
+  for (const access of ['interface-only', 'read-only', 'editable']) {
+    const authorized = access === 'editable';
     const turns: GraphBuilderPolicyTurn[] = [];
     let committed: GraphBuilderAuthoringProject | undefined;
-    const runtime = createPlanBGraphBuilderSessionRuntime({
+    const runtime = createGraphBuilderSessionRuntime({
       activeGraphId,
       authoringProject: project,
       base: baseIdentity(),
       registry,
       referencedProjects: {},
-      editScope: authorized ? { kind: 'additional-graphs', graphIds: [helper] } : undefined,
+      editScope: authorized
+        ? { kind: 'additional-graphs', graphIds: [helper] }
+        : access === 'read-only'
+          ? { kind: 'current-graph', readGraphIds: [helper] }
+          : undefined,
       request: 'Update the helper.',
       verifyIdentity: () => ({ matches: true, currentFingerprint: 'unchanged' }),
       commit: ({ draft, draftRevision, summary }) => {
@@ -603,6 +451,9 @@ test('reading a sibling grants replacement coverage but only an explicit grant a
           });
         if (turns.length === 2) {
           const read = turn.contextResults[0]!;
+          if (access === 'interface-only') {
+            return policyResult(turn, { type: 'no-change', summary: 'Read access required.' });
+          }
           assert.equal(read.status, 'ok');
           const contents = (read.payload as { contents: string }).contents;
           return policyResult(turn, {
@@ -616,9 +467,18 @@ test('reading a sibling grants replacement coverage but only an explicit grant a
       },
     });
     await runtime.controller.start();
-    assert.equal(turns.length, 3);
     assert.equal(turns[0]!.workspace.documents[1]!.digest, undefined);
-    assert.equal(turns[0]!.workspace.documents[1]!.access, authorized ? 'editable' : 'read-only');
+    assert.equal(turns[0]!.workspace.documents[1]!.access, access);
+    if (access === 'interface-only') {
+      assert.equal(turns.length, 2);
+      const denied = turns[1]!.contextResults[0]!;
+      assert.equal(denied.status, 'failed');
+      assert.equal(denied.error.code, 'outside-read-scope');
+      assert.doesNotMatch(JSON.stringify(turns), /untouched/);
+      assert.equal(turns[1]!.workspace.documents[1]!.digest, undefined);
+      continue;
+    }
+    assert.equal(turns.length, 3);
     assert.ok(turns[1]!.workspace.documents[1]!.digest);
     assert.equal(runtime.controller.getState().status, authorized ? 'ready-for-preview' : 'no-change');
     assert.equal(runtime.getDraftRevision(), authorized ? 1 : 0);
@@ -652,7 +512,7 @@ test('transactional Code edits keep a selected node wired across renames and rej
   const edits = ['return { other: 42 };', 'return { sum: 1 };', 'return { amount: 1 };'];
   let step = 0;
   let committed: GraphBuilderAuthoringProject | undefined;
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
@@ -707,7 +567,7 @@ test('clarifications and refinements edit one private draft, review from the ori
   graph.connections = [connection('prompt', 'output', 'analysis-output', 'value')];
   const turns: GraphBuilderPolicyTurn[] = [];
   const commits: GraphBuilderAuthoringProject[] = [];
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
@@ -868,18 +728,23 @@ test('only the exact repaired draft earns local example evidence, without leakin
     '[{"inputs":{"input":"PRIVATE"},"outputs":{"output":"PRIVATE!"}},{"inputs":{"input":"ok"},"outputs":{"output":"ok!"}}]',
   );
   assert.ok(examples);
-  for (const scenario of ['repair', 'stall', 'unsupported', 'no-examples']) {
+  for (const scenario of ['repair', 'stall', 'unsupported', 'lost', 'restored', 'no-examples']) {
+    let commits = 0;
     const turns: GraphBuilderPolicyTurn[] = [];
-    const runtime = createPlanBGraphBuilderSessionRuntime({
+    const runtime = createGraphBuilderSessionRuntime({
       activeGraphId,
       authoringProject: project,
       base: baseIdentity(),
       registry,
       referencedProjects: {},
       examples: scenario === 'no-examples' ? [] : examples,
+      mutableBoundaryGraphIds: scenario === 'stall' ? [activeGraphId] : [],
       request: 'Append an exclamation mark',
       verifyIdentity: () => ({ matches: true, currentFingerprint: 'unchanged' }),
-      commit: () => assert.fail('Verification must never commit'),
+      commit: ({ draftRevision, summary }) => {
+        commits++;
+        return { status: 'committed', draftRevision, summary, commitId: 'approved' };
+      },
       executePolicy: async (turn) => {
         turns.push(turn);
         const active = turn.workspace.activeDocument;
@@ -887,11 +752,21 @@ test('only the exact repaired draft earns local example evidence, without leakin
         doc.graph.nodes[1]!.data = {
           text: scenario === 'repair' && turn.draftRevision > 1 ? '{{input}}!' : '{{input}}?' + turn.draftRevision,
         };
+        if (scenario === 'stall') {
+          // Churning node IDs cannot reset the no-progress limit.
+          const id = ('out-' + turn.draftRevision) as NodeId;
+          doc.graph.nodes[2]!.id = id;
+          doc.graph.connections[1]!.inputNodeId = id;
+        }
         if (scenario === 'repair') {
           if (turn.draftRevision === 0) doc.graph.connections.pop();
           if (turn.draftRevision === 1) doc.graph.connections.push(connection('format', 'output', 'out', 'value'));
         }
-        if (scenario === 'unsupported')
+        if (scenario === 'restored' && turn.draftRevision === 2) {
+          doc.graph.nodes.pop();
+          doc.graph.nodes[1]!.data = { text: '{{input}}!' };
+        }
+        if (scenario === 'unsupported' || (turn.draftRevision === 1 && ['lost', 'restored'].includes(scenario)))
           doc.graph.nodes.push(
             instantiateNode(registry, 'codeNew', 'unsafe', 'Code', 200, 400, {
               code: 'throw new Error("must not run")',
@@ -909,6 +784,27 @@ test('only the exact repaired draft earns local example evidence, without leakin
     await runtime.controller.start();
     const state = runtime.controller.getState();
     assert.doesNotMatch(JSON.stringify([turns, state]), /PRIVATE/);
+    assert.equal(commits, 0);
+    if (scenario === 'lost' || scenario === 'restored') {
+      assert.equal(state.status, 'ready-for-preview');
+      assert.equal(state.preview.unresolvedExampleRevision, 1);
+      assert.equal(state.preview.examples?.status, 'unsupported');
+      assert.match(state.preview.diagnostics[0]!.message, /revision 1.*output.*string.*format/i);
+      assert.equal(turns[1]!.diagnostics[0]!.nodeId, 'out');
+      await runtime.controller.apply();
+      await runtime.controller.apply({ acceptUnverifiedRevision: 1 });
+      assert.equal(commits, 0);
+      if (scenario === 'restored') {
+        await runtime.controller.refine('Use a Text node instead.');
+        const corrected = runtime.controller.getState();
+        assert.equal(corrected.status, 'ready-for-preview');
+        assert.equal(corrected.preview.unresolvedExampleRevision, undefined);
+        assert.equal(corrected.preview.examples?.status, 'passed');
+        await runtime.controller.apply();
+      } else await runtime.controller.apply({ acceptUnverifiedRevision: 2 });
+      assert.equal(commits, 1);
+      continue;
+    }
     if (scenario === 'stall') {
       assert.equal(state.status, 'failed');
       assert.equal(state.result.status, 'failed');
@@ -940,7 +836,7 @@ test('a single canvas builds, repairs and reviews nested calls with generated ID
   let published: GraphBuilderAuthoringProject | undefined;
   const findings: string[] = [];
   let step = 0;
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     registry,
@@ -1255,7 +1151,7 @@ test('composition stages helpers atomically, corrects rejected records and verif
     ],
   };
   const turns: GraphBuilderPolicyTurn[] = [];
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId,
     authoringProject: project,
     registry,
@@ -1334,18 +1230,18 @@ test('composition stages helpers atomically, corrects rejected records and verif
 test('compose enforces record, byte and key limits before construction', () => {
   const graph = { target: 'active', nodes: [], connections: Array(128).fill(['a', 'output', 'b', 'value']) };
   const decision = { type: 'compose', baseRevision: 0, graphs: [graph] };
-  assert.doesNotThrow(() => parseGraphBuilderTransactionalDecision(decision));
+  assert.doesNotThrow(() => parseGraphBuilderDecision(decision));
   graph.connections.push(graph.connections[0]);
-  assert.throws(() => parseGraphBuilderTransactionalDecision(decision));
+  assert.throws(() => parseGraphBuilderDecision(decision));
   const node = { type: 'text', id: 'a', settings: { text: 'x'.repeat(16384) } };
   assert.throws(() =>
-    parseGraphBuilderTransactionalDecision({
+    parseGraphBuilderDecision({
       ...decision,
       graphs: [{ target: 'active', nodes: Array(16).fill(node), connections: [] }],
     }),
   );
   assert.throws(() =>
-    parseGraphBuilderTransactionalDecision({
+    parseGraphBuilderDecision({
       ...decision,
       graphs: [{ target: 'active', nodes: [{ ...node, settings: JSON.parse('{"__proto__":true}') }], connections: [] }],
     }),
@@ -1362,7 +1258,7 @@ test('incremental composition uses actual dynamic ports and lays out all session
     { type: 'graphOutput', id: 'out', settings: { id: 'value', dataType: 'string' } },
   ];
   async function generate(incremental: boolean) {
-    const runtime = createPlanBGraphBuilderSessionRuntime({
+    const runtime = createGraphBuilderSessionRuntime({
       activeGraphId,
       authoringProject: project,
       registry,
@@ -1404,4 +1300,123 @@ test('incremental composition uses actual dynamic ports and lays out all session
     return Object.fromEntries(graph.nodes.map((n) => [n.id, n.visualData]));
   }
   assert.deepEqual(await generate(true), await generate(false));
+});
+
+test('a failed multi-graph refinement restores only the latest verified draft and consumes its calls', async () => {
+  const registry = registerBuiltInNodes(new NodeRegistration());
+  const project = createProject(registry);
+  project.graphs[activeGraphId] = { metadata: { id: activeGraphId, name: 'Main' }, nodes: [], connections: [] };
+  const turns: GraphBuilderPolicyTurn[] = [];
+  let committed: GraphBuilderAuthoringProject | undefined;
+  const runtime = createGraphBuilderSessionRuntime({
+    activeGraphId,
+    authoringProject: project,
+    registry,
+    referencedProjects: {},
+    base: baseIdentity(),
+    request: 'Add a text node',
+    editScope: { kind: 'current-graph', allowCreateGraphs: true },
+    verifyIdentity: () => ({ matches: true, currentFingerprint: 'same' }),
+    limits: { maxPolicyAttempts: 5 },
+    commit: ({ draft, draftRevision, summary }) => {
+      committed = draft;
+      return { status: 'committed', commitId: 'test', draftRevision, summary };
+    },
+    executePolicy: async (turn) => {
+      turns.push(turn);
+      const baseRevision = turn.draftRevision;
+      switch (turns.length) {
+        case 1:
+        case 2:
+          return policyResult(turn, {
+            type: 'compose',
+            baseRevision,
+            complete: true,
+            graphs: [{ target: 'active', nodes: [{ id: 'text' + turns.length, type: 'text' }], connections: [] }],
+          });
+        case 3:
+          return policyResult(turn, { type: 'create-graphs', baseRevision, names: ['Temporary'] });
+        case 4:
+          throw new Error('provider offline');
+        default:
+          return policyResult(turn, { type: 'no-change', summary: 'Already done.' });
+      }
+    },
+  });
+  const { controller } = runtime;
+  await controller.start();
+  await controller.refine('Add another');
+  const previous = controller.getState();
+  assert.equal(previous.status, 'ready-for-preview');
+  assert.equal(previous.preview.draftRevision, 2);
+  const saved = runtime.getDraft();
+  const conversation = controller.getConversation();
+  await controller.refine('Attempt a helper');
+  assert.equal(turns[3]!.workspace.documents.length, 2);
+  const restored = controller.getState();
+  assert.equal(restored.status, 'ready-for-preview');
+  assert.match(restored.refinementIssue!, /provider/);
+  assert.deepEqual(restored.preview, previous.preview);
+  assert.deepEqual(controller.getConversation(), conversation);
+  assert.deepEqual(runtime.getDraft(), saved);
+  await controller.refine('Leave it as is');
+  assert.equal(turns[4]!.workspace.documents.length, 1);
+  assert.doesNotMatch(JSON.stringify(turns[4]), /Temporary|Attempt a helper/);
+  const last = controller.getState();
+  assert.equal(last.status, 'ready-for-preview');
+  assert.equal(last.refinementIssue, undefined);
+  assert.equal(last.preview.canRefine, false);
+  assert.equal(committed, undefined);
+  await controller.apply();
+  assert.deepEqual(committed, saved);
+});
+
+test('design warnings reach preview without a second unsolicited model edit', async () => {
+  const registry = registerBuiltInNodes(new NodeRegistration());
+  const project = createProject(registry);
+  project.graphs[activeGraphId] = { metadata: { id: activeGraphId, name: 'Main' }, nodes: [], connections: [] };
+  let calls = 0;
+  const runtime = createGraphBuilderSessionRuntime({
+    activeGraphId,
+    authoringProject: project,
+    registry,
+    referencedProjects: {},
+    base: baseIdentity(),
+    request: 'Compare two numbers',
+    verifyIdentity: () => ({ matches: true, currentFingerprint: 'same' }),
+    commit: () => assert.fail('Private draft'),
+    executePolicy: async (turn) => {
+      calls++;
+      return policyResult(turn, {
+        type: 'compose',
+        baseRevision: 0,
+        complete: true,
+        graphs: [
+          {
+            target: 'active',
+            nodes: [
+              { type: 'number', id: 'left' },
+              { type: 'number', id: 'right' },
+              { type: 'compare', id: 'first' },
+              { type: 'compare', id: 'second' },
+              { type: 'graphOutput', id: 'out', settings: { id: 'equal', dataType: 'boolean' } },
+            ],
+            connections: [
+              ['left', 'value', 'first', 'a'],
+              ['right', 'value', 'first', 'b'],
+              ['right', 'value', 'second', 'b'],
+              ['left', 'value', 'second', 'a'],
+              ['first', 'output', 'out', 'value'],
+            ],
+          },
+        ],
+      });
+    },
+  });
+  await runtime.controller.start();
+  const state = runtime.controller.getState();
+  assert.equal(state.status, 'ready-for-preview');
+  assert.equal(calls, 1);
+  assert.equal(state.preview.diagnostics.find((d) => d.ruleId === 'design-duplicate')?.severity, 'warning');
+  assert.equal(runtime.getDraft().graphs[activeGraphId]!.nodes.length, 5);
 });

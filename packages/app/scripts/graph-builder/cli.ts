@@ -4,8 +4,11 @@ import { EvaluationInputError, runGraphBuilderEvaluationCommand } from './runner
 
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  process.stdout.write(`yarn evaluate:graph-builder [--model provider:id] [--fixture id ...] [--trials n]
-  Previews the comparison by default. Repeat --fixture to select public cases.
+  process.stdout
+    .write(`yarn evaluate:graph-builder [--model provider:id] [--reasoning level] [--fixture id ...] [--trials n] [--holdout]
+  Previews the evaluation by default. Repeat --fixture to select public cases.
+  Reasoning uses the editor model options and defaults to the provider setting.
+  --holdout runs the complete pinned private suite with aggregate results only.
   Providers include openai, anthropic, google and custom (requires --base-url).
   Sending requests requires --live, --model, --max-calls and RIVET_GRAPH_BUILDER_EVAL_API_KEY.
 `);
@@ -33,7 +36,13 @@ if (args.includes('--help')) {
       signal: cancel.signal,
     });
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
-    if (report.status === 'stopped') process.exitCode = 1;
+    if (
+      report.status === 'stopped' ||
+      (report.status === 'completed' &&
+        report.thresholds &&
+        Object.values(report.thresholds).some((gate) => gate.status !== 'pass'))
+    )
+      process.exitCode = 1;
   } catch (error) {
     const message =
       error instanceof EvaluationInputError

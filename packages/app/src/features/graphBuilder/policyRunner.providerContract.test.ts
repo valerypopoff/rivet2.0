@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveProcessSettings } from '@valerypopoff/rivet2-core';
+import { graphBuilderReasoningOptions } from './modelSelection.js';
 import { createGraphBuilderPolicyRunner, type GraphBuilderPolicyAssistModel } from './policyRunner.js';
 import { loadPolicyProject, policyTurn } from './policyRunnerTestFixture.js';
 
@@ -12,6 +13,7 @@ const forbiddenHeaderValue = 'RIVET_SYNTHETIC_HIDDEN_POLICY_HEADER';
 type ProviderFixture = {
   provider: GraphBuilderPolicyAssistModel['provider'];
   model: string;
+  reasoning?: string;
   credential: 'openAiApiKey' | 'anthropicApiKey' | 'googleApiKey' | 'customAiApiKey';
   authHeader: 'authorization' | 'x-api-key' | 'x-goog-api-key';
   expectedUrl: string;
@@ -29,6 +31,7 @@ const fixtures: readonly ProviderFixture[] = [
     assertRequestBody(body) {
       // An unrecognized model ID keeps this independent of the SDK's reasoning-model defaults.
       assert.equal('temperature' in body, false);
+      assert.equal('reasoning' in body, false);
       assert.ok(JSON.stringify(body).includes('each {{name}} creates input port'));
       const text = body.text as { format?: { type?: unknown } } | undefined;
       assert.notEqual(text?.format?.type, 'json_schema');
@@ -61,13 +64,15 @@ const fixtures: readonly ProviderFixture[] = [
   },
   {
     provider: 'anthropic',
-    model: 'graph-builder-anthropic-contract-model',
+    model: 'claude-sonnet-4-contract-test',
+    reasoning: 'medium',
     credential: 'anthropicApiKey',
     expectedUrl: 'https://api.anthropic.com/v1/messages',
     authHeader: 'x-api-key',
     assertRequestBody(body) {
       const outputConfig = body.output_config as { format?: { type?: unknown } } | undefined;
       assert.notEqual(outputConfig?.format?.type, 'json_schema');
+      assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 4096 });
     },
     response(decisionText) {
       return {
@@ -86,17 +91,19 @@ const fixtures: readonly ProviderFixture[] = [
   },
   {
     provider: 'google',
-    model: 'graph-builder-google-contract-model',
+    model: 'gemini-2.5-flash-contract-test',
+    reasoning: 'low',
     credential: 'googleApiKey',
     expectedUrl:
-      'https://generativelanguage.googleapis.com/v1beta/models/graph-builder-google-contract-model:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-contract-test:generateContent',
     authHeader: 'x-goog-api-key',
     assertRequestBody(body) {
       const generationConfig = body.generationConfig as
-        | { responseMimeType?: unknown; responseSchema?: unknown }
+        | { responseMimeType?: unknown; responseSchema?: unknown; thinkingConfig?: unknown }
         | undefined;
       assert.notEqual(generationConfig?.responseMimeType, 'application/json');
       assert.equal(generationConfig?.responseSchema, undefined);
+      assert.deepEqual(generationConfig?.thinkingConfig, { thinkingBudget: 1024 });
     },
     response(decisionText) {
       return {
@@ -125,6 +132,7 @@ const fixtures: readonly ProviderFixture[] = [
     authHeader: 'authorization',
     assertRequestBody(body) {
       assert.equal('response_format' in body, false);
+      assert.equal('reasoning_effort' in body, false);
     },
     response(decisionText) {
       return {
@@ -166,6 +174,9 @@ test('each provider round-trips the text policy with isolated credentials and re
           provider,
           model,
           displayName: provider,
+          reasoning: graphBuilderReasoningOptions({ provider, model }).find(
+            (option) => option.value === (fixture.reasoning ?? ''),
+          )!.settings,
           customProviderBaseURL: provider === 'custom' ? 'https://custom-policy.example.test/v1' : undefined,
         },
         runtimeSettings: resolveProcessSettings({

@@ -17,7 +17,7 @@ import {
 } from './policyManifest.js';
 
 export const GRAPH_BUILDER_AUTHORING_CONTRACT_VERSION = '2';
-export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '3';
+export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '4';
 
 export type GraphBuilderBaseIdentity = {
   activeGraphId: GraphId;
@@ -95,6 +95,7 @@ export function createGraphBuilderPolicyConfigFingerprint(assistModel: ResolvedA
     normalizedPromptSha256: GRAPH_BUILDER_POLICY_MANIFEST.normalizedPromptSha256,
     policyVersion: GRAPH_BUILDER_POLICY_VERSION,
     provider: assistModel.provider,
+    ...(assistModel.reasoning && { reasoning: assistModel.reasoning }),
     responseMode: GRAPH_BUILDER_POLICY_RESPONSE_MODE,
   });
 }

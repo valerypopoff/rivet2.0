@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "policyVersion": "graph-builder-policy-v13",
+  "policyVersion": "graph-builder-policy-v16",
   "assetPath": "packages/app/graphs/graph-builder-policy.rivet-project",
   "projectId": "graph-builder-policy-project-v1",
-  "normalizedPromptSha256": "9e4cf569e31a550f95c7a74fb3e1b0ae3b35bf25a92e885a909f4147ce9fea62",
+  "normalizedPromptSha256": "2560eaa14dce7a0a53104472d51a6aa87a8afea8a9e5c4cb10b717aded35b016",
   "allowedInjectedLlmDataKeys": [
     "provider",
     "model",

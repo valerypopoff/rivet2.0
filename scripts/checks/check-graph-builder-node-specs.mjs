@@ -195,14 +195,15 @@ function buildAsset(createGraphBuilderAuthoringCatalog, registry) {
         key: setting.key,
         valueKind: setting.valueKind,
         description: setting.description,
+        ...(setting.min !== undefined ? { min: setting.min } : {}),
+        ...(setting.max !== undefined ? { max: setting.max } : {}),
         ...(setting.allowedValues ? { allowedValues: [...setting.allowedValues] } : {}),
-        ...(setting.projection ? { projection: setting.projection } : {}),
       })),
       ...(entry.safeDefaults ? { safeDefaults: entry.safeDefaults } : {}),
     }));
 
   return {
-    formatVersion: 1,
+    formatVersion: 2,
     catalogFingerprint: catalog.fingerprint,
     entries,
   };

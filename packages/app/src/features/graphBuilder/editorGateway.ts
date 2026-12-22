@@ -32,7 +32,11 @@ import {
   fullscreenOutputNodeState,
   selectedNodesState,
 } from '../../state/graphBuilder.js';
-import { activeGraphBuilderSessionOwnerState, graphBuilderEditorRevisionState } from '../../state/graphBuilderAi.js';
+import {
+  activeGraphBuilderSessionOwnerState,
+  graphBuilderEditorRevisionState,
+  graphBuilderModelState,
+} from '../../state/graphBuilderAi.js';
 import {
   frozenNodeOutputsState,
   graphRunningState,
@@ -55,13 +59,8 @@ import {
   type RecoverableNodeConnectionsByNode,
   recoverableNodeConnectionsStatePerGraph,
 } from '../../state/recoverableNodeConnections.js';
-import {
-  aiAssistCustomModelState,
-  aiAssistCustomProviderBaseURLState,
-  selectedAssistModelState,
-} from '../../state/ai.js';
 import { resolveEditorPreferences, settingsState, type EditorPreferences } from '../../state/settings.js';
-import { resolveAiAssistModelSettings, type ResolvedAiAssistModelSettings } from '../../utils/aiAssistModelSettings.js';
+import type { ResolvedAiAssistModelSettings } from '../../utils/aiAssistModelSettings.js';
 import { markProjectDirtyFlag } from '../../utils/projectUnsavedChanges.js';
 import { clearRemovedGraphState } from '../../state/clearRemovedGraphState.js';
 import { getUiGraphIdsReferencingGraph } from '../../utils/graphReachability.js';
@@ -509,11 +508,7 @@ function captureGraphBuilderEditorContextFromGetter(get: Getter, ownerSessionId?
     project,
     projectData: get(projectDataState),
   });
-  const assistModel = resolveAiAssistModelSettings({
-    selectedModel: get(selectedAssistModelState),
-    customModel: get(aiAssistCustomModelState),
-    customProviderBaseURL: get(aiAssistCustomProviderBaseURLState),
-  });
+  const { assistModel } = get(graphBuilderModelState);
   const authoringPreferences = resolveEditorPreferences(get(settingsState));
 
   return {

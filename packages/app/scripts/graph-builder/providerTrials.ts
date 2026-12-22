@@ -23,7 +23,7 @@ type StopReason =
   | 'rate-limit'
   | 'accounting-error'
   | 'canceled';
-type TrialId = Pick<GraphBuilderEvaluationObservation, 'resultSlot' | 'fixtureId' | 'trial'>;
+type TrialId = Pick<GraphBuilderEvaluationObservation, 'fixtureId' | 'trial'>;
 // Only fixed host categories can enter a report. Diagnostic text, identifiers
 // and plugin-specific rules may contain project or provider content.
 const repairReasons = new Set([
@@ -34,6 +34,10 @@ const repairReasons = new Set([
   'invalid-graph-document',
   'replacement-requires-complete-document',
   'invalid-policy-decision',
+  'example-output-mismatch',
+  'example-boundary-mismatch',
+  'example-execution-error',
+  'example-invalid-graph',
 ]);
 type TrialRecord = {
   id: TrialId;
@@ -50,8 +54,8 @@ type Trial = {
   closed: boolean;
 };
 
-function trialKey({ resultSlot, fixtureId, trial }: TrialId) {
-  return [resultSlot, fixtureId, trial].join('/');
+function trialKey({ fixtureId, trial }: TrialId) {
+  return [fixtureId, trial].join('/');
 }
 
 function usage(event?: ChatV2CallFinishedEvent): GraphBuilderProviderUsage {
@@ -136,7 +140,7 @@ export class ProviderTrials {
   wrap(adapter: GraphBuilderEvaluationAdapter): GraphBuilderEvaluationAdapter {
     return async (input) => {
       this.signal.throwIfAborted();
-      const id = { resultSlot: input.resultSlot, fixtureId: input.fixture.id, trial: input.trial };
+      const id = { fixtureId: input.fixture.id, trial: input.trial };
       const trial: Trial = {
         canaries: input.fixture.syntheticCanaries,
         surfaces: [],

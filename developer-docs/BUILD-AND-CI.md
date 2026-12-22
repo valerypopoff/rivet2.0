@@ -331,7 +331,7 @@ continue through Vite's real asset pipeline.
 
 Runs repository checks for test style, documentation links, the checked Graph
 Builder policy project, compact generated Graph Builder node specifications,
-the legacy Graph Creator rollback boundary, rich-text sinks, AI
+rich-text sinks, AI
 runtime boundaries, desktop shell policy, low-level editor boundaries, tracked
 Yarn PnP install state, and generated web-app client freshness.
 The web-app freshness check runs through the Node workspace's
@@ -451,8 +451,8 @@ coverage. Run `test:style` before runtime suites because it rebuilds Core. Inspe
 failure artifacts rather than adding retries or increasing sleeps to hide failures.
 
 `check-ai-runtime-boundaries.mjs` prevents Generate using AI and the graph builder
-from regaining legacy Chat/Azure endpoint seams. It also keeps the selectable
-legacy Graph Builder on `runLegacyGraphBuilderDraft` plus the atomic editor
+from regaining legacy Chat/Azure endpoint seams. It also requires Graph Builder to use
+`createGraphBuilderSessionRuntime` and the atomic editor
 commit gateway and rejects direct `graphState` publication or history clearing
 from its host hook. `check-desktop-shell-contract.mjs`
 owns static Tauri minimum-size/macOS-menu invariants that previously lived in a
@@ -469,16 +469,6 @@ correct commands, current source semantics, or runtime behavior.
 Use [Refactor Baseline And Verification](./REFACTOR-BASELINE.md) to assemble the
 complete pre/post-refactor checks. `build:all` and `test:all` are aliases for the
 shared Rivet package set, not exhaustive checks of every workspace and deployment.
-
-`check-legacy-graph-creator-rollback.mjs` owns the temporary legacy Graph
-Creator rollback boundary. The former 1 MB `graph-creator.rivet-data` bundle
-was not imported by either Graph Builder implementation and has been retired:
-the hardened legacy path uses the live safe authoring catalog, while the
-transactional path's compact checked knowledge is covered by
-`check-graph-builder-node-specs.mjs`. The check rejects restoring the retired
-bundle, regression of removed legacy repository-discovery, nested-research,
-dormant mutation, and per-operation publication nodes, and reintroducing a
-runtime dataset dependency.
 
 `check-graph-builder-policy.mjs` owns the small transactional policy project's
 serialized topology and runtime manifest. It deserializes
@@ -500,8 +490,7 @@ node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy
 ```
 
 `yarn check:graph-builder-assets` is the release-facing aggregate gate. It
-runs the legacy Graph Creator rollback-boundary check plus the policy and
-generated node help/specification checks. The node-spec command first builds Core's ESM
+checks the policy, generated node help and node specifications. The node-spec command first builds Core's ESM
 output because the app authoring catalog deliberately consumes Core through its
 public package export; this keeps the aggregate gate valid in fresh CI
 checkouts where `packages/core/dist` does not exist yet. The checker then uses
@@ -530,10 +519,9 @@ node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy --write
 
 `check-graph-builder-evaluation.mjs` validates the versioned public fixtures,
 thresholds, holdout contract and manifest. It also checks that production and
-evaluation use `runLegacyGraphBuilderDraft` for hardened legacy and
-`createPlanBGraphBuilderSessionRuntime` for Transactional. Run the
+evaluation both use `createGraphBuilderSessionRuntime`. Run the
 [Graph Builder evaluation tests](GRAPH-BUILDER-EVALUATION.md) to exercise
-those runtimes, typed Core examples and project preservation without credentials.
+the shared runtime, typed Core examples and project preservation without credentials.
 Scripted tests supply no real provider accounting.
 
 ```powershell
@@ -541,11 +529,10 @@ node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app run test:f
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-evaluation
 ```
 
-Use `yarn evaluate:graph-builder` to preview the public comparison offline.
-The [provider comparison command](GRAPH-BUILDER-EVALUATION.md#provider-comparison-command)
-binds the bundled legacy executor and the checked Transactional policy to the
-same adapters with separate collectors per trial. Keep credentialed runs
-outside CI. The retired as-shipped legacy slot requires the preserved artifact.
+Use `yarn evaluate:graph-builder` to preview the public suite offline.
+The [provider evaluation command](GRAPH-BUILDER-EVALUATION.md#provider-evaluation-command)
+runs the checked policy with a separate collector for every trial.
+Keep credentialed runs outside CI.
 
 `check-graph-builder-node-specs.mjs` constructs the built-in, project-aware
 authoring catalog through the same app adapter used by transactional Graph
@@ -580,16 +567,12 @@ node-reference page that supplies generated help without refreshing the checked
 assets fails locally and in CI. Run the write command before staging those
 changes; do not wait for the CI freshness gate to discover the drift.
 
-When changing the authoring semantics or transaction normalization contract,
-also run the focused suites below. They cover project-aware and variadic ports,
-secret-safe projection, boundary authorization, cycle-safe deterministic
-placement, explicit LLM-tool/Delegate/Loop Until adapters, ambiguous
-continuation and bounded-loop validation, run-mode envelope fields, and the
-kernel rule that only newly created nodes may be repositioned:
+When changing authoring or normalization, run the focused suites below.
+They cover project-aware and variadic ports, safe templates, edit scopes,
+document revisions, cycle-safe placement, tool delegation and loop validation.
 
 ```powershell
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/features/graphBuilder/authoringSemantics.test.ts
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/domain/graphBuilder/graphBuilderTransactionKernel.test.ts
+node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app run test:files -- src/features/graphBuilder/authoringSemantics.test.ts src/features/graphBuilder/readExecutor.virtualWorkspace.test.ts src/features/graphBuilder/virtualGraphWorkspace.test.ts src/features/graphBuilder/sessionRuntime.test.ts
 ```
 
 `yarn check:file-tree` rejects unignored generated paths and package source deep
@@ -1293,8 +1276,8 @@ Per matrix entry, the workflow:
 
 A separate Linux prerequisite job installs the pinned Yarn dependencies and
 runs `yarn check:graph-builder-assets` once per workflow before any platform
-bundle job starts. The gate covers the retained legacy context plus the Plan B
-policy project/manifest and generated node help/specification assets. It is
+bundle job starts. The gate covers the policy project and manifest,
+generated node help and template specifications. It is
 platform-independent, so release workflows should keep it as one shared
 prerequisite instead of repeating it in every Windows/macOS/Linux build job.
 
@@ -1652,7 +1635,7 @@ The workflow:
 4. installs dependencies with the checked-in Yarn release and `--immutable --immutable-cache --check-cache`
 5. verifies that the four public npm package manifests use one lockstep version
    before building
-6. verifies the retained legacy and Plan B Graph Builder assets with
+6. verifies Graph Builder's policy and catalog assets with
    `yarn check:graph-builder-assets`
 7. runs `yarn build:npm-public`, which builds `@valerypopoff/rivet2-core`, `@valerypopoff/rivet2-node`, `@valerypopoff/rivet2-evaluations`, and `@valerypopoff/rivet2-cli`
 8. verifies that dependency install and package build touched only generated artifacts

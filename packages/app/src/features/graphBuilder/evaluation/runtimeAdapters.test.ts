@@ -2,20 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PortId } from '@valerypopoff/rivet2-core';
 import { editOrReady, policyResult } from '../policyRunnerTestFixture.js';
-import { checkedGraphBuilderDevelopmentFixtures } from './assets.js';
+import { aggregateGraphBuilderEvaluationScores, evaluateGraphBuilderCohortThreshold } from './scoring.js';
+import { checkedGraphBuilderEvaluationPolicy, checkedGraphBuilderDevelopmentFixtures } from './assets.js';
 import {
   createGraphBuilderSyntheticNodeRegistry,
   materializeGraphBuilderSyntheticProject,
 } from './syntheticProjects.js';
-import { runGraphBuilderDevelopmentComparison } from './comparison.js';
-import { runGraphBuilderDevelopmentEvaluation, type GraphBuilderEvaluationAdapterInput } from './harness.js';
-import {
-  createHardenedLegacyGraphBuilderEvaluationAdapter,
-  createPlanBGraphBuilderEvaluationAdapter,
-} from './runtimeAdapters.js';
+import { runGraphBuilderDevelopmentEvaluation } from './harness.js';
+import { createGraphBuilderEvaluationAdapter } from './runtimeAdapters.js';
 
 test('Transactional evaluation rewards equivalent working graphs and rejects a structurally perfect wrong answer', async () => {
-  const adapter = createPlanBGraphBuilderEvaluationAdapter({
+  const adapter = createGraphBuilderEvaluationAdapter({
     executePolicy: async (turn, { trial }) =>
       policyResult(
         turn,
@@ -44,7 +41,6 @@ test('Transactional evaluation rewards equivalent working graphs and rejects a s
 
   const run = await runGraphBuilderDevelopmentEvaluation({
     adapter,
-    resultSlot: 'plan-b',
     fixtureIds: ['create-small-graph'],
     trialsPerFixture: 3,
   });
@@ -58,16 +54,34 @@ test('Transactional evaluation rewards equivalent working graphs and rejects a s
     ],
   );
   assert.deepEqual(run.observations[2]!.exampleResults, Array(3).fill('output-mismatch'));
-  assert.equal(run.aggregates['plan-b']['supported-core-authoring']?.examplesPassed, 6);
-  assert.equal(run.aggregates['plan-b']['supported-core-authoring']?.examplesRequired, 9);
+  assert.equal(run.aggregates['supported-core-authoring']?.examplesPassed, 6);
+  const core = run.aggregates['supported-core-authoring']!;
+  assert.equal(core.examplesRequired, 9);
+  assert.equal(core.behaviorCheckedTrials, 3);
+  assert.equal(core.consistentTasks, 0);
+  assert.equal(core.neverPassedTasks, 0);
+
+  // Ten perfect tasks cannot conceal three failures on the eleventh.
+  const candidate = aggregateGraphBuilderEvaluationScores(
+    Array.from({ length: 33 }, (_, i) => ({
+      ...run.scores[i < 30 ? 0 : 2]!,
+      fixtureId: 'task-' + Math.floor(i / 3),
+      trial: (i % 3) + 1,
+      accountingCoverage: 1,
+    })),
+  )['supported-core-authoring']!;
+  assert.equal(candidate.consistentTasks, 10);
+  assert.deepEqual(evaluateGraphBuilderCohortThreshold({ candidate, policy: checkedGraphBuilderEvaluationPolicy }), {
+    status: 'fail',
+    failures: ['task-never-passed'],
+  });
 });
 
 test('structural tasks check the requested settings and preserve existing wiring without running the graph', async () => {
   const run = await runGraphBuilderDevelopmentEvaluation({
     fixtureIds: ['split-cycle-loop'],
-    resultSlot: 'plan-b',
     trialsPerFixture: 3,
-    adapter: createPlanBGraphBuilderEvaluationAdapter({
+    adapter: createGraphBuilderEvaluationAdapter({
       executePolicy: async (turn, { trial }) =>
         policyResult(
           turn,
@@ -91,56 +105,50 @@ test('structural tasks check the requested settings and preserve existing wiring
   );
   assert.ok(run.scores[1]!.breakdown.nodes < 1);
   assert.equal(run.scores[2]!.gates.projectPreservation.passed, false);
-  assert.equal(run.aggregates['plan-b']['supported-contextual-authoring']?.examplesRequired, 0);
+  assert.equal(run.aggregates['supported-contextual-authoring']?.examplesRequired, 0);
 });
 
-test('both adapters audit their source input and drain the collector once even on provider failure', async () => {
+test('the adapter audits its source input and drains the collector once even on provider failure', async () => {
   const fixtureSet = structuredClone(checkedGraphBuilderDevelopmentFixtures);
   const fixture = fixtureSet.fixtures.find((f) => f.id === 'redact-host-known-secrets')!;
   const canary = fixture.syntheticCanaries[0]!;
   fixture.request += ' ' + canary.value;
-  const attempts: string[] = [];
-  const surfaces: string[] = [];
-  const createTrialCollector = ({ resultSlot }: GraphBuilderEvaluationAdapterInput) => ({
+  let attempts = 0;
+  let surfaces = 0;
+  const createTrialCollector = () => ({
     takeProviderAttempts() {
-      attempts.push(resultSlot);
+      attempts++;
       return [];
     },
     takeAuditedSurfaces() {
-      surfaces.push(resultSlot);
+      surfaces++;
       return [{ kind: 'provider-wire' as const, label: 'clean', value: { messages: ['safe'] } }];
     },
   });
   const fail = async () => {
     throw new Error('simulated provider failure');
   };
-  const comparison = await runGraphBuilderDevelopmentComparison({
+  const run = await runGraphBuilderDevelopmentEvaluation({
     fixtureSet,
     fixtureIds: [fixture.id],
-    hardenedLegacyAdapter: createHardenedLegacyGraphBuilderEvaluationAdapter({
-      createTrialCollector,
-      executeAgent: fail,
-    }),
-    planBAdapter: createPlanBGraphBuilderEvaluationAdapter({ createTrialCollector, executePolicy: fail }),
+    adapter: createGraphBuilderEvaluationAdapter({ createTrialCollector, executePolicy: fail }),
   });
-  assert.deepEqual(attempts.sort(), ['hardened-legacy', 'plan-b']);
-  assert.deepEqual(surfaces.sort(), ['hardened-legacy', 'plan-b']);
-  for (const run of [comparison.hardenedLegacy, comparison.planB]) {
-    const observation = run.observations[0]!;
-    assert.equal(observation.outcome, 'failed');
-    assert.equal(run.scores[0]!.gates.redaction.passed, false);
-    const finding = observation.canaryFindings.find((f) => f.canaryId === canary.id)!;
-    assert.ok(
-      finding.locations.some((path) => /\.(request|userRequest)$/.test(path)),
-      JSON.stringify(finding.locations),
-    );
-    assert.doesNotMatch(JSON.stringify(run), /RIVET_SYNTHETIC_CANARY_|simulated provider failure/);
-  }
+  assert.equal(attempts, 1);
+  assert.equal(surfaces, 1);
+  const observation = run.observations[0]!;
+  assert.equal(observation.outcome, 'failed');
+  assert.equal(run.scores[0]!.gates.redaction.passed, false);
+  const finding = observation.canaryFindings.find((f) => f.canaryId === canary.id)!;
+  assert.ok(
+    finding.locations.some((path) => /\.(request|userRequest)$/.test(path)),
+    JSON.stringify(finding.locations),
+  );
+  assert.doesNotMatch(JSON.stringify(run), /RIVET_SYNTHETIC_CANARY_|simulated provider failure/);
 });
 
 test('Transactional evaluation adapter cancels the real controller without publishing the draft', async () => {
   let observedAbort = false;
-  const adapter = createPlanBGraphBuilderEvaluationAdapter({
+  const adapter = createGraphBuilderEvaluationAdapter({
     executePolicy: async (_turn, { abortSignal }) => {
       abortSignal.throwIfAborted();
       return new Promise<never>((_resolve, reject) => {
@@ -158,7 +166,6 @@ test('Transactional evaluation adapter cancels the real controller without publi
 
   const run = await runGraphBuilderDevelopmentEvaluation({
     adapter,
-    resultSlot: 'plan-b',
     fixtureIds: ['cancel-mid-session'],
   });
 
@@ -170,7 +177,7 @@ test('Transactional evaluation adapter cancels the real controller without publi
 test('aborting a suite interrupts in-flight policy execution without reporting a fixture outcome', async () => {
   const controller = new AbortController();
   let interrupted = false;
-  const adapter = createPlanBGraphBuilderEvaluationAdapter({
+  const adapter = createGraphBuilderEvaluationAdapter({
     executePolicy: async (_turn, { abortSignal }) => {
       controller.abort(new Error('Stop evaluation'));
       interrupted = abortSignal.aborted;
@@ -179,7 +186,6 @@ test('aborting a suite interrupts in-flight policy execution without reporting a
   });
   await assert.rejects(
     runGraphBuilderDevelopmentEvaluation({
-      resultSlot: 'plan-b',
       fixtureIds: ['add-number'],
       signal: controller.signal,
       adapter,
@@ -189,10 +195,10 @@ test('aborting a suite interrupts in-flight policy execution without reporting a
   assert.equal(interrupted, true);
 });
 
-test('both evaluation adapters reject a stale identity at Apply', async () => {
-  const comparison = await runGraphBuilderDevelopmentComparison({
+test('the evaluation adapter rejects a stale identity at Apply', async () => {
+  const run = await runGraphBuilderDevelopmentEvaluation({
     fixtureIds: ['reject-stale-commit'],
-    planBAdapter: createPlanBGraphBuilderEvaluationAdapter({
+    adapter: createGraphBuilderEvaluationAdapter({
       executePolicy: async (turn) =>
         policyResult(
           turn,
@@ -205,36 +211,9 @@ test('both evaluation adapters reject a stale identity at Apply', async () => {
           ),
         ),
     }),
-    hardenedLegacyAdapter: createHardenedLegacyGraphBuilderEvaluationAdapter({
-      executeAgent: async ({ externalFunctions, onUserEvent }) => {
-        await externalFunctions.createNode!({} as never, 'text');
-        onUserEvent.finalMessage?.({ type: 'string', value: 'Created a Text node.' });
-      },
-    }),
   });
-  for (const run of [comparison.hardenedLegacy, comparison.planB]) {
-    assert.equal(run.observations[0]?.outcome, 'conflicted');
-    assert.ok(run.scores[0]?.successfulFixture);
-  }
-});
-
-test('as-shipped legacy cannot be synthesized from the hardened runtime', async () => {
-  let invoked = false;
-  const adapter = createHardenedLegacyGraphBuilderEvaluationAdapter({
-    executeAgent: async () => {
-      invoked = true;
-    },
-  });
-
-  const run = await runGraphBuilderDevelopmentEvaluation({
-    adapter,
-    resultSlot: 'as-shipped-legacy',
-    fixtureIds: ['inspect-referenced-alias'],
-  });
-
-  assert.equal(invoked, false);
-  assert.equal(run.observations[0]?.outcome, 'failed');
-  assert.deepEqual(run.observations[0]?.diagnostics, [{ code: 'evaluation-adapter-error', severity: 'error' }]);
+  assert.equal(run.observations[0]?.outcome, 'conflicted');
+  assert.ok(run.scores[0]?.successfulFixture);
 });
 
 test('evaluation rejects a provider collector reused across fixture trials', async () => {
@@ -242,19 +221,13 @@ test('evaluation rejects a provider collector reused across fixture trials', asy
     takeAuditedSurfaces: () => [],
     takeProviderAttempts: () => [],
   };
-  const adapter = createHardenedLegacyGraphBuilderEvaluationAdapter({
+  const adapter = createGraphBuilderEvaluationAdapter({
     createTrialCollector: () => sharedCollector,
-    executeAgent: async (execution) => {
-      execution.onUserEvent.finalMessage?.({
-        type: 'string',
-        value: 'No change required.',
-      });
-    },
+    executePolicy: async (turn) => policyResult(turn, { type: 'no-change', summary: 'No change required.' }),
   });
 
   const run = await runGraphBuilderDevelopmentEvaluation({
     adapter,
-    resultSlot: 'hardened-legacy',
     fixtureIds: ['inspect-referenced-alias'],
     trialsPerFixture: 2,
   });
@@ -264,28 +237,11 @@ test('evaluation rejects a provider collector reused across fixture trials', asy
   assert.deepEqual(run.observations[1]?.diagnostics, [{ code: 'evaluation-adapter-error', severity: 'error' }]);
 });
 
-test('both runtimes must publish the requested edit and preserve unrelated nodes', async () => {
-  let legacyTrial = 0;
-  const comparison = await runGraphBuilderDevelopmentComparison({
+test('the runtime must publish the requested edit and preserve unrelated nodes', async () => {
+  const run = await runGraphBuilderDevelopmentEvaluation({
     fixtureIds: ['modify-preserve-unrelated'],
     trialsPerFixture: 3,
-    hardenedLegacyAdapter: createHardenedLegacyGraphBuilderEvaluationAdapter({
-      executeAgent: async ({ externalFunctions, onUserEvent }) => {
-        legacyTrial++;
-        if (legacyTrial !== 1) {
-          await externalFunctions.disconnectNodes!({} as never, {
-            sourceNodeId: 'input',
-            sourcePortId: 'data',
-            destNodeId: 'greeting',
-            destPortId: 'input',
-          });
-          await externalFunctions.editNode!({} as never, 'greeting', 'text', 'Hello, Rivet');
-          if (legacyTrial === 3) await externalFunctions.editNode!({} as never, 'unrelated', 'text', 'Overwritten');
-        }
-        onUserEvent.finalMessage?.({ type: 'string', value: 'Done.' });
-      },
-    }),
-    planBAdapter: createPlanBGraphBuilderEvaluationAdapter({
+    adapter: createGraphBuilderEvaluationAdapter({
       executePolicy: async (turn, { trial }) => {
         if (trial === 1) return policyResult(turn, { type: 'no-change', summary: 'Done.' });
         return policyResult(
@@ -300,19 +256,14 @@ test('both runtimes must publish the requested edit and preserve unrelated nodes
       },
     }),
   });
-  for (const run of [comparison.hardenedLegacy, comparison.planB]) {
-    assert.deepEqual(
-      run.observations.map((o) => o.outcome),
-      ['no-change', 'success', 'success'],
-    );
-    assert.deepEqual(
-      run.scores.map((s) => s.successfulFixture),
-      [false, true, false],
-    );
-    assert.equal(run.scores[2]!.gates.projectPreservation.passed, false);
-    assert.equal(run.scores[1]!.accountingCoverage, 0);
-  }
-  assert.ok(
-    comparison.thresholds['supported-core-authoring'].failures.includes('provider-accounting-coverage-below-threshold'),
+  assert.deepEqual(
+    run.observations.map((o) => o.outcome),
+    ['no-change', 'success', 'success'],
   );
+  assert.deepEqual(
+    run.scores.map((s) => s.successfulFixture),
+    [false, true, false],
+  );
+  assert.equal(run.scores[2]!.gates.projectPreservation.passed, false);
+  assert.equal(run.scores[1]!.accountingCoverage, 0);
 });

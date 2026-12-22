@@ -18,11 +18,6 @@ const boundedIdentifierSchema = z
   .max(GRAPH_BUILDER_LIMITS.maxIdentifierLength)
   .refine((value) => value.trim() === value, 'Identifier must not have surrounding whitespace');
 
-const safeDictionaryKeySchema = boundedIdentifierSchema.refine(
-  (value) => !GRAPH_BUILDER_DANGEROUS_KEYS.has(value),
-  'Dangerous dictionary keys are not allowed as model-controlled identifiers',
-);
-
 const boundedTextSchema = (maximumLength: number) => z.string().min(1).max(maximumLength);
 
 const virtualDocumentPathSchema = z
@@ -74,7 +69,7 @@ export function getGraphBuilderDecisionRepair(error: unknown): Pick<GraphDiagnos
     return invalid(`Choose one ${location}.type from ${Object.values(types).join(', ')}.`);
   }
   if (issue.code === 'unrecognized_keys') return invalid(`Remove unlisted fields from ${location}.`);
-  const schema = read ? graphBuilderTransactionalReadRequestSchema : graphBuilderTransactionalDecisionSchema;
+  const schema = read ? graphBuilderReadRequestSchema : graphBuilderDecisionSchema;
   if (typeof field !== 'string' || !schema.options.some((option) => Object.hasOwn(option.shape, field))) {
     if (read && issue.code === 'custom') return invalid(`Remove the duplicate request at ${location}.`);
     return invalid(`Check ${location} against its required fields and types.`);
@@ -163,142 +158,6 @@ export const graphBuilderCannotCompleteReasonCodeSchema = z.enum([
 ]);
 export type GraphBuilderCannotCompleteReasonCode = z.infer<typeof graphBuilderCannotCompleteReasonCodeSchema>;
 
-export const graphBuilderNodeReferenceSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('created'),
-    clientId: boundedIdentifierSchema,
-  }),
-  z.strictObject({
-    kind: z.literal('existing'),
-    nodeId: boundedIdentifierSchema,
-  }),
-]);
-export type GraphBuilderNodeReference = z.infer<typeof graphBuilderNodeReferenceSchema>;
-
-export const graphBuilderEndpointSchema = z.strictObject({
-  node: graphBuilderNodeReferenceSchema,
-  port: boundedIdentifierSchema,
-});
-export type GraphBuilderEndpoint = z.infer<typeof graphBuilderEndpointSchema>;
-
-export const graphBuilderNodePreconditionSchema = z
-  .strictObject({
-    type: boundedIdentifierSchema.optional(),
-    title: z.string().max(GRAPH_BUILDER_LIMITS.maxStringLength).optional(),
-    disabled: z.boolean().optional(),
-    isConditional: z.boolean().optional(),
-    isSplitRun: z.boolean().optional(),
-    splitRunMax: z.number().int().safe().positive().nullable().optional(),
-  })
-  .refine((value) => Object.keys(value).length > 0, 'A precondition must check at least one field');
-export type GraphBuilderNodePrecondition = z.infer<typeof graphBuilderNodePreconditionSchema>;
-
-const createNodeOperationSchema = z.strictObject({
-  op: z.literal('createNode'),
-  clientId: safeDictionaryKeySchema,
-  authoringChoiceId: boundedIdentifierSchema,
-  settings: portableJsonObjectSchema.optional(),
-});
-
-const cloneNodeOperationSchema = z.strictObject({
-  op: z.literal('cloneNode'),
-  clientId: safeDictionaryKeySchema,
-  source: z.strictObject({
-    kind: z.literal('existing'),
-    nodeId: boundedIdentifierSchema,
-  }),
-  precondition: graphBuilderNodePreconditionSchema.optional(),
-});
-
-const updateNodeSettingsOperationSchema = z.strictObject({
-  op: z.literal('updateNodeSettings'),
-  node: graphBuilderNodeReferenceSchema,
-  settings: portableJsonObjectSchema,
-  precondition: graphBuilderNodePreconditionSchema.optional(),
-});
-
-const nodeEnvelopeSchema = z
-  .strictObject({
-    title: z.string().min(1).max(GRAPH_BUILDER_LIMITS.maxStringLength).optional(),
-    disabled: z.boolean().optional(),
-    isConditional: z.boolean().optional(),
-    isSplitRun: z.boolean().optional(),
-    splitRunMax: z.number().int().safe().positive().nullable().optional(),
-  })
-  .refine((value) => Object.keys(value).length > 0, 'An envelope update must set at least one field');
-
-const updateNodeEnvelopeOperationSchema = z.strictObject({
-  op: z.literal('updateNodeEnvelope'),
-  node: graphBuilderNodeReferenceSchema,
-  envelope: nodeEnvelopeSchema,
-  precondition: graphBuilderNodePreconditionSchema.optional(),
-});
-
-const deleteNodeOperationSchema = z.strictObject({
-  op: z.literal('deleteNode'),
-  node: graphBuilderNodeReferenceSchema,
-  precondition: graphBuilderNodePreconditionSchema.optional(),
-});
-
-const connectOperationSchema = z.strictObject({
-  op: z.literal('connect'),
-  from: graphBuilderEndpointSchema,
-  to: graphBuilderEndpointSchema,
-});
-
-const disconnectOperationSchema = z.strictObject({
-  op: z.literal('disconnect'),
-  from: graphBuilderEndpointSchema,
-  to: graphBuilderEndpointSchema,
-});
-
-export const graphPatchOperationSchema = z.discriminatedUnion('op', [
-  createNodeOperationSchema,
-  cloneNodeOperationSchema,
-  updateNodeSettingsOperationSchema,
-  updateNodeEnvelopeOperationSchema,
-  deleteNodeOperationSchema,
-  connectOperationSchema,
-  disconnectOperationSchema,
-]);
-export type GraphPatchOperation = z.infer<typeof graphPatchOperationSchema>;
-export type CreateNodeOperation = z.infer<typeof createNodeOperationSchema>;
-export type CloneNodeOperation = z.infer<typeof cloneNodeOperationSchema>;
-export type UpdateNodeSettingsOperation = z.infer<typeof updateNodeSettingsOperationSchema>;
-export type UpdateNodeEnvelopeOperation = z.infer<typeof updateNodeEnvelopeOperationSchema>;
-export type DeleteNodeOperation = z.infer<typeof deleteNodeOperationSchema>;
-export type ConnectOperation = z.infer<typeof connectOperationSchema>;
-export type DisconnectOperation = z.infer<typeof disconnectOperationSchema>;
-
-export const graphPatchProposalSchema = z
-  .strictObject({
-    protocolVersion: z.literal(GRAPH_BUILDER_PROTOCOL_VERSION),
-    operations: z.array(graphPatchOperationSchema).min(1).max(GRAPH_BUILDER_LIMITS.maxPatchOperations),
-  })
-  .superRefine((proposal, context) => {
-    const clientIds = new Set<string>();
-    proposal.operations.forEach((operation, operationIndex) => {
-      if (operation.op !== 'createNode' && operation.op !== 'cloneNode') {
-        return;
-      }
-      if (clientIds.has(operation.clientId)) {
-        context.addIssue({
-          code: 'custom',
-          message: `Duplicate created-node clientId "${operation.clientId}"`,
-          path: ['operations', operationIndex, 'clientId'],
-        });
-      }
-      clientIds.add(operation.clientId);
-    });
-  });
-export type GraphPatchProposal = z.infer<typeof graphPatchProposalSchema>;
-
-export const graphPatchSchema = graphPatchProposalSchema.extend({
-  patchId: boundedIdentifierSchema,
-  expectedDraftRevision: z.number().int().safe().nonnegative(),
-});
-export type GraphPatch = z.infer<typeof graphPatchSchema>;
-
 export const GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES = {
   searchNodeTypes: 'search-node-types',
   readVirtualDocument: 'read-virtual-document',
@@ -312,36 +171,6 @@ const searchNodeTypesReadRequestSchema = z.strictObject({
   queries: uniqueStringArraySchema(boundedTextSchema(500), { min: 1, max: 16, fieldName: 'queries' }),
   limit: z.number().int().safe().min(1).max(50),
 });
-
-const getNodeSpecsReadRequestSchema = z
-  .strictObject({
-    type: z.literal('get-node-specs'),
-    authoringChoiceIds: uniqueStringArraySchema(boundedIdentifierSchema, {
-      min: 1,
-      max: 32,
-      fieldName: 'authoringChoiceIds',
-    }),
-    authoringSettings: portableJsonObjectSchema.optional(),
-  })
-  .superRefine((request, context) => {
-    if (request.authoringSettings === undefined) {
-      return;
-    }
-    if (request.authoringChoiceIds.length !== 1) {
-      context.addIssue({
-        code: 'custom',
-        message: 'authoringSettings requires exactly one authoringChoiceId',
-        path: ['authoringChoiceIds'],
-      });
-    }
-    if (Object.keys(request.authoringSettings).length === 0) {
-      context.addIssue({
-        code: 'custom',
-        message: 'authoringSettings must contain at least one setting',
-        path: ['authoringSettings'],
-      });
-    }
-  });
 
 const readVirtualDocumentReadRequestSchema = z
   .strictObject({
@@ -391,16 +220,6 @@ const getNodeTemplatesReadRequestSchema = z
     }
   });
 
-const inspectDraftReadRequestSchema = z.strictObject({
-  type: z.literal('inspect-draft'),
-  nodeIds: uniqueStringArraySchema(boundedIdentifierSchema, { min: 1, max: 64, fieldName: 'nodeIds' }),
-  fields: uniqueStringArraySchema(boundedIdentifierSchema, { min: 1, max: 32, fieldName: 'fields' }),
-});
-
-const inspectDraftDiffReadRequestSchema = z.strictObject({
-  type: z.literal('inspect-draft-diff'),
-});
-
 const getDiagnosticsReadRequestSchema = z.strictObject({
   type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES.getDiagnostics),
 });
@@ -412,24 +231,12 @@ const listProjectResourcesReadRequestSchema = z.strictObject({
   limit: z.number().int().safe().min(1).max(50),
 });
 
-export const graphBuilderTransactionalReadRequestSchema = z.discriminatedUnion('type', [
-  searchNodeTypesReadRequestSchema,
-  readVirtualDocumentReadRequestSchema,
-  getNodeTemplatesReadRequestSchema,
-  getDiagnosticsReadRequestSchema,
-  listProjectResourcesReadRequestSchema,
-]);
-export type GraphBuilderTransactionalReadRequest = z.infer<typeof graphBuilderTransactionalReadRequestSchema>;
-
 export const graphBuilderReadRequestSchema = z.discriminatedUnion('type', [
   searchNodeTypesReadRequestSchema,
   readVirtualDocumentReadRequestSchema,
   getNodeTemplatesReadRequestSchema,
   getDiagnosticsReadRequestSchema,
   listProjectResourcesReadRequestSchema,
-  getNodeSpecsReadRequestSchema,
-  inspectDraftReadRequestSchema,
-  inspectDraftDiffReadRequestSchema,
 ]);
 export type GraphBuilderReadRequest = z.infer<typeof graphBuilderReadRequestSchema>;
 
@@ -587,29 +394,6 @@ function rejectDuplicateCanonicalReadRequests(
   });
 }
 
-export const graphBuilderTransactionalDecisionSchema = z
-  .discriminatedUnion('type', [
-    z.strictObject({
-      type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES.requestContext),
-      requests: z
-        .array(graphBuilderTransactionalReadRequestSchema)
-        .min(1)
-        .max(GRAPH_BUILDER_LIMITS.maxDecisionRequests),
-    }),
-    composeDecisionSchema,
-    repairCompositionSchema,
-    applyPatchDecisionSchema,
-    replaceDocumentDecisionSchema,
-    createGraphsDecisionSchema,
-    discardCreatedGraphsDecisionSchema,
-    readyDecisionSchema,
-    noChangeDecisionSchema,
-    clarifyDecisionSchema,
-    cannotCompleteDecisionSchema,
-  ])
-  .superRefine(rejectDuplicateCanonicalReadRequests);
-export type GraphBuilderTransactionalDecision = z.infer<typeof graphBuilderTransactionalDecisionSchema>;
-
 export const graphBuilderDecisionSchema = z
   .discriminatedUnion('type', [
     z.strictObject({
@@ -639,10 +423,8 @@ export const graphDiagnosticSchema = z.strictObject({
   message: z.string().min(1).max(GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength),
   graphId: boundedIdentifierSchema.optional(),
   nodeId: boundedIdentifierSchema.optional(),
-  clientId: boundedIdentifierSchema.optional(),
   portId: boundedIdentifierSchema.optional(),
   settingPath: z.string().max(GRAPH_BUILDER_LIMITS.maxSettingPathLength).optional(),
-  operationIndex: z.number().int().safe().nonnegative().optional(),
   expected: portableJsonValueSchema.optional(),
   actual: portableJsonValueSchema.optional(),
   repairHint: z.string().max(GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength).optional(),
@@ -742,78 +524,6 @@ export const graphBuilderProjectDraftDeltaSchema = z
     });
   });
 export type GraphBuilderProjectDraftDelta = z.infer<typeof graphBuilderProjectDraftDeltaSchema>;
-
-export const graphBuilderTouchedScopeSchema = z.strictObject({
-  graphIds: z.array(boundedIdentifierSchema).min(1).max(8),
-  nodeIds: z.array(boundedIdentifierSchema).max(GRAPH_BUILDER_LIMITS.maxPatchOperations * 2),
-  connectionKeys: z.array(z.string().min(1).max(1_024)).max(GRAPH_BUILDER_LIMITS.maxPatchOperations * 2),
-  operationIndices: z.array(z.number().int().safe().nonnegative()).max(GRAPH_BUILDER_LIMITS.maxPatchOperations),
-});
-export type GraphBuilderTouchedScope = z.infer<typeof graphBuilderTouchedScopeSchema>;
-
-export const graphBuilderSafeNodeProjectionSchema = z.strictObject({
-  nodeId: boundedIdentifierSchema,
-  type: boundedIdentifierSchema,
-  authoringChoiceId: boundedIdentifierSchema.optional(),
-  title: z.string().max(GRAPH_BUILDER_LIMITS.maxStringLength),
-  runMode: boundedIdentifierSchema.optional(),
-  safeSettings: portableJsonObjectSchema.optional(),
-});
-export type GraphBuilderSafeNodeProjection = z.infer<typeof graphBuilderSafeNodeProjectionSchema>;
-
-export const graphBuilderProjectionSchema = z.strictObject({
-  protocolVersion: z.literal(GRAPH_BUILDER_PROTOCOL_VERSION),
-  projectId: boundedIdentifierSchema,
-  graphId: boundedIdentifierSchema,
-  draftRevision: z.number().int().safe().nonnegative(),
-  nodes: z.array(graphBuilderSafeNodeProjectionSchema).max(2_048),
-  connections: z.array(graphBuilderConnectionDescriptorSchema).max(4_096),
-  diagnostics: z.array(graphDiagnosticSchema).max(GRAPH_BUILDER_LIMITS.maxDiagnostics),
-  delta: graphDraftDeltaSchema.optional(),
-});
-export type GraphBuilderProjection = z.infer<typeof graphBuilderProjectionSchema>;
-
-export const graphBuilderAuthorizationScopeSchema = z
-  .strictObject({
-    allowedGraphIds: z.array(boundedIdentifierSchema).min(1).max(GRAPH_BUILDER_LIMITS.maxGraphsPerDraft),
-    allowedOperations: z
-      .array(
-        z.enum([
-          'createNode',
-          'cloneNode',
-          'updateNodeSettings',
-          'updateNodeEnvelope',
-          'deleteNode',
-          'connect',
-          'disconnect',
-        ]),
-      )
-      .min(1),
-    allowSemanticCrossGraphPropagation: z.boolean(),
-    sensitiveFieldAccess: z.literal('none'),
-  })
-  .superRefine((scope, context) => {
-    for (const field of ['allowedGraphIds', 'allowedOperations'] as const) {
-      if (new Set(scope[field]).size !== scope[field].length) {
-        context.addIssue({
-          code: 'custom',
-          message: `${field} must not contain duplicate values`,
-          path: [field],
-        });
-      }
-    }
-  });
-export type GraphBuilderAuthorizationScope = z.infer<typeof graphBuilderAuthorizationScopeSchema>;
-
-const createdNodeIdsSchema = z
-  .record(boundedIdentifierSchema, boundedIdentifierSchema)
-  .superRefine((value, context) => {
-    for (const key of Object.keys(value)) {
-      if (GRAPH_BUILDER_DANGEROUS_KEYS.has(key)) {
-        context.addIssue({ code: 'custom', message: `Dangerous object key "${key}" is not allowed` });
-      }
-    }
-  });
 
 const appliedDocumentPatchResultSchema = z.strictObject({
   disposition: z.literal('applied'),
@@ -920,69 +630,6 @@ export const graphBuilderDocumentPatchResultSchema = z
   });
 export type GraphBuilderDocumentPatchResult = z.infer<typeof graphBuilderDocumentPatchResultSchema>;
 
-const appliedPatchResultSchema = z.strictObject({
-  disposition: z.literal('applied'),
-  patchId: boundedIdentifierSchema,
-  proposalHash: boundedIdentifierSchema,
-  previousDraftRevision: z.number().int().safe().nonnegative(),
-  draftRevision: z.number().int().safe().nonnegative(),
-  createdNodeIds: createdNodeIdsSchema,
-  delta: graphDraftDeltaSchema,
-  diagnostics: z.array(graphDiagnosticSchema).max(GRAPH_BUILDER_LIMITS.maxDiagnostics),
-});
-
-const noOpPatchResultSchema = z.strictObject({
-  disposition: z.literal('no-op'),
-  patchId: boundedIdentifierSchema,
-  proposalHash: boundedIdentifierSchema,
-  draftRevision: z.number().int().safe().nonnegative(),
-  delta: graphDraftDeltaSchema,
-  diagnostics: z.array(graphDiagnosticSchema).max(GRAPH_BUILDER_LIMITS.maxDiagnostics),
-});
-
-const rejectedPatchResultSchema = z.strictObject({
-  disposition: z.literal('rejected'),
-  patchId: boundedIdentifierSchema,
-  proposalHash: boundedIdentifierSchema,
-  draftRevision: z.number().int().safe().nonnegative(),
-  diagnostics: z.array(graphDiagnosticSchema).min(1).max(GRAPH_BUILDER_LIMITS.maxDiagnostics),
-  attemptedDelta: graphDraftDeltaSchema.optional(),
-});
-
-export const freshApplyPatchResultSchema = z.discriminatedUnion('disposition', [
-  appliedPatchResultSchema,
-  noOpPatchResultSchema,
-  rejectedPatchResultSchema,
-]);
-export type FreshApplyPatchResult = z.infer<typeof freshApplyPatchResultSchema>;
-
-const replayedPatchResultSchema = z
-  .strictObject({
-    disposition: z.literal('replayed'),
-    patchId: boundedIdentifierSchema,
-    proposalHash: boundedIdentifierSchema,
-    original: freshApplyPatchResultSchema,
-  })
-  .superRefine((result, context) => {
-    if (result.original.patchId !== result.patchId) {
-      context.addIssue({
-        code: 'custom',
-        message: 'Replayed patchId must match the original result',
-        path: ['original', 'patchId'],
-      });
-    }
-    if (result.original.proposalHash !== result.proposalHash) {
-      context.addIssue({
-        code: 'custom',
-        message: 'Replayed proposalHash must match the original result',
-        path: ['original', 'proposalHash'],
-      });
-    }
-  });
-
-export const applyPatchResultSchema = z.union([freshApplyPatchResultSchema, replayedPatchResultSchema]);
-export type ApplyPatchResult = z.infer<typeof applyPatchResultSchema>;
-
 export const graphBuilderBaseIdentitySchema = z.strictObject({
   projectId: boundedIdentifierSchema,
   activeGraphId: boundedIdentifierSchema,
@@ -1060,18 +707,6 @@ export function parseGraphBuilderDecision(value: unknown): GraphBuilderDecision 
   return parseWithPortablePreflight(value, graphBuilderDecisionSchema, { allowLargeText: true });
 }
 
-export function parseGraphBuilderTransactionalDecision(value: unknown): GraphBuilderTransactionalDecision {
-  return parseWithPortablePreflight(value, graphBuilderTransactionalDecisionSchema, { allowLargeText: true });
-}
-
-export function parseGraphPatchProposal(value: unknown): GraphPatchProposal {
-  return parseWithPortablePreflight(value, graphPatchProposalSchema);
-}
-
-export function parseGraphPatch(value: unknown): GraphPatch {
-  return parseWithPortablePreflight(value, graphPatchSchema);
-}
-
 export function parseGraphDiagnostic(value: unknown): GraphDiagnostic {
   return parseWithPortablePreflight(value, graphDiagnosticSchema);
 }
@@ -1084,10 +719,6 @@ export function parseGraphValidationResult(value: unknown): GraphValidationResul
   return parseWithPortablePreflight(value, graphValidationResultSchema);
 }
 
-export function parseGraphBuilderProjection(value: unknown): GraphBuilderProjection {
-  return parseWithPortablePreflight(value, graphBuilderProjectionSchema);
-}
-
 export function parseGraphBuilderProjectDraftDelta(value: unknown): GraphBuilderProjectDraftDelta {
   return parseWithPortablePreflight(value, graphBuilderProjectDraftDeltaSchema);
 }
@@ -1098,14 +729,6 @@ export function parseFreshGraphBuilderDocumentPatchResult(value: unknown): Fresh
 
 export function parseGraphBuilderDocumentPatchResult(value: unknown): GraphBuilderDocumentPatchResult {
   return parseWithPortablePreflight(value, graphBuilderDocumentPatchResultSchema);
-}
-
-export function parseFreshApplyPatchResult(value: unknown): FreshApplyPatchResult {
-  return parseWithPortablePreflight(value, freshApplyPatchResultSchema);
-}
-
-export function parseApplyPatchResult(value: unknown): ApplyPatchResult {
-  return parseWithPortablePreflight(value, applyPatchResultSchema);
 }
 
 export function parseGraphBuilderSessionResult(value: unknown): GraphBuilderSessionResult {

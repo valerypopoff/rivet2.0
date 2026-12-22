@@ -134,7 +134,6 @@ test('reports a malformed manifest without throwing', () => {
   const { project, manifest } = validFixture();
   delete manifest.variants.text;
 
-  assert.doesNotThrow(() => validateGraphBuilderPolicyAsset(project, manifest));
   const errors = validateGraphBuilderPolicyAsset(project, manifest);
   assert(errors.some((error) => error.includes('missing the text variant')));
 });

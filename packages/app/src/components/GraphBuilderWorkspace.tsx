@@ -1,3 +1,4 @@
+import { getPrimaryKeyboardModifierLabel } from '../utils/keyboardShortcutLabels.js';
 import Button from '@atlaskit/button';
 import Modal, { ModalBody, ModalFooter, ModalTransition } from '@atlaskit/modal-dialog';
 import { css } from '@emotion/react';
@@ -10,29 +11,25 @@ import {
   isGraphBuilderTerminalViewState,
   type GraphBuilderPreview,
 } from '../features/graphBuilder/sessionController.js';
-import { isGraphBuilderSessionWorking } from '../features/graphBuilder/sessionPresentation.js';
-import type { usePlanBGraphBuilder } from '../hooks/usePlanBGraphBuilder.js';
+import { wrapAsync } from '../utils/errorHandling.js';
+import type { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { graphState } from '../state/graph.js';
 import { AiAssistPromptInput } from './AiAssistPromptModal.js';
 import { AppModalHeader } from './AppModalHeader.js';
+import { GraphBuilderModelPicker } from './GraphBuilderModelPicker.js';
 import { GraphBuilderReviewCanvas } from './GraphBuilderReviewCanvas.js';
-import {
-  describeGraphBehavior,
-  GraphBuilderDiagnostics,
-  terminalHeading,
-  terminalMessage,
-} from './GraphBuilderSessionPanel.js';
+import { GraphBuilderDiagnostics, terminalHeading, terminalMessage } from './GraphBuilderSessionDetails.js';
 
 const ComparisonEditor = lazy(() => import('./ProjectComparisonDiffEditor.js'));
-type Session = ReturnType<typeof usePlanBGraphBuilder>;
+type Session = ReturnType<typeof useAiGraphBuilder>;
 type WorkspaceProps = {
   session: Session;
   model: string;
   missingConfiguration?: string;
   onClose: () => void;
   onCancel: () => void;
-  onAction: () => void;
-  action: { disabled: boolean; label: string };
+  onSend: () => void;
+  canStart: boolean;
   prompt: string;
   setPrompt: (text: string) => void;
   reply: string;
@@ -274,8 +271,8 @@ export function GraphBuilderWorkspace({
   missingConfiguration,
   onClose,
   onCancel,
-  onAction,
-  action,
+  onSend,
+  canStart,
   prompt,
   setPrompt,
   reply,
@@ -288,11 +285,11 @@ export function GraphBuilderWorkspace({
   const preview = state && 'preview' in state ? state.preview : terminal?.retainedPreview;
   const ready = state?.status === 'ready-for-preview';
   const answering = state?.status === 'awaiting-user';
-  const working = isGraphBuilderSessionWorking(state);
+  const working = state && 'progress' in state;
   const history = useRef<HTMLDivElement>(null);
   const text = state ? reply : prompt;
   const oversized = text.trim().length > GRAPH_BUILDER_LIMITS.maxStringLength;
-  const sendDisabled = action.disabled || oversized || !text.trim();
+  const sendDisabled = (!state && !canStart) || oversized || !text.trim();
   useEffect(() => {
     const list = history.current;
     if (list) list.scrollTop = list.scrollHeight;
@@ -306,7 +303,7 @@ export function GraphBuilderWorkspace({
         placeholder={
           ready ? 'Request changes…' : answering ? 'Answer Rivet…' : 'Describe the graph to create or edit...'
         }
-        onGenerate={onAction}
+        onGenerate={onSend}
         generateDisabled={sendDisabled}
       />
       {oversized && (
@@ -314,9 +311,20 @@ export function GraphBuilderWorkspace({
           Use at most {GRAPH_BUILDER_LIMITS.maxStringLength} characters.
         </span>
       )}
+      {!state && (
+        <>
+          <GraphBuilderModelPicker />
+          {children}
+          {missingConfiguration && (
+            <div role="alert" className="error">
+              {missingConfiguration}
+            </div>
+          )}
+        </>
+      )}
       <div className="inline-actions">
-        <span className="note">Ctrl / ⌘ + Enter to send</span>
-        <Button appearance={ready ? 'default' : 'primary'} isDisabled={sendDisabled} onClick={onAction}>
+        <span className="note">{getPrimaryKeyboardModifierLabel()} + Enter to send</span>
+        <Button appearance={ready ? 'default' : 'primary'} isDisabled={sendDisabled} onClick={onSend}>
           {ready ? 'Request changes' : answering ? 'Send answer' : 'Generate'}
         </Button>
       </div>
@@ -337,20 +345,14 @@ export function GraphBuilderWorkspace({
             <section className="conversation" aria-label="Conversation">
               <div className="conversation-heading">
                 <strong>Conversation</strong>
-                <span className="model" title={model}>
-                  {model}
-                </span>
+                {state && (
+                  <span className="model" title={model}>
+                    {model}
+                  </span>
+                )}
               </div>
               {!state ? (
-                <div className="scroll">
-                  {composer}
-                  {missingConfiguration && (
-                    <div role="alert" className="error">
-                      {missingConfiguration}
-                    </div>
-                  )}
-                  {children}
-                </div>
+                <div className="scroll">{composer}</div>
               ) : (
                 <>
                   <div className="history scroll" ref={history} role="log" aria-label="Graph Builder messages">
@@ -363,6 +365,12 @@ export function GraphBuilderWorkspace({
                         {entry.text}
                       </div>
                     ))}
+                    {ready && state.refinementIssue && (
+                      <div role="status" className="assistant">
+                        <strong>Previous preview restored</strong>
+                        {state.refinementIssue}
+                      </div>
+                    )}
                     {working && (
                       <div role="status" className="assistant">
                         <strong>Rivet</strong>
@@ -377,7 +385,7 @@ export function GraphBuilderWorkspace({
                     )}
                   </div>
                   <details className="setup scroll">
-                    <summary>Scope and test examples</summary>
+                    <summary>Edit scope</summary>
                     {children}
                   </details>
                   {(answering || (ready && preview?.canRefine)) && composer}
@@ -394,14 +402,24 @@ export function GraphBuilderWorkspace({
         </ModalBody>
         <ModalFooter>
           {footer}
+          {answering && state.refining && <Button onClick={onCancel}>Cancel refinement</Button>}
           {working && (
             <Button aria-label="Cancel generation" onClick={onCancel}>
               Cancel
             </Button>
           )}
-          {(ready || terminal || state?.status === 'committing') && (
-            <Button appearance="primary" isDisabled={action.disabled || (ready && !!reply.trim())} onClick={onAction}>
-              {action.label}
+          {(ready || state?.status === 'committing') && (
+            <Button
+              appearance="primary"
+              isDisabled={!ready || !!reply.trim()}
+              onClick={wrapAsync(session.apply, 'Apply Graph Builder draft')}
+            >
+              {ready ? 'Apply' : 'Applying…'}
+            </Button>
+          )}
+          {terminal && (
+            <Button appearance="primary" onClick={onClose}>
+              Close
             </Button>
           )}
         </ModalFooter>
@@ -488,7 +506,7 @@ function Review({ preview, session }: { preview?: GraphBuilderPreview; session: 
         <div className="review-status">
           {preview ? (
             <>
-              Private draft · Revision {preview.draftRevision} · {describeGraphBehavior(preview)}{' '}
+              Private draft · Revision {preview.draftRevision} · Behavior unverified.{' '}
               {diagnostics.length > 0 && 'See Checks for details.'}
             </>
           ) : diagnostics.length ? (
@@ -561,18 +579,14 @@ function Checks({ issues, preview }: { issues: readonly GraphDiagnostic[]; previ
           </div>
           <div>
             <strong>Behavior</strong>
-            {describeGraphBehavior(preview)}{' '}
-            {preview.examples?.status === 'passed' ? 'Only the supplied examples were tested.' : ''}
+            Behavior unverified. Run the workflow to check its results.
           </div>
         </>
       )}
       {issues.length > 0 && (
         <div>
           <strong>Diagnostics</strong>
-          {!preview &&
-            (issues.some((issue) => issue.ruleId.startsWith('example-'))
-              ? 'Local examples failed. The draft has no verified result.'
-              : 'No verified preview is available. Behavior is unverified.')}
+          {!preview && 'No verified preview is available. Behavior is unverified.'}
           <GraphBuilderDiagnostics diagnostics={issues} preview={preview} />
         </div>
       )}

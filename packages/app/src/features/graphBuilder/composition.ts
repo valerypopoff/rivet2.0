@@ -1,6 +1,6 @@
 import type { GraphId, NodeId, PortId } from '@valerypopoff/rivet2-core';
 import {
-  parseGraphBuilderTransactionalDecision,
+  parseGraphBuilderDecision,
   type ComposeDecision,
   type CompositionEdit,
   type GraphDiagnostic,
@@ -32,7 +32,7 @@ export function recoverComposition(edit: CompositionEdit, rejected?: RejectedCom
   }
   proposal.complete = edit.complete ?? false;
   try {
-    return parseGraphBuilderTransactionalDecision(proposal) as ComposeDecision;
+    return parseGraphBuilderDecision(proposal) as ComposeDecision;
   } catch {
     throw new Error('Repaired composition exceeds the decision limits. Submit a smaller batch.');
   }
@@ -93,7 +93,6 @@ export function composeGraphs(
           allocatedNodeId: id,
           project,
           settings,
-          forTemplate: true,
         });
         if (node.title !== undefined) created.title = node.title;
         graph.nodes.push(created);

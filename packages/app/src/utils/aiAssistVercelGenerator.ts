@@ -133,7 +133,7 @@ function getGeneratorProviderOptions(
     : undefined;
 }
 
-export function constrainAiAssistGeneratorToolCallsToOneForLegacyLoop(outputs: Outputs): void {
+export function keepFirstCodeGeneratorToolCall(outputs: Outputs): void {
   const functionCallsOutput = outputs[FUNCTION_CALLS_PORT_ID];
   if (functionCallsOutput?.type !== 'object[]' || functionCallsOutput.value.length <= 1) {
     return;
@@ -327,7 +327,7 @@ export function createAiAssistVercelGeneratorChatNodeDefinition(
         emitPartialOutputs: false,
         context,
       });
-      constrainAiAssistGeneratorToolCallsToOneForLegacyLoop(result.commonOutputs);
+      keepFirstCodeGeneratorToolCall(result.commonOutputs);
       const response = result.commonOutputs[RESPONSE_PORT_ID];
 
       if (response?.type === 'string') {

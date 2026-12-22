@@ -5,11 +5,6 @@ import {
   type Project,
   type ProjectId,
 } from '@valerypopoff/rivet2-core';
-import {
-  calculateGraphBuilderDraftDelta,
-  graphBuilderConnectionKey,
-  type GraphBuilderTouchedScope,
-} from '../../domain/graphBuilder/index.js';
 import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 import { createGraphBuilderAuthoringCatalog, type GraphBuilderNodeAuthoringAdapter } from './authoringCatalog.js';
 import { captureGraphBuilderEditScope, type GraphBuilderEditScope } from './editScope.js';
@@ -33,7 +28,7 @@ import { createVirtualGraphWorkspace } from './virtualGraphWorkspace.js';
 
 type AuthoringProject = Omit<Project, 'data'>;
 
-export type CreatePlanBGraphBuilderSessionRuntimeOptions = {
+export type CreateGraphBuilderSessionRuntimeOptions = {
   activeGraphId: GraphId;
   editScope?: GraphBuilderEditScope;
   /** Preserve the editor selection as context when the developer grants broader access. */
@@ -49,8 +44,6 @@ export type CreatePlanBGraphBuilderSessionRuntimeOptions = {
     abortSignal: AbortSignal,
     reportActivity: () => void,
   ): Promise<GraphBuilderPolicyExecutionResult>;
-  /** @deprecated Virtual-document patches carry graph-local node IDs directly. */
-  idGenerator?: () => NodeId;
   limits?: Partial<GraphBuilderSessionLimits>;
   metricsSink?: GraphBuilderMetricsSink;
   mutableBoundaryGraphIds?: readonly GraphId[];
@@ -68,7 +61,7 @@ export type CreatePlanBGraphBuilderSessionRuntimeOptions = {
   };
 };
 
-export type PlanBGraphBuilderSessionRuntime = Readonly<{
+export type GraphBuilderSessionRuntime = Readonly<{
   controller: GraphBuilderSessionController;
   getDraft(): AuthoringProject;
   getDraftRevision(): number;
@@ -76,13 +69,13 @@ export type PlanBGraphBuilderSessionRuntime = Readonly<{
 }>;
 
 /**
- * Constructs the host-owned Plan B runtime without React, Jotai, credentials,
+ * Constructs the host-owned Graph Builder runtime without React, Jotai, credentials,
  * or provider selection. Production and evaluation both use this seam; callers
  * own policy transport, current-identity checks, and the authoritative commit.
  */
-export function createPlanBGraphBuilderSessionRuntime(
-  options: CreatePlanBGraphBuilderSessionRuntimeOptions,
-): PlanBGraphBuilderSessionRuntime {
+export function createGraphBuilderSessionRuntime(
+  options: CreateGraphBuilderSessionRuntimeOptions,
+): GraphBuilderSessionRuntime {
   const scope = captureGraphBuilderEditScope(
     options.authoringProject,
     options.activeGraphId,
@@ -111,28 +104,20 @@ export function createPlanBGraphBuilderSessionRuntime(
     project: options.authoringProject,
     compose: (project, graphs, resolve) => composeGraphs(project, graphs, resolve, catalog, semantics),
     resolvePorts: (project, graphId, nodeId) => semantics.resolveRichPorts({ project, graphId, nodeId }),
-    normalizeCandidate: ({ base, candidate, changedGraphIds, current }) => {
-      const createdNodeIds = changedGraphIds.flatMap((graphId) => {
-        const existingIds = new Set(base.graphs[graphId]?.nodes.map((node) => node.id) ?? []);
-        return (
-          candidate.graphs[graphId]?.nodes.filter((node) => !existingIds.has(node.id)).map((node) => node.id) ?? []
-        );
-      });
-      return semantics.normalizeCandidate({
+    normalizeCandidate: ({ base, candidate, changedGraphIds, current }) =>
+      semantics.normalizeCandidate({
         base: current,
         layoutBase: base,
         project: candidate,
-        createdNodeIds,
-        touchedScope: completeGraphScope(changedGraphIds, candidate),
-      }).project;
-    },
+        changedGraphIds,
+      }),
     validateCandidate: ({ base, candidate, changedGraphIds, helperIds }) =>
       semantics.validateCandidate({
         allowExistingWireIssues: true,
         base,
         helperIds,
         candidate,
-        touchedScope: completeGraphScope(changedGraphIds, candidate),
+        changedGraphIds,
       }),
   });
 
@@ -140,31 +125,18 @@ export function createPlanBGraphBuilderSessionRuntime(
     allowExistingWireIssues: true,
     base: options.authoringProject,
     candidate: options.authoringProject,
-    touchedScope: completeGraphScope([options.activeGraphId], options.authoringProject),
+    changedGraphIds: [options.activeGraphId],
   }).diagnostics;
-  const kernelFacade = {
-    compose: workspace.compose.bind(workspace),
-    editHelpers: workspace.editHelpers.bind(workspace),
-    applyDocumentPatch: workspace.applyDocumentPatch.bind(workspace),
-    replaceDocument: workspace.replaceDocument.bind(workspace),
-    getDraft: () => workspace.getDraft(),
-    getDraftDelta: () =>
-      calculateGraphBuilderDraftDelta(options.authoringProject, workspace.getDraft(), options.activeGraphId),
-    getProjectDraftDelta: () => workspace.getProjectDraftDelta(),
-    getDraftRevision: () => workspace.getDraftRevision(),
-    hasDraftChanges: () => workspace.hasDraftChanges(),
-  };
+  const getDraft = () => workspace.getDraft();
+  const getDraftRevision = () => workspace.getDraftRevision();
   const readExecutor = createGraphBuilderReadExecutor({
     activeGraphId: options.activeGraphId,
-    projectDataContext: {
-      manifest: [...(options.projectDataManifest ?? [])],
-    },
+    projectDataManifest: options.projectDataManifest,
     catalog,
     semantics,
-    getDraft: kernelFacade.getDraft,
-    getDraftRevision: kernelFacade.getDraftRevision,
+    getDraft,
+    getDraftRevision,
     getDiagnostics: () => controller.getDiagnostics(),
-    getDraftDelta: kernelFacade.getDraftDelta,
     nodeResources: () => workspace.nodeResources(options.activeGraphId),
     graphAccess: workspace.access.bind(workspace),
     readVirtualDocument: ({ path, startLine, lineCount, startOffset }) =>
@@ -182,13 +154,13 @@ export function createPlanBGraphBuilderSessionRuntime(
           ),
         )
       : [];
-  const examples = structuredClone(options.examples ?? []);
+  const examples = options.examples?.length ? structuredClone(options.examples) : undefined;
   const controller: GraphBuilderSessionController = new GraphBuilderSessionController({
     sessionId: options.sessionId,
     request: options.request,
     base: options.base,
     policyVersion: options.policyVersion ?? GRAPH_BUILDER_POLICY_VERSION,
-    kernel: kernelFacade,
+    kernel: workspace,
     initialDiagnostics,
     buildWorkspaceContext: () => {
       const context = workspace.getPolicyWorkspaceContext(options.activeGraphId, options.projectDataManifest?.length);
@@ -196,8 +168,9 @@ export function createPlanBGraphBuilderSessionRuntime(
     },
     read: (readRequest, readContext) => readExecutor.execute(readRequest, readContext),
     executePolicy: options.executePolicy,
-    verifyExamples: (draft, signal) =>
-      verifyExamples(draft.graphs[options.activeGraphId]!, examples, signal, draft.graphs),
+    verifyExamples: examples
+      ? (draft, signal) => verifyExamples(draft.graphs[options.activeGraphId]!, examples, signal, draft.graphs)
+      : undefined,
     validateDraft: (draft) =>
       semantics.validateForPreview({
         activeGraphId: options.activeGraphId,
@@ -205,10 +178,7 @@ export function createPlanBGraphBuilderSessionRuntime(
         base: workspace.getValidationBase(),
         helperIds: workspace.helperIds(),
         candidate: draft,
-        touchedScope: completeGraphScope(
-          workspace.getProjectDraftDelta().graphDeltas.map((delta) => delta.graphId as GraphId),
-          draft,
-        ),
+        changedGraphIds: workspace.getProjectDraftDelta().graphDeltas.map((delta) => delta.graphId as GraphId),
       }),
     verifyIdentity: options.verifyIdentity,
     commit: (input) => {
@@ -222,19 +192,7 @@ export function createPlanBGraphBuilderSessionRuntime(
   return {
     controller,
     getReviewGraph: workspace.getReviewGraph.bind(workspace),
-    getDraft: kernelFacade.getDraft,
-    getDraftRevision: kernelFacade.getDraftRevision,
-  };
-}
-
-function completeGraphScope(graphIds: readonly GraphId[], project: AuthoringProject): GraphBuilderTouchedScope {
-  const uniqueGraphIds = [...new Set(graphIds)];
-  return {
-    graphIds: uniqueGraphIds,
-    nodeIds: uniqueGraphIds.flatMap((graphId) => project.graphs[graphId]?.nodes.map((node) => node.id) ?? []),
-    connectionKeys: uniqueGraphIds.flatMap(
-      (graphId) => project.graphs[graphId]?.connections.map(graphBuilderConnectionKey) ?? [],
-    ),
-    operationIndices: [],
+    getDraft,
+    getDraftRevision,
   };
 }

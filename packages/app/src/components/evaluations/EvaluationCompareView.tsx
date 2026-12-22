@@ -7,7 +7,7 @@ import {
   type EvaluationSuite,
 } from '@valerypopoff/rivet2-evaluations';
 import { useMemo, useState, type FC } from 'react';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 import { formatEvaluationScore, getEvaluationRunQualityPresentation } from './evaluationWorkspaceModel.js';
 
 import { formatEvaluationComparisonMetric, relativeDelta } from './evaluationPresentation.js';

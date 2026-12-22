@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "manifestVersion": "graph-builder-evaluation-assets-v4",
+  "fixtureCount": 26,
+  "assets": [
+    {
+      "kind": "policy",
+      "path": "evaluation-policy.v3.json",
+      "sha256": "sha256:d4a8a62017bb842ab4f4f9338851bc8c8dba97e5359941c60e979e89c37ea9c5"
+    },
+    {
+      "kind": "development-fixtures",
+      "path": "development-fixtures.v4.json",
+      "sha256": "sha256:1d05fcea58157b891034cc9c6751d2caa5a4e050647e7046c38659456a641cf2"
+    },
+    {
+      "kind": "hidden-holdout-contract",
+      "path": "hidden-holdout.contract.v1.json",
+      "sha256": "sha256:b054793f05dc783edbc681b5bbcec5b51aa16a90d932de2472f1247abf56ca7d"
+    }
+  ]
+}

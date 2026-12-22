@@ -3,7 +3,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v3.json' with { type: 'json' };
+import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v4.json' with { type: 'json' };
 import {
   defaultGraphBuilderEvaluationFixtureDirectory,
   hashEvaluationAsset,
@@ -14,7 +14,7 @@ test('checked Graph Builder evaluation assets are fresh and cover every cohort',
   const result = await validateGraphBuilderEvaluationAssets();
 
   assert.equal(result.fixtureSet.schemaVersion, 2);
-  assert.equal(result.policy.schemaVersion, 2);
+  assert.equal(result.policy.schemaVersion, 3);
   assert.equal(result.hiddenHoldout.schemaVersion, 1);
   assert.deepEqual(
     new Set(result.fixtureSet.fixtures.map((fixture) => fixture.cohort)),
@@ -26,25 +26,28 @@ test('checked Graph Builder evaluation assets are fresh and cover every cohort',
     ]),
   );
   assert.equal(result.hiddenHoldout.inputsIncluded, false);
-  assert.equal(result.hiddenHoldout.protectedManifestSha256, null);
+  assert.equal(result.hiddenHoldout.status, 'bound');
+  assert.match(result.hiddenHoldout.protectedManifestSha256, /^sha256:[a-f0-9]{64}$/);
 });
 
-test('freshness check detects drift and write mode refreshes only the public manifest', async () => {
+test('freshness detects drift and refreshes the manifest without reverting the edited fixture', async () => {
   const temporaryRoot = await mkdtemp(path.join(tmpdir(), 'rivet-graph-builder-evaluation-'));
   const fixtureDirectory = path.join(temporaryRoot, 'fixtures');
   try {
     await cp(defaultGraphBuilderEvaluationFixtureDirectory, fixtureDirectory, { recursive: true });
-    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v3.json');
+    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v4.json');
     const fixtureSource = structuredClone(developmentFixtures);
     fixtureSource.fixtures[0].request = `${fixtureSource.fixtures[0].request} Intentional drift.`;
-    await writeFile(fixturePath, `${JSON.stringify(fixtureSource, null, 2)}\n`, 'utf8');
+    const edited = `${JSON.stringify(fixtureSource, null, 2)}\n`;
+    await writeFile(fixturePath, edited, 'utf8');
 
     await assert.rejects(
       validateGraphBuilderEvaluationAssets({ fixtureDirectory }),
       /Graph Builder evaluation asset is stale/,
     );
     await validateGraphBuilderEvaluationAssets({ fixtureDirectory, write: true });
-    await validateGraphBuilderEvaluationAssets({ fixtureDirectory });
+    const { manifest } = await validateGraphBuilderEvaluationAssets({ fixtureDirectory });
+    assert.equal(manifest.assets.find((a) => a.kind === 'development-fixtures')?.sha256, hashEvaluationAsset(edited));
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }

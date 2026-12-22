@@ -14,7 +14,7 @@ import { useDataRefs } from '../providers/ProvidersContext.js';
 import { restoreStoredPortValue } from '../utils/executionDataReaders.js';
 import { AppModalHeader } from './AppModalHeader';
 import { EvaluationFormField } from './evaluations/EvaluationFormField.js';
-import { EvaluationSelect as Select } from './evaluations/EvaluationSelect.js';
+import { PortalSelect as Select } from './PortalSelect.js';
 
 const body = css`
   display: flex;

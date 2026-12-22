@@ -28,8 +28,8 @@ import {
   GRAPH_BUILDER_LIMITS,
   GRAPH_BUILDER_PROTOCOL_VERSION,
   canonicalGraphBuilderAuthoringStringify,
-  parseGraphBuilderTransactionalDecision,
-  type GraphBuilderTransactionalDecision,
+  parseGraphBuilderDecision,
+  type GraphBuilderDecision,
 } from '../../domain/graphBuilder/index.js';
 import type { ResolvedAiAssistModelSettings } from '../../utils/aiAssistModelSettings.js';
 import type {
@@ -64,7 +64,7 @@ type InjectableLlmDataKey = (typeof GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEY
 
 export type GraphBuilderPolicyAssistModel = Pick<
   ResolvedAiAssistModelSettings,
-  'customProviderBaseURL' | 'displayName' | 'missingConfiguration' | 'model' | 'provider'
+  'customProviderBaseURL' | 'displayName' | 'missingConfiguration' | 'model' | 'provider' | 'reasoning'
 > &
   Partial<Pick<LLMChatV2NodeData, InjectableLlmDataKey>>;
 
@@ -193,7 +193,6 @@ function defaultProcessorFactory(
     googleApiKey: settings.googleApiKey,
     customAiApiKey: settings.customAiApiKey,
     openAiOrganization: settings.openAiOrganization,
-    openAiEndpoint: settings.openAiEndpoint,
     chatNodeTimeout: settings.chatNodeTimeout,
     throttleChatNode: settings.throttleChatNode,
     graph: options.graph,
@@ -421,11 +420,12 @@ function sanitizeModelConfiguration(
     model: assistModel.model,
     customProviderBaseURL: assistModel.customProviderBaseURL ?? '',
   };
+  const settings = { ...assistModel, ...assistModel.reasoning };
   for (const key of GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEYS) {
     if (key === 'provider' || key === 'model' || key === 'customProviderBaseURL') {
       continue;
     }
-    const value = assistModel[key];
+    const value = settings[key];
     if (value !== undefined) {
       candidate[key] = value;
     }
@@ -465,7 +465,7 @@ function injectModelConfiguration(
   }
 }
 
-/** Check the bundled policy before starting a comparison that runs Legacy first. */
+/** Validate the bundled policy and model before launching an evaluation. */
 export function validateGraphBuilderPolicySetup(project: Project, model?: GraphBuilderPolicyAssistModel): void {
   const { llmNode } = assertAndClonePolicyProject(project, getActiveVariant().name);
   if (model) injectModelConfiguration(llmNode, sanitizeModelConfiguration(model));
@@ -652,7 +652,7 @@ function assertNoDuplicateJsonObjectKeys(text: string): void {
   }
 }
 
-export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderTransactionalDecision {
+export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderDecision {
   const text = value.trim();
   if (
     text.length === 0 ||
@@ -675,13 +675,13 @@ export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderT
   assertNoDuplicateJsonObjectKeys(text);
 
   try {
-    return parseGraphBuilderTransactionalDecision(parsed);
+    return parseGraphBuilderDecision(parsed);
   } catch (error) {
     throw policyError('invalid-decision', 'Graph Builder policy response does not match the decision contract.', error);
   }
 }
 
-function parseDecisionOutput(value: DataValue | undefined): GraphBuilderTransactionalDecision {
+function parseDecisionOutput(value: DataValue | undefined): GraphBuilderDecision {
   if (value == null || value.type === 'control-flow-excluded') {
     throw policyError('invalid-decision', 'Graph Builder policy did not return a decision.');
   }
@@ -799,7 +799,7 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
     const observedCall = validateObservedCall(observedCalls, configuration, 'success')!;
     const usage = usageFromEvent(observedCall);
 
-    let decision: GraphBuilderTransactionalDecision;
+    let decision: GraphBuilderDecision;
     try {
       decision = parseDecisionOutput(outputs['decision' as PortId]);
     } catch (error) {

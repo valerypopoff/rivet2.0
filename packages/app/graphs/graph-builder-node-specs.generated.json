@@ -1,6 +1,6 @@
 {
-  "formatVersion": 1,
-  "catalogFingerprint": "fnv1a64:6852f35343a043ba",
+  "formatVersion": 2,
+  "catalogFingerprint": "fnv1a64:3b24bea16d7544ce",
   "entries": [
     {
       "authoringChoiceId": "registered:abortGraph",
@@ -10,12 +10,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useSuccessfullyInput",
+          "valueKind": "boolean",
+          "description": "Read Successfully Abort from an input."
+        },
+        {
+          "key": "successfully",
+          "valueKind": "boolean",
+          "description": "Successfully Abort"
+        },
+        {
+          "key": "errorMessage",
+          "valueKind": "string",
+          "description": "Error Message (if not successfully aborting)"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:aiCost",
@@ -25,10 +39,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -40,12 +52,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDatasetIdInput",
+          "valueKind": "boolean",
+          "description": "Read Dataset from an input."
+        },
+        {
+          "key": "datasetId",
+          "valueKind": "string",
+          "description": "Dataset"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:array",
@@ -55,10 +76,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -85,12 +104,38 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useTypeInput",
+          "valueKind": "boolean",
+          "description": "Read Type from an input."
+        },
+        {
+          "key": "type",
+          "valueKind": "string-enum",
+          "description": "Type",
+          "allowedValues": [
+            "system",
+            "developer",
+            "user",
+            "assistant",
+            "function"
+          ]
+        },
+        {
+          "key": "useToolCallIdInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Call ID from an input."
+        },
+        {
+          "key": "toolCallId",
+          "valueKind": "string",
+          "description": "Tool Call ID"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:assemblePrompt",
@@ -100,12 +145,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "computeTokenCount",
+          "valueKind": "boolean",
+          "description": "Compute Token Count"
+        },
+        {
+          "key": "filterEmptyPrompts",
+          "valueKind": "boolean",
+          "description": "Filter empty prompts"
+        },
+        {
+          "key": "useIsLastMessageCacheBreakpointInput",
+          "valueKind": "boolean",
+          "description": "Read Is Last Message Cache Breakpoint from an input."
+        },
+        {
+          "key": "isLastMessageCacheBreakpoint",
+          "valueKind": "boolean",
+          "description": "Is Last Message Cache Breakpoint"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:audio",
@@ -115,12 +179,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDataInput",
+          "valueKind": "boolean",
+          "description": "Read Audio File from an input."
+        },
+        {
+          "key": "useMediaTypeInput",
+          "valueKind": "boolean",
+          "description": "Read Media Type from an input."
+        },
+        {
+          "key": "mediaType",
+          "valueKind": "string",
+          "description": "Media Type"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:boolean",
@@ -130,10 +208,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -159,12 +235,44 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "budgetUnit",
+          "valueKind": "string-enum",
+          "description": "Budget Unit",
+          "allowedValues": [
+            "characters",
+            "tokens"
+          ]
+        },
+        {
+          "key": "budget",
+          "valueKind": "number",
+          "description": "Context Budget",
+          "min": 1,
+          "max": 1000000
+        },
+        {
+          "key": "maxItems",
+          "valueKind": "number",
+          "description": "Maximum Evidence Items",
+          "min": 1,
+          "max": 500
+        },
+        {
+          "key": "citationPrefix",
+          "valueKind": "string",
+          "description": "Citation Prefix"
+        },
+        {
+          "key": "metadataFields",
+          "valueKind": "string-array",
+          "description": "Metadata Fields To Include"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:callGraph",
@@ -174,12 +282,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useErrorOutput",
+          "valueKind": "boolean",
+          "description": "Expose an error output."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:catchStreamingChunks",
@@ -189,12 +301,18 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "count",
+          "valueKind": "number",
+          "description": "Number of chunks",
+          "min": 1,
+          "max": 1024
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:chat",
@@ -204,12 +322,339 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read GPT Model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string-enum",
+          "description": "GPT Model",
+          "allowedValues": [
+            "gpt-4.1",
+            "gpt-4o",
+            "gpt-4o-audio-preview",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5.6",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-6.1-terra",
+            "local-model",
+            "o1",
+            "o1-mini",
+            "o3",
+            "o3-mini",
+            "o4-mini"
+          ]
+        },
+        {
+          "key": "useTemperatureInput",
+          "valueKind": "boolean",
+          "description": "Read Temperature from an input."
+        },
+        {
+          "key": "temperature",
+          "valueKind": "number",
+          "description": "Temperature",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Top P from an input."
+        },
+        {
+          "key": "top_p",
+          "valueKind": "number",
+          "description": "Top P",
+          "min": 0,
+          "max": 1
+        },
+        {
+          "key": "useUseTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Use Top P from an input."
+        },
+        {
+          "key": "useTopP",
+          "valueKind": "boolean",
+          "description": "Use Top P"
+        },
+        {
+          "key": "useMaxTokensInput",
+          "valueKind": "boolean",
+          "description": "Read Max Tokens from an input."
+        },
+        {
+          "key": "maxTokens",
+          "valueKind": "number",
+          "description": "Max Tokens",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        {
+          "key": "useStopInput",
+          "valueKind": "boolean",
+          "description": "Read Stop from an input."
+        },
+        {
+          "key": "stop",
+          "valueKind": "string",
+          "description": "Stop"
+        },
+        {
+          "key": "usePresencePenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Presence Penalty from an input."
+        },
+        {
+          "key": "presencePenalty",
+          "valueKind": "number",
+          "description": "Presence Penalty",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useFrequencyPenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Frequency Penalty from an input."
+        },
+        {
+          "key": "frequencyPenalty",
+          "valueKind": "number",
+          "description": "Frequency Penalty",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useReasoningEffortInput",
+          "valueKind": "boolean",
+          "description": "Read Reasoning Effort from an input."
+        },
+        {
+          "key": "reasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning Effort",
+          "allowedValues": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "useResponseFormatInput",
+          "valueKind": "boolean",
+          "description": "Read Response Format from an input."
+        },
+        {
+          "key": "responseFormat",
+          "valueKind": "string-enum",
+          "description": "Response Format",
+          "allowedValues": [
+            "",
+            "text",
+            "json",
+            "json_schema"
+          ]
+        },
+        {
+          "key": "useResponseSchemaNameInput",
+          "valueKind": "boolean",
+          "description": "Read Response Schema Name from an input."
+        },
+        {
+          "key": "responseSchemaName",
+          "valueKind": "string",
+          "description": "Response Schema Name"
+        },
+        {
+          "key": "useSeedInput",
+          "valueKind": "boolean",
+          "description": "Read Seed from an input."
+        },
+        {
+          "key": "seed",
+          "valueKind": "number",
+          "description": "Seed"
+        },
+        {
+          "key": "enableFunctionUse",
+          "valueKind": "boolean",
+          "description": "Enable Function Use"
+        },
+        {
+          "key": "parallelFunctionCalling",
+          "valueKind": "boolean",
+          "description": "Enable Parallel Function Calling"
+        },
+        {
+          "key": "useToolChoiceInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Choice from an input."
+        },
+        {
+          "key": "toolChoice",
+          "valueKind": "string-enum",
+          "description": "Tool Choice",
+          "allowedValues": [
+            "",
+            "none",
+            "auto",
+            "function",
+            "required"
+          ]
+        },
+        {
+          "key": "useToolChoiceFunctionInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Choice Function from an input."
+        },
+        {
+          "key": "toolChoiceFunction",
+          "valueKind": "string",
+          "description": "Tool Choice Function"
+        },
+        {
+          "key": "usePredictedOutput",
+          "valueKind": "boolean",
+          "description": "Enable Predicted Output"
+        },
+        {
+          "key": "modalitiesIncludeText",
+          "valueKind": "boolean",
+          "description": "Modalities: Text"
+        },
+        {
+          "key": "modalitiesIncludeAudio",
+          "valueKind": "boolean",
+          "description": "Modalities: Audio"
+        },
+        {
+          "key": "useAudioVoiceInput",
+          "valueKind": "boolean",
+          "description": "Read Audio Voice from an input."
+        },
+        {
+          "key": "audioVoice",
+          "valueKind": "string",
+          "description": "Audio Voice"
+        },
+        {
+          "key": "useAudioFormatInput",
+          "valueKind": "boolean",
+          "description": "Read Audio Format from an input."
+        },
+        {
+          "key": "audioFormat",
+          "valueKind": "string-enum",
+          "description": "Audio Format",
+          "allowedValues": [
+            "wav",
+            "mp3",
+            "flac",
+            "opus",
+            "pcm16"
+          ]
+        },
+        {
+          "key": "useServerTokenCalculation",
+          "valueKind": "boolean",
+          "description": "Use Server Token Calculation"
+        },
+        {
+          "key": "outputUsage",
+          "valueKind": "boolean",
+          "description": "Output Usage Statistics"
+        },
+        {
+          "key": "useUserInput",
+          "valueKind": "boolean",
+          "description": "Read User from an input."
+        },
+        {
+          "key": "user",
+          "valueKind": "string",
+          "description": "User"
+        },
+        {
+          "key": "useNumberOfChoicesInput",
+          "valueKind": "boolean",
+          "description": "Read Number of Choices from an input."
+        },
+        {
+          "key": "numberOfChoices",
+          "valueKind": "number",
+          "description": "Number of Choices",
+          "min": 1,
+          "max": 10
+        },
+        {
+          "key": "useEndpointInput",
+          "valueKind": "boolean",
+          "description": "Read Endpoint from an input."
+        },
+        {
+          "key": "endpoint",
+          "valueKind": "string",
+          "description": "Endpoint"
+        },
+        {
+          "key": "overrideModel",
+          "valueKind": "string",
+          "description": "Custom Model"
+        },
+        {
+          "key": "overrideMaxTokens",
+          "valueKind": "number",
+          "description": "Custom Max Tokens"
+        },
+        {
+          "key": "systemPromptMode",
+          "valueKind": "string-enum",
+          "description": "System Prompt Mode",
+          "allowedValues": [
+            "",
+            "developer",
+            "system"
+          ]
+        },
+        {
+          "key": "reasoningMode",
+          "valueKind": "string-enum",
+          "description": "Reasoning Mode",
+          "allowedValues": [
+            "",
+            "non-reasoning",
+            "reasoning"
+          ]
+        },
+        {
+          "key": "cache",
+          "valueKind": "boolean",
+          "description": "Cache outputs (editor only)"
+        },
+        {
+          "key": "useAsGraphPartialOutput",
+          "valueKind": "boolean",
+          "description": "Use for subgraph partial output"
+        },
+        {
+          "key": "useAdditionalParametersInput",
+          "valueKind": "boolean",
+          "description": "Read Additional Parameters from an input."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:chatLoop",
@@ -219,12 +664,353 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read GPT Model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string-enum",
+          "description": "GPT Model",
+          "allowedValues": [
+            "gpt-4.1",
+            "gpt-4o",
+            "gpt-4o-audio-preview",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5.6",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-6.1-terra",
+            "local-model",
+            "o1",
+            "o1-mini",
+            "o3",
+            "o3-mini",
+            "o4-mini"
+          ]
+        },
+        {
+          "key": "useTemperatureInput",
+          "valueKind": "boolean",
+          "description": "Read Temperature from an input."
+        },
+        {
+          "key": "temperature",
+          "valueKind": "number",
+          "description": "Temperature",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Top P from an input."
+        },
+        {
+          "key": "top_p",
+          "valueKind": "number",
+          "description": "Top P",
+          "min": 0,
+          "max": 1
+        },
+        {
+          "key": "useUseTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Use Top P from an input."
+        },
+        {
+          "key": "useTopP",
+          "valueKind": "boolean",
+          "description": "Use Top P"
+        },
+        {
+          "key": "useMaxTokensInput",
+          "valueKind": "boolean",
+          "description": "Read Max Tokens from an input."
+        },
+        {
+          "key": "maxTokens",
+          "valueKind": "number",
+          "description": "Max Tokens",
+          "min": 0,
+          "max": 9007199254740991
+        },
+        {
+          "key": "useStopInput",
+          "valueKind": "boolean",
+          "description": "Read Stop from an input."
+        },
+        {
+          "key": "stop",
+          "valueKind": "string",
+          "description": "Stop"
+        },
+        {
+          "key": "usePresencePenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Presence Penalty from an input."
+        },
+        {
+          "key": "presencePenalty",
+          "valueKind": "number",
+          "description": "Presence Penalty",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useFrequencyPenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Frequency Penalty from an input."
+        },
+        {
+          "key": "frequencyPenalty",
+          "valueKind": "number",
+          "description": "Frequency Penalty",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useReasoningEffortInput",
+          "valueKind": "boolean",
+          "description": "Read Reasoning Effort from an input."
+        },
+        {
+          "key": "reasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning Effort",
+          "allowedValues": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "useResponseFormatInput",
+          "valueKind": "boolean",
+          "description": "Read Response Format from an input."
+        },
+        {
+          "key": "responseFormat",
+          "valueKind": "string-enum",
+          "description": "Response Format",
+          "allowedValues": [
+            "",
+            "text",
+            "json",
+            "json_schema"
+          ]
+        },
+        {
+          "key": "useResponseSchemaNameInput",
+          "valueKind": "boolean",
+          "description": "Read Response Schema Name from an input."
+        },
+        {
+          "key": "responseSchemaName",
+          "valueKind": "string",
+          "description": "Response Schema Name"
+        },
+        {
+          "key": "useSeedInput",
+          "valueKind": "boolean",
+          "description": "Read Seed from an input."
+        },
+        {
+          "key": "seed",
+          "valueKind": "number",
+          "description": "Seed"
+        },
+        {
+          "key": "enableFunctionUse",
+          "valueKind": "boolean",
+          "description": "Enable Function Use"
+        },
+        {
+          "key": "parallelFunctionCalling",
+          "valueKind": "boolean",
+          "description": "Enable Parallel Function Calling"
+        },
+        {
+          "key": "useToolChoiceInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Choice from an input."
+        },
+        {
+          "key": "toolChoice",
+          "valueKind": "string-enum",
+          "description": "Tool Choice",
+          "allowedValues": [
+            "",
+            "none",
+            "auto",
+            "function",
+            "required"
+          ]
+        },
+        {
+          "key": "useToolChoiceFunctionInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Choice Function from an input."
+        },
+        {
+          "key": "toolChoiceFunction",
+          "valueKind": "string",
+          "description": "Tool Choice Function"
+        },
+        {
+          "key": "usePredictedOutput",
+          "valueKind": "boolean",
+          "description": "Enable Predicted Output"
+        },
+        {
+          "key": "modalitiesIncludeText",
+          "valueKind": "boolean",
+          "description": "Modalities: Text"
+        },
+        {
+          "key": "modalitiesIncludeAudio",
+          "valueKind": "boolean",
+          "description": "Modalities: Audio"
+        },
+        {
+          "key": "useAudioVoiceInput",
+          "valueKind": "boolean",
+          "description": "Read Audio Voice from an input."
+        },
+        {
+          "key": "audioVoice",
+          "valueKind": "string",
+          "description": "Audio Voice"
+        },
+        {
+          "key": "useAudioFormatInput",
+          "valueKind": "boolean",
+          "description": "Read Audio Format from an input."
+        },
+        {
+          "key": "audioFormat",
+          "valueKind": "string-enum",
+          "description": "Audio Format",
+          "allowedValues": [
+            "wav",
+            "mp3",
+            "flac",
+            "opus",
+            "pcm16"
+          ]
+        },
+        {
+          "key": "useServerTokenCalculation",
+          "valueKind": "boolean",
+          "description": "Use Server Token Calculation"
+        },
+        {
+          "key": "outputUsage",
+          "valueKind": "boolean",
+          "description": "Output Usage Statistics"
+        },
+        {
+          "key": "useUserInput",
+          "valueKind": "boolean",
+          "description": "Read User from an input."
+        },
+        {
+          "key": "user",
+          "valueKind": "string",
+          "description": "User"
+        },
+        {
+          "key": "useNumberOfChoicesInput",
+          "valueKind": "boolean",
+          "description": "Read Number of Choices from an input."
+        },
+        {
+          "key": "numberOfChoices",
+          "valueKind": "number",
+          "description": "Number of Choices",
+          "min": 1,
+          "max": 10
+        },
+        {
+          "key": "useEndpointInput",
+          "valueKind": "boolean",
+          "description": "Read Endpoint from an input."
+        },
+        {
+          "key": "endpoint",
+          "valueKind": "string",
+          "description": "Endpoint"
+        },
+        {
+          "key": "overrideModel",
+          "valueKind": "string",
+          "description": "Custom Model"
+        },
+        {
+          "key": "overrideMaxTokens",
+          "valueKind": "number",
+          "description": "Custom Max Tokens"
+        },
+        {
+          "key": "systemPromptMode",
+          "valueKind": "string-enum",
+          "description": "System Prompt Mode",
+          "allowedValues": [
+            "",
+            "developer",
+            "system"
+          ]
+        },
+        {
+          "key": "reasoningMode",
+          "valueKind": "string-enum",
+          "description": "Reasoning Mode",
+          "allowedValues": [
+            "",
+            "non-reasoning",
+            "reasoning"
+          ]
+        },
+        {
+          "key": "cache",
+          "valueKind": "boolean",
+          "description": "Cache outputs (editor only)"
+        },
+        {
+          "key": "useAsGraphPartialOutput",
+          "valueKind": "boolean",
+          "description": "Use for subgraph partial output"
+        },
+        {
+          "key": "useAdditionalParametersInput",
+          "valueKind": "boolean",
+          "description": "Read Additional Parameters from an input."
+        },
+        {
+          "key": "userPrompt",
+          "valueKind": "string",
+          "description": "User Prompt"
+        },
+        {
+          "key": "renderingFormat",
+          "valueKind": "string-enum",
+          "description": "Format",
+          "allowedValues": [
+            "text",
+            "markdown"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:chunk",
@@ -234,12 +1020,55 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read Model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string-enum",
+          "description": "Model",
+          "allowedValues": [
+            "gpt-4.1",
+            "gpt-4o",
+            "gpt-4o-audio-preview",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5.6",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-6.1-terra",
+            "local-model",
+            "o1",
+            "o1-mini",
+            "o3",
+            "o3-mini",
+            "o4-mini"
+          ]
+        },
+        {
+          "key": "numTokensPerChunk",
+          "valueKind": "number",
+          "description": "Number of tokens per chunk",
+          "min": 1,
+          "max": 32768
+        },
+        {
+          "key": "overlap",
+          "valueKind": "number",
+          "description": "Overlap (in %)",
+          "min": 0,
+          "max": 100
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:classifierEvaluate",
@@ -249,12 +1078,97 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "configurationMode",
+          "valueKind": "string-enum",
+          "description": "Configuration source",
+          "allowedValues": [
+            "inline",
+            "profile"
+          ]
+        },
+        {
+          "key": "provider",
+          "valueKind": "string-enum",
+          "description": "Provider",
+          "allowedValues": [
+            "jev",
+            "liquid",
+            "openai",
+            "openrouter",
+            "perplexity",
+            "subq",
+            "baseten",
+            "google"
+          ]
+        },
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read the model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string",
+          "description": "Model ID for the selected provider."
+        },
+        {
+          "key": "outputUsage",
+          "valueKind": "boolean",
+          "description": "Usage details"
+        },
+        {
+          "key": "outputRequestBody",
+          "valueKind": "boolean",
+          "description": "Request body"
+        },
+        {
+          "key": "outputResponseBody",
+          "valueKind": "boolean",
+          "description": "Response body"
+        },
+        {
+          "key": "outputClassifierAttempts",
+          "valueKind": "boolean",
+          "description": "Decision AI attempts"
+        },
+        {
+          "key": "outputClassifierProfileSummary",
+          "valueKind": "boolean",
+          "description": "Decision AI profile summary"
+        },
+        {
+          "key": "errorOnNon200",
+          "valueKind": "boolean",
+          "description": "Throw exception on non-2XX status code"
+        },
+        {
+          "key": "catchRequestFailed",
+          "valueKind": "boolean",
+          "description": "Catch all exceptions"
+        },
+        {
+          "key": "retryOnNon200",
+          "valueKind": "boolean",
+          "description": "Retry on non-200"
+        },
+        {
+          "key": "retryOnNon200RepeatTimes",
+          "valueKind": "number",
+          "description": "Repeat times",
+          "min": 1
+        },
+        {
+          "key": "retryOnNon200CooldownMs",
+          "valueKind": "number",
+          "description": "Cooldown, ms",
+          "min": 0
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:classifierProfile",
@@ -264,12 +1178,69 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "provider",
+          "valueKind": "string-enum",
+          "description": "Provider",
+          "allowedValues": [
+            "jev",
+            "liquid",
+            "openai",
+            "openrouter",
+            "perplexity",
+            "subq",
+            "baseten",
+            "google"
+          ]
+        },
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read the model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string",
+          "description": "Model ID for the selected provider."
+        },
+        {
+          "key": "enableCircuitBreaker",
+          "valueKind": "boolean",
+          "description": "Enable automatic suspension"
+        },
+        {
+          "key": "responseTimeoutMs",
+          "valueKind": "number",
+          "description": "Response timeout, seconds",
+          "min": 1,
+          "max": 600000
+        },
+        {
+          "key": "circuitBreakerFailureThreshold",
+          "valueKind": "number",
+          "description": "Failures before suspension",
+          "min": 1,
+          "max": 1000
+        },
+        {
+          "key": "circuitBreakerFailureWindowMs",
+          "valueKind": "number",
+          "description": "Failure window, seconds",
+          "min": 1000,
+          "max": 86400000
+        },
+        {
+          "key": "circuitBreakerOpenDurationMs",
+          "valueKind": "number",
+          "description": "Suspension duration, seconds",
+          "min": 1000,
+          "max": 86400000
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:classifierQuestion",
@@ -279,12 +1250,112 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "questionType",
+          "valueKind": "string-enum",
+          "description": "Question type",
+          "allowedValues": [
+            "noul",
+            "choice",
+            "score",
+            "box"
+          ]
+        },
+        {
+          "key": "questionId",
+          "valueKind": "string",
+          "description": "Question ID"
+        },
+        {
+          "key": "instructionsType",
+          "valueKind": "string-enum",
+          "description": "instructionsType",
+          "allowedValues": [
+            "text",
+            "lines",
+            "object"
+          ]
+        },
+        {
+          "key": "useInstructionsInput",
+          "valueKind": "boolean",
+          "description": "Read instructionsObjectTemplate from an input."
+        },
+        {
+          "key": "instructions",
+          "valueKind": "string",
+          "description": "instructions"
+        },
+        {
+          "key": "instructionsLines",
+          "valueKind": "string-array",
+          "description": "instructionsLines"
+        },
+        {
+          "key": "instructionsObjectTemplate",
+          "valueKind": "string",
+          "description": "instructionsObjectTemplate"
+        },
+        {
+          "key": "criteriaType",
+          "valueKind": "string-enum",
+          "description": "criteriaType",
+          "allowedValues": [
+            "text",
+            "lines",
+            "object"
+          ]
+        },
+        {
+          "key": "useCriteriaInput",
+          "valueKind": "boolean",
+          "description": "Read scoreCriteria from an input."
+        },
+        {
+          "key": "useNoulTrueCriteriaInput",
+          "valueKind": "boolean",
+          "description": "Read true from an input."
+        },
+        {
+          "key": "noulTrueCriteria",
+          "valueKind": "string",
+          "description": "true"
+        },
+        {
+          "key": "useNoulFalseCriteriaInput",
+          "valueKind": "boolean",
+          "description": "Read false from an input."
+        },
+        {
+          "key": "noulFalseCriteria",
+          "valueKind": "string",
+          "description": "false"
+        },
+        {
+          "key": "noulTrueCriteriaLines",
+          "valueKind": "string-array",
+          "description": "true"
+        },
+        {
+          "key": "noulFalseCriteriaLines",
+          "valueKind": "string-array",
+          "description": "false"
+        },
+        {
+          "key": "noulTrueCriteriaObjectTemplate",
+          "valueKind": "string",
+          "description": "true"
+        },
+        {
+          "key": "noulFalseCriteriaObjectTemplate",
+          "valueKind": "string",
+          "description": "false"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:coalesce",
@@ -294,12 +1365,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "ignoreNull",
+          "valueKind": "boolean",
+          "description": "Ignore 'null'"
+        },
+        {
+          "key": "ignoreUndefined",
+          "valueKind": "boolean",
+          "description": "Ignore 'undefined'"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:coalesceNew",
@@ -309,12 +1389,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "ignoreNull",
+          "valueKind": "boolean",
+          "description": "Ignore 'null'"
+        },
+        {
+          "key": "ignoreUndefined",
+          "valueKind": "boolean",
+          "description": "Ignore 'undefined'"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:code",
@@ -324,17 +1413,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "code",
           "valueKind": "string",
-          "description": "JavaScript source. Read typed values from inputs and return an object of typed named outputs.",
-          "projection": "on-demand"
+          "description": "JavaScript source. Read typed values from inputs and return an object of typed named outputs."
         },
         {
           "key": "inputNames",
@@ -348,13 +1434,7 @@
         }
       ],
       "safeDefaults": {
-        "code": "// This is a Code (legacy) node. Write JavaScript here and it will be executed.\n// Inputs are accessible via an object `inputs` and data is typed (i.e. inputs.foo.type, inputs.foo.value)\n// Return an object with named outputs that match the output names specified in the node's config.\n// Output values must be typed as well (e.g. { bar: { type: 'string', value: 'bar' } }\nreturn {\n  output1: {\n    type: inputs.input1.type,\n    value: inputs.input1.value\n  }\n};",
-        "inputNames": [
-          "input1"
-        ],
-        "outputNames": [
-          "output1"
-        ]
+        "code": "// This is a Code (legacy) node. Write JavaScript here and it will be executed.\n// Inputs are accessible via an object `inputs` and data is typed (i.e. inputs.foo.type, inputs.foo.value)\n// Return an object with named outputs that match the output names specified in the node's config.\n// Output values must be typed as well (e.g. { bar: { type: 'string', value: 'bar' } }\nreturn {\n  output1: {\n    type: inputs.input1.type,\n    value: inputs.input1.value\n  }\n};"
       }
     },
     {
@@ -365,17 +1445,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "code",
           "valueKind": "string",
-          "description": "JavaScript source. Use {{name}} for dynamic inputs and return one value.",
-          "projection": "on-demand"
+          "description": "JavaScript source. Use {{name}} for dynamic inputs and return one value."
         }
       ],
       "safeDefaults": {
@@ -390,17 +1467,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "text",
           "valueKind": "string",
-          "description": "Markdown note text.",
-          "projection": "on-demand"
+          "description": "Markdown note text."
         }
       ],
       "safeDefaults": {
@@ -415,12 +1489,35 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useComparisonFunctionInput",
+          "valueKind": "boolean",
+          "description": "Read Comparison Function from an input."
+        },
+        {
+          "key": "comparisonFunction",
+          "valueKind": "string-enum",
+          "description": "Comparison Function",
+          "allowedValues": [
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "and",
+            "or",
+            "xor",
+            "nand",
+            "nor",
+            "xnor"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:context",
@@ -430,12 +1527,116 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "id",
+          "valueKind": "string",
+          "description": "ID"
+        },
+        {
+          "key": "dataType",
+          "valueKind": "string-enum",
+          "description": "Data Type",
+          "allowedValues": [
+            "any",
+            "any[]",
+            "boolean",
+            "boolean[]",
+            "string",
+            "string[]",
+            "number",
+            "number[]",
+            "date",
+            "date[]",
+            "time",
+            "time[]",
+            "datetime",
+            "datetime[]",
+            "chat-message",
+            "chat-message[]",
+            "control-flow-excluded",
+            "control-flow-excluded[]",
+            "object",
+            "object[]",
+            "fn<string>",
+            "fn<number>",
+            "fn<boolean>",
+            "fn<date>",
+            "fn<time>",
+            "fn<datetime>",
+            "fn<any>",
+            "fn<object>",
+            "fn<chat-message>",
+            "fn<control-flow-excluded>",
+            "fn<string[]>",
+            "fn<number[]>",
+            "fn<boolean[]>",
+            "fn<date[]>",
+            "fn<time[]>",
+            "fn<datetime[]>",
+            "fn<any[]>",
+            "fn<object[]>",
+            "fn<chat-message[]>",
+            "fn<control-flow-excluded[]>",
+            "gpt-function",
+            "gpt-function[]",
+            "fn<gpt-function[]>",
+            "fn<gpt-function>",
+            "vector",
+            "vector[]",
+            "fn<vector>",
+            "fn<vector[]>",
+            "image",
+            "image[]",
+            "fn<image>",
+            "fn<image[]>",
+            "binary",
+            "binary[]",
+            "fn<binary>",
+            "fn<binary[]>",
+            "audio",
+            "audio[]",
+            "fn<audio>",
+            "fn<audio[]>",
+            "graph-reference",
+            "graph-reference[]",
+            "fn<graph-reference>",
+            "fn<graph-reference[]>",
+            "knowledge-source",
+            "knowledge-source[]",
+            "fn<knowledge-source>",
+            "fn<knowledge-source[]>",
+            "knowledge-document",
+            "knowledge-document[]",
+            "fn<knowledge-document>",
+            "fn<knowledge-document[]>",
+            "knowledge-evidence",
+            "knowledge-evidence[]",
+            "fn<knowledge-evidence>",
+            "fn<knowledge-evidence[]>",
+            "llm-config",
+            "llm-config[]",
+            "fn<llm-config>",
+            "fn<llm-config[]>",
+            "classifier-config",
+            "classifier-config[]",
+            "fn<classifier-config>",
+            "fn<classifier-config[]>",
+            "document",
+            "document[]",
+            "fn<document>",
+            "fn<document[]>"
+          ]
+        },
+        {
+          "key": "useDefaultValueInput",
+          "valueKind": "boolean",
+          "description": "Read Default Value from an input."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:createDataset",
@@ -445,10 +1646,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -460,12 +1659,43 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "executeImmediately",
+          "valueKind": "boolean",
+          "description": "Execute Immediately"
+        },
+        {
+          "key": "useTargetGraphInput",
+          "valueKind": "boolean",
+          "description": "Read Target Graph from an input."
+        },
+        {
+          "key": "scheduleType",
+          "valueKind": "string-enum",
+          "description": "Schedule Type",
+          "allowedValues": [
+            "cron",
+            "interval"
+          ]
+        },
+        {
+          "key": "schedule",
+          "valueKind": "string",
+          "description": "Schedule"
+        },
+        {
+          "key": "targetGraph",
+          "valueKind": "string-enum",
+          "description": "Existing project graph ID.",
+          "allowedValues": [
+            "graph-builder-node-spec-generation"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:dataBus",
@@ -475,10 +1705,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -490,12 +1718,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDatasetIdInput",
+          "valueKind": "boolean",
+          "description": "Read Dataset from an input."
+        },
+        {
+          "key": "datasetId",
+          "valueKind": "string",
+          "description": "Dataset"
+        },
+        {
+          "key": "useKInput",
+          "valueKind": "boolean",
+          "description": "Read K from an input."
+        },
+        {
+          "key": "k",
+          "valueKind": "number",
+          "description": "K"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:delay",
@@ -505,12 +1752,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDelayInput",
+          "valueKind": "boolean",
+          "description": "Read Delay (ms) from an input."
+        },
+        {
+          "key": "delay",
+          "valueKind": "number",
+          "description": "Delay (ms)"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:delegateFunctionCall",
@@ -520,10 +1776,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -556,12 +1810,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "paths",
+          "valueKind": "string-array",
+          "description": "Paths"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:didRun",
@@ -571,10 +1829,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -586,12 +1842,56 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDataInput",
+          "valueKind": "boolean",
+          "description": "Read Document File from an input."
+        },
+        {
+          "key": "useMediaTypeInput",
+          "valueKind": "boolean",
+          "description": "Read Media Type from an input."
+        },
+        {
+          "key": "mediaType",
+          "valueKind": "string",
+          "description": "Media Type"
+        },
+        {
+          "key": "useTitleInput",
+          "valueKind": "boolean",
+          "description": "Read Title from an input."
+        },
+        {
+          "key": "title",
+          "valueKind": "string",
+          "description": "Title"
+        },
+        {
+          "key": "useContextInput",
+          "valueKind": "boolean",
+          "description": "Read Context from an input."
+        },
+        {
+          "key": "context",
+          "valueKind": "string",
+          "description": "Context"
+        },
+        {
+          "key": "useEnableCitationsInput",
+          "valueKind": "boolean",
+          "description": "Read Enable Citations from an input."
+        },
+        {
+          "key": "enableCitations",
+          "valueKind": "boolean",
+          "description": "Enable Citations"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:evaluate",
@@ -601,12 +1901,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useOperationInput",
+          "valueKind": "boolean",
+          "description": "Read Operation from an input."
+        },
+        {
+          "key": "operation",
+          "valueKind": "string-enum",
+          "description": "Operation",
+          "allowedValues": [
+            "+",
+            "-",
+            "*",
+            "/",
+            "^",
+            "%",
+            "abs",
+            "negate"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:expression",
@@ -616,17 +1935,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "expression",
           "valueKind": "string",
-          "description": "JavaScript expression. Use {{name}} for dynamic inputs.",
-          "projection": "on-demand"
+          "description": "JavaScript expression. Use {{name}} for dynamic inputs."
         }
       ],
       "safeDefaults": {
@@ -641,10 +1957,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -677,10 +1991,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -692,10 +2004,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -707,12 +2017,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "usePathInput",
+          "valueKind": "boolean",
+          "description": "Read Path from an input."
+        },
+        {
+          "key": "path",
+          "valueKind": "string",
+          "description": "Path"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:extractRegex",
@@ -722,12 +2041,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "errorOnFailed",
+          "valueKind": "boolean",
+          "description": "Error on failed"
+        },
+        {
+          "key": "multilineMode",
+          "valueKind": "boolean",
+          "description": "Multiline mode"
+        },
+        {
+          "key": "useRegexInput",
+          "valueKind": "boolean",
+          "description": "Read Regex from an input."
+        },
+        {
+          "key": "regex",
+          "valueKind": "string",
+          "description": "Regex"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:extractYaml",
@@ -737,12 +2075,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useRootPropertyNameInput",
+          "valueKind": "boolean",
+          "description": "Read Root Property Name from an input."
+        },
+        {
+          "key": "rootPropertyName",
+          "valueKind": "string",
+          "description": "Root Property Name"
+        },
+        {
+          "key": "useObjectPathInput",
+          "valueKind": "boolean",
+          "description": "Read Object Path from an input."
+        },
+        {
+          "key": "objectPath",
+          "valueKind": "string",
+          "description": "Object Path"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:filter",
@@ -752,10 +2109,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -767,10 +2122,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -782,12 +2135,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDatasetIdInput",
+          "valueKind": "boolean",
+          "description": "Read Dataset from an input."
+        },
+        {
+          "key": "datasetId",
+          "valueKind": "string",
+          "description": "Dataset"
+        },
+        {
+          "key": "useRowIdInput",
+          "valueKind": "boolean",
+          "description": "Read Row ID from an input."
+        },
+        {
+          "key": "rowId",
+          "valueKind": "string",
+          "description": "Row ID"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:getEmbedding",
@@ -797,12 +2169,44 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useIntegrationInput",
+          "valueKind": "boolean",
+          "description": "Read Integration from an input."
+        },
+        {
+          "key": "integration",
+          "valueKind": "string-enum",
+          "description": "Integration",
+          "allowedValues": [
+            "openai"
+          ]
+        },
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read Model from an input."
+        },
+        {
+          "key": "model",
+          "valueKind": "string",
+          "description": "Model"
+        },
+        {
+          "key": "useDimensionsInput",
+          "valueKind": "boolean",
+          "description": "Read Dimensions from an input."
+        },
+        {
+          "key": "dimensions",
+          "valueKind": "number",
+          "description": "Dimensions"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:getGlobal",
@@ -812,12 +2216,126 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useIdInput",
+          "valueKind": "boolean",
+          "description": "Read Variable ID from an input."
+        },
+        {
+          "key": "id",
+          "valueKind": "string",
+          "description": "Variable ID"
+        },
+        {
+          "key": "dataType",
+          "valueKind": "string-enum",
+          "description": "Data Type",
+          "allowedValues": [
+            "any",
+            "any[]",
+            "boolean",
+            "boolean[]",
+            "string",
+            "string[]",
+            "number",
+            "number[]",
+            "date",
+            "date[]",
+            "time",
+            "time[]",
+            "datetime",
+            "datetime[]",
+            "chat-message",
+            "chat-message[]",
+            "control-flow-excluded",
+            "control-flow-excluded[]",
+            "object",
+            "object[]",
+            "fn<string>",
+            "fn<number>",
+            "fn<boolean>",
+            "fn<date>",
+            "fn<time>",
+            "fn<datetime>",
+            "fn<any>",
+            "fn<object>",
+            "fn<chat-message>",
+            "fn<control-flow-excluded>",
+            "fn<string[]>",
+            "fn<number[]>",
+            "fn<boolean[]>",
+            "fn<date[]>",
+            "fn<time[]>",
+            "fn<datetime[]>",
+            "fn<any[]>",
+            "fn<object[]>",
+            "fn<chat-message[]>",
+            "fn<control-flow-excluded[]>",
+            "gpt-function",
+            "gpt-function[]",
+            "fn<gpt-function[]>",
+            "fn<gpt-function>",
+            "vector",
+            "vector[]",
+            "fn<vector>",
+            "fn<vector[]>",
+            "image",
+            "image[]",
+            "fn<image>",
+            "fn<image[]>",
+            "binary",
+            "binary[]",
+            "fn<binary>",
+            "fn<binary[]>",
+            "audio",
+            "audio[]",
+            "fn<audio>",
+            "fn<audio[]>",
+            "graph-reference",
+            "graph-reference[]",
+            "fn<graph-reference>",
+            "fn<graph-reference[]>",
+            "knowledge-source",
+            "knowledge-source[]",
+            "fn<knowledge-source>",
+            "fn<knowledge-source[]>",
+            "knowledge-document",
+            "knowledge-document[]",
+            "fn<knowledge-document>",
+            "fn<knowledge-document[]>",
+            "knowledge-evidence",
+            "knowledge-evidence[]",
+            "fn<knowledge-evidence>",
+            "fn<knowledge-evidence[]>",
+            "llm-config",
+            "llm-config[]",
+            "fn<llm-config>",
+            "fn<llm-config[]>",
+            "classifier-config",
+            "classifier-config[]",
+            "fn<classifier-config>",
+            "fn<classifier-config[]>",
+            "document",
+            "document[]",
+            "fn<document>",
+            "fn<document[]>"
+          ]
+        },
+        {
+          "key": "onDemand",
+          "valueKind": "boolean",
+          "description": "On Demand"
+        },
+        {
+          "key": "wait",
+          "valueKind": "boolean",
+          "description": "Wait"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:getKnowledgeSourceStatus",
@@ -827,12 +2345,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useExpectedVersionInput",
+          "valueKind": "boolean",
+          "description": "Read Expected Version from an input."
+        },
+        {
+          "key": "expectedVersion",
+          "valueKind": "string",
+          "description": "Expected Version"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:getStoredValue",
@@ -842,12 +2369,50 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useKeyInput",
+          "valueKind": "boolean",
+          "description": "Read Key from an input."
+        },
+        {
+          "key": "key",
+          "valueKind": "string",
+          "description": "Key"
+        },
+        {
+          "key": "dataType",
+          "valueKind": "string-enum",
+          "description": "Data Type",
+          "allowedValues": [
+            "any",
+            "boolean",
+            "string",
+            "number",
+            "date",
+            "time",
+            "datetime",
+            "object",
+            "vector",
+            "knowledge-source",
+            "knowledge-document",
+            "knowledge-evidence"
+          ]
+        },
+        {
+          "key": "onDemand",
+          "valueKind": "boolean",
+          "description": "On Demand"
+        },
+        {
+          "key": "wait",
+          "valueKind": "boolean",
+          "description": "Wait"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:gptFunction",
@@ -857,10 +2422,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -871,14 +2434,12 @@
         {
           "key": "description",
           "valueKind": "string",
-          "description": "Tool description exposed to the language model.",
-          "projection": "on-demand"
+          "description": "Tool description exposed to the language model."
         },
         {
           "key": "schema",
           "valueKind": "string",
-          "description": "JSON Schema for the tool arguments.",
-          "projection": "on-demand"
+          "description": "JSON Schema for the tool arguments."
         },
         {
           "key": "strict",
@@ -925,10 +2486,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -940,10 +2499,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1049,13 +2606,28 @@
         {
           "key": "defaultValue",
           "valueKind": "portable-json",
-          "description": "Optional portable default value.",
-          "projection": "on-demand"
+          "description": "Optional portable default value."
         },
         {
           "key": "useDefaultValueInput",
           "valueKind": "boolean",
           "description": "Read the default value from an input port."
+        },
+        {
+          "key": "editor",
+          "valueKind": "string-enum",
+          "description": "Editor",
+          "allowedValues": [
+            "none",
+            "auto",
+            "string",
+            "number",
+            "code",
+            "dataTypeSelector",
+            "stringList",
+            "keyValuePair",
+            "toggle"
+          ]
         }
       ],
       "safeDefaults": {
@@ -1072,10 +2644,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1192,12 +2762,24 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useGraphIdOrNameInput",
+          "valueKind": "boolean",
+          "description": "Read Graph from an input."
+        },
+        {
+          "key": "graphId",
+          "valueKind": "string-enum",
+          "description": "Existing project graph ID.",
+          "allowedValues": [
+            "graph-builder-node-spec-generation"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:hash",
@@ -1207,12 +2789,22 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "algorithm",
+          "valueKind": "string-enum",
+          "description": "Algorithm",
+          "allowedValues": [
+            "md5",
+            "sha1",
+            "sha256",
+            "sha512"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:httpCall",
@@ -1222,12 +2814,74 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useMethodInput",
+          "valueKind": "boolean",
+          "description": "Read Method from an input."
+        },
+        {
+          "key": "method",
+          "valueKind": "string-enum",
+          "description": "Method",
+          "allowedValues": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ]
+        },
+        {
+          "key": "useUrlInput",
+          "valueKind": "boolean",
+          "description": "Read URL from an input."
+        },
+        {
+          "key": "url",
+          "valueKind": "string",
+          "description": "URL"
+        },
+        {
+          "key": "useBodyInput",
+          "valueKind": "boolean",
+          "description": "Read Body from an input."
+        },
+        {
+          "key": "body",
+          "valueKind": "string",
+          "description": "Body"
+        },
+        {
+          "key": "isBinaryOutput",
+          "valueKind": "boolean",
+          "description": "Binary Output"
+        },
+        {
+          "key": "retryOnNon200RepeatTimes",
+          "valueKind": "number",
+          "description": "Repeat times",
+          "min": 1
+        },
+        {
+          "key": "retryOnNon200CooldownMs",
+          "valueKind": "number",
+          "description": "Cooldown, ms",
+          "min": 0
+        },
+        {
+          "key": "errorOnNon200",
+          "valueKind": "boolean",
+          "description": "Fail on non-2XX status code"
+        },
+        {
+          "key": "catchRequestFailed",
+          "valueKind": "boolean",
+          "description": "Catch all request failures"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:if",
@@ -1237,12 +2891,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "unconnectedControlFlowExcluded",
+          "valueKind": "boolean",
+          "description": "Don't run unconnected value"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:ifElse",
@@ -1252,12 +2910,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "unconnectedControlFlowExcluded",
+          "valueKind": "boolean",
+          "description": "Don't run unconnected ports"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:image",
@@ -1267,12 +2929,50 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "sourceType",
+          "valueKind": "string-enum",
+          "description": "Image source",
+          "allowedValues": [
+            "binary",
+            "base64"
+          ]
+        },
+        {
+          "key": "useMediaTypeInput",
+          "valueKind": "boolean",
+          "description": "Read Media Type from an input."
+        },
+        {
+          "key": "mediaType",
+          "valueKind": "string-enum",
+          "description": "Media Type",
+          "allowedValues": [
+            "image/png",
+            "image/jpeg",
+            "image/gif"
+          ]
+        },
+        {
+          "key": "useDataInput",
+          "valueKind": "boolean",
+          "description": "Read Image from an input."
+        },
+        {
+          "key": "useBase64Input",
+          "valueKind": "boolean",
+          "description": "Read Base64 from an input."
+        },
+        {
+          "key": "base64",
+          "valueKind": "string",
+          "description": "Base64"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:join",
@@ -1282,12 +2982,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "flatten",
+          "valueKind": "boolean",
+          "description": "Flatten"
+        },
+        {
+          "key": "useJoinStringInput",
+          "valueKind": "boolean",
+          "description": "Read Join String from an input."
+        },
+        {
+          "key": "joinString",
+          "valueKind": "string",
+          "description": "Join String"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:jsFilter",
@@ -1297,12 +3011,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "callbackBody",
+          "valueKind": "string",
+          "description": "Callback Body"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:jsMap",
@@ -1312,12 +3030,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "callbackBody",
+          "valueKind": "string",
+          "description": "Callback Body"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:knowledgeDocument",
@@ -1327,12 +3049,46 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useTextInput",
+          "valueKind": "boolean",
+          "description": "Read Text from an input."
+        },
+        {
+          "key": "text",
+          "valueKind": "string",
+          "description": "Text"
+        },
+        {
+          "key": "useDocumentIdInput",
+          "valueKind": "boolean",
+          "description": "Read Document ID from an input."
+        },
+        {
+          "key": "documentId",
+          "valueKind": "string",
+          "description": "Document ID"
+        },
+        {
+          "key": "useTitleInput",
+          "valueKind": "boolean",
+          "description": "Read Title from an input."
+        },
+        {
+          "key": "title",
+          "valueKind": "string",
+          "description": "Title"
+        },
+        {
+          "key": "useMetadataInput",
+          "valueKind": "boolean",
+          "description": "Read Metadata from an input."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:knowledgeSource",
@@ -1342,12 +3098,41 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useConnectionIdInput",
+          "valueKind": "boolean",
+          "description": "Read Knowledge Store from an input."
+        },
+        {
+          "key": "connectionId",
+          "valueKind": "string",
+          "description": "Knowledge Store"
+        },
+        {
+          "key": "useSourceIdInput",
+          "valueKind": "boolean",
+          "description": "Read Source ID from an input."
+        },
+        {
+          "key": "sourceId",
+          "valueKind": "string",
+          "description": "Source ID"
+        },
+        {
+          "key": "useVersionInput",
+          "valueKind": "boolean",
+          "description": "Read Exact Version from an input."
+        },
+        {
+          "key": "version",
+          "valueKind": "string",
+          "description": "Exact Version"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:listGraphs",
@@ -1357,10 +3142,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1372,10 +3155,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1397,6 +3178,411 @@
           "key": "maxToolRounds",
           "valueKind": "number",
           "description": "Maximum positive integer count of auto-continuation rounds."
+        },
+        {
+          "key": "configurationMode",
+          "valueKind": "string-enum",
+          "description": "Configuration source",
+          "allowedValues": [
+            "inline",
+            "profile"
+          ]
+        },
+        {
+          "key": "provider",
+          "valueKind": "string-enum",
+          "description": "Provider",
+          "allowedValues": [
+            "openai",
+            "anthropic",
+            "google",
+            "openrouter",
+            "custom"
+          ]
+        },
+        {
+          "key": "useCustomProviderBaseURLInput",
+          "valueKind": "boolean",
+          "description": "Read Provider base URL from an input."
+        },
+        {
+          "key": "customProviderBaseURL",
+          "valueKind": "string",
+          "description": "Provider base URL"
+        },
+        {
+          "key": "customProviderApi",
+          "valueKind": "string-enum",
+          "description": "API",
+          "allowedValues": [
+            "completions",
+            "responses"
+          ]
+        },
+        {
+          "key": "model",
+          "valueKind": "string",
+          "description": "Model ID for the selected provider."
+        },
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read the model from an input."
+        },
+        {
+          "key": "useOpenAIPreviousResponseIdInput",
+          "valueKind": "boolean",
+          "description": "Read Previous Response ID from an input."
+        },
+        {
+          "key": "openAIPreviousResponseId",
+          "valueKind": "string",
+          "description": "Previous Response ID"
+        },
+        {
+          "key": "enableOpenAIWebSearch",
+          "valueKind": "boolean",
+          "description": "Enable Web Search"
+        },
+        {
+          "key": "openAIWebSearchContextSize",
+          "valueKind": "string-enum",
+          "description": "Web Search Context",
+          "allowedValues": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "enableOpenAICodeInterpreter",
+          "valueKind": "boolean",
+          "description": "Enable Code Interpreter"
+        },
+        {
+          "key": "anthropicCacheControlTtl",
+          "valueKind": "string-enum",
+          "description": "Cache Breakpoint TTL",
+          "allowedValues": [
+            "",
+            "5m",
+            "1h"
+          ]
+        },
+        {
+          "key": "enableGoogleSearchGrounding",
+          "valueKind": "boolean",
+          "description": "Enable Google Search Grounding"
+        },
+        {
+          "key": "enableGoogleUrlContext",
+          "valueKind": "boolean",
+          "description": "Enable URL Context"
+        },
+        {
+          "key": "useTemperatureInput",
+          "valueKind": "boolean",
+          "description": "Read Temperature from an input."
+        },
+        {
+          "key": "temperature",
+          "valueKind": "number",
+          "description": "Temperature",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useMaxTokensInput",
+          "valueKind": "boolean",
+          "description": "Read Max output tokens from an input."
+        },
+        {
+          "key": "maxTokens",
+          "valueKind": "number",
+          "description": "Max output tokens",
+          "min": 1
+        },
+        {
+          "key": "useTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Top P from an input."
+        },
+        {
+          "key": "topP",
+          "valueKind": "number",
+          "description": "Top P",
+          "min": 0,
+          "max": 1
+        },
+        {
+          "key": "useTopKInput",
+          "valueKind": "boolean",
+          "description": "Read Top K from an input."
+        },
+        {
+          "key": "topK",
+          "valueKind": "number",
+          "description": "Top K",
+          "min": 1
+        },
+        {
+          "key": "usePresencePenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Presence penalty from an input."
+        },
+        {
+          "key": "presencePenalty",
+          "valueKind": "number",
+          "description": "Presence penalty",
+          "min": -1,
+          "max": 1
+        },
+        {
+          "key": "useFrequencyPenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Frequency penalty from an input."
+        },
+        {
+          "key": "frequencyPenalty",
+          "valueKind": "number",
+          "description": "Frequency penalty",
+          "min": -1,
+          "max": 1
+        },
+        {
+          "key": "useStopSequencesInput",
+          "valueKind": "boolean",
+          "description": "Read Stop sequences from an input."
+        },
+        {
+          "key": "stopSequences",
+          "valueKind": "string-array",
+          "description": "Stop sequences"
+        },
+        {
+          "key": "useSeedInput",
+          "valueKind": "boolean",
+          "description": "Read Seed from an input."
+        },
+        {
+          "key": "seed",
+          "valueKind": "number",
+          "description": "Seed",
+          "min": 0
+        },
+        {
+          "key": "openRouterReasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning effort",
+          "allowedValues": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "key": "openAIReasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning effort",
+          "allowedValues": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "key": "openAIReasoningSummary",
+          "valueKind": "string",
+          "description": "Reasoning summary"
+        },
+        {
+          "key": "anthropicThinkingMode",
+          "valueKind": "string-enum",
+          "description": "Thinking mode",
+          "allowedValues": [
+            "",
+            "adaptive",
+            "enabled",
+            "disabled"
+          ]
+        },
+        {
+          "key": "anthropicEffort",
+          "valueKind": "string-enum",
+          "description": "Effort",
+          "allowedValues": [
+            "",
+            "low",
+            "medium",
+            "high",
+            "max"
+          ]
+        },
+        {
+          "key": "useAnthropicThinkingBudgetInput",
+          "valueKind": "boolean",
+          "description": "Read Thinking budget from an input."
+        },
+        {
+          "key": "anthropicThinkingBudget",
+          "valueKind": "number",
+          "description": "Thinking budget",
+          "min": 0
+        },
+        {
+          "key": "googleThinkingLevel",
+          "valueKind": "string-enum",
+          "description": "Thinking level",
+          "allowedValues": [
+            "",
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "useGoogleThinkingBudgetInput",
+          "valueKind": "boolean",
+          "description": "Read Thinking budget from an input."
+        },
+        {
+          "key": "googleThinkingBudget",
+          "valueKind": "number",
+          "description": "Thinking budget",
+          "min": 0
+        },
+        {
+          "key": "googleIncludeThoughts",
+          "valueKind": "boolean",
+          "description": "Include thoughts"
+        },
+        {
+          "key": "responseFormat",
+          "valueKind": "string-enum",
+          "description": "Response format",
+          "allowedValues": [
+            "",
+            "text",
+            "json",
+            "json_schema"
+          ]
+        },
+        {
+          "key": "useAsGraphPartialOutput",
+          "valueKind": "boolean",
+          "description": "Stream response"
+        },
+        {
+          "key": "useResponseSchemaNameInput",
+          "valueKind": "boolean",
+          "description": "Read Schema name from an input."
+        },
+        {
+          "key": "responseSchemaName",
+          "valueKind": "string",
+          "description": "Schema name"
+        },
+        {
+          "key": "useResponseSchemaDescriptionInput",
+          "valueKind": "boolean",
+          "description": "Read Schema description from an input."
+        },
+        {
+          "key": "responseSchemaDescription",
+          "valueKind": "string",
+          "description": "Schema description"
+        },
+        {
+          "key": "toolChoice",
+          "valueKind": "string-enum",
+          "description": "Tool choice",
+          "allowedValues": [
+            "",
+            "auto",
+            "function",
+            "required"
+          ]
+        },
+        {
+          "key": "toolChoiceFunction",
+          "valueKind": "string",
+          "description": "Tool name"
+        },
+        {
+          "key": "outputReasoning",
+          "valueKind": "boolean",
+          "description": "Reasoning"
+        },
+        {
+          "key": "outputUsage",
+          "valueKind": "boolean",
+          "description": "Usage details"
+        },
+        {
+          "key": "outputLLMAttempts",
+          "valueKind": "boolean",
+          "description": "LLM attempts"
+        },
+        {
+          "key": "outputRequestBody",
+          "valueKind": "boolean",
+          "description": "Request body"
+        },
+        {
+          "key": "outputResponseBody",
+          "valueKind": "boolean",
+          "description": "Response body"
+        },
+        {
+          "key": "cache",
+          "valueKind": "boolean",
+          "description": "Cache outputs (editor only) (legacy)"
+        },
+        {
+          "key": "useExtraProviderOptionsInput",
+          "valueKind": "boolean",
+          "description": "Read Extra provider options from an input."
+        },
+        {
+          "key": "extraProviderOptions",
+          "valueKind": "string",
+          "description": "Extra provider options"
+        },
+        {
+          "key": "errorOnNon200",
+          "valueKind": "boolean",
+          "description": "Throw exception on non-2XX status code"
+        },
+        {
+          "key": "catchRequestFailed",
+          "valueKind": "boolean",
+          "description": "Catch all exceptions"
+        },
+        {
+          "key": "retryOnNon200",
+          "valueKind": "boolean",
+          "description": "Retry on non-200"
+        },
+        {
+          "key": "retryOnNon200RepeatTimes",
+          "valueKind": "number",
+          "description": "Repeat times",
+          "min": 1
+        },
+        {
+          "key": "retryOnNon200CooldownMs",
+          "valueKind": "number",
+          "description": "Cooldown, ms",
+          "min": 0
         }
       ],
       "safeDefaults": {
@@ -1414,12 +3600,333 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "provider",
+          "valueKind": "string-enum",
+          "description": "Provider",
+          "allowedValues": [
+            "openai",
+            "anthropic",
+            "google",
+            "openrouter",
+            "custom"
+          ]
+        },
+        {
+          "key": "useCustomProviderBaseURLInput",
+          "valueKind": "boolean",
+          "description": "Read Provider base URL from an input."
+        },
+        {
+          "key": "customProviderBaseURL",
+          "valueKind": "string",
+          "description": "Provider base URL"
+        },
+        {
+          "key": "customProviderApi",
+          "valueKind": "string-enum",
+          "description": "API",
+          "allowedValues": [
+            "completions",
+            "responses"
+          ]
+        },
+        {
+          "key": "model",
+          "valueKind": "string",
+          "description": "Model ID for the selected provider."
+        },
+        {
+          "key": "useModelInput",
+          "valueKind": "boolean",
+          "description": "Read the model from an input."
+        },
+        {
+          "key": "useOpenAIPreviousResponseIdInput",
+          "valueKind": "boolean",
+          "description": "Read Previous Response ID from an input."
+        },
+        {
+          "key": "openAIPreviousResponseId",
+          "valueKind": "string",
+          "description": "Previous Response ID"
+        },
+        {
+          "key": "enableOpenAIWebSearch",
+          "valueKind": "boolean",
+          "description": "Enable Web Search"
+        },
+        {
+          "key": "openAIWebSearchContextSize",
+          "valueKind": "string-enum",
+          "description": "Web Search Context",
+          "allowedValues": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "enableOpenAICodeInterpreter",
+          "valueKind": "boolean",
+          "description": "Enable Code Interpreter"
+        },
+        {
+          "key": "anthropicCacheControlTtl",
+          "valueKind": "string-enum",
+          "description": "Cache Breakpoint TTL",
+          "allowedValues": [
+            "",
+            "5m",
+            "1h"
+          ]
+        },
+        {
+          "key": "enableGoogleSearchGrounding",
+          "valueKind": "boolean",
+          "description": "Enable Google Search Grounding"
+        },
+        {
+          "key": "enableGoogleUrlContext",
+          "valueKind": "boolean",
+          "description": "Enable URL Context"
+        },
+        {
+          "key": "useTemperatureInput",
+          "valueKind": "boolean",
+          "description": "Read Temperature from an input."
+        },
+        {
+          "key": "temperature",
+          "valueKind": "number",
+          "description": "Temperature",
+          "min": 0,
+          "max": 2
+        },
+        {
+          "key": "useMaxTokensInput",
+          "valueKind": "boolean",
+          "description": "Read Max output tokens from an input."
+        },
+        {
+          "key": "maxTokens",
+          "valueKind": "number",
+          "description": "Max output tokens",
+          "min": 1
+        },
+        {
+          "key": "useTopPInput",
+          "valueKind": "boolean",
+          "description": "Read Top P from an input."
+        },
+        {
+          "key": "topP",
+          "valueKind": "number",
+          "description": "Top P",
+          "min": 0,
+          "max": 1
+        },
+        {
+          "key": "useTopKInput",
+          "valueKind": "boolean",
+          "description": "Read Top K from an input."
+        },
+        {
+          "key": "topK",
+          "valueKind": "number",
+          "description": "Top K",
+          "min": 1
+        },
+        {
+          "key": "usePresencePenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Presence penalty from an input."
+        },
+        {
+          "key": "presencePenalty",
+          "valueKind": "number",
+          "description": "Presence penalty",
+          "min": -1,
+          "max": 1
+        },
+        {
+          "key": "useFrequencyPenaltyInput",
+          "valueKind": "boolean",
+          "description": "Read Frequency penalty from an input."
+        },
+        {
+          "key": "frequencyPenalty",
+          "valueKind": "number",
+          "description": "Frequency penalty",
+          "min": -1,
+          "max": 1
+        },
+        {
+          "key": "useStopSequencesInput",
+          "valueKind": "boolean",
+          "description": "Read Stop sequences from an input."
+        },
+        {
+          "key": "stopSequences",
+          "valueKind": "string-array",
+          "description": "Stop sequences"
+        },
+        {
+          "key": "useSeedInput",
+          "valueKind": "boolean",
+          "description": "Read Seed from an input."
+        },
+        {
+          "key": "seed",
+          "valueKind": "number",
+          "description": "Seed",
+          "min": 0
+        },
+        {
+          "key": "openRouterReasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning effort",
+          "allowedValues": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "key": "openAIReasoningEffort",
+          "valueKind": "string-enum",
+          "description": "Reasoning effort",
+          "allowedValues": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ]
+        },
+        {
+          "key": "openAIReasoningSummary",
+          "valueKind": "string",
+          "description": "Reasoning summary"
+        },
+        {
+          "key": "anthropicThinkingMode",
+          "valueKind": "string-enum",
+          "description": "Thinking mode",
+          "allowedValues": [
+            "",
+            "adaptive",
+            "enabled",
+            "disabled"
+          ]
+        },
+        {
+          "key": "anthropicEffort",
+          "valueKind": "string-enum",
+          "description": "Effort",
+          "allowedValues": [
+            "",
+            "low",
+            "medium",
+            "high",
+            "max"
+          ]
+        },
+        {
+          "key": "useAnthropicThinkingBudgetInput",
+          "valueKind": "boolean",
+          "description": "Read Thinking budget from an input."
+        },
+        {
+          "key": "anthropicThinkingBudget",
+          "valueKind": "number",
+          "description": "Thinking budget",
+          "min": 0
+        },
+        {
+          "key": "googleThinkingLevel",
+          "valueKind": "string-enum",
+          "description": "Thinking level",
+          "allowedValues": [
+            "",
+            "minimal",
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        {
+          "key": "useGoogleThinkingBudgetInput",
+          "valueKind": "boolean",
+          "description": "Read Thinking budget from an input."
+        },
+        {
+          "key": "googleThinkingBudget",
+          "valueKind": "number",
+          "description": "Thinking budget",
+          "min": 0
+        },
+        {
+          "key": "googleIncludeThoughts",
+          "valueKind": "boolean",
+          "description": "Include thoughts"
+        },
+        {
+          "key": "enableCircuitBreaker",
+          "valueKind": "boolean",
+          "description": "Enable automatic suspension"
+        },
+        {
+          "key": "firstOutputTimeoutMs",
+          "valueKind": "number",
+          "description": "Useful output wait time, seconds",
+          "min": 1000
+        },
+        {
+          "key": "streamInactivityTimeoutMs",
+          "valueKind": "number",
+          "description": "Stream inactivity timeout, seconds",
+          "min": 1000
+        },
+        {
+          "key": "circuitBreakerFailureThreshold",
+          "valueKind": "number",
+          "description": "Failures before suspension",
+          "min": 1
+        },
+        {
+          "key": "circuitBreakerFailureWindowMs",
+          "valueKind": "number",
+          "description": "Failure window, seconds",
+          "min": 1000
+        },
+        {
+          "key": "circuitBreakerOpenDurationMs",
+          "valueKind": "number",
+          "description": "Suspension duration, seconds",
+          "min": 1000
+        },
+        {
+          "key": "useExtraProviderOptionsInput",
+          "valueKind": "boolean",
+          "description": "Read Extra provider options from an input."
+        },
+        {
+          "key": "extraProviderOptions",
+          "valueKind": "string",
+          "description": "Extra provider options"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:loadDataset",
@@ -1429,12 +3936,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDatasetIdInput",
+          "valueKind": "boolean",
+          "description": "Read Dataset from an input."
+        },
+        {
+          "key": "datasetId",
+          "valueKind": "string",
+          "description": "Dataset"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:loopController",
@@ -1444,12 +3960,25 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "maxIterations",
+          "valueKind": "number",
+          "description": "Max Iterations"
+        },
+        {
+          "key": "atMaxIterationsAction",
+          "valueKind": "string-enum",
+          "description": "At Max Iterations",
+          "allowedValues": [
+            "break",
+            "error"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:loopUntil",
@@ -1459,10 +3988,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1510,12 +4037,30 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "exclusive",
+          "valueKind": "boolean",
+          "description": "Matching cases to trigger"
+        },
+        {
+          "key": "valueInputMode",
+          "valueKind": "string-enum",
+          "description": "Custom case values",
+          "allowedValues": [
+            "shared",
+            "per-output"
+          ]
+        },
+        {
+          "key": "cases",
+          "valueKind": "string-array",
+          "description": "Cases (regular expressions)"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:matchCase",
@@ -1525,12 +4070,54 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "matchMode",
+          "valueKind": "string-enum",
+          "description": "Match mode",
+          "allowedValues": [
+            "plainText",
+            "regex"
+          ]
+        },
+        {
+          "key": "caseSensitive",
+          "valueKind": "boolean",
+          "description": "Case sensitive"
+        },
+        {
+          "key": "cases",
+          "valueKind": "string-array",
+          "description": "Cases"
+        },
+        {
+          "key": "exclusive",
+          "valueKind": "boolean",
+          "description": "Trigger"
+        },
+        {
+          "key": "returnValue",
+          "valueKind": "string-enum",
+          "description": "Output value",
+          "allowedValues": [
+            "true",
+            "testValue",
+            "custom"
+          ]
+        },
+        {
+          "key": "valueInputMode",
+          "valueKind": "string-enum",
+          "description": "valueInputMode",
+          "allowedValues": [
+            "shared",
+            "per-output"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:mcpDiscovery",
@@ -1540,12 +4127,55 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useToolsOutput",
+          "valueKind": "boolean",
+          "description": "Output Tools"
+        },
+        {
+          "key": "usePromptsOutput",
+          "valueKind": "boolean",
+          "description": "Output Prompts"
+        },
+        {
+          "key": "useNameInput",
+          "valueKind": "boolean",
+          "description": "Read Name from an input."
+        },
+        {
+          "key": "name",
+          "valueKind": "string",
+          "description": "Name"
+        },
+        {
+          "key": "useVersionInput",
+          "valueKind": "boolean",
+          "description": "Read Version from an input."
+        },
+        {
+          "key": "version",
+          "valueKind": "string",
+          "description": "Version"
+        },
+        {
+          "key": "transportType",
+          "valueKind": "string-enum",
+          "description": "Transport Type",
+          "allowedValues": [
+            "http",
+            "stdio"
+          ]
+        },
+        {
+          "key": "serverId",
+          "valueKind": "string",
+          "description": "Existing MCP server ID."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:mcpGetPrompt",
@@ -1555,12 +4185,65 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useNameInput",
+          "valueKind": "boolean",
+          "description": "Read Name from an input."
+        },
+        {
+          "key": "name",
+          "valueKind": "string",
+          "description": "Name"
+        },
+        {
+          "key": "useVersionInput",
+          "valueKind": "boolean",
+          "description": "Read Version from an input."
+        },
+        {
+          "key": "version",
+          "valueKind": "string",
+          "description": "Version"
+        },
+        {
+          "key": "transportType",
+          "valueKind": "string-enum",
+          "description": "Transport Type",
+          "allowedValues": [
+            "http",
+            "stdio"
+          ]
+        },
+        {
+          "key": "usePromptNameInput",
+          "valueKind": "boolean",
+          "description": "Read Prompt Name from an input."
+        },
+        {
+          "key": "promptName",
+          "valueKind": "string",
+          "description": "Prompt Name"
+        },
+        {
+          "key": "usePromptArgumentsInput",
+          "valueKind": "boolean",
+          "description": "Read Prompt Arguments from an input."
+        },
+        {
+          "key": "promptArguments",
+          "valueKind": "string",
+          "description": "Prompt Arguments"
+        },
+        {
+          "key": "serverId",
+          "valueKind": "string",
+          "description": "Existing MCP server ID."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:mcpToolCall",
@@ -1570,12 +4253,75 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useNameInput",
+          "valueKind": "boolean",
+          "description": "Read Name from an input."
+        },
+        {
+          "key": "name",
+          "valueKind": "string",
+          "description": "Name"
+        },
+        {
+          "key": "useVersionInput",
+          "valueKind": "boolean",
+          "description": "Read Version from an input."
+        },
+        {
+          "key": "version",
+          "valueKind": "string",
+          "description": "Version"
+        },
+        {
+          "key": "transportType",
+          "valueKind": "string-enum",
+          "description": "Transport Type",
+          "allowedValues": [
+            "http",
+            "stdio"
+          ]
+        },
+        {
+          "key": "useToolNameInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Name from an input."
+        },
+        {
+          "key": "toolName",
+          "valueKind": "string",
+          "description": "Tool Name"
+        },
+        {
+          "key": "useToolArgumentsInput",
+          "valueKind": "boolean",
+          "description": "Read Tool Arguments from an input."
+        },
+        {
+          "key": "toolArguments",
+          "valueKind": "string",
+          "description": "Tool Arguments"
+        },
+        {
+          "key": "useToolCallIdInput",
+          "valueKind": "boolean",
+          "description": "Read Tool ID from an input."
+        },
+        {
+          "key": "toolCallId",
+          "valueKind": "string",
+          "description": "Tool ID"
+        },
+        {
+          "key": "serverId",
+          "valueKind": "string",
+          "description": "Existing MCP server ID."
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:number",
@@ -1585,10 +4331,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1626,17 +4370,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "jsonTemplate",
           "valueKind": "string",
-          "description": "JSON template. Use {{name}} for dynamic inputs.",
-          "projection": "on-demand"
+          "description": "JSON template. Use {{name}} for dynamic inputs."
         }
       ],
       "safeDefaults": {
@@ -1651,10 +4392,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1666,10 +4405,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1681,12 +4418,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "fromFront",
+          "valueKind": "boolean",
+          "description": "Pop from front"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:projectName",
@@ -1696,10 +4437,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1711,10 +4450,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -1732,8 +4469,7 @@
         {
           "key": "promptText",
           "valueKind": "string",
-          "description": "Message template. Use {{name}} for dynamic inputs.",
-          "projection": "on-demand"
+          "description": "Message template. Use {{name}} for dynamic inputs."
         },
         {
           "key": "name",
@@ -1786,12 +4522,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useQueryInput",
+          "valueKind": "boolean",
+          "description": "Read Query from an input."
+        },
+        {
+          "key": "query",
+          "valueKind": "string",
+          "description": "Query"
+        },
+        {
+          "key": "catchQueryFailures",
+          "valueKind": "boolean",
+          "description": "Catch all query failures"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:raceInputs",
@@ -1801,10 +4551,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1816,12 +4564,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useEventNameInput",
+          "valueKind": "boolean",
+          "description": "Read Event Name from an input."
+        },
+        {
+          "key": "eventName",
+          "valueKind": "string",
+          "description": "Event Name"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:randomNumber",
@@ -1831,12 +4588,41 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "integers",
+          "valueKind": "boolean",
+          "description": "integers"
+        },
+        {
+          "key": "useMinInput",
+          "valueKind": "boolean",
+          "description": "Read Min from an input."
+        },
+        {
+          "key": "min",
+          "valueKind": "number",
+          "description": "Min"
+        },
+        {
+          "key": "useMaxInput",
+          "valueKind": "boolean",
+          "description": "Read Max from an input."
+        },
+        {
+          "key": "max",
+          "valueKind": "number",
+          "description": "Max"
+        },
+        {
+          "key": "maxInclusive",
+          "valueKind": "boolean",
+          "description": "Max Inclusive"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:readAllFiles",
@@ -1846,12 +4632,61 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "usePathInput",
+          "valueKind": "boolean",
+          "description": "Read Path from an input."
+        },
+        {
+          "key": "path",
+          "valueKind": "string",
+          "description": "Path"
+        },
+        {
+          "key": "useRecursiveInput",
+          "valueKind": "boolean",
+          "description": "Read Recursive from an input."
+        },
+        {
+          "key": "recursive",
+          "valueKind": "boolean",
+          "description": "Recursive"
+        },
+        {
+          "key": "useFilterGlobsInput",
+          "valueKind": "boolean",
+          "description": "Read Filter Globs from an input."
+        },
+        {
+          "key": "filterGlobs",
+          "valueKind": "string-array",
+          "description": "Filter Globs"
+        },
+        {
+          "key": "useIgnoresInput",
+          "valueKind": "boolean",
+          "description": "Read Ignores from an input."
+        },
+        {
+          "key": "ignores",
+          "valueKind": "string-array",
+          "description": "Ignores"
+        },
+        {
+          "key": "asBinary",
+          "valueKind": "boolean",
+          "description": "Read as Binary"
+        },
+        {
+          "key": "errorOnMissingFile",
+          "valueKind": "boolean",
+          "description": "Error on Missing File"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:readDirectory",
@@ -1861,12 +4696,66 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "path",
+          "valueKind": "string",
+          "description": "path"
+        },
+        {
+          "key": "usePathInput",
+          "valueKind": "boolean",
+          "description": "Read path from an input."
+        },
+        {
+          "key": "recursive",
+          "valueKind": "boolean",
+          "description": "recursive"
+        },
+        {
+          "key": "useRecursiveInput",
+          "valueKind": "boolean",
+          "description": "Read recursive from an input."
+        },
+        {
+          "key": "includeDirectories",
+          "valueKind": "boolean",
+          "description": "includeDirectories"
+        },
+        {
+          "key": "useIncludeDirectoriesInput",
+          "valueKind": "boolean",
+          "description": "Read includeDirectories from an input."
+        },
+        {
+          "key": "filterGlobs",
+          "valueKind": "string-array",
+          "description": "filterGlobs"
+        },
+        {
+          "key": "useFilterGlobsInput",
+          "valueKind": "boolean",
+          "description": "Read filterGlobs from an input."
+        },
+        {
+          "key": "relative",
+          "valueKind": "boolean",
+          "description": "relative"
+        },
+        {
+          "key": "useRelativeInput",
+          "valueKind": "boolean",
+          "description": "Read relative from an input."
+        },
+        {
+          "key": "ignores",
+          "valueKind": "string-array",
+          "description": "ignores"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:readFile",
@@ -1876,12 +4765,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "usePathInput",
+          "valueKind": "boolean",
+          "description": "Read Path from an input."
+        },
+        {
+          "key": "path",
+          "valueKind": "string",
+          "description": "Path"
+        },
+        {
+          "key": "errorOnMissingFile",
+          "valueKind": "boolean",
+          "description": "Error on Missing File"
+        },
+        {
+          "key": "asBinary",
+          "valueKind": "boolean",
+          "description": "Read as Binary"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:recordWorkflowEvent",
@@ -1891,12 +4799,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useEventNameInput",
+          "valueKind": "boolean",
+          "description": "Read Event name from an input."
+        },
+        {
+          "key": "eventName",
+          "valueKind": "string",
+          "description": "Event name"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:replaceDataset",
@@ -1906,12 +4823,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useDatasetIdInput",
+          "valueKind": "boolean",
+          "description": "Read Dataset from an input."
+        },
+        {
+          "key": "datasetId",
+          "valueKind": "string",
+          "description": "Dataset"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:reportProgress",
@@ -1921,12 +4847,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useMessageInput",
+          "valueKind": "boolean",
+          "description": "Read Message from an input."
+        },
+        {
+          "key": "message",
+          "valueKind": "string",
+          "description": "Message"
+        },
+        {
+          "key": "usePercentInput",
+          "valueKind": "boolean",
+          "description": "Read Percent from an input."
+        },
+        {
+          "key": "percent",
+          "valueKind": "number",
+          "description": "Percent"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:searchKnowledge",
@@ -1936,12 +4881,54 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useFilterInput",
+          "valueKind": "boolean",
+          "description": "Read Metadata Filter from an input."
+        },
+        {
+          "key": "topK",
+          "valueKind": "number",
+          "description": "Results Per Query",
+          "min": 1,
+          "max": 100
+        },
+        {
+          "key": "maxConcurrency",
+          "valueKind": "number",
+          "description": "Query Concurrency",
+          "min": 1,
+          "max": 32
+        },
+        {
+          "key": "finalResultCount",
+          "valueKind": "number",
+          "description": "Final Result Count",
+          "min": 1,
+          "max": 500
+        },
+        {
+          "key": "rerankMode",
+          "valueKind": "string-enum",
+          "description": "Provider Reranking",
+          "allowedValues": [
+            "off",
+            "connection-default",
+            "required"
+          ]
+        },
+        {
+          "key": "rerankTopN",
+          "valueKind": "number",
+          "description": "Rerank Result Count",
+          "min": 1,
+          "max": 100
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:setGlobal",
@@ -1951,12 +4938,116 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useIdInput",
+          "valueKind": "boolean",
+          "description": "Read Data Type from an input."
+        },
+        {
+          "key": "id",
+          "valueKind": "string",
+          "description": "ID"
+        },
+        {
+          "key": "dataType",
+          "valueKind": "string-enum",
+          "description": "Data Type",
+          "allowedValues": [
+            "any",
+            "any[]",
+            "boolean",
+            "boolean[]",
+            "string",
+            "string[]",
+            "number",
+            "number[]",
+            "date",
+            "date[]",
+            "time",
+            "time[]",
+            "datetime",
+            "datetime[]",
+            "chat-message",
+            "chat-message[]",
+            "control-flow-excluded",
+            "control-flow-excluded[]",
+            "object",
+            "object[]",
+            "fn<string>",
+            "fn<number>",
+            "fn<boolean>",
+            "fn<date>",
+            "fn<time>",
+            "fn<datetime>",
+            "fn<any>",
+            "fn<object>",
+            "fn<chat-message>",
+            "fn<control-flow-excluded>",
+            "fn<string[]>",
+            "fn<number[]>",
+            "fn<boolean[]>",
+            "fn<date[]>",
+            "fn<time[]>",
+            "fn<datetime[]>",
+            "fn<any[]>",
+            "fn<object[]>",
+            "fn<chat-message[]>",
+            "fn<control-flow-excluded[]>",
+            "gpt-function",
+            "gpt-function[]",
+            "fn<gpt-function[]>",
+            "fn<gpt-function>",
+            "vector",
+            "vector[]",
+            "fn<vector>",
+            "fn<vector[]>",
+            "image",
+            "image[]",
+            "fn<image>",
+            "fn<image[]>",
+            "binary",
+            "binary[]",
+            "fn<binary>",
+            "fn<binary[]>",
+            "audio",
+            "audio[]",
+            "fn<audio>",
+            "fn<audio[]>",
+            "graph-reference",
+            "graph-reference[]",
+            "fn<graph-reference>",
+            "fn<graph-reference[]>",
+            "knowledge-source",
+            "knowledge-source[]",
+            "fn<knowledge-source>",
+            "fn<knowledge-source[]>",
+            "knowledge-document",
+            "knowledge-document[]",
+            "fn<knowledge-document>",
+            "fn<knowledge-document[]>",
+            "knowledge-evidence",
+            "knowledge-evidence[]",
+            "fn<knowledge-evidence>",
+            "fn<knowledge-evidence[]>",
+            "llm-config",
+            "llm-config[]",
+            "fn<llm-config>",
+            "fn<llm-config[]>",
+            "classifier-config",
+            "classifier-config[]",
+            "fn<classifier-config>",
+            "fn<classifier-config[]>",
+            "document",
+            "document[]",
+            "fn<document>",
+            "fn<document[]>"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:setStoredValue",
@@ -1966,12 +5057,40 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useKeyInput",
+          "valueKind": "boolean",
+          "description": "Read Key from an input."
+        },
+        {
+          "key": "key",
+          "valueKind": "string",
+          "description": "Key"
+        },
+        {
+          "key": "dataType",
+          "valueKind": "string-enum",
+          "description": "Data Type",
+          "allowedValues": [
+            "any",
+            "boolean",
+            "string",
+            "number",
+            "date",
+            "time",
+            "datetime",
+            "object",
+            "vector",
+            "knowledge-source",
+            "knowledge-document",
+            "knowledge-evidence"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:shuffle",
@@ -1981,10 +5100,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -1996,12 +5113,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useStartInput",
+          "valueKind": "boolean",
+          "description": "Read Start from an input."
+        },
+        {
+          "key": "start",
+          "valueKind": "number",
+          "description": "Start"
+        },
+        {
+          "key": "useCountInput",
+          "valueKind": "boolean",
+          "description": "Read Count from an input."
+        },
+        {
+          "key": "count",
+          "valueKind": "number",
+          "description": "Count"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:split",
@@ -2011,12 +5147,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "regex",
+          "valueKind": "boolean",
+          "description": "Regex"
+        },
+        {
+          "key": "useDelimiterInput",
+          "valueKind": "boolean",
+          "description": "Read Delimiter from an input."
+        },
+        {
+          "key": "delimiter",
+          "valueKind": "string",
+          "description": "Delimiter"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:startBackgroundBranch",
@@ -2026,10 +5176,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -2041,10 +5189,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -2056,10 +5202,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -2071,10 +5215,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
@@ -2125,12 +5267,61 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useMetadataInput",
+          "valueKind": "boolean",
+          "description": "Read Source Metadata from an input."
+        },
+        {
+          "key": "useForceRefreshInput",
+          "valueKind": "boolean",
+          "description": "Read Force Refresh from an input."
+        },
+        {
+          "key": "forceRefresh",
+          "valueKind": "boolean",
+          "description": "Force Refresh"
+        },
+        {
+          "key": "chunkUnit",
+          "valueKind": "string-enum",
+          "description": "Chunk Size Unit",
+          "allowedValues": [
+            "characters",
+            "tokens"
+          ]
+        },
+        {
+          "key": "targetSize",
+          "valueKind": "number",
+          "description": "Target Chunk Size",
+          "min": 100,
+          "max": 100000
+        },
+        {
+          "key": "overlap",
+          "valueKind": "number",
+          "description": "Chunk Overlap",
+          "min": 0,
+          "max": 99999
+        },
+        {
+          "key": "minimumBoundarySize",
+          "valueKind": "number",
+          "description": "Minimum Boundary Size",
+          "min": 1,
+          "max": 100000
+        },
+        {
+          "key": "includeTitle",
+          "valueKind": "boolean",
+          "description": "Include Title In Indexed Text"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:text",
@@ -2140,17 +5331,14 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": true,
         "resolvePorts": true,
-        "configureSettings": true,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
       "settings": [
         {
           "key": "text",
           "valueKind": "string",
-          "description": "Text template. Use {{name}} for dynamic inputs.",
-          "projection": "on-demand"
+          "description": "Text template. Use {{name}} for dynamic inputs."
         },
         {
           "key": "normalizeLineEndings",
@@ -2171,10 +5359,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -2186,12 +5372,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "indented",
+          "valueKind": "boolean",
+          "description": "Indented"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:toMarkdownTable",
@@ -2201,12 +5391,16 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "alignPipes",
+          "valueKind": "boolean",
+          "description": "Align Pipes"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:toTree",
@@ -2216,12 +5410,26 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "childrenProperty",
+          "valueKind": "string",
+          "description": "Children Property"
+        },
+        {
+          "key": "format",
+          "valueKind": "string",
+          "description": "Format"
+        },
+        {
+          "key": "useSortAlphabetically",
+          "valueKind": "boolean",
+          "description": "Sort Alphabetically"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:toYaml",
@@ -2231,10 +5439,8 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": false
       },
       "settings": []
     },
@@ -2246,12 +5452,31 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useMaxTokenCountInput",
+          "valueKind": "boolean",
+          "description": "Read Max Token Count from an input."
+        },
+        {
+          "key": "maxTokenCount",
+          "valueKind": "number",
+          "description": "Max Token Count"
+        },
+        {
+          "key": "useRemoveFromBeginningInput",
+          "valueKind": "boolean",
+          "description": "Read Remove From Beginning from an input."
+        },
+        {
+          "key": "removeFromBeginning",
+          "valueKind": "boolean",
+          "description": "Remove From Beginning"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:urlReference",
@@ -2261,12 +5486,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useUrlInput",
+          "valueKind": "boolean",
+          "description": "Read URL from an input."
+        },
+        {
+          "key": "url",
+          "valueKind": "string",
+          "description": "URL"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:userInput",
@@ -2276,12 +5510,30 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useInput",
+          "valueKind": "boolean",
+          "description": "Read Prompt from an input."
+        },
+        {
+          "key": "prompt",
+          "valueKind": "string",
+          "description": "Prompt"
+        },
+        {
+          "key": "renderingFormat",
+          "valueKind": "string-enum",
+          "description": "Format",
+          "allowedValues": [
+            "preformatted",
+            "markdown"
+          ]
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:vectorNearestNeighbors",
@@ -2291,12 +5543,46 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useIntegrationInput",
+          "valueKind": "boolean",
+          "description": "Read Integration from an input."
+        },
+        {
+          "key": "integration",
+          "valueKind": "string-enum",
+          "description": "Integration",
+          "allowedValues": [
+            "pinecone"
+          ]
+        },
+        {
+          "key": "useKInput",
+          "valueKind": "boolean",
+          "description": "Read K from an input."
+        },
+        {
+          "key": "k",
+          "valueKind": "number",
+          "description": "K",
+          "min": 1,
+          "max": 100
+        },
+        {
+          "key": "useCollectionIdInput",
+          "valueKind": "boolean",
+          "description": "Read Collection ID from an input."
+        },
+        {
+          "key": "collectionId",
+          "valueKind": "string",
+          "description": "Collection ID"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:vectorStore",
@@ -2306,12 +5592,34 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useIntegrationInput",
+          "valueKind": "boolean",
+          "description": "Read Integration from an input."
+        },
+        {
+          "key": "integration",
+          "valueKind": "string-enum",
+          "description": "Integration",
+          "allowedValues": [
+            "pinecone"
+          ]
+        },
+        {
+          "key": "useCollectionIdInput",
+          "valueKind": "boolean",
+          "description": "Read Collection ID from an input."
+        },
+        {
+          "key": "collectionId",
+          "valueKind": "string",
+          "description": "Collection ID"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:waitForEvent",
@@ -2321,12 +5629,21 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "useEventNameInput",
+          "valueKind": "boolean",
+          "description": "Read Event Name from an input."
+        },
+        {
+          "key": "eventName",
+          "valueKind": "string",
+          "description": "Event Name"
+        }
+      ]
     },
     {
       "authoringChoiceId": "registered:watchStreamingOutput",
@@ -2336,12 +5653,59 @@
       "aliases": [],
       "capabilities": {
         "createWithDefaults": true,
-        "inspectSafeProjection": false,
         "resolvePorts": true,
-        "configureSettings": false,
-        "editLinkedPrefabInstance": false
+        "configureSettings": true
       },
-      "settings": []
+      "settings": [
+        {
+          "key": "triggerMode",
+          "valueKind": "string-enum",
+          "description": "Trigger",
+          "allowedValues": [
+            "every-update",
+            "interval"
+          ]
+        },
+        {
+          "key": "intervalMs",
+          "valueKind": "number",
+          "description": "Interval (ms)",
+          "min": 1,
+          "max": 3600000
+        },
+        {
+          "key": "executionMode",
+          "valueKind": "string-enum",
+          "description": "Branch execution",
+          "allowedValues": [
+            "sequential",
+            "parallel"
+          ]
+        },
+        {
+          "key": "maxParallelRuns",
+          "valueKind": "number",
+          "description": "Maximum parallel runs",
+          "min": 1,
+          "max": 32
+        },
+        {
+          "key": "maxQueuedUpdates",
+          "valueKind": "number",
+          "description": "Maximum queued updates",
+          "min": 1,
+          "max": 1024
+        },
+        {
+          "key": "queueOverflowBehavior",
+          "valueKind": "string-enum",
+          "description": "On queue overflow",
+          "allowedValues": [
+            "fail",
+            "drop"
+          ]
+        }
+      ]
     }
   ]
 }

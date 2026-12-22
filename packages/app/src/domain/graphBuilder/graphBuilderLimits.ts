@@ -11,7 +11,6 @@ export const GRAPH_BUILDER_LIMITS = {
   maxGraphsPerDraft: 32,
   maxIdentifierLength: 160,
   maxObjectDepth: 16,
-  maxPatchOperations: 128,
   maxPortableBytes: 256 * 1024,
   maxReasonLength: 4_000,
   maxSettingPathLength: 512,

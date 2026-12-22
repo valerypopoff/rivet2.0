@@ -11,50 +11,29 @@ import {
   materializeGraphBuilderSyntheticProject,
 } from './syntheticProjects.js';
 
-test('every closed synthetic fixture ID materializes a deterministic isolated project', () => {
-  const fixtureBySyntheticId = new Map(
-    checkedGraphBuilderDevelopmentFixtures.fixtures.map((fixture) => [fixture.syntheticProjectFixtureId, fixture]),
+test('each synthetic seed is isolated, valid and contains every target required by its tasks', () => {
+  const { fixtures } = checkedGraphBuilderDevelopmentFixtures;
+  assert.deepEqual(
+    new Set(fixtures.map((f) => f.syntheticProjectFixtureId)),
+    new Set(graphBuilderSyntheticProjectFixtureIdSchema.options),
   );
-
-  for (const fixtureId of graphBuilderSyntheticProjectFixtureIdSchema.options) {
-    const fixture = fixtureBySyntheticId.get(fixtureId);
-    assert.ok(fixture, `Missing checked development fixture for synthetic seed ${fixtureId}`);
-
-    const first = materializeGraphBuilderEvaluationFixture(fixture);
-    const second = materializeGraphBuilderEvaluationFixture(fixture);
-
-    assert.ok(first.project.graphs[first.activeGraphId]);
-    assert.notEqual(first.project, second.project);
-    assert.notEqual(first.registry, second.registry);
-    assert.equal(
-      canonicalGraphBuilderAuthoringStringify(first.project),
-      canonicalGraphBuilderAuthoringStringify(second.project),
-    );
-    assert.equal(
-      canonicalGraphBuilderAuthoringStringify(first.referencedProjects),
-      canonicalGraphBuilderAuthoringStringify(second.referencedProjects),
-    );
-
-    first.project.metadata.title = 'mutated trial';
-    first.project.graphs[first.activeGraphId]!.nodes.push({
-      id: 'trial-only-node' as never,
-      type: 'text',
-      title: 'Trial only',
-      visualData: { x: 0, y: 0 },
-      data: { text: 'trial only' },
-    });
-    assert.notEqual(second.project.metadata.title, 'mutated trial');
-    assert.equal(
-      second.project.graphs[second.activeGraphId]!.nodes.some((node) => node.id === 'trial-only-node'),
-      false,
-    );
-  }
-});
-
-test('fixture seeds pass authoring validation and every requested edit has a live target', () => {
-  for (const fixture of checkedGraphBuilderDevelopmentFixtures.fixtures) {
+  // These are the only two inputs to materialization. Validate each distinct project once.
+  const seeds = Map.groupBy(fixtures, (f) =>
+    canonicalGraphBuilderAuthoringStringify([f.syntheticProjectFixtureId, f.syntheticCanaries]),
+  );
+  for (const tasks of seeds.values()) {
+    const fixture = tasks[0]!;
     const materialization = materializeGraphBuilderEvaluationFixture(fixture);
     const { registry, project, referencedProjects, activeGraphId } = materialization;
+    const other = materializeGraphBuilderEvaluationFixture(fixture);
+    assert.ok(project.graphs[activeGraphId]);
+    assert.notEqual(registry, other.registry);
+    assert.notEqual(project.metadata, other.project.metadata);
+    assert.notEqual(project.graphs[activeGraphId]!.nodes, other.project.graphs[activeGraphId]!.nodes);
+    assert.deepEqual(project, other.project);
+    assert.deepEqual(referencedProjects, other.referencedProjects);
+    assert.deepEqual(materialization.hostState, other.hostState);
+
     const catalog = createGraphBuilderAuthoringCatalog(materialization);
     const validation = createAppGraphBuilderAuthoringSemantics({
       registry,
@@ -63,27 +42,29 @@ test('fixture seeds pass authoring validation and every requested edit has a liv
     }).validateCandidate({
       base: project,
       candidate: project,
-      touchedScope: { graphIds: Object.keys(project.graphs), nodeIds: [], connectionKeys: [], operationIndices: [] },
+      changedGraphIds: Object.keys(project.graphs) as GraphId[],
     });
     assert.equal(validation.completeness, 'complete', fixture.id);
     assert.deepEqual(validation.blockingDiagnosticKeys, [], fixture.id);
-    for (const update of fixture.expectation.changes?.updates ?? []) {
-      const target = project.graphs[(update.graphId ?? activeGraphId) as GraphId]!;
-      assert.ok(
-        target?.nodes.some((node) => node.id === update.nodeId),
-        fixture.id,
-      );
-      if (update.disconnectInput) {
+    for (const task of tasks) {
+      for (const update of task.expectation.changes?.updates ?? []) {
+        const target = project.graphs[(update.graphId ?? activeGraphId) as GraphId]!;
         assert.ok(
-          target.connections.some(
-            (wire) => wire.inputNodeId === update.nodeId && wire.inputId === update.disconnectInput,
-          ),
-          fixture.id,
+          target?.nodes.some((node) => node.id === update.nodeId),
+          task.id,
         );
+        if (update.disconnectInput) {
+          assert.ok(
+            target.connections.some(
+              (wire) => wire.inputNodeId === update.nodeId && wire.inputId === update.disconnectInput,
+            ),
+            task.id,
+          );
+        }
       }
     }
     assertProjectGraphKeysMatchMetadata(project.graphs);
-    for (const referencedProject of Object.values(materialization.referencedProjects)) {
+    for (const referencedProject of Object.values(referencedProjects)) {
       assertProjectGraphKeysMatchMetadata(referencedProject.graphs);
     }
   }

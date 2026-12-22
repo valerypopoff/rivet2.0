@@ -161,7 +161,7 @@ export function buildGraphBuilderPolicyProject() {
     metadata: {
       id: GRAPH_BUILDER_POLICY_IDS.project,
       title: 'Graph Builder Policy',
-      description: 'Checked model-policy workflows for Graph Builder Plan B.',
+      description: 'Checked model-policy workflows for Graph Builder.',
     },
     graphs: {
       [schemaGraph.metadata.id]: schemaGraph,

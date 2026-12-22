@@ -148,6 +148,8 @@ export const DEFAULT_GRAPH_BUILDER_SESSION_LIMITS: GraphBuilderSessionLimits = {
 };
 
 export type GraphBuilderPreview = {
+  /** A later draft could not rerun previously failing examples. */
+  unresolvedExampleRevision?: number;
   examples?: Exclude<GraphBuilderExampleCheck, { status: 'failed' }>;
   canRefine?: boolean;
   delta: GraphBuilderProjectDraftDelta;
@@ -166,13 +168,16 @@ export type GraphBuilderSessionViewState =
     }
   | {
       status: 'awaiting-user';
+      refining: boolean;
       sessionId: string;
+      turnId: string;
       question: string;
       resumeToken: string;
       expiresAt: number;
     }
   | {
       status: 'ready-for-preview';
+      refinementIssue?: string;
       sessionId: string;
       preview: GraphBuilderPreview;
     }
@@ -240,6 +245,7 @@ export type GraphBuilderSessionControllerOptions = {
     reportActivity: () => void,
   ): Promise<GraphBuilderPolicyExecutionResult>;
   kernel: {
+    checkpoint(): () => void;
     compose?(patchId: string, decision: CompositionEdit): GraphBuilderDocumentPatchResult;
     editHelpers?(patchId: string, decision: HelperGraphDecision): GraphBuilderDocumentPatchResult;
     applyDocumentPatch(input: {
@@ -281,14 +287,6 @@ export type GraphBuilderSessionControllerOptions = {
   };
 };
 
-type ClarificationState = {
-  answer?: string;
-  expiresAt: number;
-  question: string;
-  resumeToken: string;
-  turnId: string;
-};
-
 type DocumentCoverage = {
   graphId: string;
   access: string;
@@ -305,7 +303,7 @@ export class GraphBuilderSessionController {
   readonly #startedAt = Date.now();
   #hardDeadlineAt: number;
   #reviewStartedAt?: number;
-  readonly #abortController = new AbortController();
+  #abortController = new AbortController();
   readonly #listeners = new Set<(state: GraphBuilderSessionViewState) => void>();
   readonly #usedResumeTokens = new Map<string, string>();
   readonly #usage: GraphBuilderPolicyUsage[] = [];
@@ -320,13 +318,14 @@ export class GraphBuilderSessionController {
   #consecutiveRepairAttempts = 0;
   #lastVerificationFailure?: string;
   #sameFailureCount = 0;
+  #refinement?: { preview: GraphBuilderPreview; restore: () => void };
+  #failedExamples?: { revision: number; diagnostics: GraphDiagnostic[] };
   #turnSequence = 0;
   #transcript: GraphBuilderTranscriptItem[] = [];
   #contextResults: GraphBuilderReadResult[] = [];
   #documentCoverage = new Map<string, DocumentCoverage>();
   #documentCoverageRevision: number | undefined;
   #diagnostics: GraphDiagnostic[] = [];
-  #clarification: ClarificationState | undefined;
 
   constructor(options: GraphBuilderSessionControllerOptions) {
     this.#options = options;
@@ -423,8 +422,10 @@ export class GraphBuilderSessionController {
   }
 
   resume(resumeToken: string, answer: string): Promise<void> {
+    const question = this.#state;
     return this.#enqueue(async () => {
-      const clarification = this.#clarification;
+      // Cancellation or expiry may have restored a preview while this answer was queued.
+      if (question !== this.#state) return;
       const trimmedAnswer = answer.trim();
       const previousAnswer = this.#usedResumeTokens.get(resumeToken);
       if (previousAnswer !== undefined) {
@@ -434,11 +435,11 @@ export class GraphBuilderSessionController {
         this.#fail('invalid-resume', 'A clarification token was reused with different content.');
         return;
       }
-      if (this.#state.status !== 'awaiting-user' || !clarification || clarification.resumeToken !== resumeToken) {
+      if (question.status !== 'awaiting-user' || question.resumeToken !== resumeToken) {
         this.#fail('invalid-resume', 'This clarification request is no longer active.');
         return;
       }
-      if (Date.now() >= clarification.expiresAt) {
+      if (Date.now() >= question.expiresAt) {
         this.#expire();
         return;
       }
@@ -453,23 +454,14 @@ export class GraphBuilderSessionController {
         );
         return;
       }
-      if (clarification.answer !== undefined) {
-        if (clarification.answer === trimmedAnswer) {
-          return;
-        }
-        this.#fail('invalid-resume', 'A clarification token was reused with different content.');
-        return;
-      }
-      clarification.answer = trimmedAnswer;
       this.#clearClarificationTimer();
       this.#usedResumeTokens.set(resumeToken, trimmedAnswer);
       this.#transcript.push({
         type: 'clarification-answer',
-        turnId: clarification.turnId,
+        turnId: question.turnId,
         draftRevision: this.#options.kernel.getDraftRevision(),
         answer: trimmedAnswer,
       });
-      this.#clarification = undefined;
       if (!this.#recheckIdentity()) {
         return;
       }
@@ -490,6 +482,23 @@ export class GraphBuilderSessionController {
         this.#fail('stale-preview', 'The draft changed after verification. Generate a fresh preview.');
         return;
       }
+      if (this.#abortController.signal.aborted) this.#abortController = new AbortController();
+      const restoreDraft = this.#options.kernel.checkpoint();
+      const transcriptLength = this.#transcript.length;
+      const failedExamples = this.#failedExamples;
+      const coverage = cloneDeep(this.#documentCoverage);
+      this.#refinement = {
+        preview: reviewed.preview,
+        restore: () => {
+          restoreDraft();
+          this.#transcript.length = transcriptLength;
+          this.#failedExamples = failedExamples;
+          this.#contextResults = [];
+          this.#documentCoverage = coverage;
+          this.#documentCoverageRevision = draftRevision;
+          this.#clearClarificationTimer();
+        },
+      };
       this.#transcript.push({
         type: 'refinement',
         turnId: toBoundedGraphBuilderIdentifier(`${this.#sessionId}:refine:${this.#turnSequence}`),
@@ -506,7 +515,7 @@ export class GraphBuilderSessionController {
     });
   }
 
-  apply(): Promise<void> {
+  apply(approval?: { acceptUnverifiedRevision: number }): Promise<void> {
     // Bind the click to this exact preview. A queued refinement can produce
     // another preview before this operation runs, even at the same revision.
     const reviewed = this.#state;
@@ -515,6 +524,11 @@ export class GraphBuilderSessionController {
         return;
       }
       const preview = this.#state.preview;
+      if (
+        preview.unresolvedExampleRevision !== undefined &&
+        approval?.acceptUnverifiedRevision !== preview.draftRevision
+      )
+        return;
       if (preview.draftRevision !== this.#options.kernel.getDraftRevision()) {
         this.#fail('stale-preview', 'The draft changed after verification. Generate a fresh preview.');
         return;
@@ -582,9 +596,13 @@ export class GraphBuilderSessionController {
   async #runPolicyLoop(initialPhase: GraphBuilderPolicyPhase): Promise<void> {
     let phase = initialPhase;
     let progress: string | undefined;
+    // Local to a user turn. New answers, requests and accepted edits reset the pattern.
+    const reads: string[] = [];
 
     while (!this.#terminal && !this.#abortController.signal.aborted) {
-      if (!this.#checkHardLimits()) {
+      if (!this.#checkHardDeadline()) return;
+      if (!this.#hasPolicyBudget()) {
+        this.#terminate({ status: 'budget-exhausted', diagnostics: this.#diagnostics });
         return;
       }
       if (!this.#recheckIdentity()) {
@@ -629,12 +647,24 @@ export class GraphBuilderSessionController {
         workspace,
         transcript: compacted.items,
         contextResults: this.#contextResults,
-        diagnostics: [...this.#diagnostics]
-          .sort((a, b) => Number(a.severity === 'error') - Number(b.severity === 'error'))
-          .slice(-8),
+        diagnostics: [...this.#diagnostics].sort((a, b) => diagnosticPriority(a) - diagnosticPriority(b)).slice(-8),
         remainingBudget: this.#remainingBudget(nextPolicyAttempt),
         contextMode: transcriptContextMode(compacted),
       };
+      if (repeatsReadPattern(reads, 2)) {
+        turn.diagnostics = [
+          ...turn.diagnostics.slice(-7),
+          {
+            diagnosticKey: 'repeated-read',
+            ruleId: 'repeated-read',
+            rulesVersion: this.#options.base.validationRulesVersion,
+            severity: 'warning',
+            verification: 'verified',
+            message:
+              'These requests returned the same information twice. Use the available context, request a different page or clarify what is missing.',
+          },
+        ];
+      }
       if (portableByteLength(turn) > this.#limits.maxPolicyTurnBytes) {
         this.#terminate({
           status: 'budget-exhausted',
@@ -660,11 +690,12 @@ export class GraphBuilderSessionController {
       let execution: GraphBuilderPolicyExecutionResult;
       try {
         this.#touchInactivityTimer();
+        const { signal } = this.#abortController;
         execution = await waitForAbort(
-          this.#options.executePolicy(turn, this.#abortController.signal, () => {
-            this.#touchInactivityTimer();
+          this.#options.executePolicy(turn, signal, () => {
+            if (!signal.aborted) this.#touchInactivityTimer();
           }),
-          this.#abortController.signal,
+          signal,
         );
       } catch (error) {
         if (error instanceof GraphBuilderSessionWaitAbortedError && this.#terminal) {
@@ -674,10 +705,7 @@ export class GraphBuilderSessionController {
         if (this.#terminal) {
           return;
         }
-        if (this.#abortController.signal.aborted) {
-          this.#terminate({ status: 'canceled' });
-          return;
-        }
+        if (this.#abortController.signal.aborted) return;
         if (this.#usageBudgetExceeded()) {
           this.#terminate({
             status: 'budget-exhausted',
@@ -712,10 +740,7 @@ export class GraphBuilderSessionController {
       if (this.#terminal) {
         return;
       }
-      if (this.#abortController.signal.aborted) {
-        this.#terminate({ status: 'canceled' });
-        return;
-      }
+      if (this.#abortController.signal.aborted) return;
       if (!usage) {
         this.#fail('invalid-policy-usage', 'The AI provider returned invalid Graph Builder accounting data.');
         return;
@@ -758,12 +783,25 @@ export class GraphBuilderSessionController {
         if (!results) {
           return;
         }
+        // Ignore per-turn correlation IDs. A different result or pagination
+        // cursor is progress, even if the model keeps using the same tool.
+        const signature = hashCanonicalGraphBuilderAuthoringValue({
+          requests: decision.requests,
+          results: results.map(({ requestId, ...result }) => result),
+        });
+        reads.push(signature);
+        if (reads.length > 6) reads.shift();
+        if (repeatsReadPattern(reads, 3)) {
+          this.#fail('context-stalled', 'The model kept requesting the same information without making progress.');
+          return;
+        }
         this.#contextResults = results;
         phase = 'gathering-context';
         continue;
       }
 
       if ('baseRevision' in decision) {
+        reads.length = 0;
         if (
           decision.type === 'replace-document' &&
           decision.baseRevision === draftRevision &&
@@ -786,15 +824,7 @@ export class GraphBuilderSessionController {
           this.#fail('patch-protocol-error', 'The proposed virtual-document patch was invalid.', undefined, error);
           return;
         }
-        const resultRevision = result.disposition === 'replayed' ? result.original.draftRevision : result.draftRevision;
-        this.#transcript.push(
-          compactTranscriptItem({
-            type: 'patch-result',
-            turnId,
-            draftRevision: resultRevision,
-            result,
-          }),
-        );
+        this.#recordEditResult(turnId, result);
         const freshResult = result.disposition === 'replayed' ? result.original : result;
         this.#diagnostics = freshResult.diagnostics;
 
@@ -802,6 +832,16 @@ export class GraphBuilderSessionController {
           if (!this.#consumeRepairAttempt()) {
             return;
           }
+          phase = 'repairing';
+          continue;
+        }
+
+        if (freshResult.disposition === 'no-op' && !('complete' in decision && decision.complete)) {
+          this.#recordPolicyRepairDiagnostic(
+            'no-progress',
+            'This edit did not change the draft. Finish the task or try a different edit.',
+          );
+          if (!this.#consumeRepairAttempt()) return;
           phase = 'repairing';
           continue;
         }
@@ -832,6 +872,14 @@ export class GraphBuilderSessionController {
 
       if (decision.type === 'ready' || 'baseRevision' in decision) {
         if (!this.#options.kernel.hasDraftChanges()) {
+          if (this.#refinement) {
+            this.#terminate({
+              status: 'no-change',
+              base: toPortableBaseIdentity(this.#options.base),
+              summary: 'The draft matches the original project.',
+            });
+            return;
+          }
           this.#recordPolicyRepairDiagnostic(
             'ready-without-draft-changes',
             'The policy reported readiness, but the accepted draft matches the captured base.',
@@ -842,14 +890,15 @@ export class GraphBuilderSessionController {
           phase = 'repairing';
           continue;
         }
-        if (await this.#tryEnterPreview()) {
-          return;
-        }
+        if ((await this.#tryEnterPreview()) === 'finished') return;
         phase = 'repairing';
         continue;
       }
 
       if (decision.type === 'no-change') {
+        if (this.#refinement?.preview.draftRevision === draftRevision) {
+          return this.#showPreview(this.#refinement.preview);
+        }
         if (this.#options.kernel.hasDraftChanges()) {
           this.#recordPolicyRepairDiagnostic(
             'no-change-with-draft-changes',
@@ -879,21 +928,16 @@ export class GraphBuilderSessionController {
         if (!this.#recheckIdentity()) {
           return;
         }
-        const resumeToken = newId();
         const expiresAt = Math.min(Date.now() + this.#limits.clarificationTtlMs, this.#hardDeadlineAt);
-        this.#clarification = {
-          expiresAt,
-          question: decision.question,
-          resumeToken,
-          turnId,
-        };
         this.#clearInactivityTimer();
         this.#startClarificationTimer(expiresAt);
         this.#setState({
           status: 'awaiting-user',
+          refining: !!this.#refinement,
           sessionId: this.#sessionId,
+          turnId,
           question: decision.question,
-          resumeToken,
+          resumeToken: newId(),
           expiresAt,
         });
         return;
@@ -908,10 +952,6 @@ export class GraphBuilderSessionController {
         reason: decision.reason,
       });
       return;
-    }
-
-    if (!this.#terminal) {
-      this.#terminate({ status: 'canceled' });
     }
   }
 
@@ -967,10 +1007,7 @@ export class GraphBuilderSessionController {
       });
       const outcomes = await Promise.all(promises);
       this.#touchInactivityTimer();
-      if (this.#abortController.signal.aborted) {
-        this.#terminate({ status: 'canceled' });
-        return undefined;
-      }
+      if (this.#abortController.signal.aborted) return undefined;
       if (this.#terminal) {
         return undefined;
       }
@@ -1242,41 +1279,56 @@ export class GraphBuilderSessionController {
     }
   }
 
-  async #tryEnterPreview(): Promise<boolean> {
+  #recordEditResult(turnId: string, result: GraphBuilderDocumentPatchResult) {
+    const draftRevision = result.disposition === 'replayed' ? result.original.draftRevision : result.draftRevision;
+    this.#transcript.push(compactTranscriptItem({ type: 'patch-result', turnId, draftRevision, result }));
+  }
+
+  async #checkDraft() {
     if (!this.#recheckIdentity()) {
-      return true;
+      return;
     }
     const draftRevision = this.#options.kernel.getDraftRevision();
     const draft = this.#options.kernel.getDraft();
     let validation: GraphValidationResult;
+    let valid: boolean;
     let examples: GraphBuilderExampleCheck | undefined;
     try {
       validation = parseGraphValidationResult(this.#options.validateDraft(draft));
-      if (
-        validation.completeness === 'complete' &&
-        !validation.blockingDiagnosticKeys.length &&
-        this.#options.verifyExamples &&
-        this.#checkHardDeadline()
-      ) {
+      valid = validation.completeness === 'complete' && !validation.blockingDiagnosticKeys.length;
+      if (valid && this.#options.verifyExamples && this.#checkHardDeadline()) {
         const signal = this.#abortController.signal;
         examples = await waitForAbort(this.#options.verifyExamples(draft, signal), signal);
       }
     } catch (error) {
-      if (this.#terminal) return true;
+      if (this.#terminal || this.#abortController.signal.aborted) return;
       this.#fail('validation-failed', 'Graph Builder could not validate the prepared draft.', undefined, error);
-      return true;
+      return;
     }
-    if (this.#terminal || !this.#checkHardDeadline() || !this.#recheckIdentity()) return true;
+    if (
+      this.#terminal ||
+      this.#abortController.signal.aborted ||
+      !this.#checkHardDeadline() ||
+      !this.#recheckIdentity()
+    )
+      return;
     if (draftRevision !== this.#options.kernel.getDraftRevision()) {
       this.#fail('stale-verification', 'The draft changed during verification. Generate a fresh preview.');
-      return true;
+      return;
     }
+    return { draftRevision, validation, examples, valid };
+  }
+
+  async #tryEnterPreview(): Promise<'finished' | 'repairing'> {
+    const checked = await this.#checkDraft();
+    // Cancel can restore the previous revision between verification and this continuation.
+    if (!checked || this.#terminal || this.#abortController.signal.aborted) return 'finished';
+    const { draftRevision, validation, examples } = checked;
     this.#diagnostics = validation.diagnostics;
-    if (
-      examples?.status === 'failed' ||
-      validation.completeness !== 'complete' ||
-      validation.blockingDiagnosticKeys.length > 0
-    ) {
+    if (examples?.status === 'passed') this.#failedExamples = undefined;
+    if (examples?.status === 'failed')
+      this.#failedExamples = { revision: draftRevision, diagnostics: examples.diagnostics };
+    if (examples?.status === 'failed' || !checked.valid) {
       if (examples?.status === 'failed')
         this.#diagnostics = [...examples.diagnostics, ...this.#diagnostics].slice(
           0,
@@ -1294,22 +1346,45 @@ export class GraphBuilderSessionController {
       this.#lastVerificationFailure = signature;
       if (this.#sameFailureCount >= 3) {
         this.#fail('repair-stalled', 'The same verification checks failed three times. No changes were applied.');
-        return true;
+        return 'finished';
       }
-      return !this.#consumeRepairAttempt();
+      return this.#consumeRepairAttempt() ? 'repairing' : 'finished';
+    }
+    // An edit can add a node outside the local runner's allowlist. Preserve
+    // earlier evidence without claiming that the new revision was tested.
+    if (this.#failedExamples) {
+      const { revision, diagnostics } = this.#failedExamples;
+      this.#diagnostics = [
+        ...diagnostics.map((d) => ({
+          ...d,
+          severity: 'warning' as const,
+          verification: 'unverified' as const,
+          message: 'Failed on revision ' + revision + ' and could not be retested. ' + d.message,
+        })),
+        ...this.#diagnostics,
+      ].slice(0, GRAPH_BUILDER_LIMITS.maxArrayItems);
     }
     const delta = this.#options.kernel.getProjectDraftDelta();
-    const preview: GraphBuilderPreview = {
+    this.#showPreview({
+      ...(this.#failedExamples && { unresolvedExampleRevision: this.#failedExamples.revision }),
       delta,
       diagnostics: this.#diagnostics,
       draftRevision,
       examples: examples ?? { status: 'no-examples' },
-      canRefine: this.#limits.maxPolicyAttempts > this.#policyAttempts && !this.#usageBudgetExhaustedBeforeCall(),
       summary: deterministicSummary(delta),
-    };
-    if (!this.#checkHardDeadline()) {
-      return true;
+    });
+    return 'finished';
+  }
+
+  #showPreview(preview: GraphBuilderPreview, refinementIssue?: string) {
+    if (this.#terminal || (!refinementIssue && !this.#checkHardDeadline()) || !this.#recheckIdentity()) return;
+    this.#refinement = undefined;
+    if (preview.draftRevision !== this.#options.kernel.getDraftRevision()) {
+      this.#fail('stale-verification', 'The draft changed after verification. Generate a fresh preview.');
+      return;
     }
+    this.#diagnostics = preview.diagnostics;
+    preview.canRefine = Date.now() < this.#hardDeadlineAt && this.#hasPolicyBudget();
     // Automated work is complete. Preview review is user-paced and therefore
     // is not bounded by provider/read inactivity or the active-work deadline.
     this.#clearInactivityTimer();
@@ -1317,8 +1392,7 @@ export class GraphBuilderSessionController {
     this.#reviewStartedAt = Date.now();
     this.#lastVerificationFailure = undefined;
     this.#sameFailureCount = 0;
-    this.#setState({ status: 'ready-for-preview', sessionId: this.#sessionId, preview });
-    return true;
+    this.#setState({ status: 'ready-for-preview', sessionId: this.#sessionId, preview, refinementIssue });
   }
 
   #acceptExecutionCorrelation(execution: GraphBuilderPolicyExecutionResult, turn: GraphBuilderPolicyTurn): boolean {
@@ -1360,34 +1434,6 @@ export class GraphBuilderSessionController {
       retainedPreview,
     );
     return false;
-  }
-
-  #checkHardLimits(): boolean {
-    if (!this.#checkHardDeadline()) {
-      return false;
-    }
-    if (this.#policyAttempts >= this.#limits.maxPolicyAttempts) {
-      this.#terminate({
-        status: 'budget-exhausted',
-        diagnostics: this.#diagnostics,
-      });
-      return false;
-    }
-    if (this.#consecutiveRepairAttempts > this.#limits.maxRepairAttempts) {
-      this.#terminate({
-        status: 'budget-exhausted',
-        diagnostics: this.#diagnostics,
-      });
-      return false;
-    }
-    if (this.#usageBudgetExhaustedBeforeCall()) {
-      this.#terminate({
-        status: 'budget-exhausted',
-        diagnostics: this.#diagnostics,
-      });
-      return false;
-    }
-    return true;
   }
 
   #checkHardDeadline(): boolean {
@@ -1435,14 +1481,16 @@ export class GraphBuilderSessionController {
     );
   }
 
-  #usageBudgetExhaustedBeforeCall(): boolean {
-    const totals = this.#usageTotals();
-    const exhausted = (total: number | undefined, limit: number) =>
-      limit === 0 || (total !== undefined && total >= limit);
+  // Use the same limits when offering a refinement and before dispatching it.
+  // The last allowed repair can still succeed when no further retries remain.
+  #hasPolicyBudget(): boolean {
+    const { policyAttempts, inputTokens, outputTokens, costUsd } = this.#remainingBudget();
     return (
-      exhausted(totals.inputTokens, this.#limits.maxInputTokens) ||
-      exhausted(totals.outputTokens, this.#limits.maxOutputTokens) ||
-      exhausted(totals.costUsd, this.#limits.maxCostUsd)
+      policyAttempts > 0 &&
+      this.#consecutiveRepairAttempts <= this.#limits.maxRepairAttempts &&
+      inputTokens > 0 &&
+      outputTokens > 0 &&
+      costUsd > 0
     );
   }
 
@@ -1531,6 +1579,15 @@ export class GraphBuilderSessionController {
 
   #terminate(result: GraphBuilderSessionResult, retainedPreview?: GraphBuilderPreview): void {
     if (this.#terminal) {
+      return;
+    }
+    const refinement = this.#refinement;
+    this.#refinement = undefined;
+    const issue = refinement && refinementFailure(result);
+    if (refinement && issue) {
+      refinement.restore();
+      // Only the draft is restored. Time, calls and tokens remain charged.
+      this.#showPreview(refinement.preview, issue);
       return;
     }
     this.#terminal = true;
@@ -1638,6 +1695,37 @@ export class GraphBuilderSessionController {
     this.#queue = scheduled.catch(() => undefined);
     return scheduled;
   }
+}
+
+// Discard, conflicts and host integrity failures must never restore Apply.
+function refinementFailure(result: GraphBuilderSessionResult): string | undefined {
+  switch (result.status) {
+    case 'failed':
+      if (['policy-failed', 'context-stalled', 'repair-stalled'].includes(result.failure.code))
+        return result.failure.userMessage;
+      return;
+    case 'cannot-complete':
+      return result.reason || 'The model could not complete the requested change.';
+    case 'canceled':
+      return 'Refinement canceled.';
+    case 'expired':
+      return 'Refinement timed out.';
+    case 'budget-exhausted':
+      return 'Refinement reached the session limit.';
+  }
+}
+
+// Detect A-A-A and A-B-A-B-A-B. Nudge once after the second occurrence.
+function repeatsReadPattern(reads: string[], count: 2 | 3) {
+  return [1, 2].some((size) => {
+    const recent = reads.slice(-size * count);
+    return recent.length === size * count && recent.every((entry, index) => entry === recent[index % size]);
+  });
+}
+
+function diagnosticPriority(diagnostic: GraphDiagnostic) {
+  if (diagnostic.severity === 'error') return 2;
+  return diagnostic.ruleId.startsWith('design-') ? 1 : 0;
 }
 
 type DocumentInterval = readonly [startOffset: number, endOffset: number];

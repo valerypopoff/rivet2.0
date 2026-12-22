@@ -7,6 +7,7 @@ import {
   type ProjectId,
 } from '@valerypopoff/rivet2-core';
 import * as YAML from 'yaml';
+import type { GraphBuilderPolicyTurn } from '../../app/src/features/graphBuilder/sessionController.js';
 import {
   mockHostedEditorBootstrap,
   openHostedDashboardFixture,
@@ -14,12 +15,52 @@ import {
 } from './helpers/hostedEditorObserve';
 import { createProjectSettingsFixture } from './helpers/projectSettingsObserve';
 
-test('Transactional Graph Builder starts with the narrowest scope and forgets extra grants on close', async ({
-  page,
-}) => {
-  await page.addInitScript(() =>
-    localStorage.setItem('graphBuilderAi', JSON.stringify({ implementationMode: 'plan-b' })),
-  );
+test('Graph Builder sends the selected model and reasoning without changing Settings', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    localStorage.setItem('ai', JSON.stringify({ selectAssistModel: 'openai:gpt-4o' }));
+    localStorage.setItem('recoil-persist', JSON.stringify({ settings: { openAiApiKey: 'synthetic-key' } }));
+  });
+  await page.route('https://api.openai.com/**', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: [] } });
+    await route.fulfill({ status: 400, json: { error: { message: 'Synthetic stop after request capture' } } });
+  });
+  const editor = await openNodeTestProject(page, 'builder-model');
+  const open = editor.getByRole('button', { name: 'Open AI Graph Builder' });
+  const model = editor.getByRole('combobox', { name: 'Model', exact: true });
+  const reasoning = editor.getByRole('combobox', { name: 'Reasoning' });
+  await open.click();
+  await expect(editor.getByText('Cmd + Enter to send', { exact: true })).toBeVisible();
+  await expect(reasoning).toBeDisabled();
+  await model.fill('Terra');
+  await editor.getByText('GPT-6.1 Terra', { exact: true }).click();
+  await reasoning.press('ArrowDown');
+  await expect(editor.getByText('X-High', { exact: true })).toBeInViewport({ ratio: 0.99 });
+  await editor.getByText('High', { exact: true }).click();
+  const prompt = editor.getByPlaceholder('Describe the graph to create or edit...');
+  await prompt.fill('Build a greeting');
+  const sent = page.waitForRequest('https://api.openai.com/v1/responses');
+  await prompt.press('Meta+Enter');
+  expect((await sent).postDataJSON()).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'high' } });
+  await expect(editor.getByText('GPT-6.1 Terra · High', { exact: true })).toBeVisible();
+  await expect(model).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Start over' }).click();
+  await expect(editor.getByText('High', { exact: true })).toBeVisible();
+  await model.fill('GPT-5 mini');
+  await model.press('Enter');
+  await expect(editor.getByText('Default', { exact: true })).toBeVisible();
+  await editor.getByRole('button', { name: 'Close modal' }).click();
+  await open.click();
+  await expect(editor.getByText('GPT-4o', { exact: true })).toBeVisible();
+  await expect(reasoning).toBeDisabled();
+});
+
+test('Graph Builder starts with the narrowest scope and forgets extra grants on close', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
+    Object.defineProperty(navigator, 'userAgentData', { value: undefined });
+  });
   const editor = await openNodeTestProject(
     page,
     'builder-scope',
@@ -32,13 +73,19 @@ test('Transactional Graph Builder starts with the narrowest scope and forgets ex
         visualData: { x: 100, y: 120, width: 260 },
       },
     ],
-    { extraGraphs: [{ id: 'helper', name: 'Helper' }] },
+    {
+      extraGraphs: [
+        { id: 'helper', name: 'Helper' },
+        { id: 'reference', name: 'Reference' },
+      ],
+    },
   );
 
   const open = editor.getByRole('button', { name: 'Open AI Graph Builder' });
   await open.click();
   const current = editor.getByRole('radio', { name: 'Current graph' });
   const additional = editor.getByRole('radio', { name: 'Additional graphs' });
+  await expect(editor.getByText('Ctrl + Enter to send', { exact: true })).toBeVisible();
   await expect(current).toBeChecked();
   const create = editor.getByRole('checkbox', { name: 'Allow creating helper graphs' });
   await expect(create).not.toBeChecked();
@@ -46,20 +93,24 @@ test('Transactional Graph Builder starts with the narrowest scope and forgets ex
   await editor.getByPlaceholder('Describe the graph to create or edit...').fill('Update the prompt');
   const generate = editor.getByRole('button', { name: 'Generate', exact: true });
   await expect(generate).toBeEnabled();
-  const testExamples = editor.getByText('Test examples (optional)', { exact: false });
-  await testExamples.click();
-  const examples = editor.getByLabel('Test examples JSON');
-  await examples.fill('[{"inputs":{},"outputs":{}}]');
-  await expect(generate).toBeDisabled();
-  await expect(examples).toHaveAttribute('aria-invalid', 'true');
-  await examples.fill('[{"inputs":{},"outputs":{"output":"Hello"}}]');
-  await expect(generate).toBeEnabled();
+  await expect(editor.getByText(/entire current graph/)).toBeVisible();
+  const context = editor.getByRole('combobox', { name: 'Graphs to read without editing' });
+  await context.fill('Reference');
+  await context.press('Enter');
+  await expect(current).toBeChecked();
   await additional.check();
   await expect(generate).toBeDisabled();
   const picker = editor.getByRole('combobox', { name: 'Additional graphs to edit' });
   await picker.fill('Helper');
   await picker.press('Enter');
   await expect(generate).toBeEnabled();
+  const submit = await generate.boundingBox();
+  expect(submit).not.toBeNull();
+  for (const field of [create, picker, context]) {
+    const box = await field.boundingBox();
+    expect(box).not.toBeNull();
+    expect(submit!.y).toBeGreaterThan(box!.y + box!.height);
+  }
   await editor.getByRole('button', { name: 'Close modal' }).click();
 
   const node = editor.locator('.node[data-nodeid="prompt"]');
@@ -73,27 +124,15 @@ test('Transactional Graph Builder starts with the narrowest scope and forgets ex
   await open.click();
   await expect(editor.getByRole('radio', { name: 'Selected nodes (1)' })).toBeChecked();
   await expect(additional).not.toBeChecked();
+  await expect(editor.getByText('Choose graphs to read…')).toBeVisible();
   await expect(create).toHaveCount(0);
-  await testExamples.click();
-  await expect(examples).toHaveValue('');
   await current.check();
   await expect(create).not.toBeChecked();
   await expect(current).toBeChecked();
 });
 
-async function mockBuilder(
-  page: Page,
-  respond: (turn: {
-    draftRevision: number;
-    workspace: {
-      activeDocument: { path: string; content: string };
-      documents: Array<{ name: string; path: string; graphId: string; created?: boolean }>;
-    };
-    contextResults: Array<{ payload: { contents: string } }>;
-  }) => object,
-) {
+async function mockBuilder(page: Page, respond: (turn: GraphBuilderPolicyTurn) => object) {
   await page.addInitScript(() => {
-    localStorage.setItem('graphBuilderAi', JSON.stringify({ implementationMode: 'plan-b' }));
     localStorage.setItem(
       'ai',
       JSON.stringify({
@@ -123,37 +162,36 @@ async function mockBuilder(
 }
 
 test('review and refine one private draft before applying it in a single undo step', async ({ page }) => {
-  let calls = 0;
   await mockBuilder(page, (turn) => {
-    const { path, content } = turn.workspace.activeDocument;
-    const step = ++calls;
-    let decision: object;
-    if (step === 1) {
-      decision = { type: 'clarify', question: 'What should the prompt say?' };
-    } else if (step === 2 || step === 4) {
-      const document = YAML.parse(content);
-      const { nodes, connections } = document.graph;
-      nodes[0].data.text = step === 2 ? 'updated-marker' : 'final-marker';
-      if (step === 2) {
-        nodes.push({
-          id: 'result',
-          type: 'graphOutput',
-          title: 'Result',
-          data: { id: 'result', dataType: 'string' },
-          visualData: { x: 510, y: 120, width: 220 },
-        });
-        connections.push({ outputNodeId: 'prompt', outputId: 'output', inputNodeId: 'result', inputId: 'value' });
-      }
-      decision = {
-        type: 'replace-document',
-        baseRevision: turn.draftRevision,
-        path,
-        content: YAML.stringify(document),
-      };
-    } else {
-      decision = { type: 'ready', summary: 'Ready.' };
+    if (turn.phase === 'gathering-context') return { type: 'clarify', question: 'What should the prompt say?' };
+    if (turn.phase === 'reviewing') return { type: 'ready', summary: 'Ready.' };
+
+    const message = turn.transcript.at(-1);
+    if (message?.type === 'refinement' && message.request === 'Publish it') {
+      return { type: 'cannot-complete', reasonCode: 'unsupported-capability', reason: 'Cannot publish this graph.' };
     }
-    return decision;
+    if (message?.type === 'refinement' && message.request === 'Add a helper') {
+      return { type: 'clarify', question: 'Which helper?' };
+    }
+
+    const { path, content } = turn.workspace.activeDocument;
+    const document = YAML.parse(content);
+    const { nodes, connections } = document.graph;
+    if (message?.type === 'clarification-answer') {
+      nodes[0].data.text = message.answer;
+      nodes.push({
+        id: 'result',
+        type: 'graphOutput',
+        title: 'Result',
+        data: { id: 'result', dataType: 'string' },
+        visualData: { x: 510, y: 120, width: 220 },
+      });
+      connections.push({ outputNodeId: 'prompt', outputId: 'output', inputNodeId: 'result', inputId: 'value' });
+    } else {
+      expect(message).toMatchObject({ type: 'refinement', request: 'Change it to final-marker' });
+      nodes[0].data.text = 'final-marker';
+    }
+    return { type: 'replace-document', baseRevision: turn.draftRevision, path, content: YAML.stringify(document) };
   });
   const editor = await openNodeTestProject(page, 'builder-review', [
     {
@@ -192,6 +230,18 @@ test('review and refine one private draft before applying it in a single undo st
   await button('Checks').click();
   await expect(editor.getByText(/Behavior unverified/)).toBeVisible();
   const followUp = editor.getByPlaceholder('Request changes…');
+  await followUp.fill('Publish it');
+  await button('Request changes').click();
+  await expect(editor.getByText('Previous preview restored')).toBeVisible();
+  await expect(editor.getByText(/Private draft · Revision 1/)).toBeVisible();
+  await expect(button('Apply')).toBeEnabled();
+  await followUp.fill('Add a helper');
+  await button('Request changes').click();
+  await editor.getByPlaceholder('Answer Rivet…').fill('An unfinished answer');
+  await button('Cancel refinement').click();
+  await expect(editor.getByText('Refinement canceled.')).toBeVisible();
+  await expect(followUp).toHaveValue('');
+  await expect(button('Apply')).toBeEnabled();
   await followUp.fill('Change it to final-marker');
   await expect(button('Apply')).toBeDisabled();
   await followUp.press('Control+Enter');
@@ -208,7 +258,6 @@ test('review and refine one private draft before applying it in a single undo st
   await page.keyboard.press('Control+z');
   await expect(output).toHaveCount(0);
   await expect(node).toContainText('start-marker');
-  expect(calls).toBe(5);
 });
 
 for (const scenario of ['fresh', 'existing'] as const) {
@@ -302,17 +351,8 @@ for (const scenario of ['fresh', 'existing'] as const) {
       await editor
         .getByPlaceholder('Describe the graph to create or edit...')
         .fill('Build a greeting helper and return its reply.');
-      if (!existing) {
-        await editor.getByText('Test examples (optional)', { exact: false }).click();
-        await editor.getByLabel('Test examples JSON').fill('[{"inputs":{},"outputs":{"reply":"Welcome!"}}]');
-      }
       await button('Generate').click();
       await expect(button('Apply')).toBeEnabled();
-      if (!existing) {
-        await button('Checks').click();
-        await expect(editor.getByText('Active graph passed 1 local example.', { exact: false }).first()).toBeVisible();
-        await button('Graph').click();
-      }
       const selector = editor.getByRole('combobox', { name: 'Review graph' });
       await selector.selectOption({ label: 'Greeting · New' });
       await expect(button('Inspect Welcome')).toBeVisible();

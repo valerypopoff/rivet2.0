@@ -2,6 +2,7 @@ import {
   getChatV2ModelOptions,
   getDefaultChatV2Model,
   type ChatV2Provider,
+  type LLMChatV2NodeData,
 } from '@valerypopoff/rivet2-core';
 
 export type AiAssistProvider = Extract<ChatV2Provider, 'openai' | 'anthropic' | 'google' | 'custom'>;
@@ -33,6 +34,17 @@ export type ResolvedAiAssistModelSettings = {
   model: string;
   customProviderBaseURL?: string;
   missingConfiguration?: string;
+  reasoning?: Partial<
+    Pick<
+      LLMChatV2NodeData,
+      | 'openAIReasoningEffort'
+      | 'anthropicThinkingMode'
+      | 'anthropicThinkingBudget'
+      | 'anthropicEffort'
+      | 'googleThinkingBudget'
+      | 'googleThinkingLevel'
+    >
+  >;
 };
 
 export function getAiAssistProviderFromModel(value: AiAssistModelSelectorValue | string | undefined): AiAssistProvider {

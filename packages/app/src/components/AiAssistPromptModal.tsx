@@ -2,7 +2,7 @@ import Button from '@atlaskit/button';
 import Modal, { ModalBody, ModalFooter, ModalTransition } from '@atlaskit/modal-dialog';
 import TextArea from '@atlaskit/textarea';
 import { css } from '@emotion/react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useMultilineEditorFontSize } from '../hooks/useMultilineEditorFontSize.js';
 import { AppModalHeader } from './AppModalHeader.js';
 
@@ -55,10 +55,7 @@ export type AiAssistPromptModalProps = {
   modelDisplayName: string;
   onClose: () => void;
   onGenerate: () => void | Promise<void>;
-  bodyExtra?: ReactNode;
-  footerExtra?: ReactNode;
   generateDisabled?: boolean;
-  generateLabel?: string;
   isDisabled?: boolean;
   isReadonly?: boolean;
   missingConfiguration?: string;
@@ -130,10 +127,7 @@ export function AiAssistPromptInput({
 }
 
 export function AiAssistPromptModal({
-  bodyExtra,
-  footerExtra,
   generateDisabled = false,
-  generateLabel = 'Generate',
   isDisabled = false,
   isOpen,
   isReadonly = false,
@@ -175,18 +169,16 @@ export function AiAssistPromptModal({
                 </span>
                 {missingConfiguration && <div className="ai-assist-missing-configuration">{missingConfiguration}</div>}
               </div>
-              {bodyExtra}
             </div>
           </ModalBody>
           <ModalFooter>
-            {footerExtra}
             {working && onCancel ? (
               <Button aria-label="Cancel generation" onClick={onCancel}>
                 Cancel
               </Button>
             ) : null}
             <Button appearance="primary" onClick={() => void onGenerate()} isDisabled={generateDisabled}>
-              {generateLabel}
+              Generate
             </Button>
           </ModalFooter>
         </Modal>

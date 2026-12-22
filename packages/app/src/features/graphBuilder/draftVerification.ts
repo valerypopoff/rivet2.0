@@ -11,12 +11,15 @@ import {
 } from '@valerypopoff/rivet2-core';
 import deepEqual from 'fast-deep-equal';
 import {
+  canonicalGraphBuilderAuthoringStringify,
   graphBuilderConnectionKey,
   graphBuilderStringTupleKey,
   toBoundedGraphBuilderIdentifier,
   type GraphBuilderAuthoringProject,
   type GraphDiagnostic,
 } from '../../domain/graphBuilder/index.js';
+import { estimateObstructions } from './deterministicGraphLayout.js';
+import type { PortResolver } from './graphGeometry.js';
 import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
 
 type Context = {
@@ -249,4 +252,71 @@ export function reviewBranchChanges(
         : 'Review changes to nodes or connections across separate branches.',
     },
   ];
+}
+
+// Restrict advice to the generated part of the graph. The hints describe
+// observable structure, never require a particular business decomposition.
+export function reviewGraphDesign(
+  graphId: GraphId,
+  base: NodeGraph,
+  draft: NodeGraph,
+  resolve: PortResolver,
+): GraphDiagnostic[] {
+  const existing = new Set(base.nodes.map((n) => n.id));
+  const added = draft.nodes.filter((n) => !existing.has(n.id));
+  if (!added.length) return [];
+  const findings: GraphDiagnostic[] = [];
+  const advise = (ruleId: string, message: string) =>
+    findings.push({
+      diagnosticKey: toBoundedGraphBuilderIdentifier(ruleId + ':' + graphId),
+      ruleId,
+      graphId,
+      message,
+      rulesVersion: 'design-v1',
+      severity: 'warning',
+      verification: 'unverified',
+    });
+  const obstructions = estimateObstructions(draft, new Set(added.map((n) => n.id)), resolve);
+  if (obstructions)
+    advise('layout-obstruction', 'Estimated wires crossing cards: ' + obstructions + '. Inspect the layout in Graph.');
+  if (obstructions === undefined)
+    advise('layout-unmeasured', 'This graph exceeds the wire inspection limit. Review the layout manually.');
+
+  const decisions = added.filter((n) => ['compare', 'if', 'ifElse', 'match'].includes(n.type) && !n.disabled);
+  const inputs = new Map<NodeId, string[]>();
+  for (const wire of draft.connections) {
+    const ports = inputs.get(wire.inputNodeId) ?? [];
+    ports.push(JSON.stringify([wire.inputId, wire.outputNodeId, wire.outputId]));
+    inputs.set(wire.inputNodeId, ports);
+  }
+  const seen = new Map<string, NodeId>();
+  for (const node of decisions) {
+    const inbound = inputs.get(node.id);
+    if (!inbound || node.isConditional || node.isSplitRun) continue;
+    const key = canonicalGraphBuilderAuthoringStringify([node.type, node.data, inbound.sort()]);
+    const peer = seen.get(key);
+    if (peer) {
+      advise(
+        'design-duplicate',
+        'Nodes ' +
+          peer +
+          ' and ' +
+          node.id +
+          ' repeat the same decision with identical inputs. Consider sharing one result.',
+      );
+      break;
+    }
+    seen.set(key, node.id);
+  }
+  if (added.length >= 32 && decisions.length >= 8 && !added.some((n) => n.type === 'subGraph')) {
+    advise(
+      'design-complexity',
+      'This graph adds ' +
+        added.length +
+        ' nodes and ' +
+        decisions.length +
+        ' decisions without helpers. Consider separating independent responsibilities if allowed.',
+    );
+  }
+  return findings;
 }

@@ -12,13 +12,9 @@ import {
   graphBuilderBaseIdentityMatches,
   type GraphBuilderBaseIdentity,
 } from '../identity.js';
-import {
-  runLegacyGraphBuilderDraft,
-  type LegacyGraphBuilderAgentExecution,
-  type LegacyGraphBuilderAgentExecutor,
-} from '../legacyDraftRunner.js';
-import { createGraphBuilderAuthoringCatalog } from '../authoringCatalog.js';
-import { createPlanBGraphBuilderSessionRuntime } from '../planBSessionRuntime.js';
+import { parseGraphBuilderExamples, type GraphBuilderExampleResult } from '../exampleContracts.js';
+import { checkExamples } from '../exampleVerification.js';
+import { createGraphBuilderSessionRuntime } from '../sessionRuntime.js';
 import {
   isGraphBuilderTerminalViewState,
   type GraphBuilderPolicyExecutionResult,
@@ -33,7 +29,7 @@ import type {
 } from './harness.js';
 import type { GraphBuilderProviderAttempt } from './contracts.js';
 
-export type PlanBGraphBuilderEvaluationPolicyExecutor = (
+export type GraphBuilderEvaluationPolicyExecutor = (
   turn: GraphBuilderPolicyTurn,
   context: Readonly<{
     fixture: GraphBuilderEvaluationAdapterInput['fixture'];
@@ -49,124 +45,32 @@ export type GraphBuilderEvaluationTrialCollector = Readonly<{
   takeProviderAttempts(): readonly GraphBuilderProviderAttempt[];
 }>;
 
-export type CreatePlanBGraphBuilderEvaluationAdapterOptions = Readonly<{
+export type CreateGraphBuilderEvaluationAdapterOptions = Readonly<{
   createTrialCollector?: (input: GraphBuilderEvaluationAdapterInput) => GraphBuilderEvaluationTrialCollector;
-  executePolicy: PlanBGraphBuilderEvaluationPolicyExecutor;
+  executePolicy: GraphBuilderEvaluationPolicyExecutor;
 }>;
-
-export type CreateHardenedLegacyGraphBuilderEvaluationAdapterOptions = Readonly<{
-  createTrialCollector?: (input: GraphBuilderEvaluationAdapterInput) => GraphBuilderEvaluationTrialCollector;
-  executeAgent: LegacyGraphBuilderAgentExecutor;
-}>;
-
-/**
- * Runs the hardened legacy policy against the same private draft runner used
- * by production. As-shipped legacy remains artifact-only because that retired
- * implementation cannot be reconstructed from the hardened runtime.
- */
-export function createHardenedLegacyGraphBuilderEvaluationAdapter(
-  options: CreateHardenedLegacyGraphBuilderEvaluationAdapterOptions,
-): GraphBuilderEvaluationAdapter {
-  const usedCollectors = new WeakSet<object>();
-  const seenProviderAttemptIds = new Set<string>();
-  return async (input) => {
-    if (input.resultSlot !== 'hardened-legacy') {
-      throw new Error(
-        input.resultSlot === 'as-shipped-legacy'
-          ? 'As-shipped legacy evaluation requires its preserved baseline artifact.'
-          : `Hardened legacy evaluation cannot populate result slot "${input.resultSlot}".`,
-      );
-    }
-
-    const trialCollector = createTrialCollector(options.createTrialCollector, input, usedCollectors);
-    const base = createEvaluationBaseIdentity(input);
-    const sessionAbort = new AbortController();
-    const unlinkAbort = forwardAbort(input.signal, sessionAbort);
-    const auditedAgentInputs: GraphBuilderEvaluationAuditSurface[] = [];
-    let agentInvocation = 0;
-    let cancellationRequested = false;
-    const executeAgent = async (execution: LegacyGraphBuilderAgentExecution): Promise<void> => {
-      agentInvocation += 1;
-      auditedAgentInputs.push({
-        kind: 'source-input',
-        label: `legacy-agent-input-${String(agentInvocation).padStart(4, '0')}`,
-        value: {
-          graphProjection: execution.graphProjection,
-          request: execution.request,
-        },
-      });
-      const pending = options.executeAgent({
-        ...execution,
-        abortSignal: sessionAbort.signal,
-      });
-      if (input.fixture.expectation.gates.cancellationRollback) {
-        cancellationRequested = true;
-        sessionAbort.abort('Synthetic evaluation cancellation');
-      }
-      await pending;
-    };
-
-    let result: GraphBuilderEvaluationAdapterResult;
-    try {
-      const { activeGraphId, project, referencedProjects, registry } = input.materialization;
-      const draft = await runLegacyGraphBuilderDraft({
-        abortSignal: sessionAbort.signal,
-        activeGraphId,
-        baseProject: project,
-        catalog: createGraphBuilderAuthoringCatalog(input.materialization),
-        executeAgent,
-        referencedProjects,
-        registry,
-        request: input.fixture.request,
-      });
-      if (draft.status === 'canceled') {
-        result = { outcome: 'canceled' };
-      } else if (draft.status === 'no-change') {
-        result = { outcome: 'no-change', answer: draft.summary };
-      } else if (!graphBuilderBaseIdentityMatches(base, identityAtApply(input))) {
-        result = { outcome: 'conflicted', conflict: { baseChanged: true, commitRejected: true } };
-      } else {
-        input.materialization.project = cloneDeep(draft.draft);
-        result = { outcome: 'success' };
-      }
-    } catch {
-      input.signal.throwIfAborted();
-      result = { outcome: 'failed', diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }] };
-    } finally {
-      unlinkAbort();
-    }
-    return {
-      ...result,
-      cancellationRequested,
-      ...takeTrialCollection(trialCollector, seenProviderAttemptIds, auditedAgentInputs),
-    };
-  };
-}
 
 /**
  * Runs checked fixtures through the same host runtime factory as the
- * production Plan B hook. The policy executor is explicit so normal tests can
+ * editor. The policy executor is explicit so normal tests can
  * use deterministic scripted decisions while credentialed evaluation can use
  * the real policy runner.
  */
-export function createPlanBGraphBuilderEvaluationAdapter(
-  options: CreatePlanBGraphBuilderEvaluationAdapterOptions,
+export function createGraphBuilderEvaluationAdapter(
+  options: CreateGraphBuilderEvaluationAdapterOptions,
 ): GraphBuilderEvaluationAdapter {
   const usedCollectors = new WeakSet<object>();
   const seenProviderAttemptIds = new Set<string>();
   return async (input) => {
-    if (input.resultSlot !== 'plan-b') {
-      throw new Error(`Plan B evaluation cannot populate result slot "${input.resultSlot}".`);
-    }
-
     const trialCollector = createTrialCollector(options.createTrialCollector, input, usedCollectors);
     const policyInputs: GraphBuilderEvaluationAuditSurface[] = [];
+    const refinementResults: GraphBuilderExampleResult[] = [];
     const base = createEvaluationBaseIdentity(input);
     let current = base;
     let cancellationRequested = false;
     let result: GraphBuilderEvaluationAdapterResult;
     try {
-      const runtime = createPlanBGraphBuilderSessionRuntime({
+      const runtime = createGraphBuilderSessionRuntime({
         activeGraphId: input.materialization.activeGraphId,
         editScope:
           input.fixture.capability === 'multi-graph-edit'
@@ -219,8 +123,8 @@ export function createPlanBGraphBuilderEvaluationAdapter(
         referencedProjects: input.materialization.referencedProjects,
         registry: input.materialization.registry,
         request: input.fixture.request,
+        examples: parseGraphBuilderExamples(input.fixture.localExamples ?? ''),
         safeSettingsAdapters: input.materialization.safeSettingsAdapters,
-        sessionId: `evaluation-${input.fixture.id}-${input.trial}`,
         verifyIdentity: () => ({
           matches: graphBuilderBaseIdentityMatches(base, current),
           currentFingerprint: current.projectFingerprint,
@@ -230,11 +134,58 @@ export function createPlanBGraphBuilderEvaluationAdapter(
       input.signal.addEventListener('abort', cancel, { once: true });
       try {
         await runtime.controller.start();
-        if (runtime.controller.getState().status === 'ready-for-preview') {
+        let state = runtime.controller.getState();
+        let missedStep: string | undefined;
+        for (const step of input.fixture.conversation ?? []) {
+          if (step.action === 'answer' && state.status === 'awaiting-user') {
+            await runtime.controller.resume(state.resumeToken, step.text);
+          } else if (step.action === 'refine' && state.status === 'ready-for-preview' && state.preview.canRefine) {
+            // Grade the reviewed revision before the user changes the requirements.
+            // This evidence must never be sent back to the generation session.
+            const { graphs } = runtime.getDraft();
+            const results = await checkExamples(
+              graphs[input.materialization.activeGraphId]!,
+              step.before,
+              input.signal,
+              { graphs, requireFullTree: false },
+            );
+            refinementResults.push(...results);
+            if (results.some((status) => status !== 'passed')) {
+              missedStep = 'initial-draft-failed';
+              break;
+            }
+            await runtime.controller.refine(step.text);
+          } else {
+            missedStep = 'expected-' + step.action;
+            break;
+          }
+          state = runtime.controller.getState();
+          if (state.status === 'ready-for-preview' && state.refinementIssue) {
+            missedStep = 'refinement-failed';
+            break;
+          }
+        }
+        if (
+          state.status === 'ready-for-preview' &&
+          input.fixture.localExamples &&
+          state.preview.examples?.status !== 'passed'
+        ) {
+          missedStep ??= 'local-examples-unverified';
+        }
+        if (missedStep) {
+          result = { outcome: 'failed', diagnostics: [{ code: missedStep, severity: 'error' }] };
+        } else if (state.status === 'ready-for-preview') {
           current = identityAtApply(input);
           await runtime.controller.apply();
+          const applied = mapSessionToEvaluationResult(runtime.controller.getState());
+          result = {
+            ...applied,
+            designChecked: state.preview.delta.graphDeltas.some((delta) => delta.addedNodes.length > 0),
+            diagnostics: [...(applied.diagnostics ?? []), ...evaluationDiagnostics(state.preview.diagnostics)],
+          };
+        } else {
+          result = mapSessionToEvaluationResult(state);
         }
-        result = mapPlanBStateToEvaluationResult(runtime.controller.getState());
       } finally {
         input.signal.removeEventListener('abort', cancel);
         if (!isGraphBuilderTerminalViewState(runtime.controller.getState())) {
@@ -249,12 +200,13 @@ export function createPlanBGraphBuilderEvaluationAdapter(
     return {
       ...result,
       cancellationRequested,
+      refinementResults,
       ...takeTrialCollection(trialCollector, seenProviderAttemptIds, policyInputs),
     };
   };
 }
 
-function mapPlanBStateToEvaluationResult(state: GraphBuilderSessionViewState): GraphBuilderEvaluationAdapterResult {
+function mapSessionToEvaluationResult(state: GraphBuilderSessionViewState): GraphBuilderEvaluationAdapterResult {
   if (state.status === 'awaiting-user') {
     return { outcome: 'clarified' };
   }
@@ -269,10 +221,7 @@ function mapPlanBStateToEvaluationResult(state: GraphBuilderSessionViewState): G
     case 'no-change':
       return { outcome: 'no-change', answer: state.result.summary };
     case 'committed':
-      return {
-        outcome: 'success',
-        diagnostics: state.retainedPreview ? evaluationDiagnostics(state.retainedPreview.diagnostics) : [],
-      };
+      return { outcome: 'success' };
     case 'cannot-complete':
       return {
         outcome: 'unsupported',
@@ -349,7 +298,6 @@ function createEvaluationBaseIdentity(
     editorRevision: 0,
     policyConfigFingerprint: hashCanonicalGraphBuilderValue({
       mode: 'evaluation',
-      resultSlot: input.resultSlot,
     }),
     projectCanonicalIdentity,
     projectFingerprint: hashGraphBuilderString(projectCanonicalIdentity),
@@ -366,16 +314,6 @@ function createEvaluationBaseIdentity(
 function isSyntheticTransientCanvas(input: GraphBuilderEvaluationAdapterInput): boolean {
   const graph = input.materialization.project.graphs[input.materialization.activeGraphId];
   return graph?.nodes.length === 0 && graph.connections.length === 0;
-}
-
-function forwardAbort(source: AbortSignal, target: AbortController): () => void {
-  const abort = (): void => target.abort(source.reason);
-  if (source.aborted) {
-    abort();
-    return () => undefined;
-  }
-  source.addEventListener('abort', abort, { once: true });
-  return () => source.removeEventListener('abort', abort);
 }
 
 const EMPTY_TRIAL_COLLECTOR: GraphBuilderEvaluationTrialCollector = Object.freeze({

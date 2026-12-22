@@ -147,10 +147,13 @@ function* vouchers() {
       for (const [staff1, staff2, staff3] of bits(3))
         yield { initial, action1, action2, action3, staff1, staff2, staff3 };
 }
-export function fixtures(id) {
+export function fixtures(id, { smoke = false } = {}) {
   const oracle = { bracket, rights, voucher }[id];
-  return Array.from({ bracket: brackets, rights: licenses, voucher: vouchers }[id](), (x) => ({
-    x,
-    expected: oracle(x),
-  }));
+  const inputs = { bracket: brackets, rights: licenses, voucher: vouchers }[id]();
+  const cases = [];
+  for (const x of inputs) {
+    cases.push({ x, expected: oracle(x) });
+    if (smoke) break;
+  }
+  return cases;
 }

@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  GraphBuilderUnifiedDiffError,
-  parseGraphBuilderTransactionalDecision,
-  parseGraphBuilderUnifiedDiff,
-} from './index.js';
+import { GraphBuilderUnifiedDiffError, parseGraphBuilderDecision, parseGraphBuilderUnifiedDiff } from './index.js';
 
 const validDiff = ['--- a/graphs/active.yaml', '+++ b/graphs/active.yaml', '@@ -1 +1 @@', '-before', '+after'].join(
   '\n',
 );
 
 function parseDecision(unifiedDiff: string) {
-  return parseGraphBuilderTransactionalDecision({
+  return parseGraphBuilderDecision({
     type: 'apply-patch',
     baseRevision: 0,
     unifiedDiff,

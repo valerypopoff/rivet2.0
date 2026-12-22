@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createBuiltInRegistry, deserializeProject, serializeProject } from '@valerypopoff/rivet2-core';
-import { createPlanBGraphBuilderSessionRuntime } from '../../../src/features/graphBuilder/planBSessionRuntime.ts';
+import { createGraphBuilderSessionRuntime } from '../../../src/features/graphBuilder/sessionRuntime.ts';
 import { policyResult } from '../../../src/features/graphBuilder/policyRunnerTestFixture.ts';
 import { checkExamples } from '../../../src/features/graphBuilder/exampleVerification.ts';
 import { bracket, contract, fixtures } from './cases.mjs';
@@ -63,9 +63,26 @@ async function checkCompensatingFaults(saved) {
 }
 const baseline = JSON.parse(read('baseline.json'));
 const tasks = JSON.parse(read('tasks.json'));
+const smoke = process.argv.includes('--smoke');
+const runs = Object.keys(baseline.runs);
+const byTask = Map.groupBy(runs, (run) => run.split('-')[0]);
+assert.deepEqual(new Set(byTask.keys()), new Set(Object.keys(tasks)));
 let total = 0;
-for (const run of Object.keys(baseline.runs)) {
-  const problem = run.split('-')[0];
+for (const [problem, designs] of byTask) {
+  const examples = fixtures(problem, { smoke }).map(({ x, expected }) => ({
+    inputs: typed(x),
+    outputs: typed(expected),
+  }));
+  assert.ok(examples.length, 'No cases for ' + problem);
+  for (const run of designs) {
+    await replay(run, problem, examples);
+    total += examples.length;
+  }
+}
+console.log('Offline cases passed', total, 'scripted calls', runs.length);
+
+async function replay(run, problem, examples) {
+  let calls = 0;
   const [source] = deserializeProject(read(run + '.rivet-project'));
   const graphs = Object.values(source.graphs).map((g) => ({
     ...(g.metadata.id === 'main' ? { target: 'active' } : { target: 'new:' + g.metadata.id, name: g.metadata.name }),
@@ -76,13 +93,12 @@ for (const run of Object.keys(baseline.runs)) {
     }),
     connections: g.connections.map((w) => [w.outputNodeId, w.outputId, w.inputNodeId, w.inputId]),
   }));
-  const examples = fixtures(problem).map(({ x, expected }) => ({ inputs: typed(x), outputs: typed(expected) }));
   const project = {
     metadata: source.metadata,
     graphs: { main: { metadata: source.graphs.main.metadata, nodes: [], connections: [] } },
     plugins: [],
   };
-  const runtime = createPlanBGraphBuilderSessionRuntime({
+  const runtime = createGraphBuilderSessionRuntime({
     activeGraphId: 'main',
     authoringProject: project,
     registry,
@@ -91,31 +107,31 @@ for (const run of Object.keys(baseline.runs)) {
     editScope: { kind: 'current-graph', allowCreateGraphs: true },
     request: tasks[problem],
     verifyIdentity: () => ({ matches: true, currentFingerprint: 'offline' }),
-    examples: examples.slice(0, 1),
-    limits: { maxPolicyAttempts: 1 },
-    executePolicy: async (turn) => policyResult(turn, { type: 'compose', baseRevision: 0, complete: true, graphs }),
+    // Keep the editor budgets and withhold all grading examples until after reopening.
+    executePolicy: async (turn) => {
+      calls++;
+      return policyResult(turn, { type: 'compose', baseRevision: 0, complete: true, graphs });
+    },
     commit: () => assert.fail('Offline replay must never Apply'),
   });
   await runtime.controller.start();
   const state = runtime.controller.getState();
   assert.equal(state.status, 'ready-for-preview', run + ' ' + JSON.stringify(state).slice(0, 950));
-  assert.deepEqual(state.preview.examples, { status: 'passed', count: 1 });
+  assert.equal(calls, 1, run + ' should need exactly one complete composition');
+  assert.equal(state.preview.examples?.status, 'no-examples');
   const contents = serializeProject(runtime.getDraft());
   const [saved] = deserializeProject(contents);
   assert.deepEqual(topology(saved), topology(source));
   if (run === 'bracket-1') await checkCompensatingFaults(saved);
   const outputs = saved.graphs.main.nodes.filter((n) => n.type === 'graphOutput');
   assert.deepEqual(Object.fromEntries(outputs.map((n) => [n.data.id, n.data.dataType])), contract[problem]);
-  const result = await checkExamples(
-    saved.graphs.main,
-    process.argv.includes('--smoke') ? examples.slice(0, 1) : examples,
-    new AbortController().signal,
-    { graphs: saved.graphs, requireFullTree: true },
-  );
+  const result = await checkExamples(saved.graphs.main, examples, new AbortController().signal, {
+    graphs: saved.graphs,
+    requireFullTree: true,
+  });
+  assert.equal(result.length, examples.length, run + ' must return one result per case');
   const failure = result.findIndex((v) => v !== 'passed');
   assert.equal(failure, -1, run + ' ' + result[failure] + ' ' + JSON.stringify(examples[failure]));
   writeFileSync(new URL(run + '.rivet-project', dir), contents);
-  total += result.length;
   console.log(run, result.length);
 }
-console.log('Offline cases passed', total);
