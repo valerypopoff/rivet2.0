@@ -1657,7 +1657,11 @@ version change for that track with
 `git log -1 -G '^  "version":' -- packages/core/package.json`, substituting the
 relevant manifest. Review changes since that commit, including bundled runtime
 dependencies. A new Decision AI provider in Core can also give Desktop and
-App Executor new capabilities.
+App Executor new capabilities. For model registry changes, check whether
+the execution path uses the new model's token limits, supported features
+or pricing. App Executor bundles Core, so it can gain runtime support for
+a model even when no sidecar source files change. A change confined to the
+editor's model picker leaves the sidecar version unchanged.
 
 Use a patch for compatible fixes and a minor bump for compatible features.
 Check public subpath exports as well as the main entrypoint. Adding a helper
