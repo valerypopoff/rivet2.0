@@ -28,6 +28,18 @@ const docsRequire = createRequire(new URL('../../packages/docs/package.json', im
 const docsCoreRequire = createRequire(docsRequire.resolve('@docusaurus/core/package.json'));
 const webpackRequire = createRequire(docsCoreRequire.resolve('webpack-dev-server/package.json'));
 
+test('docs search and blog selectors work with the patched DOM utilities', () => {
+  const preset = createRequire(docsRequire.resolve('@docusaurus/preset-classic'));
+  for (const plugin of [
+    docsRequire.resolve('@easyops-cn/docusaurus-search-local'),
+    preset.resolve('@docusaurus/plugin-content-blog'),
+  ]) {
+    const { load } = createRequire(plugin)('cheerio');
+    const $ = load('<article><p>One &amp; two</p><p>Three</p></article>');
+    assert.equal($('article').find('p:first-child').text(), 'One & two');
+  }
+});
+
 test('ESLint resolves patched cross-spawn and preserves literal Windows batch arguments', async (t) => {
   const rootRequire = createRequire(new URL('../../package.json', import.meta.url));
   const eslintRequire = createRequire(rootRequire.resolve('eslint/package.json'));

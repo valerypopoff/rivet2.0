@@ -11591,7 +11591,7 @@ const RAW_RUNTIME_STATE =
           ["@types/ws", "npm:8.5.3"],\
           ["@web-std/file", "npm:3.0.3"],\
           ["acorn", "npm:8.17.0"],\
-          ["axios", "npm:1.20.0"],\
+          ["axios", "npm:1.22.0"],\
           ["boxen", "npm:5.1.2"],\
           ["chalk", "npm:4.1.2"],\
           ["form-data", "npm:4.0.6"],\
@@ -11615,7 +11615,7 @@ const RAW_RUNTIME_STATE =
           ["@types/ws", "npm:8.5.3"],\
           ["@web-std/file", "npm:3.0.3"],\
           ["acorn", "npm:8.17.0"],\
-          ["axios", "npm:1.20.0"],\
+          ["axios", "npm:1.22.0"],\
           ["boxen", "npm:5.1.2"],\
           ["chalk", "npm:4.1.2"],\
           ["form-data", "npm:4.0.6"],\
@@ -15287,7 +15287,7 @@ const RAW_RUNTIME_STATE =
           ["@types/jsdom", "npm:28.0.3"],\
           ["@types/node", "npm:20.8.10"],\
           ["@types/tough-cookie", "npm:4.0.5"],\
-          ["parse5", "npm:8.0.1"],\
+          ["parse5", "npm:8.1.1"],\
           ["undici-types", "npm:7.28.0"]\
         ],\
         "linkType": "HARD"\
@@ -18386,14 +18386,13 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["axios", [\
-      ["npm:1.20.0", {\
-        "packageLocation": "./.yarn/cache/axios-npm-1.20.0-0de8ee0ccf-0376b6178b.zip/node_modules/axios/",\
+      ["npm:1.22.0", {\
+        "packageLocation": "./.yarn/cache/axios-npm-1.22.0-f35a38803f-c846a02461.zip/node_modules/axios/",\
         "packageDependencies": [\
-          ["axios", "npm:1.20.0"],\
-          ["follow-redirects", "virtual:0de8ee0ccf1cc6d6d0ba568f07319c0f67fa0587ed0ac4847469c623cd8d5cd1beffd54aecdb94df90e216359637d89e7519a1d553a93edace44300538549c89#npm:1.16.2"],\
+          ["axios", "npm:1.22.0"],\
+          ["follow-redirects", "virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.2"],\
           ["form-data", "npm:4.0.6"],\
-          ["https-proxy-agent", "npm:5.0.1"],\
-          ["proxy-from-env", "npm:2.1.0"]\
+          ["https-proxy-agent", "npm:5.0.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -19310,9 +19309,9 @@ const RAW_RUNTIME_STATE =
           ["cheerio-select", "npm:2.1.0"],\
           ["dom-serializer", "npm:2.0.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.1.0"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["htmlparser2", "npm:8.0.2"],\
-          ["parse5", "npm:7.1.2"],\
+          ["parse5", "npm:8.1.1"],\
           ["parse5-htmlparser2-tree-adapter", "npm:7.0.0"]\
         ],\
         "linkType": "HARD"\
@@ -19324,10 +19323,10 @@ const RAW_RUNTIME_STATE =
           ["cheerio-select", "npm:2.1.0"],\
           ["dom-serializer", "npm:2.0.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.2.2"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["encoding-sniffer", "npm:0.2.1"],\
           ["htmlparser2", "npm:10.1.0"],\
-          ["parse5", "npm:7.3.0"],\
+          ["parse5", "npm:8.1.1"],\
           ["parse5-htmlparser2-tree-adapter", "npm:7.1.0"],\
           ["parse5-parser-stream", "npm:7.1.2"],\
           ["undici", "npm:7.30.1"],\
@@ -19346,7 +19345,7 @@ const RAW_RUNTIME_STATE =
           ["css-what", "npm:6.1.0"],\
           ["domelementtype", "npm:2.3.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.1.0"]\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -20306,7 +20305,7 @@ const RAW_RUNTIME_STATE =
           ["css-select", "npm:4.3.0"],\
           ["css-what", "npm:6.1.0"],\
           ["domhandler", "npm:4.3.1"],\
-          ["domutils", "npm:2.8.0"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["nth-check", "npm:2.1.1"]\
         ],\
         "linkType": "HARD"\
@@ -20318,7 +20317,7 @@ const RAW_RUNTIME_STATE =
           ["css-select", "npm:5.1.0"],\
           ["css-what", "npm:6.1.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.1.0"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["nth-check", "npm:2.1.1"]\
         ],\
         "linkType": "HARD"\
@@ -21227,16 +21226,6 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["dom-serializer", [\
-      ["npm:1.4.1", {\
-        "packageLocation": "./.yarn/cache/dom-serializer-npm-1.4.1-ebb24349c1-53b217bcfe.zip/node_modules/dom-serializer/",\
-        "packageDependencies": [\
-          ["dom-serializer", "npm:1.4.1"],\
-          ["domelementtype", "npm:2.3.0"],\
-          ["domhandler", "npm:4.3.1"],\
-          ["entities", "npm:2.2.0"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
       ["npm:2.0.0", {\
         "packageLocation": "./.yarn/cache/dom-serializer-npm-2.0.0-378ebc7200-e3bf9027a6.zip/node_modules/dom-serializer/",\
         "packageDependencies": [\
@@ -21246,6 +21235,16 @@ const RAW_RUNTIME_STATE =
           ["entities", "npm:4.5.0"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:3.2.0", {\
+        "packageLocation": "./.yarn/cache/dom-serializer-npm-3.2.0-b4f176a3dd-6629cbb840.zip/node_modules/dom-serializer/",\
+        "packageDependencies": [\
+          ["dom-serializer", "npm:3.2.0"],\
+          ["domelementtype", "npm:3.0.0"],\
+          ["domhandler", "npm:6.0.1"],\
+          ["entities", "npm:9.0.0"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["domelementtype", [\
@@ -21253,6 +21252,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/domelementtype-npm-2.3.0-02de7cbfba-ee837a318f.zip/node_modules/domelementtype/",\
         "packageDependencies": [\
           ["domelementtype", "npm:2.3.0"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:3.0.0", {\
+        "packageLocation": "./.yarn/cache/domelementtype-npm-3.0.0-8bfb18c0c9-6b5120222f.zip/node_modules/domelementtype/",\
+        "packageDependencies": [\
+          ["domelementtype", "npm:3.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -21273,6 +21279,14 @@ const RAW_RUNTIME_STATE =
           ["domhandler", "npm:5.0.3"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:6.0.1", {\
+        "packageLocation": "./.yarn/cache/domhandler-npm-6.0.1-8adcaec607-370e7c121c.zip/node_modules/domhandler/",\
+        "packageDependencies": [\
+          ["domelementtype", "npm:3.0.0"],\
+          ["domhandler", "npm:6.0.1"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["dompurify", [\
@@ -21286,33 +21300,13 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["domutils", [\
-      ["npm:2.8.0", {\
-        "packageLocation": "./.yarn/cache/domutils-npm-2.8.0-0325139e5c-1f316a03f0.zip/node_modules/domutils/",\
+      ["patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af", {\
+        "packageLocation": "./.yarn/cache/domutils-patch-a98103bda0-d9953e4df3.zip/node_modules/domutils/",\
         "packageDependencies": [\
-          ["dom-serializer", "npm:1.4.1"],\
-          ["domelementtype", "npm:2.3.0"],\
-          ["domhandler", "npm:4.3.1"],\
-          ["domutils", "npm:2.8.0"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:3.1.0", {\
-        "packageLocation": "./.yarn/cache/domutils-npm-3.1.0-66c92ef7eb-9a169a6e57.zip/node_modules/domutils/",\
-        "packageDependencies": [\
-          ["dom-serializer", "npm:2.0.0"],\
-          ["domelementtype", "npm:2.3.0"],\
-          ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:3.2.2", {\
-        "packageLocation": "./.yarn/cache/domutils-npm-3.2.2-290180a284-2e08842151.zip/node_modules/domutils/",\
-        "packageDependencies": [\
-          ["dom-serializer", "npm:2.0.0"],\
-          ["domelementtype", "npm:2.3.0"],\
-          ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.2.2"]\
+          ["dom-serializer", "npm:3.2.0"],\
+          ["domelementtype", "npm:3.0.0"],\
+          ["domhandler", "npm:6.0.1"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -21563,13 +21557,6 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["npm:6.0.1", {\
-        "packageLocation": "./.yarn/cache/entities-npm-6.0.1-84692dab43-62af130720.zip/node_modules/entities/",\
-        "packageDependencies": [\
-          ["entities", "npm:6.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
       ["npm:7.0.1", {\
         "packageLocation": "./.yarn/cache/entities-npm-7.0.1-61f8ba3430-3c0c58d869.zip/node_modules/entities/",\
         "packageDependencies": [\
@@ -21577,10 +21564,10 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["npm:8.0.0", {\
-        "packageLocation": "./.yarn/cache/entities-npm-8.0.0-eb46224514-d6e2ba75e4.zip/node_modules/entities/",\
+      ["npm:9.0.0", {\
+        "packageLocation": "./.yarn/cache/entities-npm-9.0.0-eede350be2-bbb55a5c7e.zip/node_modules/entities/",\
         "packageDependencies": [\
-          ["entities", "npm:8.0.0"]\
+          ["entities", "npm:9.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -21762,10 +21749,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["es-toolkit", [\
-      ["npm:1.51.0", {\
-        "packageLocation": "./.yarn/cache/es-toolkit-npm-1.51.0-caee291613-95f6265e27.zip/node_modules/es-toolkit/",\
+      ["npm:1.54.0", {\
+        "packageLocation": "./.yarn/cache/es-toolkit-npm-1.54.0-9312393c33-0c44538ce3.zip/node_modules/es-toolkit/",\
         "packageDependencies": [\
-          ["es-toolkit", "npm:1.51.0"]\
+          ["es-toolkit", "npm:1.54.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -23927,12 +23914,12 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:0de8ee0ccf1cc6d6d0ba568f07319c0f67fa0587ed0ac4847469c623cd8d5cd1beffd54aecdb94df90e216359637d89e7519a1d553a93edace44300538549c89#npm:1.16.2", {\
-        "packageLocation": "./.yarn/__virtual__/follow-redirects-virtual-58f10f4945/0/cache/follow-redirects-npm-1.16.2-fb70e4b665-3303addfa9.zip/node_modules/follow-redirects/",\
+      ["virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.2", {\
+        "packageLocation": "./.yarn/__virtual__/follow-redirects-virtual-9791252eaf/0/cache/follow-redirects-npm-1.16.2-fb70e4b665-3303addfa9.zip/node_modules/follow-redirects/",\
         "packageDependencies": [\
           ["@types/debug", null],\
           ["debug", null],\
-          ["follow-redirects", "virtual:0de8ee0ccf1cc6d6d0ba568f07319c0f67fa0587ed0ac4847469c623cd8d5cd1beffd54aecdb94df90e216359637d89e7519a1d553a93edace44300538549c89#npm:1.16.2"]\
+          ["follow-redirects", "virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.2"]\
         ],\
         "packagePeers": [\
           "@types/debug",\
@@ -24769,7 +24756,7 @@ const RAW_RUNTIME_STATE =
           ["hast-util-to-parse5", "npm:8.0.1"],\
           ["html-void-elements", "npm:3.0.0"],\
           ["mdast-util-to-hast", "npm:13.2.1"],\
-          ["parse5", "npm:7.1.2"],\
+          ["parse5", "npm:8.1.1"],\
           ["unist-util-position", "npm:5.0.0"],\
           ["unist-util-visit", "npm:5.0.0"],\
           ["vfile", "npm:6.0.3"],\
@@ -25037,7 +25024,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["domelementtype", "npm:2.3.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.2.2"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["entities", "npm:7.0.1"],\
           ["htmlparser2", "npm:10.1.0"]\
         ],\
@@ -25048,7 +25035,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["domelementtype", "npm:2.3.0"],\
           ["domhandler", "npm:4.3.1"],\
-          ["domutils", "npm:2.8.0"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["entities", "npm:2.2.0"],\
           ["htmlparser2", "npm:6.1.0"]\
         ],\
@@ -25059,7 +25046,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["domelementtype", "npm:2.3.0"],\
           ["domhandler", "npm:5.0.3"],\
-          ["domutils", "npm:3.1.0"],\
+          ["domutils", "patch:domutils@npm%3A4.1.2#~/.yarn/patches/domutils-npm-4.1.2-compat.patch::version=4.1.2&hash=75c6af"],\
           ["entities", "npm:4.5.0"],\
           ["htmlparser2", "npm:8.0.2"]\
         ],\
@@ -25135,7 +25122,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/http-proxy-npm-1.18.1-a313c479c5-2489e98aba.zip/node_modules/http-proxy/",\
         "packageDependencies": [\
           ["eventemitter3", "npm:4.0.7"],\
-          ["follow-redirects", "virtual:0de8ee0ccf1cc6d6d0ba568f07319c0f67fa0587ed0ac4847469c623cd8d5cd1beffd54aecdb94df90e216359637d89e7519a1d553a93edace44300538549c89#npm:1.16.2"],\
+          ["follow-redirects", "virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.2"],\
           ["http-proxy", "npm:1.18.1"],\
           ["requires-port", "npm:1.0.0"]\
         ],\
@@ -26371,7 +26358,7 @@ const RAW_RUNTIME_STATE =
           ["is-potential-custom-element-name", "npm:1.0.1"],\
           ["jsdom", "virtual:0b3de7e004ab4ff83b29432a1b8507d62de6bdcc6652e51c320a2081fae7427a75086ac86fc6ccba73f945b34c859166424dd26ee1cdc4f8bc71aace2476e4a7#npm:26.1.0"],\
           ["nwsapi", "npm:2.2.24"],\
-          ["parse5", "npm:7.3.0"],\
+          ["parse5", "npm:8.1.1"],\
           ["rrweb-cssom", "npm:0.8.0"],\
           ["saxes", "npm:6.0.0"],\
           ["symbol-tree", "npm:3.2.4"],\
@@ -29200,27 +29187,11 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["parse5", [\
-      ["npm:7.1.2", {\
-        "packageLocation": "./.yarn/cache/parse5-npm-7.1.2-aa9a92c270-3c86806bb0.zip/node_modules/parse5/",\
+      ["npm:8.1.1", {\
+        "packageLocation": "./.yarn/cache/parse5-npm-8.1.1-f791077916-715d98bbd6.zip/node_modules/parse5/",\
         "packageDependencies": [\
-          ["entities", "npm:4.5.0"],\
-          ["parse5", "npm:7.1.2"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:7.3.0", {\
-        "packageLocation": "./.yarn/cache/parse5-npm-7.3.0-b0410074a3-b0e48be20b.zip/node_modules/parse5/",\
-        "packageDependencies": [\
-          ["entities", "npm:6.0.1"],\
-          ["parse5", "npm:7.3.0"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:8.0.1", {\
-        "packageLocation": "./.yarn/cache/parse5-npm-8.0.1-c29b7b9dbc-671dedfe7c.zip/node_modules/parse5/",\
-        "packageDependencies": [\
-          ["entities", "npm:8.0.0"],\
-          ["parse5", "npm:8.0.1"]\
+          ["entities", "npm:9.0.0"],\
+          ["parse5", "npm:8.1.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -29230,7 +29201,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/parse5-htmlparser2-tree-adapter-npm-7.0.0-38e1b3a974-23dbe45fdd.zip/node_modules/parse5-htmlparser2-tree-adapter/",\
         "packageDependencies": [\
           ["domhandler", "npm:5.0.3"],\
-          ["parse5", "npm:7.1.2"],\
+          ["parse5", "npm:8.1.1"],\
           ["parse5-htmlparser2-tree-adapter", "npm:7.0.0"]\
         ],\
         "linkType": "HARD"\
@@ -29239,7 +29210,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/parse5-htmlparser2-tree-adapter-npm-7.1.0-02959cc692-75910af913.zip/node_modules/parse5-htmlparser2-tree-adapter/",\
         "packageDependencies": [\
           ["domhandler", "npm:5.0.3"],\
-          ["parse5", "npm:7.1.2"],\
+          ["parse5", "npm:8.1.1"],\
           ["parse5-htmlparser2-tree-adapter", "npm:7.1.0"]\
         ],\
         "linkType": "HARD"\
@@ -29249,7 +29220,7 @@ const RAW_RUNTIME_STATE =
       ["npm:7.1.2", {\
         "packageLocation": "./.yarn/cache/parse5-parser-stream-npm-7.1.2-94131559b2-75b232d460.zip/node_modules/parse5-parser-stream/",\
         "packageDependencies": [\
-          ["parse5", "npm:7.1.2"],\
+          ["parse5", "npm:8.1.1"],\
           ["parse5-parser-stream", "npm:7.1.2"]\
         ],\
         "linkType": "HARD"\
@@ -31552,15 +31523,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["proxy-from-env", [\
-      ["npm:2.1.0", {\
-        "packageLocation": "./.yarn/cache/proxy-from-env-npm-2.1.0-ce678f045b-fbbaf4dab2.zip/node_modules/proxy-from-env/",\
-        "packageDependencies": [\
-          ["proxy-from-env", "npm:2.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["pump", [\
       ["npm:3.0.0", {\
         "packageLocation": "./.yarn/cache/pump-npm-3.0.0-0080bf6a7a-e42e9229fb.zip/node_modules/pump/",\
@@ -32646,7 +32608,7 @@ const RAW_RUNTIME_STATE =
           ["@types/react-is", null],\
           ["clsx", "npm:2.1.1"],\
           ["decimal.js-light", "npm:2.5.1"],\
-          ["es-toolkit", "npm:1.51.0"],\
+          ["es-toolkit", "npm:1.54.0"],\
           ["eventemitter3", "npm:5.0.1"],\
           ["immer", "npm:11.1.18"],\
           ["react", "npm:18.2.0"],\

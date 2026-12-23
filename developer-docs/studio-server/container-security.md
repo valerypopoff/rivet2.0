@@ -81,6 +81,16 @@ source hashes before changing their stream API calls. Keep archive integrity,
 path containment, link rejection and native-header checks intact. A new
 consumer or version needs a fresh compatibility check.
 
+The API and executor omit npm's classic template wizard, including `npm init -y`.
+It loads `init-package-json` and the [promzard evaluator](https://github.com/advisories/GHSA-fc4x-77cm-c82f).
+Provide a package.json directly for runtime installs. The
+[image helper](../../deploy/studio-server/images/lib/remove-npm-init-template.mjs)
+checks the pinned packages and command source before removing both dependencies.
+The command remains registered for help and external initializers. On npm
+upgrades, recheck the dependency chain and retire the helper and its smoke
+assertion when the bundled implementation is safe. Rebuild and scan both
+images and keep the non-root pack and installation tests enabled.
+
 Keep runtime glob removal scoped to verified build-only dependencies. Test
 the actual package exports after pruning, including browser, executable and
 type targets. Reject linked roots, symlinks, junctions and unexpected
