@@ -3,6 +3,7 @@ import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getWorkflowReleaseSelectorLabel } from '../../studio-server-shared/workflow-types';
 import type {
+  WorkflowFolderItem,
   WorkflowProjectItem,
   WorkflowReferenceOverview,
   WorkflowReleaseDependencyStatus,
@@ -10,6 +11,7 @@ import type {
 import { fetchWorkflowReferenceOverview } from './workflowApi';
 import { SegmentedControl, SegmentedControlButton } from './SegmentedControl';
 import { useWorkflowReferenceRecovery } from './useWorkflowReferenceRecovery';
+import { WorkflowBundleIcon } from './WorkflowBundleIcon';
 import { WorkflowReferenceDiagnostics } from './WorkflowReferenceDiagnostics';
 import { overlayRecoveredReferences, type ReferenceRecoveryCache } from './workflowReferenceRecovery';
 import {
@@ -28,13 +30,68 @@ type ReferenceDialog =
   | { projectId: string; view: 'contributes' | 'references' };
 type ReferenceTarget = Pick<WorkflowReleaseDependencyStatus, 'projectId' | 'name' | 'relativePath'>;
 
-function groupReferencesByBundle<T extends ReferenceTarget>(
-  projects: readonly T[],
+function groupRelationshipProjects(
+  targets: Iterable<ReferenceTarget | string>,
+  byId: ReadonlyMap<string, WorkflowProjectItem>,
+  folders: readonly WorkflowFolderItem[],
+  sourceBundleId: WorkflowProjectItem['bundleId'],
+) {
+  const byBundle = new Map<string, ReferenceTarget[]>();
+  const unbundled: ReferenceTarget[] = [];
+  const unavailable: ReferenceTarget[] = [];
+  for (const target of targets) {
+    // Callers are IDs. Saved references can also have stale names and paths.
+    const projectId = typeof target === 'string' ? target : target.projectId;
+    const live = byId.get(projectId);
+    if (!live) {
+      unavailable.push(typeof target === 'string' ? { projectId, name: projectId, relativePath: null } : target);
+      continue;
+    }
+    const members = live.bundleId ? byBundle.get(live.bundleId) ?? [] : unbundled;
+    members.push({ projectId, name: live.name, relativePath: live.relativePath });
+    if (live.bundleId) byBundle.set(live.bundleId, members);
+  }
+
+  const roots = new Map<string, WorkflowFolderItem>();
+  const nameCounts = new Map<string, number>();
+  for (const folder of folders) {
+    if (!folder.bundleId || !byBundle.has(folder.bundleId)) continue;
+    roots.set(folder.bundleId, folder);
+    nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
+  }
+
+  const bundles = [...byBundle].map(([id, projects]) => {
+    const root = roots.get(id);
+    const title = root && nameCounts.get(root.name) !== 1 ? root.relativePath : root?.name ?? 'Bundle unavailable';
+    return { key: 'bundle:' + id, title, projects, bundleId: id };
+  });
+  bundles.sort(
+    (a, b) =>
+      Number(b.bundleId === sourceBundleId) - Number(a.bundleId === sourceBundleId) || a.title.localeCompare(b.title),
+  );
+  const groups = [
+    ...bundles,
+    { key: 'unbundled', title: 'Unbundled projects', projects: unbundled, bundleId: null },
+    { key: 'unavailable', title: 'Unavailable projects', projects: unavailable, bundleId: null },
+  ].filter((group) => group.projects.length);
+  for (const group of groups) {
+    group.projects.sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        (a.relativePath ?? '').localeCompare(b.relativePath ?? '') ||
+        a.projectId.localeCompare(b.projectId),
+    );
+  }
+  return groups;
+}
+
+function groupChangedReferences(
+  projects: readonly WorkflowReleaseDependencyStatus[],
   sourceBundleId: WorkflowProjectItem['bundleId'],
   byId: ReadonlyMap<string, WorkflowProjectItem>,
 ) {
-  const inBundle: T[] = [];
-  const external: T[] = [];
+  const inBundle: WorkflowReleaseDependencyStatus[] = [];
+  const external: WorkflowReleaseDependencyStatus[] = [];
   for (const project of projects) {
     const sameBundle = sourceBundleId && byId.get(project.projectId)?.bundleId === sourceBundleId;
     (sameBundle ? inBundle : external).push(project);
@@ -171,11 +228,13 @@ export function WorkflowPublicationStatusText({
 export function WorkflowReferenceDetailsModal({
   dialog,
   projects,
+  bundleFolders,
   onOpen,
   onClose: finishClose,
 }: {
   dialog: ReferenceDialog;
   projects: WorkflowProjectItem[];
+  bundleFolders: readonly WorkflowFolderItem[];
   onOpen(project: WorkflowProjectItem): void;
   onClose(): void;
 }) {
@@ -214,11 +273,12 @@ export function WorkflowReferenceDetailsModal({
     projects,
   );
   const savedReferences = relationshipId ? recoveredSaved.get(relationshipId) : undefined;
-  const referencedProjects = savedReferences?.projects.toSorted(
-    (left, right) =>
-      (byId.get(left.projectId)?.name ?? left.name).localeCompare(byId.get(right.projectId)?.name ?? right.name) ||
-      left.projectId.localeCompare(right.projectId),
-  );
+  const contributors = relationshipId ? context?.callersByDependency.get(relationshipId) : undefined;
+  const contributionCount = contributors?.size ?? 0;
+  const relatedProjects = showingContributions ? contributors : savedReferences?.projects;
+  const relationshipGroups = relatedProjects
+    ? groupRelationshipProjects(relatedProjects, byId, bundleFolders, relationshipProject?.bundleId)
+    : [];
   const title = relationshipId
     ? `${relationshipProject?.name ?? 'This project'}: project relationships`
     : 'Changes in referenced projects';
@@ -230,25 +290,13 @@ export function WorkflowReferenceDetailsModal({
     'callerId' in dialog
       ? changes?.get(dialog.callerId) ?? (context?.checking || callerUnverified ? undefined : [])
       : undefined;
-  const contributingProjects = relationshipId
-    ? [...(context?.callersByDependency.get(relationshipId) ?? [])]
-        .flatMap((id) => {
-          const project = byId.get(id);
-          return project ? [project] : [];
-        })
-        .sort(
-          (left, right) => left.name.localeCompare(right.name) || left.relativePath.localeCompare(right.relativePath),
-        )
-    : undefined;
   const loading = showingContributions
-    ? !context || (context.checking && !contributingProjects?.length)
+    ? !context || (context.checking && !contributionCount)
     : showingReferences
       ? !savedReferences && !!context?.checking
       : !changedDependencies;
   const callerBundleId = 'callerId' in dialog ? byId.get(dialog.callerId)?.bundleId : undefined;
-  const changedGroups = groupReferencesByBundle(changedDependencies ?? [], callerBundleId, byId);
-  const referencedGroups = groupReferencesByBundle(referencedProjects ?? [], relationshipProject?.bundleId, byId);
-  const contributionCount = relationshipId ? context?.callersByDependency.get(relationshipId)?.size ?? 0 : 0;
+  const changedGroups = groupChangedReferences(changedDependencies ?? [], callerBundleId, byId);
   const contributionIncomplete = !!relationshipId && context?.isContributionListIncomplete(relationshipId);
   const contributionLabel =
     !context || (context.checking && contributionCount === 0)
@@ -376,36 +424,25 @@ export function WorkflowReferenceDetailsModal({
             )}
             {callerUnverified && !loading && <div role="status">Some dependency references could not be verified.</div>}
             {changedDependencies?.length === 0 && <div>No changed referenced projects.</div>}
-            {showingContributions && contributingProjects?.length === 0 && !loading && (
+            {showingContributions && contributionCount === 0 && !loading && (
               <div>No published projects are currently known to use this project.</div>
             )}
-            {showingContributions && contributingProjects && contributingProjects.length > 0 && (
-              <section className="workflow-changed-reference-group">
-                {contributingProjects.map((project) => (
-                  <article key={getWorkflowReferenceProjectId(project)} className="workflow-project-bundle-card">
-                    {renderProjectHeading({
-                      projectId: getWorkflowReferenceProjectId(project),
-                      name: project.name,
-                      relativePath: project.relativePath,
-                    })}
+            {showingReferences && savedReferences?.projects.length === 0 && savedReferences.complete && (
+              <div>No referenced projects.</div>
+            )}
+            {relationshipGroups.map((group) => (
+              <section key={group.key} className="workflow-changed-reference-group">
+                <h3 className="workflow-relationship-group-title">
+                  {group.bundleId && <WorkflowBundleIcon aria-hidden="true" />}
+                  {group.title}
+                </h3>
+                {group.projects.map((project) => (
+                  <article key={project.projectId} className="workflow-project-bundle-card">
+                    {renderProjectHeading(project)}
                   </article>
                 ))}
               </section>
-            )}
-            {showingReferences && referencedProjects?.length === 0 && savedReferences?.complete && (
-              <div>No referenced projects.</div>
-            )}
-            {showingReferences &&
-              referencedGroups.map((group) => (
-                <section key={group.title} className="workflow-changed-reference-group">
-                  <h3>{group.title}</h3>
-                  {group.projects.map((project) => (
-                    <article key={project.projectId} className="workflow-project-bundle-card">
-                      {renderProjectHeading(project)}
-                    </article>
-                  ))}
-                </section>
-              ))}
+            ))}
             {changedGroups.map((group) => (
               <section key={group.title} className="workflow-changed-reference-group">
                 <h3>{group.title}</h3>

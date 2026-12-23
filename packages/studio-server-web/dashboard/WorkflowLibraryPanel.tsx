@@ -625,6 +625,7 @@ export const WorkflowLibraryPanel: FC<WorkflowLibraryPanelProps> = ({
                     : `project:${references.dialog.projectId}`
                 }
                 dialog={references.dialog}
+                bundleFolders={controller.bundleFolders}
                 projects={controller.allProjects}
                 onOpen={onProjectPersistentOpen}
                 onClose={references.close}

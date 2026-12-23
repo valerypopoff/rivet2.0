@@ -156,11 +156,17 @@
 .workflow-changed-reference-group .workflow-reference-project-heading h4 {
   margin: 0;
   overflow-wrap: anywhere;
+  font-size: 18px;
 }
 
-.workflow-changed-reference-group > h3,
-.workflow-changed-reference-group .workflow-reference-project-heading h4 {
-  font-size: 18px;
+.workflow-relationship-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workflow-relationship-group-title svg {
+  flex: none;
 }
 
 .history-preview-heading {
