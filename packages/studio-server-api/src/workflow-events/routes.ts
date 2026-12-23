@@ -1,4 +1,5 @@
 import { readWorkflowEventPage } from './node-reader.js';
+import { comparisonSources, parseComparison, readSavedWorkflowEventQueries } from './saved-queries.js';
 import { EventQueryError, nodeQueryRequestLimit } from './query-definition.js';
 import { dashboardCatalog, previewSelection, readDashboard } from './dashboard.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -22,6 +23,7 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       canAnalyze: true,
       canUseVariables: true,
       canSplitByTime: true,
+      canCompareQueries: true,
       ...(combineEnabled ? { canCombine: true } : {}),
       retentionDays: settings.retentionDays,
     });
@@ -52,6 +54,11 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
             return readDashboard(previewSelection(req.body), store, controller.signal, verifyAvailable);
           if (operation === 'query' && req.body?.mode === 'analytics')
             return store.analyze(req.body, controller.signal, verifyAvailable);
+          if (operation === 'query' && req.body?.mode === 'compare') {
+            const comparison = parseComparison(req.body);
+            const { queries } = await readSavedWorkflowEventQueries();
+            return store.compare(comparisonSources(comparison, queries), controller.signal, verifyAvailable);
+          }
           if (combine) {
             return operation === 'query'
               ? store.combine(req.body, controller.signal, verifyAvailable)

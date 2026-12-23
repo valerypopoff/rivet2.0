@@ -17,6 +17,7 @@ import { decodeEventField, withSelectedEventFields, workflowEventColumns } from 
 import type { EventFieldSource } from './workflowEventRanges';
 import { workflowEventsRequest } from './workflowEventsApi';
 import { CombineEventsPanel } from './CombineEventsPanel';
+import { CombineQueriesPanel, useEventComparison } from './CombineQueriesPanel';
 import { newCombineDraft } from './workflowEventsCombineDraft';
 import ModalDialog, { ModalBody } from '@atlaskit/modal-dialog';
 import Button from '@atlaskit/button';
@@ -110,7 +111,9 @@ export default function WorkflowEventsModal(props: ModalProps) {
 
 function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   const { timeZone } = useEventTimeView();
-  const [combining, setCombining] = useState(false);
+  const [editor, setEditor] = useState<'query' | 'combine' | 'compare'>('query');
+  const combining = editor === 'combine';
+  const comparing = editor === 'compare';
   const [panel, setPanel] = useState<{ name: WorkflowEventPanel; source?: EventFieldSource }>({
     name: 'events',
   });
@@ -122,7 +125,8 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   const [capabilities, setCapabilities] = useState<Partial<WorkflowEventCapabilities> | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const [combineDraft, setCombineDraft] = useState(newCombineDraft);
-  const browsing = open && !combining && panel.name === 'events';
+  const active = open && panel.name === 'events';
+  const browsing = active && editor === 'query';
   const canSplitByTime = capabilities && !!capabilities.canSplitByTime;
   const c = useWorkflowEventsController({ open, browsing, canSplitByTime });
   const { access } = c;
@@ -146,7 +150,21 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
     return () => owner.abort();
   }, [open, access]);
   const canCombine = capabilities?.canCombine;
-  const saved = useSavedWorkflowEventQueries(browsing, c);
+  const comparison = useEventComparison(active && comparing, access);
+  const saved = useSavedWorkflowEventQueries(active && !combining, {
+    access,
+    last: comparing ? comparison.draft.last : c.last,
+    captureQuery: comparing ? comparison.captureQuery : c.captureQuery,
+    restoreQuery(definition, last) {
+      if ('series' in definition) {
+        comparison.restoreQuery(definition, last);
+        setEditor('compare');
+      } else {
+        c.restoreQuery(definition, last);
+        setEditor('query');
+      }
+    },
+  });
   const { draft, setDraft, fields, result, applied } = c;
   const bucket = useMemo(
     () => (applied?.mode === 'events' ? timeBucketColumn(applied.timeBucket) : undefined),
@@ -188,35 +206,55 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
     setPanel({ name: next, source: c.eventSource });
     if (content.current) content.current.scrollTop = 0;
   }
+  function switchView(next: typeof draft.mode | 'combine' | 'compare') {
+    if (next === editor) return;
+    // A comparison is a new saved item. Never let Save overwrite the source summary.
+    if (next === 'compare' && !combining)
+      comparison.startWith(saved.queries.find((item) => item.id === saved.selectedId));
+    if (comparing || next === 'compare') saved.select('');
+    if (next === 'events' || next === 'summary') {
+      change('mode', next);
+      setEditor('query');
+    } else setEditor(next);
+  }
   // Moving the picker between panels remounts its buttons.
-  const previousCombining = useRef(combining);
+  const previousEditor = useRef(editor);
   useLayoutEffect(() => {
-    if (previousCombining.current === combining) return;
-    previousCombining.current = combining;
+    if (previousEditor.current === editor) return;
+    previousEditor.current = editor;
     const body = content.current;
     if (!body) return;
-    if (combining) body.scrollTop = 0;
+    if (editor !== 'query') body.scrollTop = 0;
     body.querySelector<HTMLButtonElement>('.workflow-events-view button[aria-pressed="true"]')?.focus();
-  }, [combining]);
+  }, [editor]);
   if (!open) return null;
+  // Only switching into or out of a comparison clears the pending saved query selection.
+  const savingComparison = comparing && saved.saving;
   const viewPicker = (
     <div className="workflow-events-controls workflow-events-view">
       <SegmentedControl label="Event result view">
         {(['events', 'summary'] as const).map((mode) => (
           <SegmentedControlButton
             key={mode}
-            selected={!combining && draft.mode === mode}
-            onClick={() => {
-              change('mode', mode);
-              setCombining(false);
-            }}
+            selected={editor === 'query' && draft.mode === mode}
+            disabled={savingComparison}
+            onClick={() => switchView(mode)}
           >
             {mode === 'events' ? 'Events' : 'Summary'}
           </SegmentedControlButton>
         ))}
         {(canCombine || combining) && (
-          <SegmentedControlButton selected={combining} onClick={() => setCombining(true)}>
+          <SegmentedControlButton
+            selected={combining}
+            disabled={savingComparison}
+            onClick={() => switchView('combine')}
+          >
             Combine events
+          </SegmentedControlButton>
+        )}
+        {(capabilities?.canCompareQueries || comparing) && (
+          <SegmentedControlButton selected={comparing} disabled={saved.saving} onClick={() => switchView('compare')}>
+            Combine queries
           </SegmentedControlButton>
         )}
       </SegmentedControl>
@@ -279,6 +317,14 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
                     <p role="status">Combine events is unavailable on this server.</p>
                   </>
                 )
+              ) : comparing ? (
+                <CombineQueriesPanel
+                  controller={comparison}
+                  saved={saved}
+                  viewPicker={viewPicker}
+                  available={capabilities && !!capabilities.canCompareQueries}
+                  canSplitByTime={canSplitByTime}
+                />
               ) : (
                 <>
                   <SavedEventQueries saved={saved} canSave={!draft.timeBucket || !!canSplitByTime} />

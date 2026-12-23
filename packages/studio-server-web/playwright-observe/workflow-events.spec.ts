@@ -4,6 +4,8 @@ import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type { CombineQuery } from '../../studio-server-shared/workflow-events-combine';
 import type { AnalysisLibrary, AnalysisQuery, NamedEntity } from '../../studio-server-shared/workflow-events-analytics';
 import type {
+  SavedEventDefinition,
+  SavedQueryEntry,
   SavedWorkflowEventQueries,
   WorkflowEventVariables,
   WorkflowEventQuery,
@@ -65,7 +67,10 @@ async function chartPngBands(chart: Locator, mark: Locator) {
   }, png.toString('base64'));
 }
 
-async function setup(page: Page, { combine = false, rows = [row], analytics = false } = {}) {
+async function setup(
+  page: Page,
+  { combine = false, rows = [row], analytics = false, savedQueries = [] as SavedQueryEntry[] } = {},
+) {
   await mockDashboardShell(page);
   const queries: WorkflowEventQuery[] = [];
   await page.route('**/api/workflow-events/query', (route) => {
@@ -91,6 +96,7 @@ async function setup(page: Page, { combine = false, rows = [row], analytics = fa
         canBrowse: true,
         canRecord: false,
         canCombine: combine,
+        canCompareQueries: true,
         canAnalyze: analytics,
         canUseVariables: true,
         canSplitByTime: true,
@@ -105,7 +111,7 @@ async function setup(page: Page, { combine = false, rows = [row], analytics = fa
   await page.route('**/api/app-settings/workflow-event-variables', (route) =>
     route.fulfill({ headers: { etag: '"empty"' }, json: { variables: [] } }),
   );
-  let saved: SavedWorkflowEventQueries = { queries: [] };
+  let saved: SavedWorkflowEventQueries = { queries: savedQueries };
   let revision = 0;
   await page.route('**/api/app-settings/workflow-event-queries', (route) => {
     if (route.request().method() === 'PATCH') {
@@ -148,6 +154,7 @@ async function dashboardPreview(
   name: string,
   kind: 'query' | 'report' | 'combine',
   type: 'eventChart' | 'eventTable',
+  timeZone?: string,
 ) {
   const url = process.env.WORKFLOW_EVENTS_TEST_API + '/api/workflow-events/dashboard';
   const response = await page.request.get(url);
@@ -155,7 +162,7 @@ async function dashboardPreview(
   const catalog = (await response.json()) as { id: string; kind: string; name: string }[];
   const selected = catalog.find((item) => item.kind === kind && item.name === name);
   expect(selected).toBeDefined();
-  const preview = await page.request.post(url, { data: { type, saved: { kind, id: selected!.id } } });
+  const preview = await page.request.post(url, { data: { type, saved: { kind, id: selected!.id }, timeZone } });
   await expect(preview).toBeOK();
   return preview.json();
 }
@@ -205,6 +212,12 @@ async function submitQuery(page: Page) {
   const request = page.waitForRequest('**/api/workflow-events/query');
   await page.getByRole('button', { name: 'Run query', exact: true }).click();
   return (await request).postDataJSON() as WorkflowEventQuery | CombineQuery;
+}
+
+async function saveEventQuery(page: Page, name: string) {
+  await page.getByLabel('Query name', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Save query', exact: true }).click();
+  await expect(eventSelectControl(page, 'Saved queries')).toContainText(name);
 }
 
 async function addUserIdCondition(page: Page) {
@@ -2180,9 +2193,7 @@ test('list conditions resize, preserve saved entries while editing and switch ba
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
 
   await list.fill('first,second\n"one,two"\n"line\\nbreak"\n""\n');
-  await modal.getByLabel('Query name', { exact: true }).fill('Excluded text');
-  await modal.getByRole('button', { name: 'Save query', exact: true }).click();
-  await expect(modal.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+  await saveEventQuery(page, 'Excluded text');
   await list.fill('different');
   await chooseEventOption(page, 'Saved queries', 'Excluded text');
   await expect(list).toHaveValue('first\nsecond\n"one,two"\n"line\\nbreak"\n""');
@@ -2258,7 +2269,9 @@ test('a refreshed saved query cannot overwrite or delete another session’s cha
     if (route.request().method() === 'PATCH') {
       writes++;
       if (writes === 2) {
-        saved.queries[0]!.definition.query.eventName = 'remote';
+        const { definition } = saved.queries[0]!;
+        if (!('query' in definition)) throw new Error('Expected an event query.');
+        definition.query.eventName = 'remote';
         return route.fulfill({ status: 409, json: { error: 'Conflict' } });
       }
       saved = route.request().postDataJSON();
@@ -2266,8 +2279,7 @@ test('a refreshed saved query cannot overwrite or delete another session’s cha
     return route.fulfill({ headers: { etag: '"v' + writes + '"' }, json: saved });
   });
   await open(page);
-  await page.getByLabel('Query name', { exact: true }).fill('Score');
-  await page.getByRole('button', { name: 'Save query', exact: true }).click();
+  await saveEventQuery(page, 'Score');
   const name = page.getByLabel('Event name', { exact: true });
   await name.fill('local');
   const update = page.getByRole('button', { name: 'Update query' });
@@ -2557,9 +2569,7 @@ test(
 test('event details follow sorted rows and a moved column keeps its sort until a new query runs', async ({ page }) => {
   await setup(page, { rows: [row, { ...row, eventId: 'another', eventName: 'a' }] });
   await open(page);
-  await page.getByLabel('Query name', { exact: true }).fill('Sorted events');
-  await page.getByRole('button', { name: 'Save query', exact: true }).click();
-  await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+  await saveEventQuery(page, 'Sorted events');
   await submitQuery(page);
   await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
   const table = page.getByRole('table');
@@ -2635,12 +2645,9 @@ test('saved queries restore unused fields and column order after draft changes a
   await expect(headers).toHaveText(order);
 });
 
-async function openSavedQuery(page: Page, definition: SavedWorkflowEventQueries['queries'][number]['definition']) {
-  const queries = await setup(page);
+async function openSavedQuery(page: Page, definition: SavedEventDefinition) {
   const saved = { id: '12345678-1234-4234-8234-123456789abc', name: 'Saved example', definition };
-  await page.route('**/api/app-settings/workflow-event-queries', (route) =>
-    route.fulfill({ headers: { etag: '"saved"' }, json: { queries: [saved] } }),
-  );
+  const queries = await setup(page, { savedQueries: [saved] });
   await open(page);
   await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
   await chooseEventOption(page, 'Saved queries', saved.name);
@@ -2955,9 +2962,7 @@ test(
     await submitQuery(page);
     await expect(page.getByRole('cell', { name: '5', exact: true })).toBeVisible();
     const queryName = 'Filtered projects';
-    await page.getByLabel('Query name', { exact: true }).fill(queryName);
-    await page.getByRole('button', { name: 'Save query', exact: true }).click();
-    await expect(page.getByText('Saved queries updated.')).toBeVisible();
+    await saveEventQuery(page, queryName);
     const preview = () => dashboardPreview(page, queryName, 'query', 'eventTable');
     const before = await preview();
     expect(before.table.cells[0][1]).toBe('5');
@@ -3020,6 +3025,155 @@ test('value operators follow the distinct field type and preserve literal commas
   await expect(page.getByRole('cell', { name: '1', exact: true })).toBeVisible();
 });
 
+test('a comparison draft can recover from a duplicate name and a deleted source', async ({ page }) => {
+  const savedQueries = ['All', 'Purchases', 'Visits'].map(
+    (name, i): SavedQueryEntry => ({
+      id: `12345678-1234-4234-8234-123456789ab${i}`,
+      name,
+      definition: {
+        query: { mode: 'summary', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', eventName: name },
+        source: '',
+        projectId: '',
+        columns: [],
+        fieldTypes: [],
+      },
+    }),
+  );
+  await setup(page, { savedQueries });
+  await open(page);
+  await chooseEventOption(page, 'Saved queries', 'Purchases');
+  const compare = page.getByRole('button', { name: 'Combine queries', exact: true });
+  await compare.click();
+  await chooseEventOption(page, 'Saved summary 2', 'All');
+  const alias = page.getByLabel('Display name 2');
+  const run = page.getByRole('button', { name: 'Run query' });
+  await alias.fill(' purchases ');
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/unique series names/)).toBeVisible();
+  await alias.fill('Total');
+  await expect(run).toBeEnabled();
+
+  await chooseEventOption(page, 'Saved queries', 'All');
+  await page.getByRole('button', { name: 'Delete saved query' }).click();
+  await expect(eventSelectControl(page, 'Saved queries')).toContainText('Unsaved query');
+  await compare.click();
+  await expect(eventSelectControl(page, 'Saved summary 1')).toContainText('Purchases');
+  await expect(alias).toHaveValue('Total');
+  await page.getByLabel('Query name', { exact: true }).fill('Comparison');
+  const actions = [
+    run,
+    page.getByRole('button', { name: 'Save query', exact: true }),
+    page.getByRole('button', { name: 'Download CSV' }),
+  ];
+  for (const action of actions) await expect(action).toBeDisabled();
+  await chooseEventOption(page, 'Saved summary 2', 'Visits');
+  for (const action of actions) await expect(action).toBeEnabled();
+});
+
+test(
+  'Combine queries compares all and first-time players over the same days in the explorer, CSV and dashboards',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    await setupManaged(
+      page,
+      'workflow-events/capabilities',
+      'workflow-events/query',
+      'app-settings/workflow-event-queries',
+    );
+    await page.addInitScript(() => localStorage.setItem('rivet.workflow-events.timeZone', 'UTC'));
+    await open(page);
+    await page.getByLabel('Event name', { exact: true }).fill('daily_players');
+    await page.getByLabel('Data field path', { exact: true }).fill('user_id');
+    await page.getByRole('button', { name: 'Add field', exact: true }).click();
+    await page.getByRole('button', { name: 'Summary', exact: true }).click();
+    await saveEventQuery(page, 'Play events');
+    await chooseEventOption(page, 'Saved queries', 'Unsaved query');
+    await chooseEventOption(page, 'Metric', 'Count distinct values');
+    await chooseEventOption(page, 'Distinct field', 'Data: user_id');
+    await saveEventQuery(page, 'Unique players');
+    await chooseEventOption(page, 'Saved queries', 'Unsaved query');
+    await page
+      .getByRole('region', { name: 'Value conditions' })
+      .getByRole('button', { name: '+ Rule', exact: true })
+      .click();
+    await chooseLast(page, 1, 'weeks');
+    await saveEventQuery(page, 'First visits');
+    await page.getByRole('button', { name: 'Combine queries', exact: true }).click();
+    await expect(eventSelectControl(page, 'Saved summary 1')).toContainText('First visits');
+    await expect(page.getByLabel('Period length')).toHaveValue('1');
+    await expect(eventSelectControl(page, 'Period unit')).toHaveText('week');
+    const run = page.getByRole('button', { name: 'Run query', exact: true });
+    await expect(run).toBeDisabled();
+    await chooseEventOption(page, 'Saved summary 2', 'Unique players');
+    await page.getByLabel('Display name 1').fill('New');
+    await page.getByRole('button', { name: 'Exact dates' }).click();
+    await page.getByLabel('From (UTC)').fill('2026-12-02T00:00');
+    await page.getByLabel('To (exclusive, UTC)').fill('2026-12-05T00:00');
+    await saveEventQuery(page, 'Daily audience');
+    await open(page);
+    await chooseEventOption(page, 'Saved queries', 'Daily audience');
+    await expect(page.getByLabel('Display name 1')).toHaveValue('New');
+    await run.click();
+    // Player 1 appeared before the range. Player 2 appeared twice on their first day.
+    const cells = [
+      ['2026-12-02', '1', '2'],
+      ['2026-12-03', '2', '3'],
+      ['2026-12-04', '0', '0'],
+    ];
+    const headers = ['Day (UTC)', 'New', 'Unique players'];
+    await expect(page.getByRole('columnheader')).toHaveText(headers);
+    await expect(page.getByRole('cell')).toHaveText(cells.flat());
+    await page.getByRole('button', { name: 'Chart', exact: true }).click();
+    const chart = page.getByRole('region', { name: 'Result chart' });
+    await expect(chart.locator('.chart-value-label')).toHaveText([1, 2].flatMap((i) => cells.map((row) => row[i]!)));
+    // Each populated day must have two visible bars side by side in query order.
+    const bars = await chart.locator('.recharts-bar-rectangles').evaluateAll((groups) =>
+      groups.map((group) =>
+        Array.from(group.querySelectorAll('path'), (path) => {
+          const { left, right } = path.getBoundingClientRect();
+          return { left, right };
+        }),
+      ),
+    );
+    expect(bars).toHaveLength(2);
+    let previousRight = 0;
+    for (const day of [0, 1]) {
+      for (const series of bars) {
+        const { left, right } = series[day]!;
+        expect(left).toBeGreaterThanOrEqual(previousRight);
+        expect(right).toBeGreaterThan(left);
+        previousRight = right;
+      }
+    }
+    const table = await dashboardPreview(page, 'Daily audience', 'query', 'eventTable', 'UTC');
+    expect(table.table).toMatchObject({ headers, cells });
+
+    // CSV uses the draft. The chart keeps its last run until refreshed.
+    const warning = page.getByText('Showing the previous result.', { exact: false });
+    await chooseEventOption(page, 'Split by time', 'No split');
+    await expect(warning).toBeVisible();
+    await chooseEventOption(page, 'Split by time', 'Day');
+    await expect(warning).toHaveCount(0);
+    await chart.getByRole('button', { name: 'Remove Unique players' }).click();
+    await page.getByLabel('Display name 2').fill('Total');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download CSV' }).click();
+    expect(await csvRows(await download)).toEqual([['Day (UTC)', 'New', 'Total'], ...cells]);
+    await expect(warning).toBeVisible();
+    await run.click();
+    await expect(chart.getByRole('button', { name: 'Remove Total' })).toBeVisible();
+    await chart.getByRole('button', { name: 'Lines', exact: true }).click();
+    await expect(chart.locator('.recharts-line-curve')).toHaveCount(2);
+
+    // Unsplit totals must recompute distinct values across the entire range.
+    await page.getByRole('button', { name: '+ Add query', exact: true }).click();
+    await chooseEventOption(page, 'Saved summary 3', 'Play events');
+    await chooseEventOption(page, 'Split by time', 'No split');
+    await run.click();
+    await expect(page.getByRole('cell')).toHaveText(['3', '4', '6']);
+  },
+);
+
 test(
   'named event queries persist across reload, restore without running, update and delete',
   { tag: '@managed-workflow-events' },
@@ -3042,9 +3196,7 @@ test(
     await panel.locator('textarea').fill('123, 456');
     await chooseLast(page, 3, 'weeks');
     await chooseEventOption(page, 'Split by time', 'Day');
-    await page.getByLabel('Query name', { exact: true }).fill('Users by workflow');
-    await page.getByRole('button', { name: 'Save query', exact: true }).click();
-    await expect(page.getByText('Saved queries updated.', { exact: true })).toBeVisible();
+    await saveEventQuery(page, 'Users by workflow');
     const preview = await dashboardPreview(page, 'Users by workflow', 'query', 'eventChart');
     expect(preview.chart.metric).toBe('Distinct · Data: user_id');
     expect(preview.chart.bucket.unit).toBe('day');
@@ -3069,8 +3221,11 @@ test(
     await page.getByRole('button', { name: 'Update query', exact: true }).click();
     await expect(eventSelectControl(page, 'Saved queries')).toContainText('Updated query');
     await page.getByRole('button', { name: 'Delete saved query', exact: true }).click();
+    await expect(eventSelectControl(page, 'Saved queries')).toContainText('Unsaved query');
     await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
-    await expect(page.locator('.workflow-event-select__option')).toHaveCount(1);
+    const menu = page.locator('.workflow-event-select__menu');
+    await expect(menu.getByText('Unsaved query', { exact: true })).toBeVisible();
+    await expect(menu.getByText(/^(Users by workflow|Updated query)$/)).toHaveCount(0);
     await page.getByRole('combobox', { name: 'Saved queries', exact: true }).press('Escape');
     await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
   },
@@ -3115,9 +3270,7 @@ test(
     await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
     await chooseLast(page, 48, 'hours');
     await chooseEventOption(page, 'Split by time', 'Hour');
-    await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
-    await modal.getByRole('button', { name: 'Save query', exact: true }).click();
-    await expect(modal.getByText('Saved queries updated.')).toBeVisible();
+    await saveEventQuery(page, 'Combined browser fixture');
     const preview = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventChart');
     expect(preview.chart.points.reduce((total: number, p: { value: number }) => total + p.value, 0)).toBe(61);
     await modal.getByRole('button', { name: 'Exact dates' }).click();
@@ -3570,6 +3723,8 @@ for (const view of ['Combine events', 'Entity analytics'])
     const results = page.locator('.workflow-events-results');
     await denySaveAfter(page, 'queries', async () => {
       if (view === 'Combine events') {
+        // Only Combine queries would clear the selection owned by the pending save.
+        await expect(page.getByRole('button', { name: 'Combine queries', exact: true })).toBeDisabled();
         await startCombine(page);
         await page.route('**/api/workflow-events/query', (route) => route.fulfill({ json: combined('Fresh') }));
         await submitQuery(page);

@@ -7,7 +7,10 @@ import {
 import { z } from 'zod';
 import { createResponseError, parseJsonResponse } from './apiRequest';
 import {
+  maxSummaryGroups,
   needsOutcomeView,
+  type EventComparison,
+  type EventComparisonResult,
   scalarTypes,
   isWorkflowEventPathSegment,
   type WorkflowEventQuery,
@@ -52,7 +55,7 @@ const schemas = {
           count,
         }),
       )
-      .max(500),
+      .max(maxSummaryGroups),
     nextCursor: z.string().max(4096).nullable(),
     truncated: z.boolean(),
     excludedCount: count.optional(),
@@ -78,6 +81,7 @@ const schemas = {
     canRecord: z.boolean(),
     canBrowse: z.boolean(),
     canCombine: z.boolean().optional(),
+    canCompareQueries: z.boolean().optional(),
     canAnalyze: z.boolean().optional(),
     canUseVariables: z.boolean().optional(),
     canSplitByTime: z.boolean().optional(),
@@ -158,6 +162,34 @@ async function eventRequest(path: string, body: unknown, signal: AbortSignal) {
   });
   return { data: await parseJsonResponse<unknown>(response), response };
 }
+
+export async function requestEventComparison(q: EventComparison, signal: AbortSignal): Promise<EventComparisonResult> {
+  const { data, response } = await eventRequest('query', q, signal);
+  const parsed = z
+    .strictObject({
+      labels: z.array(z.string().min(1).max(100)).length(q.series.length),
+      rows: z
+        .array(
+          z.strictObject({
+            bucketStart: q.timeBucket ? timestamp : z.never().optional(),
+            counts: z.array(count).length(q.series.length),
+          }),
+        )
+        .min(1)
+        .max(q.timeBucket ? maxSummaryGroups : 1),
+      excluded: z.boolean(),
+    })
+    .safeParse(data);
+  if (
+    !parsed.success ||
+    parsed.data.rows.some(
+      (row, i, rows) => i > 0 && Date.parse(row.bucketStart!) <= Date.parse(rows[i - 1]!.bucketStart!),
+    )
+  )
+    throw createResponseError(response.status, 'The server returned an invalid query comparison.');
+  return parsed.data;
+}
+
 const scalar = z.union([
   z
     .number()

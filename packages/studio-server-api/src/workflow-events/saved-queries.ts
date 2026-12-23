@@ -5,7 +5,11 @@ import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   eventMetadataType,
   eventValueType,
+  resolveComparisonSeries,
+  maxComparisonSeries,
   visitQueryComparisons,
+  type EventComparison,
+  type SavedWorkflowEventQuery,
   type SavedWorkflowEventQueries,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
@@ -14,11 +18,38 @@ import { badRequest, createHttpError } from '../utils/httpError.js';
 import { savedVariableDependencies } from './variables.js';
 import {
   typedFieldSchema,
+  checkEventRange,
+  EventQueryError,
+  eventBucketSchema,
   eventFieldSchema,
   parseEventQueryDefinition,
+  portableString,
   savedLookback,
   scopeEventQuery,
 } from './query-definition.js';
+
+const comparisonSchema = z.strictObject({
+  mode: z.literal('compare'),
+  from: z.string().datetime({ offset: true }),
+  to: z.string().datetime({ offset: true }),
+  timeBucket: eventBucketSchema,
+  series: z
+    .array(
+      z.strictObject({
+        queryId: z.string().uuid(),
+        label: z.string().trim().min(1).max(100).refine(portableString).optional(),
+      }),
+    )
+    .min(2)
+    .max(maxComparisonSeries),
+});
+
+export function parseComparison(input: unknown): EventComparison {
+  const parsed = comparisonSchema.safeParse(input);
+  if (!parsed.success) throw new EventQueryError(`Choose 2–${maxComparisonSeries} saved summaries and a valid period.`);
+  checkEventRange(parsed.data);
+  return parsed.data;
+}
 
 const collectionSchema = z.strictObject({
   queries: z
@@ -27,20 +58,35 @@ const collectionSchema = z.strictObject({
         id: z.string().uuid(),
         name: z.string().trim().min(1).max(100),
         last: savedLookback,
-        definition: z.strictObject({
-          query: z.unknown(),
-          source: z.string().max(256),
-          projectId: z.string().max(256),
-          columns: z.array(z.union([z.enum(WORKFLOW_EVENT_DEFAULT_COLUMNS), eventFieldSchema])).max(1024),
-          fieldTypes: z.array(typedFieldSchema).max(1024),
-        }),
+        definition: z.union([
+          comparisonSchema,
+          z.strictObject({
+            query: z.unknown(),
+            source: z.string().max(256),
+            projectId: z.string().max(256),
+            columns: z.array(z.union([z.enum(WORKFLOW_EVENT_DEFAULT_COLUMNS), eventFieldSchema])).max(1024),
+            fieldTypes: z.array(typedFieldSchema).max(1024),
+          }),
+        ]),
       }),
     )
     .max(50),
 });
 
-export function executableSavedQuery(definition: SavedWorkflowEventQueries['queries'][number]['definition']) {
+export function executableSavedQuery(definition: SavedWorkflowEventQuery['definition']) {
   return scopeEventQuery(definition.query, definition);
+}
+
+export function comparisonSources(
+  { from, to, timeBucket, series }: EventComparison,
+  queries: SavedWorkflowEventQueries['queries'],
+) {
+  const sources = resolveComparisonSeries(series, queries);
+  if (typeof sources === 'string') throw new EventQueryError(sources);
+  return sources.map(({ label, definition }) => ({
+    label,
+    query: { ...executableSavedQuery(definition), from, to, timeBucket },
+  }));
 }
 
 function parseCollection(input: unknown): SavedWorkflowEventQueries {
@@ -52,6 +98,10 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     if (ids.has(item.id) || names.has(item.name.toLowerCase())) throw new Error('Saved query names must be unique.');
     ids.add(item.id);
     names.add(item.name.toLowerCase());
+    if ('series' in item.definition) {
+      checkEventRange(item.definition);
+      return { ...item, definition: item.definition };
+    }
     const query = parseEventQueryDefinition(item.definition.query);
     const columns = item.definition.columns.map((column) => JSON.stringify(column));
     if (new Set(columns).size !== columns.length) throw new Error('Duplicate saved columns.');
@@ -83,6 +133,12 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     });
     return { ...item, definition: { ...item.definition, query } };
   });
+  // Check the complete proposed collection so forward references and renames work.
+  for (const { name, definition } of queries) {
+    if (!('series' in definition)) continue;
+    const sources = resolveComparisonSeries(definition.series, queries, `“${name}”`);
+    if (typeof sources === 'string') throw new EventQueryError(sources);
+  }
   return { queries };
 }
 
@@ -133,6 +189,8 @@ export async function writeSavedWorkflowEventQueries(
   } catch (error) {
     throw badRequest(error instanceof z.ZodError ? 'Invalid saved query definition.' : (error as Error).message);
   }
-  const dependencies = await savedVariableDependencies(collection.queries.map(({ definition }) => definition.query));
+  const dependencies = await savedVariableDependencies(
+    collection.queries.flatMap(({ definition }) => ('query' in definition ? [definition.query] : [])),
+  );
   return (await savedWorkflowEventQueriesRepository.update(() => collection, expectedRevision, dependencies)).value;
 }

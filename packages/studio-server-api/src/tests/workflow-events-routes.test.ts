@@ -130,7 +130,7 @@ test('event reads accept historical and future date filters and return empty mat
   }
 });
 
-test('an unqualified release rejects Combine queries, discovery and dashboard previews before opening storage', async () => {
+test('an unqualified release rejects Combine events reads, discovery and previews before opening storage', async () => {
   let storeReads = 0;
   const server = await listenEventApi(
     createWorkflowEventsRouter(() => {

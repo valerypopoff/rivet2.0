@@ -1680,15 +1680,17 @@ test('a published dashboard binds dates to the selected output and protects save
       timeBucket: { unit: 'day', timeZone: 'UTC' },
       ...period,
     };
+    const visitDefinition = (query: WorkflowEventQuery) => ({
+      query,
+      columns: [visible, { kind: 'data', path: ['optional'] }, 'time'],
+      fieldTypes: [],
+      projectId: 'game',
+      source: 'published-endpoint',
+    });
     const writeVisits = async (query: WorkflowEventQuery | null) => {
-      const definition = {
-        query,
-        columns: [visible, { kind: 'data', path: ['optional'] }, 'time'],
-        fieldTypes: [],
-        projectId: 'game',
-        source: 'published-endpoint',
-      };
-      const queries = query ? [{ id: saved.id, name: 'Visits', last: { unit: 'days', amount: 2 }, definition }] : [];
+      const queries = query
+        ? [{ id: saved.id, name: 'Visits', last: { unit: 'days', amount: 2 }, definition: visitDefinition(query) }]
+        : [];
       await writeSavedWorkflowEventQueries({ queries }, (await savedWorkflowEventQueriesRepository.read()).revision);
     };
     await writeVisits(visits);
@@ -1714,8 +1716,8 @@ test('a published dashboard binds dates to the selected output and protects save
     const server = await startServer('combined');
     const pool = new Pool({ connectionString: fixtureStorage.databaseConnectionString });
     try {
-      // Only the first Blue user returned. The other two visited a different
-      // project or source on day one, so dropping either filter changes the count.
+      // Only the first Blue user returned. Users 2 and 3 visited other scopes on day one.
+      // Users 4 and 5 never entered this scope, so either missing filter inflates the local-day total.
       await pool.query(
         `INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
         SELECT gen_random_uuid(), start_at::timestamptz + n*interval '2 minutes',
@@ -1725,7 +1727,8 @@ test('a published dashboard binds dates to the selected output and protects save
                      ('game','published-endpoint','Blue',3,'2026-09-02T01:00Z',1),
                      ('other','published-endpoint','Red',2,'2026-09-01T23:58Z',1),
                      ('game','editor-server','Green',3,'2026-09-01T23:58Z',1),
-                     ('other','editor-server',NULL,3,'2026-09-01T23:58Z',1)) fixture(proj,src,label,visitor,start_at,copies)
+                     ('other','published-endpoint',NULL,4,'2026-09-01T23:58Z',1),
+                     ('game','editor-server',NULL,5,'2026-09-01T23:58Z',1)) fixture(proj,src,label,visitor,start_at,copies)
         CROSS JOIN LATERAL generate_series(0,copies-1) n`,
         [eventName],
       );
@@ -1754,6 +1757,7 @@ test('a published dashboard binds dates to the selected output and protects save
         { timeBucket: { unit: 'week', timeZone: 'UTC' } },
         { period: { ...period, to: period.from } },
         { distinctHistory: { kind: 'first' } },
+        { series: [{ queryId: saved.id }] },
         { filter: {} },
         { columns: ['user'] },
         { cursor: 'page', componentId: 'trend' },
@@ -1863,6 +1867,45 @@ test('a published dashboard binds dates to the selected output and protects save
       assert.deepEqual(newDay.table.headers, partial.table.headers);
       await includeUsers(['secret-id-2', 'secret-id-3']);
       await checkUtcTrend('Distinct · Data: user', 0, 3);
+      // Reuse the same two published cards. The server resolves both sources
+      // and applies the viewer's range to the comparison in a single read.
+      const { revision, value } = await savedWorkflowEventQueriesRepository.read();
+      const filtered = { ...value.queries[0]!, id: randomUUID(), name: 'Selected' };
+      const all = { id: randomUUID(), name: 'All', definition: visitDefinition(distinct) };
+      const comparison = {
+        id: saved.id,
+        name: 'Audience',
+        definition: {
+          ...period,
+          mode: 'compare',
+          timeBucket: visits.timeBucket,
+          series: [{ queryId: all.id }, { queryId: filtered.id, label: 'Included' }],
+        },
+      };
+      await writeSavedWorkflowEventQueries({ queries: [comparison, all, filtered] }, revision);
+      // A viewer can shorten an oversized range. Never deliver just the first 500 days.
+      assert.equal((await post({ period: { ...period, from: '2024-01-01T00:00:00Z' } })).status, 400);
+      // One local day spans both UTC dates. Changing the list affects only the second series.
+      const day = { timeZone, period: { from: '2026-09-01T20:00:00Z', to: '2026-09-02T20:00:00Z' } };
+      const audience = await read(day);
+      assert.deepEqual(audience.table.headers, ['Day (Asia/Tbilisi)', 'All', 'Included']);
+      assert.deepEqual(audience.table.cells, [['2026-09-02', '3', '2']]);
+      await includeUsers(['secret-id-2', 'secret-id-4', 'secret-id-5']);
+      const comparisonGraph = await read({ componentId: 'trend', ...day });
+      const chart: EventChart = comparisonGraph.chart;
+      assert.equal(chart.orderedSeries, true);
+      assert.deepEqual(chart.bucket, { unit: 'day', timeZone });
+      assert.deepEqual(
+        chart.points.map(({ label, value }) => [label, value]),
+        [
+          ['All', 3],
+          ['Included', 1],
+        ],
+      );
+      for (const result of [audience, comparisonGraph]) {
+        const json = JSON.stringify(result);
+        for (const hidden of [all.id, filtered.id, variableId, eventName]) assert.ok(!json.includes(hidden));
+      }
       await writeVisits(null);
       assert.equal((await post({})).status, 404);
     } finally {

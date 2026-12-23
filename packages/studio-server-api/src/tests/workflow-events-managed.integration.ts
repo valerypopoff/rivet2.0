@@ -653,6 +653,10 @@ try {
   );
   if (process.argv.includes('--browser')) {
     await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+      SELECT gen_random_uuid(), '2026-12-01 09:00Z'::timestamptz + d*interval '24 hours', 'daily_players',
+        gen_random_uuid()::text, 'published-endpoint','game','game','{}',jsonb_build_object('user_id',id)
+      FROM (VALUES (0,1),(1,1),(1,2),(1,2),(2,2),(2,3),(2,4)) visits(d,id)`);
+    await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
       SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+s*interval '1 second','continuation',gen_random_uuid()::text,'published-endpoint','game','game','{}',
         jsonb_build_object('story',jsonb_build_object('id','A'),'thread',jsonb_build_object('id',id,'currentScene',scene))
       FROM (VALUES (1,0,1),(1,10,3),(1,30,2),(2,3,1),(2,63,5)) turns(id,s,scene)`);
@@ -690,6 +694,7 @@ try {
         code === 0 ? resolve() : reject(new Error(`Workflow events browser exit ${code}`)),
       );
     });
+    await admin.query("DELETE FROM workflow_events WHERE event_name='daily_players'");
   }
   assert.equal((await settingsBackend.read('workflow events'))?.value.enabled, true);
 

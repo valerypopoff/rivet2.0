@@ -11,6 +11,7 @@ import {
 import {
   analysisChart,
   combineChart,
+  comparisonChart,
   eventChartQuery,
   defaultEventChartGroup,
   supportedChartValues,
@@ -23,6 +24,8 @@ import {
   analysisTable,
   bucketSortKeys,
   combineTableOrder,
+  comparisonExclusionWarning,
+  comparisonTable,
   eventTimeView,
   eventViewQuery,
   newestFirstOrder,
@@ -39,7 +42,7 @@ import { analysisRepository } from './analytics-settings.js';
 import { getSavedCombineRepository } from './combine-settings.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
 import { eventTimeZoneSchema, savedLookback } from './query-definition.js';
-import { executableSavedQuery, readSavedWorkflowEventQueries } from './saved-queries.js';
+import { comparisonSources, executableSavedQuery, readSavedWorkflowEventQueries } from './saved-queries.js';
 import type { WorkflowEventStore } from './store.js';
 
 const instant = z.string().max(64).datetime({ offset: true });
@@ -165,7 +168,7 @@ function requireItem<T>(item: T | undefined): T {
 
 export async function readDashboard(
   { type, saved, period, cursor, timeZone = '' }: Selection,
-  store: Pick<WorkflowEventStore, 'query' | 'analyze' | 'combine'>,
+  store: Pick<WorkflowEventStore, 'query' | 'analyze' | 'combine' | 'compare'>,
   signal: AbortSignal,
   verifyAvailable: () => void,
 ): Promise<EventViewResult> {
@@ -222,7 +225,19 @@ export async function readDashboard(
     );
     return { ...base, table };
   }
-  const item = requireItem((await readSavedWorkflowEventQueries()).queries.find((r) => r.id === saved.id));
+  const { queries } = await readSavedWorkflowEventQueries();
+  const item = requireItem(queries.find((r) => r.id === saved.id));
+  if ('series' in item.definition) {
+    if (cursor) throw createHttpError(400, 'Invalid dashboard page.');
+    const dates = periodFor(item.definition, item.last, period);
+    const comparison = eventViewQuery({ ...item.definition, ...dates.range }, timeZone);
+    const result = await store.compare(comparisonSources(comparison, queries), signal, verifyAvailable);
+    const warning = result.excluded ? comparisonExclusionWarning : undefined;
+    const base = { name: item.name, ...dates, warning };
+    return graph
+      ? { ...base, chart: projectChart(comparisonChart(result, comparison.timeBucket)) }
+      : { ...base, table: comparisonTable(result, comparison.timeBucket) };
+  }
   const base = { name: item.name, ...periodFor(item.definition.query, item.last, period) };
   const query = eventViewQuery({ ...executableSavedQuery(item.definition), ...base.range }, timeZone);
   const { columns } = item.definition;

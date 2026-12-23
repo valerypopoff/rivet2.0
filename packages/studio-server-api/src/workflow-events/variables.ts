@@ -55,9 +55,11 @@ export const eventVariablesRepository = new VersionedSettingsRepository<Workflow
 });
 
 // Resolve only fresh parser output, never the shared saved definition.
-export async function bindEventVariables(query: EventQueryDefinition) {
-  const rules = variableRules(query);
-  if (rules.length) checkVariableReferences(rules, (await eventVariablesRepository.read()).value, { bind: true });
+export async function bindEventVariables(...queries: EventQueryDefinition[]) {
+  const groups = queries.map(variableRules).filter((rules) => rules.length);
+  if (!groups.length) return;
+  const { value } = await eventVariablesRepository.read();
+  for (const rules of groups) checkVariableReferences(rules, value, { bind: true });
 }
 
 export async function savedVariableDependencies(queries: EventQueryDefinition[]) {

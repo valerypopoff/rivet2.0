@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  maxSummaryGroups,
   outcomeFilter,
   needsOutcomeView,
   type WorkflowEventField,
@@ -126,6 +127,8 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
   // The small aggregate result is reused for exclusions; distinct aggregation
   // runs once, not again for a grand-total grouping set. This is one snapshot.
   const grouped = `SELECT ${aliases.join(',')},invalid_group,${metric} AS count,${excluded} AS excluded FROM (${population}) AS selected GROUP BY ${aliases.join(',')},invalid_group`;
+  // Read one extra group to detect truncation. Grouped results also include a totals row.
+  const groupLimit = maxSummaryGroups + 1;
   if (time && !groupFields.length) {
     return {
       values,
@@ -134,7 +137,7 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
         SELECT ${utcTimeSql('period_start')} AS "bucketStart", COALESCE(count,0)::text AS count,
           (SELECT COALESCE(SUM(excluded),0)::text FROM grouped) AS excluded
         FROM (${time.series(from, to)}) periods FULL JOIN grouped USING (period_start)
-        ORDER BY period_start LIMIT 501`,
+        ORDER BY period_start LIMIT ${groupLimit}`,
     };
   }
   const display = fieldAliases.map(
@@ -148,6 +151,6 @@ export function compileEventQuery(q: WorkflowEventQuery, outcomeSnapshot?: Outco
     text: `WITH grouped AS (${grouped}) SELECT * FROM (
       SELECT ${display.join(',')},count::text,'0'::text AS excluded,FALSE AS total FROM grouped WHERE NOT invalid_group
       UNION ALL SELECT ${aliases.map(() => 'NULL').join(',')},'0',COALESCE(SUM(excluded),0)::text,TRUE FROM grouped
-    ) AS result ORDER BY total DESC,${order.join(',')} LIMIT 502`,
+    ) AS result ORDER BY total DESC,${order.join(',')} LIMIT ${groupLimit + 1}`,
   };
 }
