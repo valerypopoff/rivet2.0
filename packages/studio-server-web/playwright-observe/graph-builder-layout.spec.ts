@@ -21,17 +21,37 @@ test('Generated graphs fit the editor without overlaps or excessive blocked wire
   page: scaled,
 }) => {
   test.setTimeout(300000);
+  const baselines = new Map<
+    string,
+    {
+      overlaps: string[];
+      obstructions: string[];
+      backward: string[];
+      positions: Map<string, { x: number; y: number }>;
+      fit: number;
+    }
+  >();
   let total = 0,
     blocked = 0;
   const projects = sampleSet
     ? readdirSync(dir)
         .filter((file) => /^[a-z0-9-]+\.rivet-project$/.test(file))
         .map((file) => file.split('.')[0]!)
-        .sort()
+        .sort((a, b) => a.replace(/-before$/, '-0').localeCompare(b.replace(/-before$/, '-0')))
     : ['bracket', 'rights', 'voucher'].flatMap((task) => [1, 2, 3].map((trial) => task + '-' + trial));
   expect(projects.length).toBeGreaterThan(0);
   for (const key of projects) {
+    const pair = /^(edit-.+-\d+)-(before|after)$/.exec(key);
+    const before = pair?.[2] === 'before';
+    if (pair) expect(projects).toContain(pair[1] + (before ? '-after' : '-before'));
     const [project] = deserializeProject(readFileSync(dir + '/' + key + '.rivet-project', 'utf8'));
+    if (pair && !before) {
+      const prefix = pair[1] + '/';
+      for (const identity of baselines.keys()) {
+        if (identity.startsWith(prefix))
+          expect(Object.keys(project.graphs), key).toContain(identity.slice(prefix.length));
+      }
+    }
     const graphs = Object.values(project.graphs).sort(
       (a, b) => Number(b.metadata?.id === 'main') - Number(a.metadata?.id === 'main'),
     );
@@ -40,13 +60,23 @@ test('Generated graphs fit the editor without overlaps or excessive blocked wire
       const page = await context.newPage();
       try {
         const tag = key + '-g' + index;
+        const identity = pair?.[1] + '/' + g.metadata!.id;
+        const original = pair && !before ? baselines.get(identity) : undefined;
+        if (!g.nodes.length) {
+          expect(g.connections, tag).toHaveLength(0);
+          console.log(tag, 'empty canvas');
+          continue;
+        }
         const box = {
           left: Math.min(...g.nodes.map((n) => n.visualData.x)),
           top: Math.min(...g.nodes.map((n) => n.visualData.y)),
           right: Math.max(...g.nodes.map((n) => n.visualData.x + (n.visualData.width ?? 340))),
           bottom: Math.max(...g.nodes.map((n) => n.visualData.y)),
         };
-        const zoom = 0.82;
+        // Stay above the editor's detailed-card threshold on large editing
+        // fixtures. Creation keeps the original viewport and fit gates.
+        const zoom = pair ? Math.min(0.82, 11800 / (box.right - box.left), 11400 / (box.bottom - box.top)) : 0.82;
+        expect(zoom, tag + ' exceeds the full-detail inspection viewport').toBeGreaterThanOrEqual(0.4);
         const width = Math.ceil((box.right - box.left) * zoom) + 950,
           height = Math.ceil((box.bottom - box.top) * zoom) + 920;
         expect(width).toBeLessThan(13000);
@@ -100,7 +130,7 @@ test('Generated graphs fit the editor without overlaps or excessive blocked wire
             (el) => {
               const { x, y, width: w, height: h } = el.getBoundingClientRect();
               return {
-                id: el.dataset.nodeid,
+                id: el.dataset.nodeid!,
                 x,
                 y,
                 w,
@@ -155,35 +185,78 @@ test('Generated graphs fit the editor without overlaps or excessive blocked wire
               Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x),
               Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y),
             );
-            if (overlap > 1) overlaps.push(a.id + ' and ' + b.id);
+            if (overlap > 1) overlaps.push(JSON.stringify([a.id, b.id].sort()));
           }
-        expect(overlaps, tag).toEqual([]);
-        // A bend is two consecutive SVG paths. Rejoin them before counting.
-        const lines: number[][][] = [];
-        for (const { pts } of geo.wires) {
-          const prior = lines.at(-1);
-          const last = prior?.at(-1);
-          if (last && last[0] === pts[0]![0] && last[1] === pts[0]![1]) prior!.push(...pts.slice(1));
-          else lines.push(pts);
-        }
-        expect(lines).toHaveLength(g.connections.length);
-        const hits = lines.filter((points) =>
-          geo.boxes.some((b) => {
+        if (!before)
+          expect
+            .soft(
+              overlaps.filter((ids) => !original?.overlaps.includes(ids)),
+              tag + ' new overlaps',
+            )
+            .toEqual([]);
+        // WireLayer renders connections in order, with one path per segment.
+        // Use the stored bend to split paths even when unrelated ports coincide.
+        let segment = 0;
+        const obstructions: string[] = [],
+          backward: string[] = [];
+        const hits = g.connections.filter((wire) => {
+          const first = geo.wires[segment++]!.pts;
+          const second = wire.bendPoint ? geo.wires[segment++]!.pts : undefined;
+          const points = second ? [...first, ...second.slice(1)] : first;
+          const key = JSON.stringify([wire.outputNodeId, wire.outputId, wire.inputNodeId, wire.inputId]);
+          if (first[0]![0]! >= first.at(-1)![0]! || (second && second[0]![0]! >= second.at(-1)![0]!))
+            backward.push(key);
+          let blocked = false;
+          for (const b of geo.boxes) {
             const inside = ([x, y]: number[], pad: number) =>
               x! > b.x + pad && x! < b.x + b.w - pad && y! > b.y + pad && y! < b.y + b.h - pad;
-            if (inside(points[0]!, -9) || inside(points.at(-1)!, -9)) return false;
+            if (inside(points[0]!, -9) || inside(points.at(-1)!, -9)) continue;
             let insideCount = 0;
             for (const point of points) {
-              if (inside(point, 4) && ++insideCount === 2) return true;
+              if (inside(point, 4) && ++insideCount === 2) {
+                obstructions.push(key + ' behind ' + b.id);
+                blocked = true;
+                break;
+              }
             }
-            return false;
-          }),
-        ).length;
+          }
+          return blocked;
+        }).length;
         const fit = Math.min(1440 / (right - left - 80), 810 / (bottom - top - 76)) * zoom;
-        expect(fit, tag + ' must fit above the editor wire visibility threshold').toBeGreaterThan(0.15);
-        console.log(tag, 'blocked', hits, 'of', lines.length, 'fit', fit.toFixed(2));
+        const positions = new Map(
+          geo.boxes.map((b) => [b.id, { x: (b.x - 490) / zoom + box.left, y: (b.y - 185) / zoom + box.top }]),
+        );
+        if (before) {
+          baselines.set(identity, { overlaps, obstructions, backward, positions, fit });
+        } else {
+          if (pair) {
+            const moved = [...positions]
+              .filter(([id, p]) => {
+                const old = original?.positions.get(id);
+                return old && (Math.abs(old.x - p.x) > 2 || Math.abs(old.y - p.y) > 2);
+              })
+              .map(([id]) => id);
+            expect.soft(moved, tag + ' moved cards').toEqual([]);
+            expect
+              .soft(
+                backward.filter((w) => !original?.backward.includes(w)),
+                tag + ' new backward routes',
+              )
+              .toEqual([]);
+            expect
+              .soft(
+                obstructions.filter((w) => !original?.obstructions.includes(w)),
+                tag + ' new blocked paths',
+              )
+              .toEqual([]);
+          }
+          if (original && original.fit <= 0.15)
+            expect.soft(fit, tag + ' reduced fit').toBeGreaterThanOrEqual(original.fit - 0.001);
+          else expect(fit, tag + ' must fit above the editor wire visibility threshold').toBeGreaterThan(0.15);
+        }
+        console.log(tag, 'blocked', hits, 'of', g.connections.length, 'fit', fit.toFixed(2));
         blocked += hits;
-        total += lines.length;
+        total += g.connections.length;
         const scale = Math.min(1, 1536 / (right - left), 1120 / (bottom - top));
         await scaled.setViewportSize({
           width: Math.round(scale * (right - left)),

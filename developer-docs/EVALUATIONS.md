@@ -343,7 +343,18 @@ The serialized `expected` dataset-field role is presented as **Deterministic che
 
 Quality-check configuration fails closed. A missing output path cannot satisfy `not-equals`, and JSON paths traverse only own JSON properties rather than inherited prototype values. Operators reject malformed expected values as configuration errors instead of presenting them as ordinary quality failures. The deterministic JSON Schema operator supports `type` (including `integer`), `enum`, `const`, string length/pattern, numeric minimum/maximum, array length/items, object required/properties, and boolean `additionalProperties`; malformed shapes and every unsupported keyword are rejected explicitly so an ignored constraint can never create a false pass. Evaluation dataset compatibility likewise accepts only defined portable JSON representations and rejects unknown, function, binary/media, or other non-portable Rivet data types until an exact portable contract exists.
 
-Assertion output-path authoring must call the package-exported `isEvaluationOutputPathSyntaxValid()` helper. It shares the runtime parser for root `$`, identifier property segments, quoted bracket keys, and numeric array indexes; app code must not maintain a second JSON-path grammar that can drift from execution.
+Use the parser in [`assertions.ts`](../packages/evaluations/src/assertions.ts)
+for output paths. `isEvaluationOutputPathSyntaxValid()` checks the syntax used
+at execution. `getEvaluationTopLevelOutputId()` identifies the owning output
+even when a path descends into its value. Use `getEvaluationDirectOutputId()`
+when a comparison must cover the whole output. For example, `$["a.b"]`
+selects the output named `a.b`, while `$.a.b` selects a property inside `a`.
+
+The Evaluations output picker and [Graph Builder case binding](./GRAPH-BUILDER-DOMAIN.md#evaluation-examples)
+share the direct-output check. A nested equality remains valid in Evaluations
+but cannot establish the expected value of the entire output for a draft.
+Selecting cases in Graph Builder reads the bound values locally. It does
+not create an evaluation run or invoke evaluator graphs.
 
 Normalized quality reasons are constrained by purpose, execution status, and quality status. For example, a benchmark can never retain a legacy `checks-passed` reason after its quality is normalized to **Not evaluated**, and a canceled run can never retain a pass/fail explanation. Incompatible stored reasons are replaced with the canonical explanation for the normalized state.
 

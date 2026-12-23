@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { parsePortableJson } from '../../domain/graphBuilder/portableJson.js';
 
+export function safeExampleId(id: string) {
+  return typeof id === 'string' && id.length > 0 && !Object.hasOwn(Object.prototype, id) && id !== 'prototype';
+}
+
+export function supportsExamplePort(data: { id: string; dataType: string }) {
+  return safeExampleId(data?.id) && ['string', 'number', 'boolean', 'object'].includes(data.dataType);
+}
+
 const exampleValuesSchema = z.record(
   z
     .string()
@@ -32,6 +40,7 @@ export const exampleResultSchema = z.enum([
 export type GraphBuilderExampleResult = z.infer<typeof exampleResultSchema>;
 
 export const MAX_FIXTURE_GRAPH_VISITS = 16;
+export const MAX_EXAMPLES = 8;
 export const MAX_EXAMPLE_BYTES = 16_384;
 const plainValues = z
   .record(z.string(), z.json())
@@ -41,9 +50,9 @@ const plainValues = z
 const userExamples = z
   .array(z.strictObject({ inputs: plainValues, outputs: plainValues }).pipe(exampleSchema))
   .min(1)
-  .max(8);
+  .max(MAX_EXAMPLES);
 
-/** Accept plain JSON in the prompt. Keep fixtures and Core calls strongly typed. */
+/** Parse the evaluation harness's plain JSON fixture into typed Core inputs and expectations. */
 export function parseGraphBuilderExamples(text: string): GraphBuilderExample[] | undefined {
   if (!text.trim()) return [];
   if (text.length > MAX_EXAMPLE_BYTES) return undefined;

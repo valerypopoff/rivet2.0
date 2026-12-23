@@ -6,7 +6,6 @@ import {
   type NodeId,
   type ProjectId,
 } from '@valerypopoff/rivet2-core';
-import * as YAML from 'yaml';
 import type { GraphBuilderPolicyTurn } from '../../app/src/features/graphBuilder/sessionController.js';
 import {
   mockHostedEditorBootstrap,
@@ -55,11 +54,51 @@ test('Graph Builder sends the selected model and reasoning without changing Sett
   await expect(reasoning).toBeDisabled();
 });
 
-test('Graph Builder starts with the narrowest scope and forgets extra grants on close', async ({ page }) => {
+test('Graph Builder keeps local restructuring opt-in, reviews the impact and restores the preview after a denied refinement', async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'platform', { value: 'Win32' });
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
     Object.defineProperty(navigator, 'userAgentData', { value: undefined });
+  });
+  await mockBuilder(page, (turn) => {
+    expect(turn.workspace.allowRestructuring).toBe(true);
+    expect(turn.workspace.allowRepositioning).toBeUndefined();
+    expect(turn.workspace.helperSlots).toBeUndefined();
+    if (turn.phase === 'repairing') {
+      const denied = turn.diagnostics.find((d) => d.ruleId === 'outside-edit-scope');
+      expect(denied?.message).toContain('Current graph');
+      return { type: 'cannot-complete', reasonCode: 'request-conflict', reason: denied!.message };
+    }
+    const insert = turn.draftRevision === 0;
+    return {
+      type: 'compose',
+      complete: true,
+      baseRevision: turn.draftRevision,
+      graphs: [
+        {
+          target: 'active',
+          nodes: insert
+            ? [
+                {
+                  id: 'format',
+                  type: 'text',
+                  title: 'Build URL',
+                  settings: { text: 'https://orders.invalid/{{value}}' },
+                },
+              ]
+            : [],
+          removeConnections: [[insert ? 'prompt' : 'format', 'output', 'request', 'url']],
+          connections: insert
+            ? [
+                ['prompt', 'output', 'format', 'value'],
+                ['format', 'output', 'request', 'url'],
+              ]
+            : [],
+        },
+      ],
+    };
   });
   const editor = await openNodeTestProject(
     page,
@@ -72,8 +111,16 @@ test('Graph Builder starts with the narrowest scope and forgets extra grants on 
         data: { text: 'Hello' },
         visualData: { x: 100, y: 120, width: 260 },
       },
+      {
+        id: 'request',
+        type: 'httpCall',
+        title: 'Submit',
+        data: { useUrlInput: true, url: '', method: 'GET', headers: '', body: '' },
+        visualData: { x: 780, y: 120, width: 260 },
+      },
     ],
     {
+      connections: [{ outputNodeId: 'prompt', outputId: 'output', inputNodeId: 'request', inputId: 'url' }],
       extraGraphs: [
         { id: 'helper', name: 'Helper' },
         { id: 'reference', name: 'Reference' },
@@ -90,6 +137,9 @@ test('Graph Builder starts with the narrowest scope and forgets extra grants on 
   const create = editor.getByRole('checkbox', { name: 'Allow creating helper graphs' });
   await expect(create).not.toBeChecked();
   await create.check();
+  const move = editor.getByRole('checkbox', { name: 'Allow moving existing nodes' });
+  await expect(move).not.toBeChecked();
+  await move.check();
   await editor.getByPlaceholder('Describe the graph to create or edit...').fill('Update the prompt');
   const generate = editor.getByRole('button', { name: 'Generate', exact: true });
   await expect(generate).toBeEnabled();
@@ -106,7 +156,7 @@ test('Graph Builder starts with the narrowest scope and forgets extra grants on 
   await expect(generate).toBeEnabled();
   const submit = await generate.boundingBox();
   expect(submit).not.toBeNull();
-  for (const field of [create, picker, context]) {
+  for (const field of [create, picker, context, move]) {
     const box = await field.boundingBox();
     expect(box).not.toBeNull();
     expect(submit!.y).toBeGreaterThan(box!.y + box!.height);
@@ -126,9 +176,36 @@ test('Graph Builder starts with the narrowest scope and forgets extra grants on 
   await expect(additional).not.toBeChecked();
   await expect(editor.getByText('Choose graphs to read…')).toBeVisible();
   await expect(create).toHaveCount(0);
+  await expect(move).not.toBeChecked();
+  const restructure = editor.getByRole('checkbox', { name: 'Allow restructuring within selection' });
+  await expect(restructure).not.toBeChecked();
+  await restructure.check();
   await current.check();
+  await expect(restructure).toHaveCount(0);
   await expect(create).not.toBeChecked();
   await expect(current).toBeChecked();
+  await editor.getByRole('radio', { name: 'Selected nodes (1)' }).check();
+  await expect(restructure).not.toBeChecked();
+  await restructure.check();
+  await editor.getByPlaceholder('Describe the graph to create or edit...').fill('Build the URL from the prompt');
+  await generate.click();
+  const button = (name: string) => editor.getByRole('button', { name, exact: true });
+  await expect(button('Apply')).toBeEnabled();
+  await expect(editor.getByText('Review the impact in Checks.')).toBeVisible();
+  await button('Checks').click();
+  await expect(editor.getByText('Impact', { exact: true })).toBeVisible();
+  await expect(editor.locator('.graph-builder-session-diagnostic-warning')).toContainText([
+    'HTTP request — URL rewired',
+  ]);
+  await editor.getByPlaceholder('Request changes…').fill('Remove the request URL connection');
+  await button('Request changes').click();
+  await expect(editor.getByText('Previous preview restored')).toBeVisible();
+  await expect(editor.getByText(/Start over with Current graph/)).toBeVisible();
+  await expect(editor.getByText(/Private draft · Revision 1/)).toBeVisible();
+  await button('Apply').click();
+  await button('View graph').click();
+  await expect(editor.locator('.node[data-nodeid="format"]')).toBeVisible();
+  await expect(editor.locator('.node[data-nodeid="request"]')).toBeVisible();
 });
 
 async function mockBuilder(page: Page, respond: (turn: GraphBuilderPolicyTurn) => object) {
@@ -161,10 +238,169 @@ async function mockBuilder(page: Page, respond: (turn: GraphBuilderPolicyTurn) =
   });
 }
 
-test('review and refine one private draft before applying it in a single undo step', async ({ page }) => {
+test('opt-in Evaluations compare private cases, require review of an unverified repair and rerun on refinement', async ({
+  page,
+}) => {
+  const leaks: string[] = [];
+  const privateData = /local-only-|suite-secret|case-secret|assertion-secret/;
+  page.on('console', (msg) => {
+    if (privateData.test(msg.text())) leaks.push(msg.type());
+  });
+  page.on('request', (request) => {
+    if (privateData.test(request.postData() ?? '') || request.url().includes('must-not-run.invalid'))
+      leaks.push(request.url());
+  });
+  const repairs: string[] = [];
   await mockBuilder(page, (turn) => {
-    if (turn.phase === 'gathering-context') return { type: 'clarify', question: 'What should the prompt say?' };
-    if (turn.phase === 'reviewing') return { type: 'ready', summary: 'Ready.' };
+    if (turn.phase === 'repairing') repairs.push(turn.diagnostics[0]!.ruleId);
+    const revision = turn.draftRevision;
+    const graph =
+      revision === 1
+        ? {
+            nodes: [
+              {
+                id: 'network',
+                type: 'httpCall',
+                title: 'Fetch',
+                settings: { url: 'https://must-not-run.invalid/test' },
+              },
+            ],
+          }
+        : {
+            updates: [{ id: 'format', settings: { text: revision === 0 ? '{{name}}?' : '{{name}}!' } }],
+            removeNodes: revision === 2 ? ['network'] : [],
+            nodes: [],
+          };
+    return {
+      type: 'compose',
+      baseRevision: revision,
+      complete: true,
+      graphs: [{ target: 'active', ...graph, connections: [] }],
+    };
+  });
+  const editor = await openNodeTestProject(
+    page,
+    'builder-cases',
+    [
+      {
+        id: 'in',
+        title: 'Name',
+        type: 'graphInput',
+        data: { id: 'name', dataType: 'string' },
+        visualData: { x: 0, y: 0 },
+      },
+      { id: 'format', title: 'Format', type: 'text', data: { text: '{{name}}' }, visualData: { x: 400, y: 0 } },
+      {
+        id: 'out',
+        title: 'Greeting',
+        type: 'graphOutput',
+        data: { id: 'greeting', dataType: 'string' },
+        visualData: { x: 800, y: 0 },
+      },
+    ],
+    {
+      connections: [
+        { outputNodeId: 'in', outputId: 'data', inputNodeId: 'format', inputId: 'name' },
+        { outputNodeId: 'format', outputId: 'output', inputNodeId: 'out', inputId: 'value' },
+      ],
+      evaluationLibrary: {
+        version: 1,
+        migratedLegacyProjectIds: [],
+        data: {
+          version: 1,
+          baselines: [],
+          suites: [
+            {
+              id: 'suite',
+              name: 'suite-secret',
+              targetGraphId: 'builder-cases-graph' as GraphId,
+              datasetId: 'dataset',
+              inputBindings: [{ graphInputId: 'name', datasetFieldId: 'who' }],
+              evaluators: [],
+              assertions: [
+                {
+                  id: 'test',
+                  name: 'assertion-secret',
+                  operator: 'equals',
+                  outputPath: '$.greeting',
+                  expected: { kind: 'dataset-field', fieldId: 'wanted' },
+                },
+              ],
+            },
+          ],
+        },
+        datasets: [
+          {
+            id: 'dataset',
+            name: 'Names',
+            fields: [
+              { id: 'who', name: 'Name', role: 'input', dataType: 'string' },
+              { id: 'wanted', name: 'Expected', role: 'expected', dataType: 'string' },
+            ],
+            cases: [
+              { id: 'full', name: 'case-secret', values: { who: 'local-only-name', wanted: 'local-only-name!' } },
+              { id: 'partial', name: 'Inputs only', values: { who: 'local-only-ignored' } },
+            ],
+          },
+        ],
+      },
+    },
+  );
+  const button = (name: string) => editor.getByRole('button', { name, exact: true });
+  await button('Open AI Graph Builder').click();
+  await button('Checks').click();
+  const row = editor.getByRole('checkbox', { name: 'case-secret' });
+  await row.check();
+  await expect(editor.getByText(/Skipped 1 case/)).toBeVisible();
+  await button('Graph').click();
+  await editor.getByPlaceholder('Describe the graph to create or edit...').fill('Append an exclamation mark');
+  await button('Generate').click();
+  const acknowledgment = editor.getByRole('checkbox', { name: /I accept revision 2/ });
+  await expect(acknowledgment).toBeVisible();
+  await expect(button('Apply')).toBeDisabled();
+  await button('Checks').click();
+  await expect(editor.getByText(/Failed on revision 1/)).toBeVisible();
+  await expect(editor.getByText('Unverified · Unsupported workflow')).toBeVisible();
+  await acknowledgment.check();
+  await expect(button('Apply')).toBeEnabled();
+  await editor.getByPlaceholder('Request changes…').fill('Remove the HTTP call and fix the greeting.');
+  await button('Request changes').click();
+  await expect(editor.getByText(/Revision 3 · Passed/)).toBeVisible();
+  await expect(acknowledgment).toHaveCount(0);
+  await button('Checks').click();
+  const result = editor.locator('.case-result').filter({ hasText: 'case-secret' });
+  await expect(result).toContainText(/Failed · Output mismatch.*Passed.*Changed outputs · greeting/);
+  await button('Apply').click();
+  await expect(button('View graph')).toBeVisible();
+  await expect(editor.getByText(/Applied to the editor.*Passed/)).toBeVisible();
+  expect(repairs).toEqual(['example-output-mismatch']);
+  expect(leaks).toEqual([]);
+});
+
+test('review and refine one private draft before applying it in a single undo step', async ({ page }) => {
+  const canaries = /private-call|Private caller|canary-secret|affected-caller/;
+  const leaks: string[] = [];
+  page.on('console', (message) => {
+    if (canaries.test(message.text())) leaks.push(message.type());
+  });
+  await mockBuilder(page, (turn) => {
+    expect(JSON.stringify(turn)).not.toMatch(canaries);
+    if (turn.phase === 'gathering-context') {
+      if (!turn.contextResults.length)
+        return {
+          type: 'request-context',
+          requests: [
+            { type: 'list-project-resources', kinds: ['caller'], limit: 5 },
+            { type: 'inspect-nodes', nodeIds: ['prompt'] },
+          ],
+        };
+      expect(turn.contextResults).toMatchObject([
+        { status: 'ok', payload: { resources: [] } },
+        { status: 'ok', payload: { nodes: [{ id: 'prompt', settings: { text: 'start-marker' } }] } },
+      ]);
+      return { type: 'clarify', question: 'What should the prompt say?' };
+    }
+    expect(turn.phase, JSON.stringify(turn.diagnostics)).not.toBe('repairing');
 
     const message = turn.transcript.at(-1);
     if (message?.type === 'refinement' && message.request === 'Publish it') {
@@ -174,34 +410,62 @@ test('review and refine one private draft before applying it in a single undo st
       return { type: 'clarify', question: 'Which helper?' };
     }
 
-    const { path, content } = turn.workspace.activeDocument;
-    const document = YAML.parse(content);
-    const { nodes, connections } = document.graph;
-    if (message?.type === 'clarification-answer') {
-      nodes[0].data.text = message.answer;
-      nodes.push({
-        id: 'result',
-        type: 'graphOutput',
-        title: 'Result',
-        data: { id: 'result', dataType: 'string' },
-        visualData: { x: 510, y: 120, width: 220 },
-      });
-      connections.push({ outputNodeId: 'prompt', outputId: 'output', inputNodeId: 'result', inputId: 'value' });
-    } else {
-      expect(message).toMatchObject({ type: 'refinement', request: 'Change it to final-marker' });
-      nodes[0].data.text = 'final-marker';
-    }
-    return { type: 'replace-document', baseRevision: turn.draftRevision, path, content: YAML.stringify(document) };
+    const initial = message?.type === 'clarification-answer';
+    if (!initial) expect(message).toMatchObject({ type: 'refinement', request: 'Change it to final-marker' });
+    return {
+      type: 'compose',
+      baseRevision: turn.draftRevision,
+      complete: true,
+      graphs: [
+        {
+          target: 'active',
+          removeNodes: initial ? ['obsolete'] : [],
+          updates: [{ id: 'prompt', settings: { text: initial ? message.answer : 'final-marker' } }],
+          nodes: initial
+            ? [{ id: 'result', type: 'graphOutput', title: 'Result', settings: { id: 'result', dataType: 'string' } }]
+            : [],
+          connections: initial ? [['prompt', 'output', 'result', 'value']] : [],
+        },
+      ],
+    };
   });
-  const editor = await openNodeTestProject(page, 'builder-review', [
+  const editor = await openNodeTestProject(
+    page,
+    'builder-review',
+    [
+      {
+        id: 'prompt',
+        type: 'text',
+        title: 'Prompt',
+        data: { text: 'start-marker', apiKey: 'canary-secret' },
+        visualData: { x: 100, y: 120, width: 260 },
+      },
+      {
+        id: 'obsolete',
+        type: 'text',
+        title: 'Obsolete',
+        data: { text: 'Unused', apiKey: 'canary-secret-old' },
+        visualData: { x: 100, y: 420, width: 260 },
+      },
+    ],
     {
-      id: 'prompt',
-      type: 'text',
-      title: 'Prompt',
-      data: { text: 'start-marker' },
-      visualData: { x: 100, y: 120, width: 260 },
+      extraGraphs: [
+        {
+          id: 'consumer',
+          name: 'Checkout',
+          nodes: [
+            {
+              id: 'private-call',
+              type: 'subGraph',
+              title: 'Private caller',
+              data: { graphId: 'builder-review-graph' },
+              visualData: { x: 0, y: 0 },
+            },
+          ],
+        },
+      ],
     },
-  ]);
+  );
   const node = editor.locator('.node[data-nodeid="prompt"]');
   await expect(node).toContainText('start-marker');
   const button = (name: string) => editor.getByRole('button', { name, exact: true });
@@ -209,7 +473,7 @@ test('review and refine one private draft before applying it in a single undo st
   await button('Open AI Graph Builder').click();
   await editor
     .getByPlaceholder('Describe the graph to create or edit...')
-    .fill('Update the prompt and connect it to an output');
+    .fill('Remove Obsolete, update the prompt and connect it to an output');
   await button('Generate').click();
   await expect(editor.getByRole('log', { name: 'Graph Builder messages' })).toContainText(
     'What should the prompt say?',
@@ -219,7 +483,8 @@ test('review and refine one private draft before applying it in a single undo st
   await expect(button('Apply')).toBeEnabled();
   await expect(button('Request changes')).toBeInViewport({ ratio: 0.98 });
   await expect(button('Graph')).toBeInViewport({ ratio: 0.98 });
-  await expect(button('Inspect Result')).toBeVisible();
+  await expect(button('Inspect Graph Output - Result')).toBeVisible();
+  await expect(editor.getByText('This edit removes a node with protected settings.')).toBeVisible();
   const comparison = editor.locator('.project-compare-monaco-diff-editor');
   await editor.getByRole('button', { name: /Inspect Prompt .*output.*Result.*value/ }).press('Enter');
   await expect(comparison).toContainText('inputNodeId');
@@ -228,7 +493,11 @@ test('review and refine one private draft before applying it in a single undo st
   await expect(comparison).toContainText('start-marker');
   await expect(comparison).toContainText('updated-marker');
   await button('Checks').click();
-  await expect(editor.getByText(/Behavior unverified/)).toBeVisible();
+  await expect(editor.getByText(/Not run · No cases selected/)).toBeVisible();
+  const callers = editor.locator('.graph-builder-session-diagnostics').filter({ hasText: 'Checkout' });
+  await expect(callers).toContainText('Checkout');
+  await expect(callers).not.toContainText('private-call');
+  expect(leaks).toEqual([]);
   const followUp = editor.getByPlaceholder('Request changes…');
   await followUp.fill('Publish it');
   await button('Request changes').click();
@@ -249,23 +518,66 @@ test('review and refine one private draft before applying it in a single undo st
   await button('Changes').click();
   await expect(comparison).toContainText('start-marker');
   await expect(comparison).toContainText('final-marker');
+  await expect(editor.getByLabel('Change to inspect')).toContainText('Removes protected settings · Obsolete');
+  const compare = editor.getByRole('combobox', { name: 'Compare changes' });
+  await compare.selectOption({ label: 'Last AI edit' });
+  await expect(comparison).toContainText('updated-marker');
+  await expect(comparison).toContainText('final-marker');
+  await expect(editor.getByLabel('Change to inspect')).toContainText('data.text');
+  await expect(editor.getByLabel('Change to inspect')).not.toContainText('Obsolete');
+  await button('Undo last AI edit').click();
+  await expect(editor.getByText(/Private draft · Revision 1/)).toBeVisible();
+  await expect(compare).toHaveCount(0);
+  await expect(button('Undo last AI edit')).toHaveCount(0);
+  await expect(editor.getByRole('log')).not.toContainText('final-marker');
+  await button('Changes').click();
+  await expect(comparison).toContainText('updated-marker');
+  await expect(comparison).not.toContainText('final-marker');
+  await followUp.fill('Change it to final-marker');
+  await button('Request changes').click();
+  await expect(editor.getByText(/Private draft · Revision 2/)).toBeVisible();
+  const obsolete = editor.locator('.node[data-nodeid="obsolete"]');
+  await expect(obsolete).toBeVisible();
   await expect(node).toContainText('start-marker');
   await expect(output).toHaveCount(0);
   await button('Apply').click();
   await button('View graph').click();
   await expect(node).toContainText('final-marker');
   await expect(output).toBeVisible();
+  await expect(obsolete).toHaveCount(0);
   await page.keyboard.press('Control+z');
+  await expect(obsolete).toBeVisible();
   await expect(output).toHaveCount(0);
   await expect(node).toContainText('start-marker');
 });
 
-for (const scenario of ['fresh', 'existing'] as const) {
+for (const scenario of ['fresh', 'existing', 'transient'] as const) {
   test('helpers survive Apply, history and reopening (' + scenario + ' project)', async ({ page }) => {
     const existing = scenario === 'existing';
+    const transient = scenario === 'transient';
     let proposals = 0;
-    await mockBuilder(page, ({ draftRevision: baseRevision }) => {
+    let reviewedHelperId: string | undefined;
+    let mainId = 'main' as GraphId;
+    await mockBuilder(page, ({ draftRevision: baseRevision, workspace }) => {
       proposals++;
+      if (transient)
+        mainId = workspace.documents.find((d) => d.path === workspace.activeDocument.path)!.graphId as GraphId;
+      if (baseRevision > 0) {
+        reviewedHelperId = workspace.documents.find((d) => d.created)!.graphId;
+        return {
+          type: 'compose',
+          baseRevision,
+          complete: true,
+          graphs: [
+            {
+              target: 'graph:' + reviewedHelperId,
+              nodes: [],
+              connections: [],
+              updates: [{ id: 'source', settings: { text: 'Hi!' } }],
+            },
+          ],
+        };
+      }
       const output = {
         id: 'output',
         type: 'graphOutput',
@@ -301,20 +613,21 @@ for (const scenario of ['fresh', 'existing'] as const) {
     };
     const item = createProjectSettingsFixture(title);
     const path = item.absolutePath;
-    const mainId = 'main' as GraphId;
     const siblingId = 'untouched' as GraphId;
     let contents = serializeProject({
-      metadata: { id: item.id as ProjectId, title, description: '', mainGraphId: mainId },
-      graphs: {
-        [mainId]: { metadata: { id: mainId, name: 'Main' }, nodes: existing ? [startNode] : [], connections: [] },
-        ...(existing && {
-          [siblingId]: {
-            metadata: { id: siblingId, name: 'Unrelated' },
-            nodes: [{ ...startNode, id: 'other' as NodeId }],
-            connections: [],
+      metadata: { id: item.id as ProjectId, title, description: '', mainGraphId: transient ? undefined : mainId },
+      graphs: transient
+        ? {}
+        : {
+            [mainId]: { metadata: { id: mainId, name: 'Main' }, nodes: existing ? [startNode] : [], connections: [] },
+            ...(existing && {
+              [siblingId]: {
+                metadata: { id: siblingId, name: 'Unrelated' },
+                nodes: [{ ...startNode, id: 'other' as NodeId }],
+                connections: [],
+              },
+            }),
           },
-        }),
-      },
     });
     // Start through the hosted load path. A recovered tab has no known save revision.
     await page.route(
@@ -340,7 +653,8 @@ for (const scenario of ['fresh', 'existing'] as const) {
     const row = page.locator('.project-row', { hasText: title });
     await row.dblclick();
     const editor = page.frameLocator('iframe.dashboard-editor-frame');
-    await expect(editor.locator('[data-graphid="main"]')).toBeVisible();
+    if (!transient) await expect(editor.locator('[data-graphid="main"]')).toBeVisible();
+    else await expect(editor.locator('.node-canvas')).toBeVisible();
     const button = (name: string) => editor.getByRole('button', { name, exact: true });
     const source = editor.locator('.node[data-nodeid="source"]');
     const start = editor.locator('.node[data-nodeid="start"]');
@@ -355,7 +669,20 @@ for (const scenario of ['fresh', 'existing'] as const) {
       await expect(button('Apply')).toBeEnabled();
       const selector = editor.getByRole('combobox', { name: 'Review graph' });
       await selector.selectOption({ label: 'Greeting · New' });
-      await expect(button('Inspect Welcome')).toBeVisible();
+      await expect(button('Inspect Text - Welcome')).toBeVisible();
+      if (existing && approve) {
+        await selector.selectOption({ label: 'Main · Modified' });
+        await expect(button('Focus edits')).toBeVisible();
+        await button('Fit').click();
+        await button('Focus edits').click();
+        await editor.getByPlaceholder('Request changes…').fill('Change the helper greeting to Hi!');
+        await button('Request changes').click();
+        await editor.getByRole('combobox', { name: 'Compare changes' }).selectOption({ label: 'Last AI edit' });
+        await expect(editor.locator('.review-name')).toHaveText('Greeting');
+        await expect(button('Inspect Text - Welcome')).toBeVisible();
+        await button('Undo last AI edit').click();
+        await expect(button('Undo last AI edit')).toHaveCount(0);
+      }
       await expect(start).toHaveCount(existing ? 1 : 0);
       await expect(source).toHaveCount(0);
       if (!approve) {
@@ -373,6 +700,7 @@ for (const scenario of ['fresh', 'existing'] as const) {
     await expect(source).toHaveCount(0);
     await expect(start).toHaveCount(existing ? 1 : 0);
     await expect(helper).toHaveCount(0);
+    if (transient) await expect(editor.locator('[data-graphid="' + mainId + '"]')).toHaveCount(0);
     await page.keyboard.press('Control+y');
     await expect(source).toBeVisible();
     await expect(helper).toBeVisible();
@@ -382,9 +710,10 @@ for (const scenario of ['fresh', 'existing'] as const) {
     const [saved] = deserializeProject(contents, path);
     expect(saved.metadata.mainGraphId).toBe(mainId);
     expect(Object.keys(saved.graphs)).toHaveLength(existing ? 3 : 2);
-    expect(proposals).toBe(existing ? 2 : 1); // One response each for the canceled and accepted previews.
+    expect(proposals).toBe(existing ? 3 : 1);
     const helperId = Object.values(saved.graphs).find((g) => g.metadata?.name === 'Greeting')?.metadata?.id;
     expect(helperId).toBeTruthy();
+    if (existing) expect(helperId).toBe(reviewedHelperId);
     expect(saved.graphs[mainId]!.nodes.find((n) => n.type === 'subGraph')?.data).toMatchObject({ graphId: helperId });
     expect(saved.graphs[helperId!]!.metadata?.name).toBe('Greeting');
     if (existing) expect(saved.graphs[siblingId]!.nodes).toMatchObject([{ id: 'other', data: { text: 'original' } }]);
@@ -396,7 +725,7 @@ for (const scenario of ['fresh', 'existing'] as const) {
     await expect(tab).toHaveCount(0);
     const [reloaded] = await Promise.all([page.waitForResponse('**/api/projects/load'), row.dblclick()]);
     expect(reloaded.ok()).toBe(true);
-    await expect(source).toContainText('Call greeting');
+    await expect(source.locator('.title-text-label')).toHaveText('Subgraph - Call greeting');
     await helper.click();
     await expect(source).toContainText('Welcome!');
   });

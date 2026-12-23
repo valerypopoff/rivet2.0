@@ -1,6 +1,7 @@
 import {
   areEvaluationDataTypesCompatible,
   getEvaluationTopLevelOutputId,
+  getEvaluationDirectOutputId,
   isEvaluationValueCompatibleWithDataType,
   isEvaluationOutputPathSyntaxValid,
   reconcileEvaluationRunSnapshots,
@@ -122,10 +123,8 @@ export function resolveEvaluationTargetOutput(
   outputPath: string,
   outputs: readonly EvaluationTargetOutput[],
 ): EvaluationTargetOutput | undefined {
-  return outputs.find(
-    (output) =>
-      output.outputPath === outputPath || (/^[A-Za-z_$][\w$]*$/.test(output.id) && `$.${output.id}` === outputPath),
-  );
+  const id = getEvaluationDirectOutputId(outputPath);
+  return outputs.find((output) => output.id === id);
 }
 
 function scalarTypeOf(dataType: string): string {

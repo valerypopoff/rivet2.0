@@ -1,6 +1,6 @@
 {
   "formatVersion": 2,
-  "catalogFingerprint": "fnv1a64:3b24bea16d7544ce",
+  "catalogFingerprint": "fnv1a64:6c22388e036836ab",
   "entries": [
     {
       "authoringChoiceId": "registered:abortGraph",
@@ -2606,7 +2606,7 @@
         {
           "key": "defaultValue",
           "valueKind": "portable-json",
-          "description": "Optional portable default value."
+          "description": "Raw JSON default matching dataType, e.g. 10 for number. Omit the {type, value} wrapper."
         },
         {
           "key": "useDefaultValueInput",
@@ -5226,6 +5226,11 @@
           "allowedValues": [
             "graph-builder-node-spec-generation"
           ]
+        },
+        {
+          "key": "inputData",
+          "valueKind": "portable-json",
+          "description": "Explicit arguments by input port ID, e.g. {\"limit\":{\"type\":\"number\",\"value\":10}}. Updates preserve other arguments."
         },
         {
           "key": "useErrorOutput",

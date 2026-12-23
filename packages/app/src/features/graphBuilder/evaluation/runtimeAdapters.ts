@@ -1,4 +1,4 @@
-import type { GraphId } from '@valerypopoff/rivet2-core';
+import type { GraphId, NodeId } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import {
   GRAPH_BUILDER_PROTOCOL_VERSION,
@@ -27,6 +27,7 @@ import type {
   GraphBuilderEvaluationAdapterResult,
   GraphBuilderEvaluationAuditSurface,
 } from './harness.js';
+import type { GraphBuilderEditScope } from '../editScope.js';
 import type { GraphBuilderProviderAttempt } from './contracts.js';
 
 export type GraphBuilderEvaluationPolicyExecutor = (
@@ -66,21 +67,15 @@ export function createGraphBuilderEvaluationAdapter(
     const policyInputs: GraphBuilderEvaluationAuditSurface[] = [];
     const refinementResults: GraphBuilderExampleResult[] = [];
     const base = createEvaluationBaseIdentity(input);
+    const inspection = { reads: 0, bytes: 0 };
     let current = base;
     let cancellationRequested = false;
     let result: GraphBuilderEvaluationAdapterResult;
     try {
       const runtime = createGraphBuilderSessionRuntime({
         activeGraphId: input.materialization.activeGraphId,
-        editScope:
-          input.fixture.capability === 'multi-graph-edit'
-            ? {
-                kind: 'additional-graphs',
-                graphIds: (Object.keys(input.materialization.project.graphs) as GraphId[]).filter(
-                  (id) => id !== input.materialization.activeGraphId,
-                ),
-              }
-            : { kind: 'current-graph', allowCreateGraphs: input.fixture.capability === 'workflow-tree' },
+        editScope: evaluationScope(input),
+        selectedNodeIds: input.fixture.scope?.selection as NodeId[] | undefined,
         authoringProject: cloneDeep(input.materialization.project),
         base,
         commit: ({ draft, draftRevision, summary }) => {
@@ -101,6 +96,10 @@ export function createGraphBuilderEvaluationAdapter(
           };
         },
         executePolicy: async (turn, abortSignal, reportActivity) => {
+          if (input.fixture.scope && turn.contextResults.length) {
+            inspection.reads += turn.contextResults.length;
+            inspection.bytes += new TextEncoder().encode(JSON.stringify(turn.contextResults)).length;
+          }
           policyInputs.push({
             kind: 'source-input',
             label: `policy-turn-${String(policyInputs.length + 1).padStart(4, '0')}`,
@@ -180,7 +179,7 @@ export function createGraphBuilderEvaluationAdapter(
           const applied = mapSessionToEvaluationResult(runtime.controller.getState());
           result = {
             ...applied,
-            designChecked: state.preview.delta.graphDeltas.some((delta) => delta.addedNodes.length > 0),
+            designChecked: state.preview.delta.graphDeltas.length > 0,
             diagnostics: [...(applied.diagnostics ?? []), ...evaluationDiagnostics(state.preview.diagnostics)],
           };
         } else {
@@ -200,10 +199,31 @@ export function createGraphBuilderEvaluationAdapter(
     return {
       ...result,
       cancellationRequested,
+      ...(input.fixture.scope && { inspection }),
       refinementResults,
       ...takeTrialCollection(trialCollector, seenProviderAttemptIds, policyInputs),
     };
   };
+}
+
+function evaluationScope({ fixture, materialization }: GraphBuilderEvaluationAdapterInput): GraphBuilderEditScope {
+  const scope = fixture.scope;
+  if (scope) {
+    const readGraphIds = scope.read as GraphId[];
+    if (scope.selectedOnly) return { kind: 'selected-nodes', nodeIds: scope.selection as NodeId[], readGraphIds };
+    const grant = { readGraphIds, allowCreateGraphs: scope.create };
+    return scope.write.length
+      ? { kind: 'additional-graphs', graphIds: scope.write as GraphId[], ...grant }
+      : { kind: 'current-graph', ...grant };
+  }
+  if (fixture.capability === 'multi-graph-edit')
+    return {
+      kind: 'additional-graphs',
+      graphIds: (Object.keys(materialization.project.graphs) as GraphId[]).filter(
+        (id) => id !== materialization.activeGraphId,
+      ),
+    };
+  return { kind: 'current-graph', allowCreateGraphs: fixture.capability === 'workflow-tree' };
 }
 
 function mapSessionToEvaluationResult(state: GraphBuilderSessionViewState): GraphBuilderEvaluationAdapterResult {

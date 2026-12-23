@@ -19,7 +19,7 @@ export async function validateGraphBuilderEvaluationAssets({
   fixtureDirectory = defaultGraphBuilderEvaluationFixtureDirectory,
   write = false,
 } = {}) {
-  const manifestPath = path.join(fixtureDirectory, 'manifest.v4.json');
+  const manifestPath = path.join(fixtureDirectory, 'manifest.v5.json');
   let manifestSource = JSON.parse(await readFile(manifestPath, 'utf8'));
   let manifest = parseGraphBuilderEvaluationAssetManifest(manifestSource);
   const assetKinds = new Set(manifest.assets.map((asset) => asset.kind));
@@ -45,6 +45,10 @@ export async function validateGraphBuilderEvaluationAssets({
 
   const policy = parseGraphBuilderEvaluationPolicy(requireAsset(loadedAssets, 'policy'));
   const fixtureSet = parseGraphBuilderDevelopmentFixtureSet(requireAsset(loadedAssets, 'development-fixtures'));
+  const editing = parseGraphBuilderDevelopmentFixtureSet(requireAsset(loadedAssets, 'editing-fixtures'));
+  if (editing.fixtureSetVersion !== 'editing-v1' || fixtureSet.fixtureSetVersion === 'editing-v1') {
+    throw new Error('Editing and development fixtures must use separate suites.');
+  }
   const hiddenHoldout = parseGraphBuilderHiddenHoldoutContract(requireAsset(loadedAssets, 'hidden-holdout-contract'));
   validateEvaluationInvariants({ policy, fixtureSet });
   await validateConcreteRuntimeSeams();
@@ -53,12 +57,14 @@ export async function validateGraphBuilderEvaluationAssets({
     manifestSource = {
       ...manifestSource,
       fixtureCount: fixtureSet.fixtures.length,
+      editingFixtureCount: editing.fixtures.length,
       assets: refreshedAssets,
     };
     await writeFile(manifestPath, `${JSON.stringify(manifestSource, null, 2)}\n`, 'utf8');
     manifest = parseGraphBuilderEvaluationAssetManifest(manifestSource);
   }
 
+  if (manifest.editingFixtureCount !== editing.fixtures.length) throw new Error('Stale editing fixture count.');
   if (manifest.fixtureCount !== fixtureSet.fixtures.length) {
     throw new Error(
       `Graph Builder evaluation fixture count is stale: manifest=${manifest.fixtureCount}, ` +
@@ -70,6 +76,7 @@ export async function validateGraphBuilderEvaluationAssets({
     manifest,
     policy,
     fixtureSet,
+    editing,
     hiddenHoldout,
   };
 }
@@ -146,9 +153,9 @@ const isCli = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(
 if (isCli) {
   const write = process.argv.slice(2).includes('--write');
   validateGraphBuilderEvaluationAssets({ write })
-    .then(({ fixtureSet, policy, hiddenHoldout }) => {
+    .then(({ fixtureSet, editing, policy, hiddenHoldout }) => {
       console.log(
-        `Graph Builder evaluation assets are valid: ${fixtureSet.fixtures.length} development fixtures, ` +
+        `Graph Builder evaluation assets are valid: ${fixtureSet.fixtures.length} development fixtures, ${editing.fixtures.length} editing fixtures, ` +
           `policy ${policy.policyVersion}, hidden holdout ${hiddenHoldout.status}.`,
       );
     })

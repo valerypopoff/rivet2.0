@@ -16,6 +16,7 @@ export type GraphDependencyEdgeKind =
   | 'direct-static'
   | 'static-via-callgraph'
   | 'dynamic-via-callgraph'
+  | 'dynamic-tool'
   | 'cross-project'
   | 'invalid';
 
@@ -25,9 +26,13 @@ type GraphDependencyEdge = {
   warnings?: string[];
 };
 
+export type GraphDependencyCall = GraphDependencyEdge & { graphId: GraphId; nodeId: NodeId };
+
 type GraphDependencyProject = Pick<Project, 'graphs' | 'nodePrefabs'>;
 
-type GraphDependencyIndex = {
+export type GraphDependencyIndex = {
+  graphId: GraphId;
+  topologyComplete: boolean;
   allGraphIds: readonly GraphId[];
   connectionsByInputNodeId: ReadonlyMap<NodeId, readonly NodeConnection[]>;
   connectionsByOutputNodeId: ReadonlyMap<NodeId, readonly NodeConnection[]>;
@@ -61,6 +66,7 @@ type CronNodeData = {
 
 type DelegateFunctionCallNodeData = {
   autoDelegate?: boolean;
+  fallBackToExternalCall?: boolean;
   handlers?: Array<{ key: string; value: GraphId }>;
   unknownHandler?: GraphId;
 };
@@ -146,7 +152,7 @@ export function getGraphDependencyIndex(
     nodesById.set(node.id, node);
   }
 
-  const topologyConnections = getGraphDependencyTopologyConnections(graph);
+  const { connections: topologyConnections, topologyComplete } = getGraphDependencyTopologyConnections(graph);
 
   const connectionsByInputNodeId = new Map<NodeId, NodeConnection[]>();
   const connectionsByOutputNodeId = new Map<NodeId, NodeConnection[]>();
@@ -172,6 +178,8 @@ export function getGraphDependencyIndex(
   }
 
   const index: GraphDependencyIndex = {
+    graphId,
+    topologyComplete,
     allGraphIds: discovery.allGraphIds,
     connectionsByInputNodeId,
     connectionsByOutputNodeId,
@@ -194,19 +202,21 @@ export function getGraphDependencyIndex(
  * usable while the user repairs it by retaining ordinary direct connections
  * but excluding bus-connected ones rather than inventing cross-channel paths.
  */
-function getGraphDependencyTopologyConnections(graph: NodeGraph): NodeConnection[] {
+function getGraphDependencyTopologyConnections(graph: NodeGraph) {
   try {
-    return compileDataBusTopology({
+    const { connections } = compileDataBusTopology({
       connections: graph.connections,
       graphNodes: graph.nodes,
-    }).connections;
+    });
+    return { connections, topologyComplete: true };
   } catch {
     const effectiveNodesById = new Map(graph.nodes.map((node) => [node.id, node]));
-    return graph.connections.filter(
+    const connections = graph.connections.filter(
       (connection) =>
         !isDataBusTopologyNode(effectiveNodesById.get(connection.inputNodeId)) &&
         !isDataBusTopologyNode(effectiveNodesById.get(connection.outputNodeId)),
     );
+    return { connections, topologyComplete: false };
   }
 }
 
@@ -214,12 +224,13 @@ export function collectGraphDependencyEdges(options: {
   index: GraphDependencyIndex;
   includeDelegateFunctionCallEdges?: boolean;
   onlyDelegateFunctionCallEdges?: boolean;
-}): GraphDependencyEdge[] {
+  includeDisabled?: boolean;
+}): GraphDependencyCall[] {
   const { index, includeDelegateFunctionCallEdges = true, onlyDelegateFunctionCallEdges = false } = options;
-  const edges: GraphDependencyEdge[] = [];
+  const calls: GraphDependencyCall[] = [];
 
   for (const node of index.graph.nodes) {
-    if (node.disabled) {
+    if (node.disabled && !options.includeDisabled) {
       continue;
     }
 
@@ -227,6 +238,7 @@ export function collectGraphDependencyEdges(options: {
       continue;
     }
 
+    const edges: GraphDependencyEdge[] = [];
     switch (node.type) {
       case 'subGraph':
         if ((node.data as GraphReferenceNodeData).targetProjectId) {
@@ -273,9 +285,10 @@ export function collectGraphDependencyEdges(options: {
       default:
         break;
     }
+    for (const edge of edges) calls.push({ ...edge, graphId: index.graphId, nodeId: node.id });
   }
 
-  return edges;
+  return calls;
 }
 
 /** Finds graph roots reachable through active Delegate Tool Call paths. */
@@ -299,7 +312,7 @@ export function getDelegateToolTargetGraphIds(discovery: GraphDependencyDiscover
 }
 
 export function isReachableGraphDependencyEdge(edge: GraphDependencyEdge): boolean {
-  return edge.kind !== 'cross-project' && edge.kind !== 'invalid';
+  return edge.targets.length > 0 && edge.kind !== 'cross-project' && edge.kind !== 'invalid';
 }
 
 function addStoredTarget(
@@ -322,7 +335,7 @@ function addStoredTarget(
     return;
   }
 
-  if (!index.project.graphs[graphId]) {
+  if (!Object.hasOwn(index.project.graphs, graphId)) {
     edges.push({
       kind: 'invalid',
       targets: [],
@@ -367,7 +380,10 @@ function collectDelegateToolCallDependencies(
   const data = node.data as DelegateFunctionCallNodeData;
   if (data.autoDelegate) {
     let hasUnmatchedConnectedTool = false;
-    for (const toolName of getConnectedStaticToolNames(index, node)) {
+    const names = getConnectedToolNames(index, node);
+    if (!names.size || names.has('')) edges.push({ kind: 'dynamic-tool', targets: [] });
+    for (const toolName of names) {
+      if (!toolName) continue;
       const targetGraph = findAutoDelegateGraphCandidate(
         index.graphEntries,
         toolName,
@@ -383,6 +399,7 @@ function collectDelegateToolCallDependencies(
       }
     }
 
+    if (hasUnmatchedConnectedTool && data.fallBackToExternalCall) edges.push({ kind: 'cross-project', targets: [] });
     if (data.unknownHandler && hasUnmatchedConnectedTool) {
       addStoredTarget(edges, index, 'direct-static', {
         graphId: data.unknownHandler,
@@ -466,7 +483,7 @@ function collectCallGraphDependencies(index: GraphDependencyIndex, node: ChartNo
     ];
   }
 
-  if (!index.project.graphs[data.graphId]) {
+  if (!Object.hasOwn(index.project.graphs, data.graphId)) {
     return [
       {
         kind: 'invalid',
@@ -492,7 +509,7 @@ function hasActiveDelegateFunctionCallInput(index: GraphDependencyIndex, delegat
   return !sourceNode.disabled && isEnabledToolCallOutput(sourceNode, sourceConnection.outputId);
 }
 
-function getConnectedStaticToolNames(index: GraphDependencyIndex, delegateNode: ChartNode): Set<string> {
+function getConnectedToolNames(index: GraphDependencyIndex, delegateNode: ChartNode): Set<string> {
   const toolNames = new Set<string>();
 
   for (const node of index.graph.nodes) {
@@ -502,7 +519,7 @@ function getConnectedStaticToolNames(index: GraphDependencyIndex, delegateNode: 
 
     const data = node.data as GptFunctionNodeData;
     const toolName = data.useNameInput ? '' : data.name?.trim() ?? '';
-    if (toolName && hasActiveConnectionPathToDelegate(index, node.id, delegateNode)) {
+    if (hasActiveConnectionPathToDelegate(index, node.id, delegateNode)) {
       toolNames.add(toolName);
     }
   }

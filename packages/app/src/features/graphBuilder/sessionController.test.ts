@@ -79,9 +79,12 @@ class FakeKernel {
   checkpoint() {
     const draft = structuredClone(this.draft);
     const revision = this.revision;
-    return () => {
-      this.draft = draft;
-      this.revision = revision;
+    return {
+      accept: () => {},
+      restore: () => {
+        this.draft = draft;
+        this.revision = revision;
+      },
     };
   }
 
@@ -170,6 +173,10 @@ class FakeKernel {
 
   getDraft() {
     return structuredClone(this.draft);
+  }
+
+  getLastEditGraphs() {
+    return [{ graphId, graphName: 'Main', graphChange: 'modified' as const }];
   }
 
   getProjectDraftDelta() {

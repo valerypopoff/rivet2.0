@@ -164,6 +164,7 @@ export const GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES = {
   getNodeTemplates: 'get-node-templates',
   getDiagnostics: 'get-diagnostics',
   listProjectResources: 'list-project-resources',
+  inspectNodes: 'inspect-nodes',
 } as const;
 
 const searchNodeTypesReadRequestSchema = z.strictObject({
@@ -228,7 +229,18 @@ const listProjectResourcesReadRequestSchema = z.strictObject({
   type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES.listProjectResources),
   kinds: uniqueStringArraySchema(boundedIdentifierSchema, { min: 1, max: 16, fieldName: 'kinds' }),
   query: z.string().max(500).optional(),
+  graphId: boundedIdentifierSchema.optional(),
+  cursor: boundedIdentifierSchema.optional(),
   limit: z.number().int().safe().min(1).max(50),
+});
+
+const traceDepthSchema = z.number().int().safe().min(0).max(6).optional();
+const inspectNodesReadRequestSchema = z.strictObject({
+  type: z.literal(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES.inspectNodes),
+  graphId: boundedIdentifierSchema.optional(),
+  nodeIds: uniqueStringArraySchema(boundedIdentifierSchema, { min: 1, max: 12, fieldName: 'nodeIds' }),
+  upstream: traceDepthSchema,
+  downstream: traceDepthSchema,
 });
 
 export const graphBuilderReadRequestSchema = z.discriminatedUnion('type', [
@@ -237,6 +249,7 @@ export const graphBuilderReadRequestSchema = z.discriminatedUnion('type', [
   getNodeTemplatesReadRequestSchema,
   getDiagnosticsReadRequestSchema,
   listProjectResourcesReadRequestSchema,
+  inspectNodesReadRequestSchema,
 ]);
 export type GraphBuilderReadRequest = z.infer<typeof graphBuilderReadRequestSchema>;
 
@@ -289,11 +302,32 @@ const composeNode = z.strictObject({
   settings: portableJsonObjectSchema.optional(),
   call: boundedIdentifierSchema.optional(),
 });
+const composeUpdate = z.strictObject({
+  id: boundedIdentifierSchema,
+  title: z.string().max(256).optional(),
+  settings: portableJsonObjectSchema.optional(),
+  disabled: z.boolean().optional(),
+  isConditional: z.boolean().optional(),
+  isSplitRun: z.boolean().optional(),
+  isSplitSequential: z.boolean().optional(),
+  splitRunMax: z.number().int().positive().safe().optional(),
+  splitRunConcurrency: z.number().int().positive().safe().optional(),
+});
+// Removals always name persisted endpoints, never indices in a changing port list.
+const removeConnection = z.tuple([
+  boundedIdentifierSchema,
+  boundedIdentifierSchema,
+  boundedIdentifierSchema,
+  boundedIdentifierSchema,
+]);
 const composeGraph = z.strictObject({
   target: boundedIdentifierSchema,
   name: z.string().trim().min(1).max(128).optional(),
   nodes: z.array(composeNode).max(GRAPH_BUILDER_LIMITS.maxArrayItems),
   connections: z.array(composeConnection).max(GRAPH_BUILDER_LIMITS.maxArrayItems),
+  updates: z.array(composeUpdate).max(GRAPH_BUILDER_LIMITS.maxArrayItems).optional(),
+  removeNodes: z.array(boundedIdentifierSchema).max(GRAPH_BUILDER_LIMITS.maxArrayItems).optional(),
+  removeConnections: z.array(removeConnection).max(GRAPH_BUILDER_LIMITS.maxArrayItems).optional(),
 });
 export const composeDecisionSchema = z.strictObject({
   type: z.literal('compose'),

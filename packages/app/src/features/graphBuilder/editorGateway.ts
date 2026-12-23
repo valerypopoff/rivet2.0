@@ -377,10 +377,12 @@ export const tryCommitGraphBuilderDraftState = atom(
         committedProjectGraphs[graphId] = cloneDeep(nextGraph);
       }
     }
+    // A project opened without graphs starts on a transient canvas. Its
+    // first publication must reopen on that graph even if helpers sort first.
     const nextMainGraphId =
-      currentProject.metadata.mainGraphId && committedProjectGraphs[currentProject.metadata.mainGraphId]
-        ? currentProject.metadata.mainGraphId
-        : undefined;
+      Object.keys(currentProject.graphs).length === 0 && nextGraphs[activeGraphId]
+        ? activeGraphId
+        : currentProject.metadata.mainGraphId;
     const nextProject = replaceProjectGraphs(currentProject, committedProjectGraphs, nextMainGraphId);
     const before = captureHistorySnapshot(get, activeGraphId, changedGraphIds);
     const after = createPostCommitHistorySnapshot(before, nextProject, activeGraphId);
@@ -579,7 +581,10 @@ function createPostCommitHistorySnapshot(
   let canvas: CanvasState | undefined;
   for (const [id, previous] of before.graphs) {
     const graph = project.graphs[id];
-    const surviving = new Set(graph?.nodes.map((n) => n.id));
+    // IDs can also belong to stale editor state for deleted nodes. Both
+    // endpoints must have actually survived this transition.
+    const previousTypes = new Map(previous.graph?.nodes.map((n) => [n.id, n.type]));
+    const surviving = new Set(graph?.nodes.filter((n) => previousTypes.get(n.id) === n.type).map((n) => n.id));
     graphs.set(id, {
       graph: cloneDeep(graph),
       frozenNodeOutputs: filterNodeRecord(previous.frozenNodeOutputs, surviving),

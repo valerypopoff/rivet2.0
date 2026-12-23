@@ -6,6 +6,7 @@ import type { GraphId } from '@valerypopoff/rivet2-core';
 import { useAtomValue } from 'jotai';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { GRAPH_BUILDER_LIMITS, type GraphDiagnostic } from '../domain/graphBuilder/index.js';
+import { isImpactDiagnostic } from '../features/graphBuilder/impactReview.js';
 import { currentGraphOverview, type ReviewChange } from '../features/graphBuilder/graphReview.js';
 import {
   isGraphBuilderTerminalViewState,
@@ -16,6 +17,7 @@ import type { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { graphState } from '../state/graph.js';
 import { AiAssistPromptInput } from './AiAssistPromptModal.js';
 import { AppModalHeader } from './AppModalHeader.js';
+import { GraphBuilderCasePicker, GraphBuilderBehaviorChecks, behaviorSummary } from './GraphBuilderBehaviorChecks.js';
 import { GraphBuilderModelPicker } from './GraphBuilderModelPicker.js';
 import { GraphBuilderReviewCanvas } from './GraphBuilderReviewCanvas.js';
 import { GraphBuilderDiagnostics, terminalHeading, terminalMessage } from './GraphBuilderSessionDetails.js';
@@ -156,7 +158,13 @@ const styles = css`
     padding: 0 12px;
     border-bottom: 1px solid var(--surface-border);
     min-height: 48px;
+    flex-shrink: 0;
     gap: 6px;
+  }
+  .review-toolbar select {
+    font-size: var(--ui-font-size-sm);
+    margin-block: 4px;
+    max-width: 100%;
   }
   .review-toolbar button {
     padding: 14px 10px 12px;
@@ -284,6 +292,10 @@ export function GraphBuilderWorkspace({
   const terminal = state && isGraphBuilderTerminalViewState(state) ? state : undefined;
   const preview = state && 'preview' in state ? state.preview : terminal?.retainedPreview;
   const ready = state?.status === 'ready-for-preview';
+  const [acknowledged, setAcknowledged] = useState<GraphBuilderPreview>();
+  const needsApproval = preview?.unresolvedExampleRevision !== undefined;
+  const approval =
+    needsApproval && acknowledged === preview ? { acceptUnverifiedRevision: preview.draftRevision } : undefined;
   const answering = state?.status === 'awaiting-user';
   const working = state && 'progress' in state;
   const history = useRef<HTMLDivElement>(null);
@@ -397,7 +409,7 @@ export function GraphBuilderWorkspace({
                 </>
               )}
             </section>
-            <Review key={preview?.draftRevision ?? 'current'} preview={preview} session={session} />
+            <Review key={preview?.previewId ?? 'current'} preview={preview} session={session} />
           </div>
         </ModalBody>
         <ModalFooter>
@@ -408,11 +420,38 @@ export function GraphBuilderWorkspace({
               Cancel
             </Button>
           )}
+          {ready && preview?.lastEdit && (
+            <Button isDisabled={!!reply.trim()} onClick={wrapAsync(session.undoLastEdit, 'Undo last AI edit')}>
+              Undo last AI edit
+            </Button>
+          )}
+          {ready && needsApproval && (
+            <label
+              css={css`
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                color: var(--warning);
+                cursor: pointer;
+                input {
+                  accent-color: var(--primary);
+                }
+              `}
+            >
+              <input
+                type="checkbox"
+                checked={acknowledged === preview}
+                onChange={(event) => setAcknowledged(event.target.checked ? preview : undefined)}
+              />
+              I accept revision {preview.draftRevision} without retesting the failure on revision{' '}
+              {preview.unresolvedExampleRevision}.
+            </label>
+          )}
           {(ready || state?.status === 'committing') && (
             <Button
               appearance="primary"
-              isDisabled={!ready || !!reply.trim()}
-              onClick={wrapAsync(session.apply, 'Apply Graph Builder draft')}
+              isDisabled={!ready || !!reply.trim() || (needsApproval && !approval)}
+              onClick={wrapAsync(() => session.apply(approval), 'Apply Graph Builder draft')}
             >
               {ready ? 'Apply' : 'Applying…'}
             </Button>
@@ -431,21 +470,35 @@ export function GraphBuilderWorkspace({
 function Review({ preview, session }: { preview?: GraphBuilderPreview; session: Session }) {
   const current = useAtomValue(graphState);
   const { state, getReviewGraph } = session;
-  const ids = preview?.delta.graphDeltas.map((d) => d.graphId as GraphId) ?? [];
-  const [graphId, setGraphId] = useState(() => ids.find((id) => id === current.metadata?.id) ?? ids[0]);
+  const [lastEdit, setLastEdit] = useState(false);
+  const changes = (lastEdit ? preview?.lastEdit?.graphs : preview?.delta.graphDeltas) ?? [];
+  const ids = changes.map((d) => d.graphId as GraphId);
+  const [selectedId, setGraphId] = useState<GraphId>();
+  const graphId =
+    selectedId && ids.includes(selectedId) ? selectedId : ids.find((id) => id === current.metadata?.id) ?? ids[0];
   const [tab, setTab] = useState('Graph');
   const [change, setChange] = useState(0);
   const graph = useMemo(
-    () => (preview && graphId ? getReviewGraph?.(graphId, preview.draftRevision) : currentGraphOverview(current)),
-    [preview, graphId, current, getReviewGraph],
+    () =>
+      preview && graphId ? getReviewGraph?.(graphId, preview.draftRevision, lastEdit) : currentGraphOverview(current),
+    [preview, graphId, current, getReviewGraph, lastEdit],
   );
   const title = (id: GraphId) => {
-    const change = preview?.delta.graphDeltas.find((item) => item.graphId === id);
+    const change = changes.find((item) => item.graphId === id);
     const name = change?.graphName || (id === current.metadata?.id ? current.metadata?.name : undefined) || id;
     if (ids.length === 1) return name;
-    const ambiguous = preview?.delta.graphDeltas.some((item) => item.graphId !== id && item.graphName === name);
-    return name + (ambiguous ? ' (' + id + ')' : '') + (change?.graphChange === 'created' ? ' · New' : ' · Modified');
+    const ambiguous = changes.some((item) => item.graphId !== id && item.graphName === name);
+    return (
+      name +
+      (ambiguous ? ' (' + id + ')' : '') +
+      (change?.graphChange === 'created' ? ' · New' : change?.graphChange === 'removed' ? ' · Removed' : ' · Modified')
+    );
   };
+  const behavior = preview
+    ? { revision: preview.draftRevision, check: preview.examples }
+    : state && 'result' in state
+      ? state.behavior
+      : undefined;
   const diagnostics =
     state && 'result' in state && 'diagnostics' in state.result ? state.result.diagnostics : preview?.diagnostics ?? [];
   return (
@@ -456,34 +509,63 @@ function Review({ preview, session }: { preview?: GraphBuilderPreview; session: 
             {name}
           </button>
         ))}
-        {graphId && ids.length > 1 ? (
+        {tab !== 'Checks' && preview?.lastEdit && (
           <select
-            className="review-name"
-            aria-label="Review graph"
-            value={graphId}
+            aria-label="Compare changes"
+            value={lastEdit ? 'last' : 'all'}
             onChange={(event) => {
-              setGraphId(event.target.value as GraphId);
+              setLastEdit(event.target.value === 'last');
               setChange(0);
             }}
           >
-            {ids.map((id) => (
-              <option value={id} key={id}>
-                {title(id)}
-              </option>
-            ))}
+            <option value="all">All changes</option>
+            <option value="last">Last AI edit</option>
           </select>
-        ) : (
-          <span className="review-name">{graphId ? title(graphId) : current.metadata?.name || 'Current graph'}</span>
         )}
+        {tab !== 'Checks' &&
+          (graphId && ids.length > 1 ? (
+            <select
+              className="review-name"
+              aria-label="Review graph"
+              value={graphId}
+              onChange={(event) => {
+                setGraphId(event.target.value as GraphId);
+                setChange(0);
+              }}
+            >
+              {ids.map((id) => (
+                <option value={id} key={id}>
+                  {title(id)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="review-name">{graphId ? title(graphId) : current.metadata?.name || 'Current graph'}</span>
+          ))}
       </div>
       {tab === 'Checks' ? (
-        <Checks issues={diagnostics} preview={preview} />
+        !state ? (
+          <GraphBuilderCasePicker selectedCases={session.selectedCases} setSelectedCases={session.setSelectedCases} />
+        ) : (
+          <Checks issues={diagnostics} preview={preview}>
+            {behavior ? (
+              <GraphBuilderBehaviorChecks {...behavior} selectedCases={session.selectedCases} />
+            ) : (
+              <div>
+                <strong>Behavior</strong>
+                {session.selectedCases.length && !('result' in state)
+                  ? `${session.selectedCases.length} selected. Waiting for a valid draft.`
+                  : 'Not run · No draft results available.'}
+              </div>
+            )}
+          </Checks>
+        )
       ) : !graph ? (
         <div className="review-empty">This draft revision is no longer available.</div>
       ) : tab === 'Graph' ? (
         <>
           <GraphBuilderReviewCanvas
-            key={graphId}
+            key={String(lastEdit) + graphId}
             graph={graph}
             openChange={(index) => {
               setChange(index);
@@ -500,19 +582,47 @@ function Review({ preview, session }: { preview?: GraphBuilderPreview; session: 
           )}
         </>
       ) : (
-        <Changes changes={graph.changes} index={change} select={setChange} />
+        <Changes
+          changes={graph.changes}
+          index={change}
+          select={setChange}
+          fromRevision={lastEdit ? preview?.lastEdit?.fromRevision : undefined}
+        />
       )}
       {tab !== 'Checks' && (
         <div className="review-status">
           {preview ? (
             <>
-              Private draft · Revision {preview.draftRevision} · Behavior unverified.{' '}
-              {diagnostics.length > 0 && 'See Checks for details.'}
+              Private draft · Revision {preview.draftRevision} · {behaviorSummary(preview.examples)}{' '}
+              {preview.unresolvedExampleRevision !== undefined && (
+                <strong style={{ color: 'var(--warning)' }}>
+                  An earlier check failed. See Checks before applying.{' '}
+                </strong>
+              )}
+              {diagnostics.some((issue) => isImpactDiagnostic(issue) && issue.severity === 'warning') ? (
+                <strong style={{ color: 'var(--warning)' }}>Review the impact in Checks.</strong>
+              ) : (
+                diagnostics.length > 0 && 'See Checks for details.'
+              )}
+              {graph?.changes.some((change) => change.removesProtectedSettings) && (
+                <strong style={{ color: 'var(--warning)' }}> This edit removes a node with protected settings.</strong>
+              )}
+            </>
+          ) : behavior ? (
+            <>
+              {state?.status === 'committed' && 'Applied to the editor. '}
+              {behaviorSummary(behavior.check)} See Checks for details.
             </>
           ) : diagnostics.length ? (
             'See Checks for details.'
           ) : state?.status === 'committed' ? (
             'Applied to the editor.'
+          ) : !state ? (
+            session.selectedCases.length ? (
+              `Selected for local checks · ${session.selectedCases.length}`
+            ) : (
+              'Choose optional Evaluation cases in Checks. Your project stays unchanged until you click Apply.'
+            )
           ) : (
             'Current graph. Your project stays unchanged until you click Apply.'
           )}
@@ -526,7 +636,9 @@ function Changes({
   changes,
   index,
   select,
+  fromRevision,
 }: {
+  fromRevision?: number;
   changes: ReviewChange[];
   index: number;
   select: (index: number) => void;
@@ -537,9 +649,11 @@ function Changes({
     <div className="changes scroll">
       <div className="change-controls">
         <select aria-label="Change to inspect" value={index} onChange={(e) => select(Number(e.target.value))}>
-          {changes.map(({ label, kind }, i) => (
+          {changes.map(({ label, kind, removesProtectedSettings, fields }, i) => (
             <option key={i} value={i}>
-              {kind} · {label}
+              {kind} · {removesProtectedSettings && 'Removes protected settings · '}
+              {label}
+              {!!fields?.length && ' · ' + fields.slice(0, 3).join(', ') + (fields.length > 3 ? '…' : '')}
             </option>
           ))}
         </select>
@@ -554,7 +668,7 @@ function Changes({
         </Button>
       </div>
       <div className="sides">
-        <span>Before</span>
+        <span>{fromRevision === undefined ? 'Before' : 'Revision ' + fromRevision}</span>
         <span>Draft</span>
       </div>
       <Suspense fallback={<div>Loading comparison…</div>}>
@@ -564,30 +678,44 @@ function Changes({
   );
 }
 
-function Checks({ issues, preview }: { issues: readonly GraphDiagnostic[]; preview?: GraphBuilderPreview }) {
-  if (!preview && !issues.length) return <div className="review-empty">No draft verification results available.</div>;
+function Checks({
+  issues,
+  preview,
+  children,
+}: {
+  issues: readonly GraphDiagnostic[];
+  preview?: GraphBuilderPreview;
+  children: ReactNode;
+}) {
+  const impact = issues.filter(isImpactDiagnostic);
+  const diagnostics = issues.filter((issue) => !isImpactDiagnostic(issue));
   return (
     <div className="checks scroll">
+      {children}
       {preview && (
         <>
           <div>
-            <strong>Structure</strong>Checked nodes, connections, ports and graph boundaries in every changed graph.
+            <strong>Structure · All changes</strong>Checked nodes, connections, ports and graph boundaries in every
+            changed graph.
           </div>
           <div>
             <strong>Static checks</strong>Checked applicable syntax, settings, required inputs and output wiring. No new
             errors found.
           </div>
-          <div>
-            <strong>Behavior</strong>
-            Behavior unverified. Run the workflow to check its results.
-          </div>
         </>
       )}
-      {issues.length > 0 && (
+      {impact.length > 0 && (
+        <div>
+          <strong>Impact</strong>
+          These are possible effects inferred from graph structure. Only the selected cases above test behavior.
+          <GraphBuilderDiagnostics diagnostics={impact} preview={preview} />
+        </div>
+      )}
+      {diagnostics.length > 0 && (
         <div>
           <strong>Diagnostics</strong>
-          {!preview && 'No verified preview is available. Behavior is unverified.'}
-          <GraphBuilderDiagnostics diagnostics={issues} preview={preview} />
+          {!preview && 'No verified preview is available.'}
+          <GraphBuilderDiagnostics diagnostics={diagnostics} preview={preview} />
         </div>
       )}
     </div>

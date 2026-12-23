@@ -7,6 +7,7 @@ import {
   prepareGraphBuilderCommit,
   tryCommitGraphBuilderDraftState,
 } from '../features/graphBuilder/editorGateway.js';
+import { snapshotEvaluationExamples, type GraphBuilderCase } from '../features/graphBuilder/evaluationCases.js';
 import type { GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
 import { graphBuilderBaseIdentityMatches } from '../features/graphBuilder/identity.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../features/graphBuilder/sessionController.js';
 import { waitForGraphBuilderStartupTask } from '../features/graphBuilder/startupTask.js';
 import { useEnvironmentProvider } from '../providers/ProvidersContext.js';
+import { frozenNodeOutputsState } from '../state/dataFlow.js';
 import { selectedNodesState } from '../state/graphBuilder.js';
 import { activeGraphBuilderSessionOwnerState } from '../state/graphBuilderAi.js';
 import { settingsState } from '../state/settings.js';
@@ -44,6 +46,7 @@ export function useAiGraphBuilder() {
   const store = useStore();
   const environmentProvider = useEnvironmentProvider();
   const [session, setSession] = useState<GraphBuilderSession>({});
+  const [selectedCases, setSelectedCases] = useState<GraphBuilderCase[]>([]);
   const controllerRef = useRef<GraphBuilderSessionController>();
   const startupAbortRef = useRef<AbortController>();
   const unsubscribeRef = useRef<() => void>();
@@ -124,6 +127,21 @@ export function useAiGraphBuilder() {
         return;
       }
 
+      const examples = snapshotEvaluationExamples(selectedCases.map((row) => row.example));
+      if (
+        selectedCases.length &&
+        (!examples || selectedCases.some((row) => row.graphId !== initialContext.base.activeGraphId))
+      ) {
+        setSession({
+          state: failedSessionState(
+            newId(),
+            'invalid-cases',
+            'Start over and select compatible cases for the current workflow.',
+          ),
+        });
+        return;
+      }
+
       const sessionId = newId();
       sessionIdRef.current = sessionId;
       const startupAbort = new AbortController();
@@ -188,6 +206,9 @@ export function useAiGraphBuilder() {
           base: context.base,
           activeGraphId: context.base.activeGraphId,
           editScope,
+          examples,
+          compareOriginal: true,
+          isFrozen: (graphId, nodeId) => !!store.get(frozenNodeOutputsState)[graphId]?.[nodeId],
           selectedNodeIds,
           authoringProject: context.snapshot.authoringProject,
           referencedProjects: context.referencedProjects,
@@ -269,7 +290,7 @@ export function useAiGraphBuilder() {
         }
       }
     },
-    [environmentProvider, releaseOwnership, store],
+    [environmentProvider, releaseOwnership, selectedCases, store],
   );
 
   const resume = useCallback(async (answer: string) => {
@@ -280,13 +301,24 @@ export function useAiGraphBuilder() {
     }
   }, []);
 
-  const refine = useCallback(async (request: string) => {
-    await controllerRef.current?.refine(request);
-  }, []);
+  const previewId = session.state?.status === 'ready-for-preview' ? session.state.preview.previewId : undefined;
+  const refine = useCallback(
+    async (request: string) => {
+      if (previewId) await controllerRef.current?.refine(request, previewId);
+    },
+    [previewId],
+  );
 
-  const apply = useCallback(async () => {
-    await controllerRef.current?.apply();
-  }, []);
+  const undoLastEdit = useCallback(async () => {
+    if (previewId) await controllerRef.current?.undoLastEdit(previewId);
+  }, [previewId]);
+
+  const apply = useCallback(
+    async (approval?: { acceptUnverifiedRevision: number }) => {
+      if (previewId) await controllerRef.current?.apply({ previewId, ...approval });
+    },
+    [previewId],
+  );
 
   const discard = useCallback(async () => {
     await controllerRef.current?.discard();
@@ -316,16 +348,20 @@ export function useAiGraphBuilder() {
     }
     disposeController();
     sessionIdRef.current = undefined;
+    setSelectedCases([]);
     setSession({});
   }, [disposeController]);
 
   return {
     ...session,
+    selectedCases,
+    setSelectedCases,
     apply,
     cancel,
     discard,
     reset,
     refine,
+    undoLastEdit,
     resume,
     start,
   };

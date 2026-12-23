@@ -121,6 +121,10 @@ async function replay(run, problem, examples) {
   assert.equal(state.preview.examples?.status, 'no-examples');
   const contents = serializeProject(runtime.getDraft());
   const [saved] = deserializeProject(contents);
+  // The original designs supply the purpose. Check the full saved title independently.
+  for (const graph of Object.values(source.graphs)) {
+    for (const node of graph.nodes) node.title = registry.getDynamicDisplayName(node.type) + ' - ' + node.title;
+  }
   assert.deepEqual(topology(saved), topology(source));
   if (run === 'bracket-1') await checkCompensatingFaults(saved);
   const outputs = saved.graphs.main.nodes.filter((n) => n.type === 'graphOutput');

@@ -1,4 +1,5 @@
 import developmentFixturesJson from './fixtures/development-fixtures.v4.json';
+import editingFixturesJson from './fixtures/editing-fixtures.v1.json';
 import evaluationPolicyJson from './fixtures/evaluation-policy.v3.json';
 import hiddenHoldoutContractJson from './fixtures/hidden-holdout.contract.v1.json';
 import {
@@ -12,6 +13,8 @@ import {
  * not load or imply access to the separately protected hidden holdout.
  */
 export const checkedGraphBuilderDevelopmentFixtures = parseGraphBuilderDevelopmentFixtureSet(developmentFixturesJson);
+
+export const checkedGraphBuilderEditingFixtures = parseGraphBuilderDevelopmentFixtureSet(editingFixturesJson);
 
 export const checkedGraphBuilderEvaluationPolicy = parseGraphBuilderEvaluationPolicy(evaluationPolicyJson);
 

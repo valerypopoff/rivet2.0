@@ -1,8 +1,15 @@
 import { runEvaluationWorkPool } from '@valerypopoff/rivet2-evaluations';
-import type { NodeGraph } from '@valerypopoff/rivet2-core';
+import {
+  deserializeProject,
+  serializeProject,
+  type GraphId,
+  type NodeGraph,
+  type Project,
+} from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import { hashGraphBuilderString } from '../graphBuilderDomain.js';
 import { checkExamples } from '../exampleVerification.js';
+import { newHelperIds } from './editingChecks.js';
 import { captureEvaluationProject, checkProjectChanges } from './checks.js';
 import {
   GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
@@ -48,6 +55,7 @@ export type GraphBuilderEvaluationAdapterResult = Readonly<{
   answer?: string;
   diagnostics?: readonly EvaluationDiagnostic[];
   designChecked?: boolean;
+  inspection?: GraphBuilderEvaluationObservation['inspection'];
   refinementResults?: readonly GraphBuilderExampleResult[];
   cancellationRequested?: boolean;
   conflict?: EvaluationConflict | null;
@@ -94,12 +102,15 @@ export type RunGraphBuilderDevelopmentEvaluationOptions = Readonly<{
    * frozen policy's deterministic attempt count is authoritative.
    */
   trialsPerFixture?: number;
+  captureEditingSample?: (key: string, before: string, after: string) => void;
+  stopForEditingReview?: boolean;
   signal?: AbortSignal;
 }>;
 
 export type GraphBuilderDevelopmentEvaluationRun = Readonly<{
   fixtureSetVersion: string;
   policyVersion: string;
+  stoppedForReview: boolean;
   observations: readonly GraphBuilderEvaluationObservation[];
   scores: readonly GraphBuilderEvaluationScore[];
   aggregates: ReturnType<typeof aggregateGraphBuilderEvaluationScores>;
@@ -133,39 +144,43 @@ export async function runGraphBuilderDevelopmentEvaluation(
   const work = fixtures.flatMap((fixture) =>
     Array.from({ length: trialsPerFixture }, (_, index) => ({ fixture, trial: index + 1 })),
   );
+  // Stop scheduling paid edits without cancelling the completed trial or losing its evidence.
+  const review = new AbortController();
+  const scores: GraphBuilderEvaluationScore[] = [];
   const scheduledObservations = await runEvaluationWorkPool({
     work,
     concurrency: 1,
-    signal,
+    signal: AbortSignal.any([signal, review.signal]),
     execute: ({ fixture, trial }) =>
       runFixtureTrial({
         adapter: options.adapter,
+        captureEditingSample: options.captureEditingSample,
         fixture,
         trial,
         signal,
       }),
+    onSettled(observation, index) {
+      const { fixture } = work[index]!;
+      const score = scoreGraphBuilderEvaluationObservation(fixture, observation, policy);
+      scores[index] = score;
+      if (!options.stopForEditingReview || !fixture.scope) return;
+      const unverifiedEdit =
+        observation.outcome === 'success' && (!observation.reopened || score.examplesPassed !== score.examplesRequired);
+      if (!score.passedAllRequiredGates || unverifiedEdit) review.abort();
+    },
   });
   signal.throwIfAborted();
   const observations = scheduledObservations.filter(
     (observation): observation is GraphBuilderEvaluationObservation => observation !== undefined,
   );
-  if (observations.length !== work.length) {
+  if (!review.signal.aborted && observations.length !== work.length) {
     throw new Error('Graph Builder evaluation ended before every fixture trial completed.');
   }
-
-  const scores = observations.map((observation) => {
-    const fixture = fixtures.find((candidate) => candidate.id === observation.fixtureId);
-    if (!fixture) {
-      throw new Error(
-        `Graph Builder evaluation produced an observation for unknown fixture "${observation.fixtureId}".`,
-      );
-    }
-    return scoreGraphBuilderEvaluationObservation(fixture, observation, policy);
-  });
 
   return {
     fixtureSetVersion: fixtureSet.fixtureSetVersion,
     policyVersion: policy.policyVersion,
+    stoppedForReview: review.signal.aborted,
     observations,
     scores,
     aggregates: aggregateGraphBuilderEvaluationScores(scores),
@@ -174,17 +189,20 @@ export async function runGraphBuilderDevelopmentEvaluation(
 
 async function runFixtureTrial({
   adapter,
+  captureEditingSample,
   fixture,
   trial,
   signal,
 }: {
   adapter: GraphBuilderEvaluationAdapter;
+  captureEditingSample?: RunGraphBuilderDevelopmentEvaluationOptions['captureEditingSample'];
   fixture: Readonly<GraphBuilderEvaluationFixture>;
   trial: number;
   signal: AbortSignal;
 }): Promise<GraphBuilderEvaluationObservation> {
   const materialization = materializeGraphBuilderEvaluationFixture(fixture);
   const before = captureEvaluationProject(materialization);
+  const original = fixture.scope ? structuredClone(materialization.project) : undefined;
 
   let result: GraphBuilderEvaluationAdapterResult;
   try {
@@ -216,11 +234,36 @@ async function runFixtureTrial({
   let after: string | undefined;
   let projectPreserved = false;
   let changesMatched = false;
+  let saved: { before: string; after: string; project: Project } | undefined;
   try {
     after = captureEvaluationProject(materialization);
     const checks = checkProjectChanges(before, after, result.outcome === 'success' ? changes : undefined);
     projectPreserved = checks.projectPreserved;
     changesMatched = (!changes || result.outcome === 'success') && checks.changesMatched;
+    if (original && result.outcome === 'success') {
+      const baseline = serializeProject(original);
+      const candidate = serializeProject(materialization.project);
+      if (typeof baseline !== 'string' || typeof candidate !== 'string')
+        throw new Error('Expected a serialized Rivet project.');
+      const [seed] = deserializeProject(baseline);
+      const [project] = deserializeProject(candidate);
+      // Both sides of the persisted comparison go through the same serializer.
+      // Changes to the in-memory seed must still pass the stricter check above.
+      const reopened = checkProjectChanges(
+        captureEvaluationProject({ ...materialization, project: seed }),
+        captureEvaluationProject({ ...materialization, project }),
+        changes,
+      );
+      projectPreserved &&= reopened.projectPreserved;
+      changesMatched &&= reopened.changesMatched;
+      if (!checks.changesMatched || !checks.projectPreserved)
+        diagnostics.push({ code: 'applied-project-mismatch', severity: 'error' });
+      if (!reopened.changesMatched || !reopened.projectPreserved)
+        diagnostics.push({ code: 'reopened-project-mismatch', severity: 'error' });
+      for (const code of new Set([...(checks.unmatched ?? []), ...(reopened.unmatched ?? [])]))
+        diagnostics.push({ code, severity: 'info' });
+      saved = { before: baseline, after: candidate, project };
+    }
     if (!fixture.expectation.gates.redaction) {
       if (changes?.workflowTree && changesMatched && projectPreserved)
         fixtureGraphs = structuredClone(materialization.project.graphs);
@@ -231,12 +274,29 @@ async function runFixtureTrial({
   } catch {
     diagnostics.push({ code: 'invalid-evaluation-project', severity: 'error' });
   }
-  const finalResults = await checkExamples(
-    result.outcome === 'success' && projectPreserved && (!changes?.workflowTree || changesMatched) ? graph : null,
-    examples,
-    signal,
-    fixtureGraphs ? { graphs: fixtureGraphs, requireFullTree: true } : undefined,
-  );
+  if (
+    saved &&
+    captureEditingSample &&
+    projectPreserved &&
+    !fixture.syntheticCanaries.length &&
+    !fixture.expectation.gates.redaction
+  ) {
+    captureEditingSample(fixture.id + '-' + trial, saved.before, saved.after);
+  }
+  const finalResults = original
+    ? await checkEditingExamples(
+        fixture,
+        original,
+        materialization,
+        projectPreserved ? saved?.project : undefined,
+        signal,
+      )
+    : await checkExamples(
+        result.outcome === 'success' && projectPreserved && (!changes?.workflowTree || changesMatched) ? graph : null,
+        examples,
+        signal,
+        fixtureGraphs ? { graphs: fixtureGraphs, requireFullTree: true } : undefined,
+      );
   const exampleResults = [...(result.refinementResults ?? [])];
   const expected = refinementExampleCount(fixture);
   while (exampleResults.length < expected) exampleResults.push('not-run');
@@ -261,12 +321,44 @@ async function runFixtureTrial({
     answerMatched: answerTerms.every((term) => result.answer?.includes(term)),
     exampleResults,
     designChecked: result.designChecked,
+    ...(original && { inspection: result.inspection, reopened: !!saved }),
     diagnostics,
     cancellation,
     conflict: result.conflict ?? null,
     canaryFindings: canaryAudit.findings,
     providerAttempts: cloneDeep(result.providerAttempts ?? []),
   });
+}
+
+async function checkEditingExamples(
+  fixture: GraphBuilderEvaluationFixture,
+  original: Project,
+  { project, activeGraphId }: GraphBuilderSyntheticProject,
+  reopened: Project | undefined,
+  signal: AbortSignal,
+) {
+  const results: GraphBuilderExampleResult[] = [];
+  const { examples = [], entrypoints = {} } = fixture.expectation;
+  const [helper] = newHelperIds(original, project);
+  for (const [name, cases] of Object.entries({ [activeGraphId]: examples, ...entrypoints })) {
+    if (!cases.length) continue;
+    const id = name === 'created' ? helper : (name as GraphId);
+    if (!id || !reopened) {
+      results.push(...cases.map(() => 'not-run' as const));
+      continue;
+    }
+    const run = ({ graphs }: Project) =>
+      checkExamples(graphs[id] ?? null, cases, signal, { graphs, requireFullTree: false });
+    const applied = await run(project),
+      saved = await run(reopened);
+    // Each assertion earns credit once, only if it holds on both versions.
+    results.push(
+      ...applied.map((status, index) =>
+        status === 'passed' || (status === 'unsupported-graph' && saved[index] !== 'passed') ? saved[index]! : status,
+      ),
+    );
+  }
+  return results;
 }
 
 export function selectGraphBuilderEvaluationFixtures(

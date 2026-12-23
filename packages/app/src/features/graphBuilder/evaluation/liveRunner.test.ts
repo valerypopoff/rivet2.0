@@ -59,10 +59,21 @@ test('preview is credential-free and invalid or unbounded runs are rejected befo
   const preview = await runGraphBuilderEvaluationCommand([], options);
   assert.equal(preview.status, 'dry-run');
   assert.equal(preview.plan.totalTrials, preview.plan.fixtureIds.length * 3);
+  const editing = await runGraphBuilderEvaluationCommand(
+    ['--editing', '--model', 'openai:gpt-6.1-terra', '--reasoning', 'high', '--samples', 'dry-run'],
+    options,
+  );
+  assert.equal(editing.status, 'dry-run');
+  assert.equal(editing.plan.totalTrials, 36);
+  assert.equal(editing.plan.fixtureSetVersion, 'editing-v1');
   const configured = await runGraphBuilderEvaluationCommand([...base, '--max-calls', '1'], options);
   assert.equal(configured.status, 'dry-run');
   assert.equal(configured.plan.totalTrials, 3);
   for (const args of [
+    ['--editing', '--holdout'],
+    ['--editing', '--samples', '../escape'],
+    ['--editing', '--fixture', 'redact-host-known-secrets'],
+    ['--samples', 'public'],
     [...base, '--live'],
     ['--live', '--max-calls', '1'],
     [...live, '--fixture', 'bad-id'],
@@ -326,6 +337,46 @@ test('the protected suite rejects a substituted file before credentials or dispa
     if (saved === undefined) delete process.env.RIVET_GRAPH_BUILDER_HOLDOUT;
     else process.env.RIVET_GRAPH_BUILDER_HOLDOUT = saved;
   }
+});
+
+test('editing stops on a miswired HTTP guard and reports both trials without exposing generated content', async () => {
+  let calls = 0;
+  const report = await run(
+    [...provider, '--editing', '--fixture', 'edit-guard-http', '--live', '--trials', '3', '--max-calls', '3'],
+    async () =>
+      reply({
+        type: 'compose',
+        baseRevision: 0,
+        complete: true,
+        graphs: [
+          {
+            target: 'active',
+            nodes: [{ id: 'guard', type: 'if', title: marker, settings: {} }],
+            removeConnections: [['body', 'data', 'request', 'req_body']],
+            connections: [
+              ['body', 'data', 'guard', 'value'],
+              ['valid', 'data', 'guard', 'if'],
+              ['guard', ++calls === 1 ? 'output' : 'falseOutput', 'request', 'req_body'],
+            ],
+          },
+        ],
+      }),
+  );
+  assert.equal(report.status, 'stopped');
+  assert.equal(report.reason, 'editing-review');
+  assert.equal(calls, 2);
+  assert.equal(report.attempts.length, 2);
+  assert.deepEqual(
+    report.cases.map((c) => c.verdict),
+    ['passed', 'failed'],
+  );
+  const failed = report.cases[1]!;
+  assert.deepEqual(failed.failedGates, ['projectPreservation']);
+  assert.ok(failed.reviewReasons.includes('applied-project-mismatch'));
+  assert.ok(failed.reviewReasons.includes('reopened-project-mismatch'));
+  assert.ok(failed.reviewReasons.includes('unmatched-wires'));
+  assert.ok(!failed.reviewReasons.includes('unmatched-node-settings'));
+  assert.ok(!JSON.stringify(report).includes(marker));
 });
 
 const suffixTask = checkedGraphBuilderDevelopmentFixtures.fixtures.find((f) => f.id === 'clarify-then-refine')!;

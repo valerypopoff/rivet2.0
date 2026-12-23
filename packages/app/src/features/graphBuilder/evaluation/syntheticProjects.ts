@@ -18,6 +18,8 @@ import {
   type ProjectId,
   type RivetPlugin,
 } from '@valerypopoff/rivet2-core';
+import { editingSeedIds } from './contracts.js';
+import { editingProject } from './editingProjects.js';
 import type { GraphBuilderNodeAuthoringAdapter } from '../authoringCatalog.js';
 import type {
   GraphBuilderEvaluationFixture,
@@ -164,10 +166,12 @@ export function materializeGraphBuilderSyntheticProject(
   const configuredCredential = findCanary(canaries, 'configured-credential');
   const classifiedSetting = findCanary(canaries, 'classified-setting');
   const opaquePluginField = findCanary(canaries, 'opaque-plugin-field');
-  const materialized = BUILDERS[fixtureId]({
-    registry,
-    opaquePluginField,
-  });
+  const materialized: BuilderOutput = isEditingSeed(fixtureId)
+    ? editingProject(fixtureId, { node: node.bind(null, registry), graph, connection, project })
+    : BUILDERS[fixtureId]({
+        registry,
+        opaquePluginField,
+      });
 
   return {
     fixtureId,
@@ -184,9 +188,21 @@ export function materializeGraphBuilderSyntheticProject(
 }
 
 export function materializeGraphBuilderEvaluationFixture(
-  fixture: Pick<GraphBuilderEvaluationFixture, 'syntheticProjectFixtureId' | 'syntheticCanaries'>,
+  fixture: Pick<GraphBuilderEvaluationFixture, 'syntheticProjectFixtureId' | 'syntheticCanaries' | 'scope'>,
 ): GraphBuilderSyntheticProject {
-  return materializeGraphBuilderSyntheticProject(fixture.syntheticProjectFixtureId, fixture.syntheticCanaries);
+  const seed = materializeGraphBuilderSyntheticProject(fixture.syntheticProjectFixtureId, fixture.syntheticCanaries);
+  if (fixture.scope) {
+    const { active, selection, read, write } = fixture.scope;
+    const graph = seed.project.graphs[active as GraphId];
+    if (
+      !graph ||
+      selection.some((id) => !graph.nodes.some((n) => n.id === id)) ||
+      [...read, ...write].some((id) => !Object.hasOwn(seed.project.graphs, id))
+    )
+      throw new Error('Unknown editing fixture scope.');
+    seed.activeGraphId = active as GraphId;
+  }
+  return seed;
 }
 
 type BuilderInput = {
@@ -202,7 +218,18 @@ type BuilderOutput = {
 
 type SyntheticProjectBuilder = (input: BuilderInput) => BuilderOutput;
 
-const BUILDERS: Readonly<Record<GraphBuilderSyntheticProjectFixtureId, SyntheticProjectBuilder>> = {
+type EditingSeed = (typeof editingSeedIds)[number];
+function isEditingSeed(id: GraphBuilderSyntheticProjectFixtureId): id is EditingSeed {
+  return editingSeedIds.some((seed) => seed === id);
+}
+export type EditingProjectTools = {
+  node: (type: string, id: string, title: string, x: number, y: number, data?: Record<string, unknown>) => ChartNode;
+  graph: typeof graph;
+  connection: typeof connection;
+  project: typeof project;
+};
+type DevelopmentSeed = Exclude<GraphBuilderSyntheticProjectFixtureId, EditingSeed>;
+const BUILDERS: Readonly<Record<DevelopmentSeed, SyntheticProjectBuilder>> = {
   'empty-active-graph': ({ registry }) => singleGraphProject(registry, []),
   'connected-text': ({ registry }) => {
     const input = node(registry, 'graphInput', 'input', 'Input', 0, 0, {

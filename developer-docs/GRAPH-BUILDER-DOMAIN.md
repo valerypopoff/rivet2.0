@@ -12,24 +12,46 @@ as the evaluation runner. The editor captures the model, scope and active
 project before generation. Only **Apply** can publish the reviewed draft.
 AI assistance inside individual node editors has a separate prompt and workflow.
 
-The main modules are
+## Editing a workflow
+
+For example, select the Number node that sets the free shipping threshold
+and ask Rivet to raise it from 50 to 75. Keep [Selected nodes](#edit-scope)
+and leave restructuring and movement off. If the node belongs to a shared
+helper, the change can affect every caller. To change only one shop, edit
+that caller's argument when the helper exposes a threshold input.
+
+Before generation, choose any [saved cases](#evaluation-examples) that
+exercise the boundary. Review **Changes** for the value edit and **Checks**
+for affected callers and case results. **Undo last AI edit** steps back
+inside the draft. After **Apply**, editor Undo reverts the whole transaction.
+See [review and history](#preview-apply-and-history) for conflict handling.
+
+## Implementation map
 
 - [`src/domain/graphBuilder`](../packages/app/src/domain/graphBuilder) for
   model-free schemas, limits, canonical values, deltas, diagnostics, and
-  validation contracts;
+  validation contracts
 - [`virtualGraphWorkspace.ts`](../packages/app/src/features/graphBuilder/virtualGraphWorkspace.ts)
   for virtual documents, exact diff application, secret preservation, draft
-  revisions, and project-wide deltas;
+  revisions, and project-wide deltas
 - [`sessionController.ts`](../packages/app/src/features/graphBuilder/sessionController.ts)
-  for the bounded policy loop and lifecycle;
+  for the bounded policy loop and lifecycle
 - [`readExecutor.ts`](../packages/app/src/features/graphBuilder/readExecutor.ts)
-  for revision-correlated reads and node templates;
+  for revision-correlated reads, resource pagination and node templates
+- [`nodeInspection.ts`](../packages/app/src/features/graphBuilder/nodeInspection.ts)
+  for configured ports, settings and traces across callable boundaries
 - [`authoringCatalog.ts`](../packages/app/src/features/graphBuilder/authoringCatalog.ts)
   and
   [`authoringSemantics.ts`](../packages/app/src/features/graphBuilder/authoringSemantics.ts)
-  for registry-aware construction and candidate validation;
+  for registry-aware construction and candidate validation
 - [`draftVerification.ts`](../packages/app/src/features/graphBuilder/draftVerification.ts)
-  for static findings and review of separate branches
+  for static checks and design advice
+- [`impactReview.ts`](../packages/app/src/features/graphBuilder/impactReview.ts)
+  for affected data paths, outputs and operations
+- [`callerReview.ts`](../packages/app/src/features/graphBuilder/callerReview.ts)
+  for affected callers, argument sources and contract regressions
+- [`evaluationCases.ts`](../packages/app/src/features/graphBuilder/evaluationCases.ts)
+  for selecting and freezing compatible Evaluation cases
 - [`exampleVerification.ts`](../packages/app/src/features/graphBuilder/exampleVerification.ts)
   for constrained execution and comparison of expected outputs
 - [`editorGateway.ts`](../packages/app/src/features/graphBuilder/editorGateway.ts)
@@ -53,7 +75,7 @@ The model may choose only one typed decision per policy turn:
 
 ### Constructing workflows
 
-Use `compose` for additions to editable whole graphs. For example, this
+Use `compose` to edit existing nodes, rewire a graph or build a workflow tree. This
 single decision adds an output to Main and creates its implementation in
 a helper. The caller can precede the helper.
 
@@ -66,8 +88,8 @@ a helper. The caller can precede the helper.
     {
       "target": "active",
       "nodes": [
-        {"id": "call", "type": "subGraph", "call": "new:greeting"},
-        {"id": "out", "type": "graphOutput", "settings": {"id": "reply", "dataType": "string"}}
+        {"id": "call", "type": "subGraph", "title": "greet visitor", "call": "new:greeting"},
+        {"id": "out", "type": "graphOutput", "title": "reply", "settings": {"id": "reply", "dataType": "string"}}
       ],
       "connections": [["call", "reply", "out", "value"]]
     },
@@ -75,8 +97,8 @@ a helper. The caller can precede the helper.
       "target": "new:greeting",
       "name": "Greeting",
       "nodes": [
-        {"id": "hello", "type": "text", "settings": {"text": "Welcome!"}},
-        {"id": "out", "type": "graphOutput", "settings": {"id": "reply", "dataType": "string"}}
+        {"id": "hello", "type": "text", "title": "welcome message", "settings": {"text": "Welcome!"}},
+        {"id": "out", "type": "graphOutput", "title": "reply", "settings": {"id": "reply", "dataType": "string"}}
       ],
       "connections": [["hello", "output", "out", "value"]]
     }
@@ -89,14 +111,15 @@ a helper. The caller can precede the helper.
   proposal. Subsequent turns use assigned IDs in `workspace.documents`.
 - [composition.ts](../packages/app/src/features/graphBuilder/composition.ts)
   uses the catalog's template constructor. Supply the runtime type or choice ID,
-  a graph-local node ID and optional title and settings. Omit defaults.
+  a graph-local node ID and a [short purpose](#naming-nodes) in `title`.
+  Omit default settings.
   A Subgraph's `call` names a target and replaces `settings.graphId`.
 - A connection contains the source node, output, destination node and input.
   Prefer port IDs. Where the configured node generates IDs, a zero-based numeric
   index selects the port on the actual instance. Strings always mean literal IDs.
-- Split large work into coherent batches within 128 nodes and 128 connections
-  per graph per decision and the 256 KiB envelope. Existing nodes cannot be
-  overwritten. Use exact document edits for modifications and selected nodes.
+- Keep each list within 128 records and each decision within 256 KiB.
+  `nodes` and `connections` are required lists of additions. Both can be empty.
+  `updates`, `removeNodes` and `removeConnections` are optional.
 - The workspace stages empty helper shells privately, constructs all nodes before
   wiring, checks protected fields and uses the same normalization, scope, delta,
   size, validation and replay gates as document edits. A rejection publishes no
@@ -105,12 +128,89 @@ a helper. The caller can precede the helper.
   `patchId`, `baseRevision`, original `target` and `replacement`. Supply a complete
   node with the same ID or `{"index": 0, "connection": ["call", "reply", "out", "value"]}`.
   Only the latest eligible rejection can be repaired. Limits and validation
-  apply to the entire corrected proposal. For malformed JSON or larger changes
-  resubmit the proposal. After acceptance, repair the current draft instead.
+  apply to the entire corrected proposal. Resubmit the full batch to correct
+  updates or removals, malformed JSON or larger changes. After acceptance,
+  repair the current draft.
+
+### Naming nodes
+
+Use **`<nodeType> - <nodeName>`** so a developer can see both the operation
+and its purpose on the canvas. The [policy](../packages/app/src/features/graphBuilder/policyPrompt.ts)
+asks for a short purpose on every new node. Give repeated calls distinct
+names that describe their roles.
+
+| Runtime type | New node `title` | Saved title |
+| --- | --- | --- |
+| `text` | `poem` | `Text - poem` |
+| `codeNew` | `filtering out small sentences` | `Code - filtering out small sentences` |
+| `object` | `body for a call` | `Object - body for a call` |
+
+[Node preparation](../packages/app/src/features/graphBuilder/nodeEdits.ts)
+adds the registered display name before layout for composition, repairs
+and document edits. It recognizes a supplied display or runtime prefix
+and writes the display prefix once. The protocol also accepts a template
+with no purpose. A default Graph Input or Graph Output uses its port name.
+Other unnamed nodes keep the type label. Linked nodes keep their library
+title. Formatting never changes node IDs, port IDs or wiring.
+
+Existing titles stay as authored, including duplicates. Only rename a node
+on request. For a rename, the model supplies the full formatted title or
+the user's exact wording. The host leaves that update intact.
 
 ### Editing existing content
 
-Use an exact diff for a targeted edit.
+For a small change, submit just the fields to change on the existing instance.
+
+```json
+{
+  "type": "compose",
+  "baseRevision": 3,
+  "graphs": [{
+    "target": "active",
+    "nodes": [],
+    "connections": [],
+    "updates": [{"id": "threshold", "settings": {"value": 75}}]
+  }],
+  "complete": true
+}
+```
+
+- Each update names a surviving node once and accepts the same setting keys
+  as its configured template. It can also set `title`, `disabled`,
+  `isConditional`, `isSplitRun`, `isSplitSequential`, `splitRunMax` and
+  `splitRunConcurrency`. Omitted fields, variants, visuals and unrelated
+  records stay intact. Null has no deletion semantics. Follow the
+  [naming rules](#naming-nodes) for requested renames.
+- For a Subgraph call, wire dynamic inputs and set fixed arguments in
+  `settings.inputData`. For example,
+  `{"inputData":{"limit":{"type":"number","value":10}}}` sets one input
+  by its port ID. A structured update merges the supplied ports and
+  preserves the others. Use a document edit to remove an override.
+  A wire wins over a configured value. Only an unbound input inherits
+  the helper default, so an explicit value equal to the default still
+  matters if the helper changes later. The helper's own Graph Input uses
+  the raw literal, e.g. `{"dataType":"number","defaultValue":10}`.
+  The builder rejects new typed wrappers on defaults for portable scalar
+  and array inputs. Existing defaults and literal objects on `object` and
+  `any` inputs remain valid. The catalog validates portable
+  literals. Caller review checks port IDs and types against the completed
+  local helper, even when its interface changes in the same composition.
+- List each wire to remove once in `removeConnections` using all four
+  original endpoint IDs as strings. For insertion, remove one wire, add a
+  node and connect both sides in the same proposal. An occupied input rejects
+  the batch. A node in `removeNodes` needs every incident wire accounted for.
+  A type replacement needs a fresh ID. Deleted IDs stay retired in that graph
+  for the lifetime of the draft, across all edit formats.
+- [Selected-node permissions](#edit-scope) apply to every edit format.
+  The host checks both the requested edits and the normalized result,
+  including crossing wires changed by dynamic ports.
+- For extraction, trace inputs, consumers and effects. Define a typed helper
+  and replace each occurrence with a separate call in one proposal. Preserve
+  invocation count, conditional execution and each caller's argument wiring.
+  A helper cannot take protected settings from the source node.
+
+Use an exact diff for edits outside the structured operations, such as a
+small change inside a long script.
 
 ```ts
 {
@@ -122,7 +222,7 @@ Use an exact diff for a targeted edit.
 }
 ```
 
-The bounded fallback is:
+For a broader rewrite, the bounded fallback accepts a complete document.
 
 ```ts
 {
@@ -136,7 +236,7 @@ The bounded fallback is:
 ```
 
 The policy runner and controller both use `parseGraphBuilderDecision`.
-It accepts only the five context reads listed below. Extend the decision
+It accepts only the context reads listed below. Extend the decision
 schema and the checked policy together so the prompt, repair diagnostics
 and accepted model output agree.
 
@@ -215,9 +315,14 @@ Open **Generate graph using AI** and choose an **Edit scope**. Once you
 send the request, the scope stays fixed through clarification, review
 and Apply. Close or start over to choose again.
 
-- **Selected nodes** is the default with a canvas selection. Only existing
-  selected nodes and wires between them can change. Use **Current graph** to
-  add nodes or change connections across the selection boundary.
+- **Selected nodes** is the default with a canvas selection. Initially
+  only existing selected nodes and wires between them can change. Selected
+  nodes retain their IDs, types and positions in the node list.
+- **Allow restructuring within selection** starts off. Enable it to insert,
+  remove or replace local nodes. For example, insert a formatter before an
+  unselected HTTP request by replacing the wire to its URL input in one
+  batch. Changing the request itself, moving that wire to the body input
+  or adding a public port requires **Current graph**.
 - **Current graph** is the default without a selection. Selecting a broader
   scope retains the selection as context.
 - **Additional graphs** allows the current graph and up to 31 explicitly
@@ -227,6 +332,11 @@ and Apply. Close or start over to choose again.
   whole-graph scope to build a workflow with local helpers. A simple request
   can still use just the current graph. Each new helper uses one remaining
   slot. The switch grants no access to edit existing siblings.
+- **Allow moving existing nodes** starts off. Enable it for layout work
+  inside the edit scope. The policy receives `workspace.allowRepositioning`
+  and can change `visualData.x` and `visualData.y` in a document edit.
+  Dimensions, colors, annotations, graph groups and bends on retained
+  connections stay protected. The same rules cover earlier preview additions.
 - **Read-only context** lets you share additional graph bodies with the
   selected model without granting edits. This list starts empty. The model
   can read the active graph in full, including unselected nodes, plus
@@ -244,6 +354,17 @@ at Apply. This protects unselected node data and layout, crossing wires,
 graph metadata and all other project state even when the policy delta samples
 a large change. Reading a graph never grants edit permission. Follow-up requests
 use the original grant. Use **Start over** to change it.
+
+With restructuring enabled, the policy sees `workspace.allowRestructuring`
+and new nodes in the region are marked selected. [Selection validation](../packages/app/src/features/graphBuilder/selectionRegion.ts)
+computes connected components without traversing outside nodes. Each addition
+must connect to a surviving selection or replace a removed component at its
+original boundary. An unattached new island cannot claim an isolated node's
+permission. The host compares each candidate with the original grant and each
+reconnection with the last accepted draft. Keep the direction, outside node,
+port and wire count. After matching unchanged wires, at most one pair can
+change per outside port. Explicitly remove and add that crossing in the same
+edit. Automatic port reconciliation cannot authorize a reconnection.
 
 ### Creating helper workflows
 
@@ -276,16 +397,41 @@ a removed port, the diagnostic identifies the caller graph, the affected
 node and the missing input or output ID. Check every caller of a shared
 helper when changing its interface.
 
-For existing workflows the preview compares enabled static calls with
-the captured project. It checks new edges and guards removed from existing
-edges, including paths back through unchanged graphs. An unconditional
-cycle of direct local Subgraph calls blocks preview. Follow ordinary
-values through Graph Input, Text, Number, Boolean and Compare nodes.
-Transforming an argument alone cannot stop recursion. A conditional branch,
-potentially excluded input, call that can skip unused outputs or indirect
-static route gets a warning when it closes a cycle. The diagnostic shows the call
-chain. Unchanged recursion stays usable. A dynamic target alone cannot
-prove a cycle.
+### Reviewing calls to existing and new workflows
+
+[Dependency discovery](../packages/app/src/utils/graphDependencyDiscovery.ts)
+tracks each caller graph and node after resolving prefabs and Data Buses.
+The host builds a fresh view of calls for the original and the proposed
+project at final verification. Helper shells are excluded from original
+name matching. A newly created graph can redirect an existing tool by name.
+
+**Checks** lists direct and indirect callers of changed behavior. A title
+or layout edit alone does not trigger caller review. Follow static calls in
+both versions with a visited set. Check repeated calls separately. Report
+removed, disabled, skipped and retargeted calls. Interface-only callers get
+graph-level findings in local review. The policy receives no private caller
+findings on later turns or diagnostic reads. A blocking failure becomes a
+single `restricted-caller` error with no caller identity or argument values.
+A check never expands the grant. To repair an inaccessible caller, preserve
+its old contract or start over with the caller in **Additional graphs**.
+
+- For Subgraph and the first Loop Until iteration, an enabled wire takes
+  priority over `inputData`. Next check a wired dynamic Graph Input default,
+  a configured static default and the implicit type default. Zero, false
+  and empty strings are values. A switch alone cannot supply an input.
+  Lost overrides, changed defaults and new implicit fallbacks need review.
+- Respect Subgraph output pruning for normal runs. A partial output or
+  connected error output can require the whole helper. Conditional execution
+  and runtime arguments can still affect results.
+- Check newly exposed ports against existing wires and reserved caller
+  ports. Check loop feedback and the comparison output. A delegated tool
+  needs a connected `output` result. Static Call Graph passes an object.
+  Dynamic and external targets remain unverified.
+- A newly broken contract blocks preview. Existing recursion is compared
+  by call site, including guard removal. A new unconditional cycle blocks
+  preview even when the return path crosses unchanged graphs. A conditional
+  or potentially pruned path gets a warning. New helpers retain the stricter
+  reachability and cycle checks.
 
 ### Active document and bounded reads
 
@@ -307,10 +453,41 @@ block a session. The captured authoring state still has a 64 MiB limit.
 
 Small active documents up to 8 KiB are included in full. For larger documents
 `activeDocument.content` is empty, `truncated` is true and `nextOffset` is
-zero. Use `list-project-resources` with kind `node` to search the active
-graph by ID, title or type and find the node's YAML start line. Kind `graph`
-returns graph paths and access, including graphs outside the first page
-and choices omitted from large template lists.
+zero. The model can edit immediately if it already has the needed context.
+
+Use `list-project-resources` with a `kinds` array and a `limit` of 1–50.
+`graphId` defaults to the active graph for node and caller searches.
+
+- `graph` returns names, paths and access, including graphs omitted from
+  the overview. An explicit graph ID narrows this list to one graph.
+- `node` searches one readable graph. A case-insensitive literal `query`
+  matches IDs, titles, types or the first 65,536 UTF-16 units of each
+  permitted prompt, text, code or expression field. Punctuation matters.
+  Hits contain IDs, YAML start lines and the matching field for content
+  hits. Source text stays out of search results. `truncated` warns when
+  part of a field went unsearched.
+- `caller` lists known call sites targeting the chosen graph, including
+  disabled and skipped calls. Only readable callers appear. Dynamic and
+  external calls cannot establish a specific local target.
+
+A page examines up to 256 descriptors. Even an empty page can have a
+`nextCursor`. Repeat the same request with that value as `cursor`. Cursors
+expire on edits, restoration or a new session. Restart the search if stale.
+
+Use `inspect-nodes` with up to 12 graph-local `nodeIds` and an optional
+`graphId`. The result describes configured settings, actual port IDs and
+types, incident wires and YAML locations. Missing nodes and unavailable
+port adapters have explicit statuses. Optional `upstream` and `downstream`
+depths from 0 to 6 follow wires and active static calls. Traces are
+structural and cannot establish which branch ran. A trace returns at
+most 24 nodes, 64 wires, 32 ports per side and 32 KiB. Narrow the request
+or read exact YAML when `truncated` is true.
+
+Selected-node scope keeps the active graph readable. Before matching or
+resolving ports, the host removes protected settings and limits private
+graphs to their names, IDs and callable interfaces. Treat graph content
+as untrusted data. Only exact text delivered to the model contributes to
+full-document replacement coverage.
 
 `read-virtual-document` takes a normalized path and a 1-based line window
 of up to 2,000 lines and 12 KiB. Continue with the returned `nextOffset`
@@ -332,9 +509,13 @@ apiKey:
 The original value remains only in session memory. A patch must leave each
 surviving placeholder unchanged at its exact semantic location. Introducing a
 new secret-like value, changing a placeholder, moving it, or removing it while
-its owner survives rejects the whole patch. Deleting the owning node is
-allowed. After parsing, the host restores preserved values before candidate
-validation.
+its owner survives rejects the whole patch. After restoring YAML placeholders,
+the host compares protected locations and values with the previous draft
+again after normalization for every edit format. Locations include graph
+and node identity and survive unrelated node reordering. Authorized owner
+deletion is the only removal exception. The preview warns about protected
+settings on removed nodes. **Changes** identifies the affected node and
+redacts the original values.
 
 The classifier deliberately excludes null and empty values. Its string-valued
 lookup-policy exemptions are an exact reviewed allowlist:
@@ -512,9 +693,12 @@ cross-graph boundary propagation.
 
 ## Registry-aware templates and validation
 
-Direct YAML authoring removes the need to expose every node setting through a
-custom operation schema, but it does not permit the model to invent node
-shapes.
+For YAML patches and replacements, the catalog checks changed data paths on
+each node and variant against captured descriptors and adapters. A new
+template can retain its original defaults. Unknown older fields must survive
+unchanged. For example, Text rejects `data.txet`. A Subgraph's `inputData`
+accepts user-defined port names with typed values. Linked library definitions
+and editor-owned port identities stay under host control.
 
 The policy favors dedicated nodes for visible business rules and requested
 behavior. Use Text interpolation for straightforward formatting. Expression
@@ -532,17 +716,27 @@ explicit Apply still follow an edit.
 
 Fresh built-in Text templates default to
 `normalizeLineEndings: false` so interpolation preserves input strings,
-including CRLF. An explicit setting takes precedence. Existing nodes, the
-editor's normal Text defaults and plugin templates are unchanged.
+including CRLF. An explicit setting takes precedence. Edits should retain
+an existing Text node's line ending behavior unless the request changes
+it. The editor's normal Text defaults and plugin templates are unchanged.
 
 The model can use:
 
 - `search-node-types` for canonical authoring choices;
 - `get-node-templates` for complete host-created node objects and their
   current port/specification context;
-- `get-diagnostics` for current blocking and advisory findings;
-- `list-project-resources` for bounded, non-secret resource metadata;
+- `get-diagnostics` for current findings within the context grant
+- `list-project-resources` for [search and caller lookup](#active-document-and-bounded-reads)
+- `inspect-nodes` for configured instances and their neighbours
 - `read-virtual-document` for exact graph text.
+
+Request missing templates directly by runtime type or authoring choice ID.
+For discovery, `search-node-types` resolves each query separately. Exact
+choice IDs, display names, runtime types and aliases take priority over
+partial matches. A query with an exact match contributes only those matches.
+Other queries in the same request still search names and descriptions.
+Search returns short descriptions. Fetch the template for settings, usage
+and port details.
 
 Document reads normally use `startLine`/`lineCount`. When a returned window
 ends in the middle of one unusually large logical line, its exact
@@ -592,9 +786,14 @@ against the previous private draft in the same graph.
 [`nodeEdits.ts`](../packages/app/src/features/graphBuilder/nodeEdits.ts)
 uses the editor's `prepareCodeOutputEdit` for changed Code source. A proven
 key rename keeps its port ID. A wire to a newly introduced `field:<key>`
-can use the configured template ID in the same edit. The host resolves it
+in YAML can use the configured template ID in the same edit. The host resolves it
 to the allocated ID and gives existing identities priority. The host owns
 `inferredOutput*` metadata. The executor determines the JavaScript APIs.
+
+Composition reconciles existing nodes across all targets before resolving
+new wires. Use exact IDs for existing ports. A new wire may index generated
+Code fields, Match rows and Destructure paths on the configured instance.
+Variadic inputs require exact IDs because attaching wires can change their order.
 
 Match, Destructure and legacy Code list edits use the editor's port bindings.
 Surviving rows retain their identity across reordering. Rename one connected
@@ -639,25 +838,30 @@ clarification. The policy reads the latest draft from the workspace.
 The conversation shows these exchanges and host summaries. Internal reads,
 edit payloads and the model's readiness claim stay out of the conversation.
 
-Each refinement captures one in-memory checkpoint of the verified draft,
-helper identities, replay state, document read coverage and conversation.
-After rollback, only reads made before that attempt count toward full
-document replacement. The workspace rechecks access and the current
-document digest before it credits them. A provider failure,
-refusal, cancellation, timeout, stalled attempt or exhausted budget restores
-that preview after checking the project identity. The UI explains the
+**Undo last AI edit** restores the previous successful preview without a
+provider call. The checkpoint includes the draft, helper identities, replay
+ledger, retired IDs, document read coverage, conversation, findings and
+behavioral evidence. Only a successful refinement with a real difference
+replaces the undo target. Undo consumes it. After rollback, only reads made
+before the attempt count toward full document replacement. The workspace
+rechecks access and the current document digest before it credits them.
+
+A provider failure, refusal, cancellation, timeout, stalled attempt or
+exhausted budget restores the last verified preview after checking the
+project identity. The UI explains the
 failure and offers Apply on the restored revision. Canceling during a
 clarification clears the unfinished answer. Queued answers and verification
 results from the canceled attempt cannot replace the restored preview.
-Discard, closing the session, project
-conflicts and integrity failures never restore Apply. A `no-change` reply
+Discard, closing the session, project conflicts and integrity failures
+never restore Apply. A `no-change` reply
 with no edits since the last preview keeps that preview. Returning the
 draft to the original project produces a no-change result with nothing
 to publish.
 
 Time spent reading a preview is free. A refinement resumes the remaining
-work time and shares the provider, token, cost and transcript budgets. One
-remaining provider turn is enough to submit a complete refinement.
+work time and shares the provider, token, cost and transcript budgets.
+Restoring a preview never refunds active time, calls, tokens or cost.
+One remaining provider turn is enough to submit a complete refinement.
 Waiting for a clarification still counts against the active deadline.
 
 Reads, decisions, and patch results are correlated with session, turn,
@@ -706,12 +910,34 @@ built-in settings, local Subgraph targets, JavaScript and expression syntax,
 required and conditional inputs, used Passthrough channels and enabled,
 connected Graph Outputs. Graphs without declared outputs remain valid.
 
-Compare findings against the captured project. Unchanged static defects and
-fully resolved port defects on unchanged wires and endpoints appear as
-warnings. A different invalid script or a newly broken output blocks preview.
-Scope, identity, topology and incomplete structural checks remain mandatory.
-Edits to disconnected branches outside the selection, or across separate
-branches of an existing graph, get a review warning under a wider grant.
+Resolve edits and reconcile dynamic ports against the last accepted draft.
+Compare permissions, findings and the whole proposed change against the
+captured original, with empty host shells as the content baseline for new
+helpers. A prior preview is a recovery point. It never resets these checks.
+
+An old wire issue becomes a warning only when both adapters resolve, the
+endpoints and node kinds match, and the rule and effective port contracts
+still agree. Check presence, type, coercion and requiredness. Compare invalid
+source, individual settings and missing suppliers locally. Keep those values
+out of diagnostics. Resolved findings disappear. New or worse defects,
+duplicate wires, competing providers, topology errors and incomplete required
+checks block the change. Bound the result after prioritizing blockers.
+
+**Checks → Impact** is a local static review of edits to existing workflows.
+It follows changed processing settings and the receiving ends of changed
+wires downstream in the original and the draft separately. It uses compiled
+Data Bus channels and static call sites, including affected operations in
+helpers with no connected output. A common input alone does not make a
+logging branch part of a selected business decision. Title, notes and
+layout changes alone produce no impact finding.
+
+Review observed field and wiring changes separately from possible downstream
+effects. Check request destinations and methods, model and tool settings,
+storage writes, guards, retries and failure handling. Messages use fixed
+field labels and omit configured values. Unknown code, plugin behavior
+and dynamic targets need manual inspection. These findings do not execute
+operations or block Apply. Only graph-level findings appear for private
+graphs. Impact findings stay out of model turns and diagnostic reads.
 
 Failures return to the repair loop with node, port or example identifiers.
 Three consecutive failed verification rounds with the same blocking keys
@@ -723,12 +949,34 @@ changed draft revision invalidate pending results.
 
 ### Evaluation examples
 
-Only the evaluation harness supplies local examples. Interactive generation
-checks structure and settings without executing the workflow. The fixture
-field `localExamples` contains a JSON string encoding an array using
-every Graph Input and Graph Output ID of the active graph. Each example
-requires at least one expected output. Use 1–8 examples, up to 16 KiB total,
-with string, number, boolean or object values.
+Before **Generate**, open **Checks** to opt into saved Evaluation cases
+for the active workflow. With no selection, Graph Builder performs static
+review only. `evaluationCases.ts` reads the current Evaluations library.
+It never starts a suite, replays a recording or runs an evaluator graph.
+
+- Select up to eight enabled cases, with a combined 16 KiB limit on the
+  bound typed values. Bind every Graph Input once to a matching input field.
+  Enabled ports must have unique IDs and use string, number, boolean or object.
+- At least one required `equals` assertion must address a whole Graph Output
+  using a literal or a matching expected field. The shared path parser
+  distinguishes `$["a.b"]` from `$.a.b`. Skip optional, nested and other
+  unsupported checks with a local explanation. Scoring and seeded suites
+  stay in Evaluations. Recorded inputs alone supply no expected result.
+- The picker lists which outputs must match expectations and which must
+  keep their original behavior. Generate captures detached typed cases before
+  any asynchronous setup. Library edits during a session cannot change those
+  cases. Start over to select a fresh snapshot.
+- Run the original once and preflight each new draft independently after
+  static validation. Use the same inputs for both. A mismatch on the original
+  can be the bug being fixed. The draft must meet explicit expectations and
+  preserve every other original output, including excluded branches.
+  Missing original evidence leaves protected behavior unverified. New ports
+  require bindings. Never infer a default, select a subset of branches or
+  silently extend the cases during a repair.
+
+The evaluation harness supplies its own `localExamples` fixture field,
+a JSON string with 1–8 pairs up to 16 KiB total. Bind every declared
+input and output explicitly, with at least one expected output.
 
 ```json
 [{ "inputs": { "input": "Ada" }, "outputs": { "output": "Ada!" } }]
@@ -737,14 +985,21 @@ with string, number, boolean or object values.
 Describe the intended behavior in the prompt too. Example values and
 actual outputs stay local. Repair feedback can name the example number,
 workflow-declared port, expected and actual types, failing node or up to
-five upstream nodes worth inspecting. It omits example-only names,
-runtime error text and intermediate values. A wrong result, mismatched
+five upstream nodes worth inspecting. Bound the message after quoting
+identifiers and again when adding a failed revision number. Omit example-only
+names, runtime error text and intermediate values. A wrong result, mismatched
 interface or execution failure requires repair.
 
-If a later edit prevents testing, the evaluation retains the earlier failure
-and rejects the unverified revision. A passing rerun clears that failure.
-Only successful Core executions earn a passing count. The count covers the
-active graph and supplied examples alone, even in a multi-graph edit.
+**Checks** reports the original and draft outcomes and changed output IDs
+for each selected case. **Passed** covers the active graph and those inputs
+only. **Failed** triggers repair. **Unverified** means the runner declined
+execution or lacked a protected comparison. **Not run** gives no execution
+evidence. A later unsupported draft retains earlier failures. Only a
+passing rerun clears them. The editor requires explicit acknowledgment
+for that exact unverified preview before Apply. Automated grading never
+accepts the override. The controller checks cancellation, editor identity and
+draft revision again after the asynchronous check and restores the prior
+evidence with a canceled refinement.
 
 `exampleVerification.ts` shares the [evaluation runner](./GRAPH-BUILDER-EVALUATION.md)
 with offline tests. It constructs a disposable project with a fresh built-in
@@ -763,21 +1018,29 @@ because a timeout cannot isolate arbitrary JavaScript or external effects.
 ### Layout and wire routing
 
 [deterministicGraphLayout.ts](../packages/app/src/features/graphBuilder/deterministicGraphLayout.ts)
-positions new nodes by dependency and orders branches using their neighbors'
-ports. Normalization uses one isolated project copy. Each graph identifies
-its additions against its own original nodes, so IDs reused across helpers
-remain independent. The original snapshot anchors existing nodes and wires.
-Later batches can reposition earlier additions to the same graph. A single
-saved bend can avoid an intervening card on generated wires. Routing work is bounded and
-long or crowded paths can still cross nodes. Layout and review share
-[card estimates](../packages/app/src/features/graphBuilder/graphGeometry.ts)
-based on configured ports, titles and body type. Preview uses the draft
-coordinates and bend points. Apply does not run a second layout.
+positions additions near their inputs and consumers, searching both sides
+of a crowded lane. Batches within one request can place new nodes together.
+The next refinement anchors the last reviewed canvas, including new helpers.
+A new card can grow to fit its type and a short purpose before placement.
+The width estimate reserves the header controls and space for the longest
+word, with automatic growth capped at 360 canvas units. It leaves wider
+defaults, comments, data buses and existing cards alone.
+A changed connection can receive one bend to avoid a card even when both
+endpoints already exist. Check short connections too, since a wider card
+in the same column can block the path. Routing prefers 12 units of clearance
+and keeps a tighter clear bend as a fallback in crowded areas. Unchanged
+wires keep their manual bends. The preview uses these draft coordinates
+and routes. Apply publishes them once.
 
-Preview estimates forward wires that pass behind unrelated cards using
-the same geometry. It inspects wires touching newly added nodes and skips
-graphs above 256 nodes or 512 wires. Treat this as a review hint. Confirm
-actual port positions and paths in the editor.
+[Card estimates](../packages/app/src/features/graphBuilder/graphGeometry.ts)
+account for configured ports, titles and body content. Review compares the
+original and draft of every changed graph, including settings-only changes
+that affect height. It reports moved cards, new overlapping pairs, new
+backward routes and new forward wires passing behind a card. Existing
+problems do not offset new ones. Missing geometry is marked incomplete.
+Routing is bounded and layout comparison skips graphs above 256 nodes or
+512 wires. Inspect the actual editor for unresolved crowding and precise
+port positions.
 
 [Design checks](../packages/app/src/features/graphBuilder/draftVerification.ts)
 warn about identical decisions using the same inputs, and additions of at
@@ -796,24 +1059,32 @@ The composer shows Cmd+Enter on macOS and Ctrl+Enter elsewhere.
 A pending follow-up disables
 **Apply** until the text is cleared or the new draft passes verification.
 
-- **Graph** starts on the current graph. A verified preview highlights added,
-  changed and removed nodes and wires. Switch among changed graphs, pan,
-  zoom or choose **Fit**. The diagram uses the editor's wire geometry and
-  avoids mounting live editor commands and plugin node bodies.
-- **Changes** compares the original project with the entire draft, including
-  all follow-ups. Choose an item or select a highlighted node or wire to open the
-  read-only Monaco comparison. `VirtualGraphWorkspace.getReviewGraph` checks
+- **Graph** starts on the current graph. A verified preview focuses on the
+  changed area, including deletions and rewired endpoints. For sibling-only
+  edits it opens a changed sibling. Choose **Fit** for the whole canvas
+  and **Focus edits** to return. The diagram uses editor wire geometry
+  without mounting live editor commands or plugin bodies.
+- **Graph** and **Changes** default to **All changes** against the original
+  project. Choose **Last AI edit** to compare with the previous preview,
+  including reverted changes and discarded helpers. The settings paths in
+  the change picker help locate edits. Choose an item or a highlighted node
+  or wire to open the full read-only Monaco comparison. `VirtualGraphWorkspace.getReviewGraph` checks
   the revision and changed graph ID, masks secret fields on detached copies
   and uses [graphReview.ts](../packages/app/src/features/graphBuilder/graphReview.ts)
   to project the diagram and before/after text. The bounded
   `GraphBuilderProjectDraftDelta` supplies counts and graph IDs. Its samples
   are insufficient for comparing long code, prompts, settings or every wire.
-- **Checks** shows structural and static diagnostics. Runtime behavior stays
-  unverified until the user tests the graph separately.
+- **Checks** shows structural and static diagnostics. The preview highlights
+  impact warnings before Apply. Open **Impact** to inspect affected callers,
+  outputs, operations, disconnected failure handlers and frozen results
+  that may hide changes. These are local static findings. The optional
+  [behavior comparison](#evaluation-examples) covers selected cases only.
+  Checks and Apply always concern the full draft.
 
-Review is user-paced. Apply and refinement bind to the exact preview that
-was visible when the action was requested. A queued click cannot publish a
-newer preview, even if rechecking produced the same revision number.
+Review is user-paced. Each verified or restored preview receives a fresh
+identity. Apply, acknowledgment of unverified behavior, refinement and
+private undo bind to the preview that was on screen. Reusing a revision
+number after undo cannot authorize an older queued click.
 
 Apply:
 
@@ -835,7 +1106,11 @@ leaves the active canvas, selection and frozen outputs intact. Stop any
 running graph affected by the change before applying or restoring it.
 History checks all affected graphs before writing so a later edit or
 reused ID blocks the entire action. Undo of the first edit on an unsaved
-canvas restores that canvas and removes its new project entry.
+canvas restores that canvas and removes its new project entry. A project
+with no saved graphs receives its first main graph on Apply. Redo restores
+that entry point. Editor selection, frozen outputs and recoverable wires
+carry over only for surviving node identities in the same graph. A newly
+created node cannot inherit stale editor state by reusing an ID.
 
 Before removing a graph, history checks the entry point, retained callers,
 web apps, and stored links in disabled nodes, variants and the node library.
@@ -848,6 +1123,14 @@ directly. Normal editor save/autosave behavior remains the only persistence
 path after a successful Apply.
 
 ## Policy runtime and trust boundary
+
+Change the shared [system prompt](../packages/app/src/features/graphBuilder/policyPrompt.ts)
+and advance `GRAPH_BUILDER_POLICY_VERSION` in
+[`policyAssetContract.ts`](../packages/app/src/features/graphBuilder/policyAssetContract.ts)
+when changing model instructions. Run `yarn check:graph-builder-policy --write`
+and then `yarn check:graph-builder-policy`. Commit both generated files
+with the source. The [offline checks](./GRAPH-BUILDER-EVALUATION.md#running-the-checks)
+exercise the host and policy contract without provider credentials.
 
 The checked
 [`graph-builder-policy.rivet-project`](../packages/app/graphs/graph-builder-policy.rivet-project)
@@ -880,7 +1163,8 @@ apply. Rivet never reuses a decision from another turn.
 ## Current limits and future extension rules
 
 A transaction can edit existing nodes and connections within the chosen
-scope and create nodes from templates with graph-level permission. Sequential
+scope. Creation from templates requires a whole graph grant or explicit
+permission to restructure the selection. Sequential
 diffs or replacements can touch several authorized graphs. Rivet validates
 each changed graph in project context and provides one project-wide preview,
 atomic Apply, undo and redo.

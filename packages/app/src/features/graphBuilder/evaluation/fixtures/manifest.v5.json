@@ -1,8 +1,14 @@
 {
   "schemaVersion": 2,
-  "manifestVersion": "graph-builder-evaluation-assets-v4",
+  "manifestVersion": "graph-builder-evaluation-assets-v5",
   "fixtureCount": 26,
+  "editingFixtureCount": 12,
   "assets": [
+    {
+      "kind": "editing-fixtures",
+      "path": "editing-fixtures.v1.json",
+      "sha256": "sha256:7832707cb2f2e1fd5629415d7ae0adf7070b20b7bdc7b92ac592b8ac71c5025f"
+    },
     {
       "kind": "policy",
       "path": "evaluation-policy.v3.json",

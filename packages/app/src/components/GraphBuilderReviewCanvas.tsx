@@ -11,7 +11,29 @@ const colors: Record<ReviewKind, string> = {
   unchanged: 'var(--grey-lightish)',
 };
 
-const initialView = { x: 0, y: 0, zoom: 1 };
+function frame() {
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  return {
+    include(bounds: { left: number; right: number; top: number; bottom: number }) {
+      left = Math.min(left, bounds.left);
+      right = Math.max(right, bounds.right);
+      top = Math.min(top, bounds.top);
+      bottom = Math.max(bottom, bounds.bottom);
+    },
+    view() {
+      return {
+        x: (left + right) / 2,
+        y: (top + bottom) / 2,
+        width: Math.max(610, right - left + 100),
+        height: Math.max(300, bottom - top + 100),
+        zoom: 1,
+      };
+    },
+  };
+}
 
 function layout(graph: GraphReview) {
   const nodes = graph.nodes.map((n) => ({
@@ -31,18 +53,21 @@ function layout(graph: GraphReview) {
     byId.get(wire.from)?.outputs.set(wire.outputId, 0);
     byId.get(wire.to)?.inputs.set(wire.inputId, 0);
   }
-  let left = Infinity,
-    top = Infinity,
-    right = -Infinity,
-    bottom = -Infinity;
+  const all = frame(),
+    edits = frame();
+  const focused = new Set(graph.nodes.filter((n) => n.change !== undefined).map((n) => n.id));
+  for (const wire of graph.wires) {
+    if (wire.change === undefined) continue;
+    focused.add(wire.from);
+    focused.add(wire.to);
+  }
   for (const n of nodes) {
     for (const ports of [n.inputs, n.outputs]) {
       for (const id of ports.keys()) ports.set(id, portY(n.geometry, ports === n.inputs ? 'inputs' : 'outputs', id));
     }
-    left = Math.min(left, n.x);
-    right = Math.max(right, n.x + n.width);
-    top = Math.min(top, n.y);
-    bottom = Math.max(bottom, n.y + n.height);
+    const box = { left: n.x, right: n.x + n.width, top: n.y, bottom: n.y + n.height };
+    all.include(box);
+    if (focused.has(n.id)) edits.include(box);
   }
   const wires = graph.wires.flatMap((wire) => {
     const from = byId.get(wire.from),
@@ -62,10 +87,8 @@ function layout(graph: GraphReview) {
       .map(({ start, end }) => {
         const segment = { sx: start.x, sy: start.y, ex: end.x, ey: end.y };
         const bounds = getWirePathBounds(segment);
-        left = Math.min(left, bounds.left);
-        right = Math.max(right, bounds.right);
-        top = Math.min(top, bounds.top);
-        bottom = Math.max(bottom, bounds.bottom);
+        all.include(bounds);
+        if (wire.change !== undefined) edits.include(bounds);
         return getWirePath(segment);
       })
       .join(' ');
@@ -75,10 +98,8 @@ function layout(graph: GraphReview) {
     // A replacement can occupy the same position as a removed node.
     nodes: nodes.sort((a, b) => Number(b.kind === 'removed') - Number(a.kind === 'removed')),
     wires,
-    cx: (left + right) / 2,
-    cy: (top + bottom) / 2,
-    width: Math.max(610, right - left + 100),
-    height: Math.max(300, bottom - top + 100),
+    all: all.view(),
+    edits: nodes.some((n) => focused.has(n.id)) && focused.size < nodes.length ? edits.view() : undefined,
   };
 }
 
@@ -145,12 +166,12 @@ export function GraphBuilderReviewCanvas({
   openChange: (index: number) => void;
 }) {
   const scene = useMemo(() => layout(graph), [graph]);
-  const [view, setView] = useState(initialView);
+  const [view, setView] = useState(scene.edits ?? scene.all);
   const panned = useRef(false);
   const drag = useRef<{ x: number; y: number; start: typeof view; scale: number }>();
   if (!graph.nodes.length) return <div className="review-empty">This graph has no nodes.</div>;
-  const w = scene.width / view.zoom,
-    h = scene.height / view.zoom;
+  const w = view.width / view.zoom,
+    h = view.height / view.zoom;
   const zoom = (factor: number) =>
     setView((prev) => ({ ...prev, zoom: Math.max(0.4, Math.min(prev.zoom * factor, 64)) }));
   function start(event: PointerEvent<SVGSVGElement>) {
@@ -193,14 +214,14 @@ export function GraphBuilderReviewCanvas({
     <div css={styles}>
       <svg
         aria-label="Graph overview"
-        viewBox={[scene.cx + view.x - w / 2, scene.cy + view.y - h / 2, w, h].join(' ')}
+        viewBox={[view.x - w / 2, view.y - h / 2, w, h].join(' ')}
         onPointerDown={start}
         onPointerMove={move}
         onPointerCancel={end}
         onPointerUp={end}
       >
-        {scene.wires.map((wire) => (
-          <g key={wire.key} style={{ color: colors[wire.kind] }} {...inspect(wire.change, wire.label)}>
+        {scene.wires.map((wire, index) => (
+          <g key={wire.key + ':' + index} style={{ color: colors[wire.kind] }} {...inspect(wire.change, wire.label)}>
             <title>
               {wire.label} · {wire.kind}
             </title>
@@ -268,7 +289,12 @@ export function GraphBuilderReviewCanvas({
         <button type="button" aria-label="Zoom out" onClick={() => zoom(0.75)}>
           −
         </button>
-        <button type="button" onClick={() => setView(initialView)}>
+        {scene.edits && (
+          <button type="button" onClick={() => setView(scene.edits!)}>
+            Focus edits
+          </button>
+        )}
+        <button type="button" onClick={() => setView(scene.all)}>
           Fit
         </button>
         <button type="button" aria-label="Zoom in" onClick={() => zoom(4 / 3)}>

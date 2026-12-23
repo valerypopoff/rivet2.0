@@ -10,8 +10,7 @@ import { createGraphBuilderAuthoringCatalog, type GraphBuilderNodeAuthoringAdapt
 import { captureGraphBuilderEditScope, type GraphBuilderEditScope } from './editScope.js';
 import type { GraphBuilderCommitOutcome } from './editorGateway.js';
 import type { GraphBuilderProjectDataManifestEntry } from './editorSnapshot.js';
-import { composeGraphs } from './composition.js';
-import { verifyExamples } from './exampleVerification.js';
+import { createEvaluationVerifier, verifyExamples } from './exampleVerification.js';
 import type { GraphBuilderExample } from './exampleContracts.js';
 import type { GraphReview } from './graphReview.js';
 import type { GraphBuilderBaseIdentity } from './identity.js';
@@ -33,6 +32,7 @@ export type CreateGraphBuilderSessionRuntimeOptions = {
   editScope?: GraphBuilderEditScope;
   /** Preserve the editor selection as context when the developer grants broader access. */
   selectedNodeIds?: readonly NodeId[];
+  isFrozen?: (graphId: GraphId, nodeId: NodeId) => boolean;
   authoringPreferences?: Readonly<{
     applyDefaultNodeColors: boolean;
   }>;
@@ -53,6 +53,8 @@ export type CreateGraphBuilderSessionRuntimeOptions = {
   registry: NodeRegistration<any, any>;
   request: string;
   examples?: readonly GraphBuilderExample[];
+  /** The editor also protects original outputs without explicit expectations. */
+  compareOriginal?: boolean;
   safeSettingsAdapters?: Readonly<Record<string, GraphBuilderNodeAuthoringAdapter>>;
   sessionId?: string;
   verifyIdentity(): {
@@ -65,7 +67,7 @@ export type GraphBuilderSessionRuntime = Readonly<{
   controller: GraphBuilderSessionController;
   getDraft(): AuthoringProject;
   getDraftRevision(): number;
-  getReviewGraph(graphId: GraphId, revision: number): GraphReview | undefined;
+  getReviewGraph(graphId: GraphId, revision: number, lastEdit?: boolean): GraphReview | undefined;
 }>;
 
 /**
@@ -102,18 +104,18 @@ export function createGraphBuilderSessionRuntime(
   const workspace = createVirtualGraphWorkspace({
     scope,
     project: options.authoringProject,
-    compose: (project, graphs, resolve) => composeGraphs(project, graphs, resolve, catalog, semantics),
     resolvePorts: (project, graphId, nodeId) => semantics.resolveRichPorts({ project, graphId, nodeId }),
-    normalizeCandidate: ({ base, candidate, changedGraphIds, current }) =>
+    normalizeCandidate: ({ base, candidate, changedGraphIds, current, composition }) =>
       semantics.normalizeCandidate({
         base: current,
         layoutBase: base,
+        composition,
         project: candidate,
         changedGraphIds,
       }),
     validateCandidate: ({ base, candidate, changedGraphIds, helperIds }) =>
       semantics.validateCandidate({
-        allowExistingWireIssues: true,
+        allowExistingIssues: true,
         base,
         helperIds,
         candidate,
@@ -122,7 +124,7 @@ export function createGraphBuilderSessionRuntime(
   });
 
   const initialDiagnostics = semantics.validateCandidate({
-    allowExistingWireIssues: true,
+    allowExistingIssues: true,
     base: options.authoringProject,
     candidate: options.authoringProject,
     changedGraphIds: [options.activeGraphId],
@@ -134,13 +136,8 @@ export function createGraphBuilderSessionRuntime(
     projectDataManifest: options.projectDataManifest,
     catalog,
     semantics,
-    getDraft,
-    getDraftRevision,
-    getDiagnostics: () => controller.getDiagnostics(),
-    nodeResources: () => workspace.nodeResources(options.activeGraphId),
-    graphAccess: workspace.access.bind(workspace),
-    readVirtualDocument: ({ path, startLine, lineCount, startOffset }) =>
-      workspace.readDocument(path, startLine, lineCount, startOffset),
+    workspace,
+    getDiagnostics: () => controller.getPolicyDiagnostics(),
   });
 
   // Creating or editing a helper advances the revision while Main is still empty.
@@ -168,13 +165,24 @@ export function createGraphBuilderSessionRuntime(
     },
     read: (readRequest, readContext) => readExecutor.execute(readRequest, readContext),
     executePolicy: options.executePolicy,
-    verifyExamples: examples
-      ? (draft, signal) => verifyExamples(draft.graphs[options.activeGraphId]!, examples, signal, draft.graphs)
-      : undefined,
+    verifyExamples: !examples
+      ? undefined
+      : options.compareOriginal
+        ? createEvaluationVerifier(options.authoringProject.graphs, options.activeGraphId, examples)
+        : (draft, signal) => verifyExamples(draft.graphs[options.activeGraphId]!, examples, signal, draft.graphs),
     validateDraft: (draft) =>
       semantics.validateForPreview({
         activeGraphId: options.activeGraphId,
-        selectedNodeIds: options.selectedNodeIds,
+        selectedNodeIds: scope.allowRestructuring
+          ? [
+              ...options.authoringProject.graphs[options.activeGraphId]!.nodes,
+              ...draft.graphs[options.activeGraphId]!.nodes,
+            ]
+              .map((node) => node.id)
+              .filter(scope.isSelected)
+          : options.selectedNodeIds,
+        canReadGraph: (id) => workspace.access(id) !== 'interface-only',
+        isFrozen: options.isFrozen,
         base: workspace.getValidationBase(),
         helperIds: workspace.helperIds(),
         candidate: draft,

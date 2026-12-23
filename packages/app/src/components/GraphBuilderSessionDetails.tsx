@@ -1,3 +1,6 @@
+import type { GraphId } from '@valerypopoff/rivet2-core';
+import { useAtomValue } from 'jotai';
+import { projectState } from '../state/savedGraphs.js';
 import type { GraphBuilderPreview, GraphBuilderSessionViewState } from '../features/graphBuilder/sessionController.js';
 import type { GraphDiagnostic } from '../domain/graphBuilder/index.js';
 
@@ -8,14 +11,17 @@ export function GraphBuilderDiagnostics({
   diagnostics: readonly GraphDiagnostic[];
   preview?: GraphBuilderPreview;
 }) {
+  const { graphs } = useAtomValue(projectState);
   const changes = preview?.delta.graphDeltas;
+  const graphName = (id: string) =>
+    changes?.find((change) => change.graphId === id)?.graphName || graphs[id as GraphId]?.metadata?.name || id;
   if (!diagnostics.length) return null;
   return (
     <ul className="graph-builder-session-diagnostics">
       {diagnostics.map((diagnostic) => (
         <li className={`graph-builder-session-diagnostic-${diagnostic.severity}`} key={diagnostic.diagnosticKey}>
-          {changes && changes.length > 1 && diagnostic.graphId && (
-            <code>{changes.find((d) => d.graphId === diagnostic.graphId)?.graphName ?? diagnostic.graphId} · </code>
+          {diagnostic.graphId && (changes?.length !== 1 || changes[0]?.graphId !== diagnostic.graphId) && (
+            <code title={diagnostic.graphId}>{graphName(diagnostic.graphId)} · </code>
           )}
           {diagnostic.nodeId && <code>{diagnostic.nodeId} </code>}
           {diagnostic.message}

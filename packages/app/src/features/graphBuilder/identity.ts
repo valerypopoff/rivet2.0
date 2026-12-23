@@ -17,7 +17,7 @@ import {
 } from './policyManifest.js';
 
 export const GRAPH_BUILDER_AUTHORING_CONTRACT_VERSION = '2';
-export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '4';
+export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '5';
 
 export type GraphBuilderBaseIdentity = {
   activeGraphId: GraphId;

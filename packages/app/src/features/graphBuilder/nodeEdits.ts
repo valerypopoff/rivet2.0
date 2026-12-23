@@ -1,4 +1,5 @@
 import {
+  NODE_PREFAB_INSTANCE_TYPE,
   getCodeOutputFields,
   hasValidStoredOrderedPortIds,
   prepareCodeOutputEdit,
@@ -6,6 +7,7 @@ import {
   type CodeNewNode,
   type NodeConnection,
   type NodeGraph,
+  type NodeRegistration,
   type PortId,
   type StringListPortBinding,
 } from '@valerypopoff/rivet2-core';
@@ -25,7 +27,12 @@ const outputMetadata = [
   'inferredOutputLastValidCode',
 ] as const;
 
-function prepareCode(previous: CodeNewNode | undefined, next: CodeNewNode, connections: NodeConnection[]) {
+function prepareCode(
+  previous: CodeNewNode | undefined,
+  next: CodeNewNode,
+  connections: NodeConnection[],
+  original: NodeConnection[],
+) {
   if (typeof next.data?.code !== 'string') throw new Error('Code requires JavaScript source in data.code.');
   const before = previous?.data;
   const changed = before && next.data.code !== before.code;
@@ -42,6 +49,8 @@ function prepareCode(previous: CodeNewNode | undefined, next: CodeNewNode, conne
   // A configured template names fresh fields by key. The manual edit helper
   // allocates opaque IDs for them. Existing IDs always win, even on a rename.
   const reserved = new Set(getCodeOutputFields(before).map(({ id }) => id));
+  // A dangling stored wire is not a request to recover an output by name.
+  for (const wire of original) if (wire.outputNodeId === next.id) reserved.add(wire.outputId);
   const aliases = new Map<string, PortId>();
   for (const { id, key } of getCodeOutputFields(next.data)) {
     const alias = `field:${key}`;
@@ -58,6 +67,35 @@ const bindings = new Map(
     { dataKey: string; portBinding: StringListPortBinding<ChartNode> }[],
   ][],
 );
+
+// These are derived by the editor, never writable as regular settings.
+export function isGraphBuilderPortMetadata(type: string, key: string) {
+  if (type === 'codeNew') return outputMetadata.some((field) => field === key);
+  return bindings
+    .get(type)
+    ?.some(({ portBinding }) => portBinding.identity === 'stored-stable-id' && portBinding.idDataKey === key);
+}
+
+// Only host-generated IDs need positional references. Variadic inputs can
+// change as wires are attached, so they always require exact names.
+export function isGeneratedPort(node: ChartNode, side: 'input' | 'output', id: PortId): boolean {
+  if (node.type === 'codeNew')
+    return side === 'output' && getCodeOutputFields((node as CodeNewNode).data).some((field) => field.id === id);
+  return (bindings.get(node.type) ?? []).some(({ portBinding }) => {
+    if (portBinding.identity !== 'stored-stable-id') return false;
+    const ids = (node.data as Record<string, unknown>)[portBinding.idDataKey];
+    return (
+      Array.isArray(ids) &&
+      ids.some(
+        (key) =>
+          (side === portBinding.side && key === id) ||
+          portBinding.companionBindings?.some(
+            (b) => b.side === side && (b.prefix ?? '') + key + (b.suffix ?? '') === id,
+          ),
+      )
+    );
+  });
+}
 
 function listValues(value: unknown, key: string): string[] {
   // Legacy Code stores single input and output names as strings.
@@ -138,18 +176,49 @@ export function prepareGraphBuilderListEdits(
   return connections;
 }
 
+function newNodeTitle(node: ChartNode, displayType: string): string {
+  let name = node.title.trim();
+  // Accept a bare purpose or a title copied from a template or earlier draft.
+  const types = [displayType.toLowerCase(), node.type.toLowerCase()];
+  const prefix = types.find((type) => name.toLowerCase().startsWith(type + ' - '));
+  if (prefix) name = name.slice(prefix.length + 3).trim();
+  else if (types.includes(name.toLowerCase())) name = '';
+
+  if (!name && (node.type === 'graphInput' || node.type === 'graphOutput')) {
+    const port = (node.data as { id?: unknown } | undefined)?.id;
+    if (typeof port === 'string') name = port.trim();
+  }
+  return name ? `${displayType} - ${name}` : displayType;
+}
+
 /** Normalize only the private candidate. Scope and validation see all resulting wire changes. */
-export function prepareGraphBuilderNodeEdits(previous: NodeGraph, candidate: NodeGraph): void {
+export function prepareGraphBuilderNodeEdits(
+  previous: NodeGraph,
+  candidate: NodeGraph,
+  registry: Pick<NodeRegistration, 'getDynamicDisplayName'>,
+): void {
   const byId = new Map(previous.nodes.map((node) => [node.id, node]));
   for (const node of candidate.nodes) {
     const old = byId.get(node.id);
     const before = old?.type === node.type ? old : undefined;
+    if (!old && node.type !== NODE_PREFAB_INSTANCE_TYPE) {
+      node.title = newNodeTitle(node, registry.getDynamicDisplayName(node.type));
+    }
     if (node.type !== 'codeNew' && !bindings.has(node.type)) continue;
-    if (before && deepEqual(before.data, node.data)) continue;
-    if (node.type === 'codeNew') {
-      prepareCode(before as CodeNewNode | undefined, node as CodeNewNode, candidate.connections);
-    } else {
-      candidate.connections = prepareGraphBuilderListEdits(before, node, candidate.connections);
+    const reconcile = (prior: ChartNode | undefined, next: ChartNode, wires: NodeConnection[]) => {
+      if (prior && deepEqual(prior.data, next.data)) return wires;
+      if (next.type !== 'codeNew') return prepareGraphBuilderListEdits(prior, next, wires);
+      prepareCode(prior as CodeNewNode | undefined, next as CodeNewNode, wires, previous.connections);
+      return wires;
+    };
+    candidate.connections = reconcile(before, node, candidate.connections);
+    if (!node.variants?.length || deepEqual(before?.variants, node.variants)) continue;
+    const variants = new Map(before?.variants?.map((variant) => [variant.id, variant]));
+    for (const variant of node.variants) {
+      const old = variants.get(variant.id);
+      const next = { ...node, data: variant.data };
+      reconcile(old && { ...node, data: old.data }, next, []);
+      variant.data = next.data;
     }
   }
 }

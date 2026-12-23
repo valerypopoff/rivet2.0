@@ -240,7 +240,8 @@ test('a mixed read batch round-trips all supported requests, including a zero cu
     { type: 'read-virtual-document', path: 'graphs/active.yaml', startOffset: 0 },
     { type: 'get-node-templates', authoringChoiceIds: ['registered:text'] },
     { type: 'get-diagnostics' },
-    { type: 'list-project-resources', kinds: ['graph'], limit: 5 },
+    { type: 'list-project-resources', graphId: 'helper', kinds: ['caller'], limit: 5, cursor: 'page' },
+    { type: 'inspect-nodes', graphId: 'main', nodeIds: ['condition'], upstream: 1, downstream: 6 },
   ];
   assert.deepEqual(requests.map((r) => r.type).sort(), Object.values(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES).sort());
   const decision = { type: 'request-context', requests };
@@ -357,11 +358,14 @@ test('document replacement decisions require one bounded normalized virtual docu
   }
 });
 
-test('read requests reject duplicate values inside semantically set-like arrays', () => {
+test('read requests reject duplicate IDs and out-of-bounds traces', () => {
   const requests = [
     { type: 'search-node-types', queries: ['text', 'text'], limit: 5 },
     { type: 'get-node-templates', authoringChoiceIds: ['registered:text', 'registered:text'] },
     { type: 'list-project-resources', kinds: ['graph', 'graph'], limit: 5 },
+    { type: 'inspect-nodes', nodeIds: ['a', 'a'] },
+    { type: 'inspect-nodes', nodeIds: ['a'], downstream: 7 },
+    { type: 'inspect-nodes', nodeIds: Array.from({ length: 13 }, (_, i) => String(i)) },
   ];
 
   for (const request of requests) {

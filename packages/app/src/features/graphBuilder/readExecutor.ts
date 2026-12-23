@@ -1,12 +1,7 @@
-import {
-  type ChartNode,
-  type GraphId,
-  type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
-} from '@valerypopoff/rivet2-core';
+import type { ChartNode, GraphId, NodeId } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import {
+  GRAPH_BUILDER_LIMITS,
   compareGraphBuilderStrings,
   parseGraphBuilderReadResult,
   parsePortableJson,
@@ -19,15 +14,18 @@ import {
 } from '../../domain/graphBuilder/index.js';
 import type { GraphBuilderAuthoringCatalogEntry, GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
 import type { GraphBuilderProjectDataManifestEntry } from './editorSnapshot.js';
-import type { GraphBuilderDocumentAccess } from './editScope.js';
+import { discoverGraphCalls } from './helperGraphs.js';
+import { describePorts, inspectNodes, nodeLocations, truncateReadText as truncate } from './nodeInspection.js';
 import {
   getVirtualGraphDocumentPath,
   shouldProtectVirtualGraphSecretField,
+  type VirtualGraphWorkspace,
   VirtualGraphWorkspaceError,
 } from './virtualGraphWorkspace.js';
 import type { AppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 
 const SUPPORTED_RESOURCE_KINDS = new Set([
+  'caller',
   'data',
   'graph',
   'knowledge-store',
@@ -37,24 +35,17 @@ const SUPPORTED_RESOURCE_KINDS = new Set([
   'referenced-project',
 ]);
 const MAX_READ_PAYLOAD_BYTES = 128 * 1024;
-const MAX_PROJECTED_TEXT = 2_000;
+const SEARCH_FIELDS = ['promptText', 'prompt', 'userPrompt', 'systemPrompt', 'text', 'code', 'expression'];
+const MAX_SEARCH_CHARS = 64 * 1024;
+const MAX_SEARCH_CANDIDATES = 256;
 
 export type GraphBuilderReadExecutorOptions = {
   activeGraphId: GraphId;
   projectDataManifest?: readonly GraphBuilderProjectDataManifestEntry[];
   catalog: GraphBuilderAuthoringCatalogSnapshot;
   semantics: AppGraphBuilderAuthoringSemantics;
-  getDraft: () => GraphBuilderAuthoringProject;
-  getDraftRevision: () => number;
+  workspace: VirtualGraphWorkspace;
   getDiagnostics: () => readonly GraphDiagnostic[];
-  nodeResources?(): PortableJsonObject[];
-  graphAccess?(id: GraphId): GraphBuilderDocumentAccess;
-  readVirtualDocument?(input: {
-    path: string;
-    startLine?: number;
-    lineCount?: number;
-    startOffset?: number;
-  }): PortableJsonValue;
 };
 
 export type ExecuteGraphBuilderReadContext = {
@@ -65,19 +56,6 @@ export type ExecuteGraphBuilderReadContext = {
   abortSignal: AbortSignal;
 };
 
-function truncate(value: string, maximum = MAX_PROJECTED_TEXT): string {
-  if (value.length <= maximum) {
-    return value;
-  }
-  let prefixLength = Math.max(0, maximum - 1);
-  const finalCodeUnit = value.charCodeAt(prefixLength - 1);
-  const nextCodeUnit = value.charCodeAt(prefixLength);
-  if (finalCodeUnit >= 0xd800 && finalCodeUnit <= 0xdbff && nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
-    prefixLength -= 1;
-  }
-  return `${value.slice(0, prefixLength)}…`;
-}
-
 function normalizeSearchText(value: string): string {
   return value
     .normalize('NFKD')
@@ -86,39 +64,39 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
-function scoreCatalogEntry(entry: GraphBuilderAuthoringCatalogEntry, queries: readonly string[]): number {
-  const displayName = normalizeSearchText(entry.displayName);
-  const nodeType = normalizeSearchText(entry.nodeType);
-  const aliases = entry.aliases.map(normalizeSearchText);
-  const description = normalizeSearchText(entry.description);
-  let score = 0;
-
-  for (const rawQuery of queries) {
-    const query = normalizeSearchText(rawQuery);
-    if (!query) {
+function searchCatalog(entries: readonly GraphBuilderAuthoringCatalogEntry[], queries: readonly string[]) {
+  const candidates = entries.map((entry) => ({
+    entry,
+    names: [entry.displayName, entry.nodeType, ...entry.aliases].map(normalizeSearchText),
+    description: normalizeSearchText(entry.description),
+    score: 0,
+  }));
+  // Resolve each query independently. A precise name such as "If" should
+  // neither flood the result with prose matches nor suppress another query.
+  for (const raw of queries) {
+    const query = normalizeSearchText(raw);
+    if (!query) continue;
+    const exact = candidates.filter(({ entry, names }) => entry.authoringChoiceId === raw || names.includes(query));
+    if (exact.length) {
+      for (const match of exact) match.score = 100;
       continue;
     }
-    const tokens = query.split(/\s+/);
-    if (displayName === query || nodeType === query || aliases.includes(query)) {
-      score = Math.max(score, 100);
-      continue;
+    const tokens = [...new Set(query.split(' '))];
+    for (const candidate of candidates) {
+      const { names, description } = candidate;
+      if (names.some((name) => name.startsWith(query))) candidate.score = Math.max(candidate.score, 80);
+      else if (names.some((name) => name.includes(query))) candidate.score = Math.max(candidate.score, 60);
+      else if (candidate.score < 60) {
+        const hits = tokens.filter(
+          (token) =>
+            names.some((name) => name.includes(token)) ||
+            (token.length <= 2 ? description.split(' ').includes(token) : description.includes(token)),
+        );
+        candidate.score = Math.max(candidate.score, Math.min(50, hits.length * 10));
+      }
     }
-    if (displayName.startsWith(query) || nodeType.startsWith(query)) {
-      score = Math.max(score, 80);
-    }
-    if (displayName.includes(query) || nodeType.includes(query) || aliases.some((alias) => alias.includes(query))) {
-      score = Math.max(score, 60);
-    }
-    const matchedTokens = tokens.filter(
-      (token) =>
-        displayName.includes(token) ||
-        nodeType.includes(token) ||
-        description.includes(token) ||
-        aliases.some((alias) => alias.includes(token)),
-    ).length;
-    score = Math.max(score, matchedTokens * 10);
   }
-  return score;
+  return candidates.filter(({ score }) => score > 0);
 }
 
 function portablePayload(value: unknown): PortableJsonValue {
@@ -126,10 +104,6 @@ function portablePayload(value: unknown): PortableJsonValue {
     maxBytes: MAX_READ_PAYLOAD_BYTES,
     maxStringLength: 16_384,
   });
-}
-
-function portableDataType(dataType: string | readonly string[]): string | string[] {
-  return typeof dataType === 'string' ? dataType : [...dataType];
 }
 
 function containsSecretLikeObjectKey(value: unknown): boolean {
@@ -176,7 +150,7 @@ export class GraphBuilderReadExecutor {
     context: ExecuteGraphBuilderReadContext,
   ): Promise<GraphBuilderReadResult> {
     this.#throwIfAborted(context.abortSignal);
-    if (this.#options.getDraftRevision() !== context.observedDraftRevision) {
+    if (this.#options.workspace.getDraftRevision() !== context.observedDraftRevision) {
       return parseGraphBuilderReadResult({
         requestId: context.requestId,
         requestIndex: context.requestIndex,
@@ -189,14 +163,10 @@ export class GraphBuilderReadExecutor {
       });
     }
 
-    // Every parallel read gets an isolated copy of the controller-captured
-    // draft. Pure adapters should not mutate it, but isolation prevents a
-    // defective trusted adapter from contaminating sibling reads.
-    const draft = cloneDeep(context.draft);
     try {
-      const payload = this.#executePayload(request, draft);
+      const payload = this.#executePayload(request, context.draft);
       this.#throwIfAborted(context.abortSignal);
-      if (this.#options.getDraftRevision() !== context.observedDraftRevision) {
+      if (this.#options.workspace.getDraftRevision() !== context.observedDraftRevision) {
         return parseGraphBuilderReadResult({
           requestId: context.requestId,
           requestIndex: context.requestIndex,
@@ -226,7 +196,10 @@ export class GraphBuilderReadExecutor {
         status: unsupported ? 'unsupported' : 'failed',
         error: {
           code: unsupported || workspaceError ? error.code : 'read-failed',
-          message: truncate(unsupported || workspaceError ? error.message : 'Graph Builder read failed.'),
+          message: truncate(
+            unsupported || workspaceError ? error.message : 'Graph Builder read failed.',
+            GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength,
+          ),
         },
       });
     }
@@ -234,7 +207,7 @@ export class GraphBuilderReadExecutor {
 
   /** Reuse normal template validation and port resolution without sending the full editor spec. */
   getStarterTemplates(nodeTypes: readonly string[]): PortableJsonObject[] {
-    const descriptions = this.#describeTemplates(this.#options.getDraft(), {
+    const descriptions = this.#describeTemplates(this.#options.workspace.getReadProject(), {
       type: 'get-node-templates',
       authoringChoiceIds: nodeTypes.map((type) => `registered:${type}`),
     });
@@ -249,28 +222,23 @@ export class GraphBuilderReadExecutor {
   }
 
   #executePayload(request: GraphBuilderReadRequest, draft: GraphBuilderAuthoringProject): PortableJsonValue {
+    const { workspace, activeGraphId, semantics } = this.#options;
     switch (request.type) {
       case 'search-node-types':
         return this.#searchNodeTypes(request.queries, request.limit);
       case 'get-node-templates':
-        return { templates: this.#describeTemplates(draft, request) };
+        return { templates: this.#describeTemplates(workspace.getReadProject(draft), request) };
       case 'read-virtual-document':
-        if (!this.#options.readVirtualDocument) {
-          throw new UnsupportedGraphBuilderReadError(
-            'virtual-document-read-unavailable',
-            'This Graph Builder runtime has no virtual-document workspace.',
-          );
-        }
-        return this.#options.readVirtualDocument({
-          path: request.path,
-          ...(request.startLine === undefined ? {} : { startLine: request.startLine }),
-          ...(request.lineCount === undefined ? {} : { lineCount: request.lineCount }),
-          ...(request.startOffset === undefined ? {} : { startOffset: request.startOffset }),
-        });
+        return workspace.readDocument(request.path, request.startLine, request.lineCount, request.startOffset);
+      case 'inspect-nodes': {
+        const id = (request.graphId ?? activeGraphId) as GraphId;
+        this.#checkGraph(draft, id, true);
+        return inspectNodes(workspace, semantics, workspace.getReadProject(draft), id, request);
+      }
       case 'get-diagnostics':
         return this.#options.getDiagnostics().slice(0, 32);
       case 'list-project-resources':
-        return this.#listProjectResources(draft, request.kinds, request.query, request.limit);
+        return this.#listProjectResources(draft, request);
       default:
         throw new UnsupportedGraphBuilderReadError('unsupported-read', 'The requested read type is unsupported.');
     }
@@ -283,10 +251,7 @@ export class GraphBuilderReadExecutor {
   }
 
   #searchNodeTypes(queries: readonly string[], limit: number): PortableJsonValue {
-    const matches = this.#options.catalog
-      .listEntries()
-      .map((entry) => ({ entry, score: scoreCatalogEntry(entry, queries) }))
-      .filter(({ score }) => score > 0)
+    const matches = searchCatalog(this.#options.catalog.listEntries(), queries)
       .sort(
         (left, right) =>
           right.score - left.score ||
@@ -299,7 +264,7 @@ export class GraphBuilderReadExecutor {
         family: entry.family,
         nodeType: entry.nodeType,
         displayName: truncate(entry.displayName, 500),
-        description: truncate(entry.description, 1_000),
+        description: truncate(entry.description, 240),
         capabilities: entry.capabilities,
         score,
       }));
@@ -423,38 +388,53 @@ export class GraphBuilderReadExecutor {
     const candidate = cloneDeep(draft);
     const graphId = this.#options.activeGraphId;
     candidate.graphs[graphId]!.nodes.push(cloneDeep(node));
-    const describe = (port: NodeInputDefinition | NodeOutputDefinition) => ({
-      id: port.id,
-      dataType: portableDataType(port.dataType),
-      ...(port.title && port.title !== port.id ? { title: truncate(port.title, 256) } : {}),
-      ...('required' in port && port.required ? { required: true } : {}),
-      ...('coerced' in port && port.coerced !== undefined ? { coerced: port.coerced } : {}),
-    });
     try {
       const ports = this.#options.semantics.resolveRichPorts({ graphId, nodeId: node.id, project: candidate });
-      return { inputs: ports.inputs.map(describe), outputs: ports.outputs.map(describe) };
+      return describePorts(ports);
     } catch {
       // Never send exception text or user data from a port implementation.
       return undefined;
     }
   }
 
+  #checkGraph(draft: GraphBuilderAuthoringProject, id: GraphId, requiresBody: boolean) {
+    if (!Object.hasOwn(draft.graphs, id))
+      throw new VirtualGraphWorkspaceError('unknown-document', 'Unknown graph. Use a graph ID from the workspace.');
+    if (requiresBody && this.#options.workspace.access(id) === 'interface-only')
+      throw new VirtualGraphWorkspaceError(
+        'outside-read-scope',
+        'Reading this graph requires explicit context access.',
+      );
+  }
+
   #listProjectResources(
     draft: GraphBuilderAuthoringProject,
-    kinds: readonly string[],
-    query: string | undefined,
-    limit: number,
+    request: Extract<GraphBuilderReadRequest, { type: 'list-project-resources' }>,
   ): PortableJsonValue {
-    const unsupportedKinds = kinds.filter((kind) => !SUPPORTED_RESOURCE_KINDS.has(kind));
-    if (unsupportedKinds.length > 0) {
+    const { kinds, limit, cursor, query = '' } = request;
+    const { workspace, activeGraphId } = this.#options;
+    const graphId = (request.graphId ?? activeGraphId) as GraphId;
+    if (kinds.some((kind) => !SUPPORTED_RESOURCE_KINDS.has(kind))) {
       throw new UnsupportedGraphBuilderReadError(
         'unsupported-resource-kind',
-        `Unsupported project resource kind(s): ${unsupportedKinds.join(', ')}.`,
+        'Unknown project resource kind. Use a kind from the listed resource types.',
       );
     }
 
     const resources: PortableJsonObject[] = [];
     const requested = new Set(kinds);
+    if (request.graphId || requested.has('node') || requested.has('caller'))
+      this.#checkGraph(draft, graphId, requested.has('node'));
+
+    const search = JSON.stringify([graphId, [...requested].sort(), query, limit]);
+    const offset = cursor ? Number.parseInt(cursor, 10) : 0;
+    if (cursor && (!Number.isSafeInteger(offset) || cursor !== workspace.resourceCursor(search, offset))) {
+      throw new VirtualGraphWorkspaceError(
+        'invalid-read-window',
+        'Invalid or stale resource cursor. Restart the search without a cursor.',
+      );
+    }
+
     if (requested.has('data')) {
       for (const item of this.#options.projectDataManifest ?? []) {
         const metadata =
@@ -495,17 +475,39 @@ export class GraphBuilderReadExecutor {
         });
       }
     }
+    const calls =
+      requested.has('caller') || (requested.has('node') && query)
+        ? discoverGraphCalls(workspace.getReadProject(draft, requested.has('caller') ? undefined : graphId))
+        : undefined;
     if (requested.has('node')) {
-      for (const node of this.#options.nodeResources?.() ?? []) resources.push(node);
+      for (const node of workspace.nodeResources(graphId)) resources.push(node);
+    }
+    if (requested.has('caller') && calls) {
+      for (const source of calls.ids) {
+        if (workspace.access(source) === 'interface-only') continue;
+        for (const call of calls.calls(source)) {
+          if (call.target !== graphId) continue;
+          resources.push({
+            kind: 'caller',
+            graphId: source,
+            id: call.node.id,
+            displayName: truncate(call.node.title, 128),
+            type: call.node.type,
+            target: graphId,
+            state: call.state,
+            binding: call.kind,
+          });
+        }
+      }
     }
     if (requested.has('graph')) {
       for (const [id, graph] of Object.entries(draft.graphs)) {
+        if (request.graphId && id !== request.graphId) continue;
         resources.push({
           kind: 'graph',
           id,
-          ...(this.#options.graphAccess
-            ? { path: getVirtualGraphDocumentPath(id as GraphId), access: this.#options.graphAccess(id as GraphId) }
-            : {}),
+          path: getVirtualGraphDocumentPath(id as GraphId),
+          access: workspace.access(id as GraphId),
           displayName: truncate(graph.metadata?.name ?? id, 500),
         });
       }
@@ -530,24 +532,52 @@ export class GraphBuilderReadExecutor {
       }
     }
 
-    const normalizedQuery = normalizeSearchText(query ?? '');
-    return {
-      resources: resources
-        .filter((resource) => {
-          if (!normalizedQuery) {
-            return true;
-          }
-          return normalizeSearchText(
-            `${resource.id ?? ''} ${resource.displayName ?? ''} ${resource.type ?? ''}`,
-          ).includes(normalizedQuery);
-        })
-        .sort(
-          (left, right) =>
-            compareGraphBuilderStrings(String(left.kind), String(right.kind)) ||
-            compareGraphBuilderStrings(String(left.displayName), String(right.displayName)) ||
-            compareGraphBuilderStrings(String(left.id), String(right.id)),
+    resources.sort(
+      (left, right) =>
+        compareGraphBuilderStrings(String(left.kind), String(right.kind)) ||
+        compareGraphBuilderStrings(String(left.displayName), String(right.displayName)) ||
+        compareGraphBuilderStrings(String(left.graphId), String(right.graphId)) ||
+        compareGraphBuilderStrings(String(left.id), String(right.id)),
+    );
+    const page: PortableJsonObject[] = [];
+    const literal = query.toLowerCase();
+    const location = nodeLocations(workspace);
+    let truncated = false;
+    let index = offset;
+    // Bound work even for sparse searches. Resume at the first unexamined
+    // descriptor, not after the last match (a page can have no matches).
+    for (; index < resources.length && index - offset < MAX_SEARCH_CANDIDATES; index++) {
+      const resource = resources[index]!;
+      if (
+        literal &&
+        ![resource.id, resource.displayName, resource.type].some(
+          (field) => typeof field === 'string' && field.toLowerCase().includes(literal),
         )
-        .slice(0, limit),
+      ) {
+        if (resource.kind !== 'node' || !calls) continue;
+        const data = calls.index(graphId).nodesById.get(resource.id as NodeId)?.data as
+          | Record<string, unknown>
+          | undefined;
+        for (const key of SEARCH_FIELDS) {
+          const value = data?.[key];
+          if (typeof value !== 'string') continue;
+          if (value.length > MAX_SEARCH_CHARS) truncated = true;
+          if (value.slice(0, MAX_SEARCH_CHARS).toLowerCase().includes(literal)) {
+            resource.matchedField = 'data.' + key;
+            break;
+          }
+        }
+        if (!resource.matchedField) continue;
+      }
+      if (page.length === limit) break;
+      if (resource.kind === 'caller')
+        Object.assign(resource, location(resource.graphId as GraphId, resource.id as NodeId));
+      page.push(resource);
+    }
+    return {
+      resources: page,
+      ...(index < resources.length && { nextCursor: workspace.resourceCursor(search, index) }),
+      ...(truncated && { truncated: true }),
     };
   }
 }

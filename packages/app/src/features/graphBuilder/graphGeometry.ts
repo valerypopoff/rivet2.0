@@ -4,6 +4,26 @@ type Ports = { inputs: readonly { id: string }[]; outputs: readonly { id: string
 export type PortResolver = (id: NodeId) => Ports;
 export type CardGeometry = { width: number; height: number; inputs: string[]; outputs: string[] };
 
+// The editor reserves both header margins, the controls and, on calls,
+// a link to the helper. Estimate uppercase text without depending on a DOM.
+const TITLE_CHARACTER_WIDTH = 10;
+const titleInset = (node: ChartNode) => 96 + (node.type === 'subGraph' ? 27 : 0);
+
+function cardWidth(node: ChartNode) {
+  const width = node.visualData.width;
+  return width !== undefined && Number.isFinite(width) && width > 0 ? width : 230;
+}
+
+export function fitCreatedNodeTitle(node: ChartNode) {
+  if (!node.title || node.type === 'comment' || node.type === 'dataBus') return;
+  const title = node.title.trim().replace(/\s+/g, ' ').toUpperCase();
+  // Leave room for the type and a short purpose. Allow longer words
+  // but cap growth so a single identifier cannot stretch a whole rank.
+  const columns = title.split(' ').reduce((size, word) => Math.max(size, word.length), Math.min(title.length, 20));
+  const width = Math.min(360, titleInset(node) + columns * TITLE_CHARACTER_WIDTH);
+  if (width > cardWidth(node)) node.visualData.width = width;
+}
+
 export function portY(card: CardGeometry, side: 'inputs' | 'outputs', id: string) {
   const first = card.height - 20 - 24 * (Math.max(1, card.inputs.length, card.outputs.length) - 1);
   return first + 24 * Math.max(0, card[side].indexOf(id));
@@ -32,9 +52,8 @@ export function measureCards(graph: NodeGraph, resolve?: PortResolver) {
   return new Map(
     graph.nodes.map((node) => {
       const { inputs, outputs } = ports.get(node.id)!;
-      const width =
-        Number.isFinite(node.visualData.width) && (node.visualData.width ?? 0) > 0 ? node.visualData.width! : 230;
-      const titleLines = wrappedLines(node.title || node.type, width - 66, 9);
+      const width = cardWidth(node);
+      const titleLines = wrappedLines(node.title || node.type, width - titleInset(node), TITLE_CHARACTER_WIDTH);
       const rows = Math.max(1, inputs.size, outputs.size);
       const height = bodyHeight(node, width) + 22 * (titleLines - 1) + 24 * (rows - 1);
       return [node.id, { width, height, inputs: [...inputs], outputs: [...outputs] }];
@@ -48,22 +67,28 @@ function wrappedLines(text: string, width: number, characterWidth: number) {
 }
 
 function bodyHeight(node: ChartNode, width: number) {
+  // These estimates include one title line and one port row. measureCards
+  // adds the remaining rows from the configured ports, including unused ones.
   switch (node.type) {
     case 'graphInput':
     case 'graphOutput':
-      return 134;
     case 'compare':
-      return 156;
+    case 'subGraph':
+      return 134;
+    case 'boolean':
+      return 136;
     case 'ifElse':
     case 'if':
-      return 90;
-    case 'subGraph':
-      return 158;
+      return 84;
     case 'number':
       return 116;
+    case 'code':
+    case 'codeNew':
     case 'text': {
-      const text = (node.data as { text?: unknown })?.text;
-      return 116 + 18 * (typeof text === 'string' ? Math.min(20, wrappedLines(text, width - 32, 8)) - 1 : 0);
+      const data = node.data as { text?: unknown; code?: unknown } | undefined;
+      const text = node.type === 'text' ? data?.text : data?.code;
+      const preview = typeof text === 'string' ? text.split(/\r?\n/, 15).join('\n') : '';
+      return 116 + 18 * (Math.min(20, wrappedLines(preview, width - 32, 8)) - 1);
     }
     default:
       return 180;

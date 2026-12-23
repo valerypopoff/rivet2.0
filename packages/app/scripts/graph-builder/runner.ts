@@ -13,6 +13,7 @@ import {
 } from '../../src/features/graphBuilder/policyRunner.js';
 import {
   checkedGraphBuilderDevelopmentFixtures as publicSuite,
+  checkedGraphBuilderEditingFixtures as editingSuite,
   checkedGraphBuilderHiddenHoldoutContract as contract,
   parseGraphBuilderDevelopmentFixtureSet,
   checkedGraphBuilderEvaluationPolicy as policy,
@@ -24,6 +25,7 @@ import {
   type GraphBuilderDevelopmentEvaluationRun,
 } from '../../src/features/graphBuilder/evaluation/index.js';
 import { graphBuilderReasoningOptions } from '../../src/features/graphBuilder/modelSelection.js';
+import { editingSampleWriter } from './editingSamples.js';
 import { ProviderTrials } from './providerTrials.js';
 
 export class EvaluationInputError extends Error {}
@@ -94,6 +96,8 @@ function parseOptions(args: string[]) {
       model: { type: 'string' },
       reasoning: { type: 'string' },
       holdout: { type: 'boolean' },
+      editing: { type: 'boolean' },
+      samples: { type: 'string' },
       'base-url': { type: 'string' },
       fixture: { type: 'string', multiple: true },
       trials: { type: 'string' },
@@ -117,7 +121,10 @@ function parseOptions(args: string[]) {
   const model = selected && choice?.settings ? { ...selected, reasoning: choice.settings } : selected;
   if (values.holdout && (values.fixture || values.trials !== undefined))
     throw new EvaluationInputError('The protected evaluation must run all tasks and trials.');
-  const suite = values.holdout ? loadHoldout() : publicSuite;
+  if (values.editing && values.holdout) throw new EvaluationInputError('Choose either --editing or --holdout.');
+  if (values.samples !== undefined && (!values.editing || !/^[a-z0-9-]{1,64}$/.test(values.samples)))
+    throw new EvaluationInputError('Use --samples with --editing and a short lowercase run name.');
+  const suite = values.holdout ? loadHoldout() : values.editing ? editingSuite : publicSuite;
   const trials =
     values.trials === undefined
       ? policy.trials.nondeterministicProviderAttemptsPerFixture
@@ -142,6 +149,7 @@ function parseOptions(args: string[]) {
     pricingAvailable: model ? !!getChatV2SystemTokenPricing(model.provider, model.model) : null,
     reasoning: effort,
     holdout: !!values.holdout,
+    ...(values.editing && { editing: true, samples: values.samples }),
     fixtureIds: values.holdout ? [] : fixtureIds,
     trialsPerFixture: trials,
     totalTrials: fixtureIds.length * trials,
@@ -178,11 +186,26 @@ function summarizeRun(
       changesMatched,
       answerMatched,
       exampleResults,
+      ...(observation.reopened !== undefined && { inspection: observation.inspection, reopened: observation.reopened }),
       // Only host-owned categories belong in the public report.
       reviewReasons: observation.diagnostics
         .map((d) => d.code)
         .filter((code) =>
-          ['layout-unmeasured', 'layout-obstruction', 'design-complexity', 'design-duplicate'].includes(code),
+          [
+            'layout-unmeasured',
+            'layout-obstruction',
+            'design-complexity',
+            'design-duplicate',
+            'applied-project-mismatch',
+            'reopened-project-mismatch',
+            'invalid-evaluation-project',
+            'unmatched-graphs',
+            'unmatched-wires',
+            'unmatched-nodes',
+            'unmatched-node-settings',
+            'unmatched-node-layout',
+            'unmatched-node-properties',
+          ].includes(code),
         ),
       missedInteraction: observation.diagnostics.find((d) =>
         [
@@ -292,15 +315,27 @@ export async function runGraphBuilderEvaluationCommand(
     const result = await runGraphBuilderDevelopmentEvaluation({
       adapter: trials.wrap(adapter),
       fixtureSet: suite,
+      stopForEditingReview: plan.editing,
+      captureEditingSample: plan.samples ? editingSampleWriter(plan.samples, apiKey) : undefined,
       fixtureIds,
       trialsPerFixture: plan.trialsPerFixture,
       signal: trials.signal,
     });
     // Never serialize the harness observations, which can include generated graphs.
     const completeSuite =
+      !plan.editing &&
       fixtureIds.length === suite.fixtures.length &&
       plan.trialsPerFixture === policy.trials.nondeterministicProviderAttemptsPerFixture;
     const summary = summarizeRun(result, trials, suite.fixtures);
+    if (result.stoppedForReview) {
+      return {
+        status: 'stopped' as const,
+        reason: 'editing-review' as const,
+        plan,
+        attempts: trials.attempts,
+        ...summary,
+      };
+    }
     return {
       status: 'completed' as const,
       plan,

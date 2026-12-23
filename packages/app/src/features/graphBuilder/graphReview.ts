@@ -2,11 +2,13 @@ import type { ChartNode, NodeConnection, NodeGraph } from '@valerypopoff/rivet2-
 import { measureCards, type PortResolver, type CardGeometry } from './graphGeometry.js';
 import deepEqual from 'fast-deep-equal';
 import * as YAML from 'yaml';
-import { graphBuilderConnectionKey } from '../../domain/graphBuilder/index.js';
+import { graphBuilderConnectionKey, getChangedPaths } from '../../domain/graphBuilder/index.js';
 
 export type ReviewKind = 'added' | 'removed' | 'changed' | 'unchanged';
 export type ReviewChange = {
   label: string;
+  removesProtectedSettings?: boolean;
+  fields?: string[];
   kind: Exclude<ReviewKind, 'unchanged'>;
   before: string;
   after: string;
@@ -84,7 +86,8 @@ export function compareReviewGraphs(before: NodeGraph, after: NodeGraph, resolve
   function compare(label: string, left: unknown, right: unknown): ReviewItem {
     if (deepEqual(left, right)) return { kind: 'unchanged' };
     const kind = left === undefined ? 'added' : right === undefined ? 'removed' : 'changed';
-    const change = changes.push({ label, kind, before: describe(left), after: describe(right) }) - 1;
+    const fields = kind === 'changed' ? getChangedPaths(left, right) : undefined;
+    const change = changes.push({ label, kind, fields, before: describe(left), after: describe(right) }) - 1;
     return { kind, change };
   }
 
@@ -96,8 +99,20 @@ export function compareReviewGraphs(before: NodeGraph, after: NodeGraph, resolve
     section: string,
     project: (item: T, label: string, change: ReviewItem) => U,
   ) {
-    const left = new Map(original.map((item) => [key(item), item]));
-    const right = new Map(draft.map((item) => [key(item), item]));
+    // A repair can remove one of several identical connections.
+    function index(items: T[]) {
+      const counts = new Map<string, number>();
+      return new Map(
+        items.map((item) => {
+          const id = key(item);
+          const occurrence = counts.get(id) ?? 0;
+          counts.set(id, occurrence + 1);
+          return [JSON.stringify([id, occurrence]), item];
+        }),
+      );
+    }
+    const left = index(original);
+    const right = index(draft);
     const items = [...new Set([...right.keys(), ...left.keys()])].map((id) => {
       const item = right.get(id) ?? left.get(id)!;
       const name = label(item);

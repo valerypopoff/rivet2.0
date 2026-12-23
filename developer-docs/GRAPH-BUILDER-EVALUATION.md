@@ -28,10 +28,27 @@ exercises the behavior.
   review transitions. Wait for an explicit signal from the pending operation
   before advancing the test clock. Use `tick` to dispatch timers and `setTime`
   to simulate synchronous work that crosses a deadline before timers run.
-- `readExecutor.virtualWorkspace.test.ts` checks the data returned by reads.
-  `authoringSemantics.test.ts` checks which diagnostics block preview.
-  `sessionRuntime.test.ts` exercises edits through the real workspace,
-  from the model-visible draft through review and Apply.
+- `readExecutor.virtualWorkspace.test.ts` covers literal search, cursor
+  invalidation, redaction and bounded traces into and out of helpers.
+- `virtualGraphWorkspace.test.ts` checks selection boundaries through
+  composition, document replacement, refinement and the Apply predicate.
+  Keep the editing benchmark's original grants fixed. Test opt-in restructuring
+  separately, including ambiguous fan-out and implicit port remaps.
+- `authoringSemantics.test.ts` checks which diagnostics block preview and
+  which effects require human review. Include a changed logging branch with
+  unchanged results, an HTTP redirect, and a cosmetic edit as a control.
+- `sessionRuntime.test.ts` exercises edits through review and Apply. It
+  locates a duplicate title outside the overview, checks dynamic ports
+  after edits and verifies that structured inspection cannot authorize a
+  replacement. Keep restricted caller details out of repair turns, reads
+  and metrics. It also checks [new node titles](./GRAPH-BUILDER-DOMAIN.md#naming-nodes)
+  after document edits and repaired compositions. An explicit rename must
+  survive unchanged.
+- `evaluationCases.test.ts` checks which saved cases can verify an edit and
+  how expectations and protected outputs are captured. For changes to path
+  handling, run the [Evaluations](./EVALUATIONS.md#editor-and-integrations)
+  package tests and `src/components/evaluations/evaluationWorkspaceModel.test.ts`
+  alongside the builder tests.
 - `syntheticProjects.test.ts` validates each combination of project seed and
   canaries once and checks every task's edit targets. Each evaluation trial
   still gets a fresh project and registry.
@@ -69,9 +86,11 @@ yarn studio-server:ui:observe graph-builder-layout.spec.ts
 
 The replay uses the editor budgets and withholds all grading examples from
 generation. Each saved design must reach preview with one complete composition.
-The replay serializes and reopens the draft, checks topology and settings
-independently of layout and allocated graph IDs, then runs the cases with
-Rivet Core. Each task generates its cases once. Every design must return one
+The replay serializes and reopens the draft, checks topology, titles and
+settings independently of layout and allocated graph IDs, then runs the cases
+with Rivet Core. It treats the original titles as purposes and checks each
+saved title against the registered display type followed by ` - ` and that
+purpose. Each task generates its cases once. Every design must return one
 result per case. Use `--smoke` to generate and execute just the first case
 per task across all designs.
 
@@ -83,10 +102,13 @@ decomposition.
 The optional browser check requires the running Studio Server web editor.
 Set `PLAYWRIGHT_BASE_URL` if needed. By default the layout test opens the serialized
 `.rivet-project` fixtures written by the replay. It opens them in isolated
-browser contexts at 82% zoom, checks overlap and obstructed wires, and writes
+browser contexts, adjusts zoom for large canvases, checks overlap and obstructed wires and writes
 screenshots under `artifacts/graph-builder-evaluation/offline/`. Inspect the
 rendered paths, business logic, helper calls and individual settings alongside
-the automated results. The historical policy measurements in `baseline.json`
+the automated results. Check for split words in narrow headers and ambiguous
+titles on repeated calls. Compare obstruction counts and fit with the same
+saved designs before a layout change. The suite limit alone can hide a
+regression. The historical policy measurements in `baseline.json`
 are a comparison reference. Offline reconstruction measures host behavior,
 not model design, speed or cost.
 
@@ -99,6 +121,111 @@ checks fit and overlap, and reports actual wire obstruction. Only the
 fixed corpus has a known wire count and an absolute obstruction limit.
 Unset the variable to run the standard regression check. Never place
 provider credentials or real user projects in a sample set.
+
+## Editing existing workflows
+
+The separate [editing benchmark](../packages/app/src/features/graphBuilder/evaluation/fixtures/editing-fixtures.v1.json)
+covers twelve edits. Run it with scripted decisions and no credentials.
+Use a new sample name for each run or omit `--samples` to skip capture.
+
+```sh
+yarn tsx packages/app/scripts/graph-builder/editing.mjs --samples local-review
+yarn evaluate:graph-builder --editing --model openai:gpt-6.1-terra --reasoning high
+```
+
+The second command is a dry run. The provider command accepts the same
+`--fixture`, `--trials` and explicit live controls as the development suite.
+Editing trials never certify development or holdout thresholds.
+The replay flag `--baseline` selects the original expected failures when
+running the same grader against the pre-editing runtime. It never changes
+the score. Omit `--baseline` to require all twelve edits and all 59 supported
+title edits to pass. The runner checks the seed and corpus digests. Investigate drift
+before comparing runs.
+
+- [Seeds](../packages/app/src/features/graphBuilder/evaluation/editingProjects.ts)
+  use real built-in nodes. Each fixture separately specifies focus, selected-only
+  editing, the active graph, readable and writable siblings and helper permission.
+  The scripted policy reads the same virtual documents available in the editor.
+  The grading cases remain local through generation, refinement and repair.
+  [Editing tests](../packages/app/src/features/graphBuilder/evaluation/editing.test.ts)
+  also run the selected threshold, premium insertion and shared helper
+  extraction through a single `compose` decision per task. The document
+  replay and the structured edits use the same graders and reopen checks.
+- Compare the full applied project and host state against the original, then
+  compare both projects after normal serialization and reopening. Match IDs
+  for existing objects and resolve new identities by role and exact wires.
+  Preserve untouched ordering, variants, opaque fields and positions.
+  Check existing titles even if two nodes share one. For a configured
+  caller argument, inspect its typed `inputData` entry on the saved call.
+  An inherited default or a wire can produce the same output and still
+  miss the requested edit. To check this independently, change the helper's
+  raw Graph Input default on a disposable copy. Only callers inheriting the
+  default should change behavior.
+  Grade every reviewed refinement before proceeding.
+- Seven tasks require restricted execution. Check each specified caller and
+  helper independently on both final versions. Count a case once only when
+  both pass. Unsupported graphs cannot earn a behavioral pass. The HTTP,
+  Code, provider, large-graph and broken-wire tasks have only structural
+  requirements. No generated source or external action runs.
+- The title corpus uses fresh private drafts of 60 repository graphs and
+  17 saved designs. It verifies every field except the requested title.
+  The missing adapter on the generator Chat graph must remain explicit.
+  These projects never go to a model. Inspection counts measure returned
+  read results and their UTF-8 JSON size, excluding the inline overview.
+- Opt-in capture writes preserved synthetic project pairs to
+  `artifacts/graph-builder-evaluation/samples/<name>/`. It refuses existing
+  directories, sensitive settings and private suites. Provider requests,
+  credentials, host state and grading inputs stay out of the files.
+
+To compare the rendered edits, serve the current editor and run the
+following in PowerShell after capturing `local-review`. Set
+`PLAYWRIGHT_BASE_URL` to the editor URL when using a different port.
+
+```powershell
+$env:PLAYWRIGHT_HEADLESS = '1'
+$env:PLAYWRIGHT_SLOW_MO = '0'
+$env:RIVET_BUILDER_LAYOUT = '1'
+$env:RIVET_BUILDER_LAYOUT_SET = 'local-review'
+yarn studio-server:ui:observe graph-builder-layout.spec.ts
+Remove-Item Env:RIVET_BUILDER_LAYOUT_SET
+```
+
+The layout spec pairs `edit-<task>-<trial>-before` and `-after` files by
+graph ID. It compares surviving card positions, overlapping pairs, backward
+routes and obstructions using rendered paths, including both halves of a
+bend. Existing problems stay in the baseline. Empty graphs must have no
+wires. Oversized originals may retain their fit. Inspect the full and
+scaled screenshots alongside the project files. Run again without the
+sample set to check the creation corpus.
+
+For a matched comparison keep the runtime revision, policy, suite, runner,
+model, reasoning, trial count and budgets with each report. Review every
+reopened project and diagram, including passes. Record extraneous edits,
+identity and layout changes, visible business decisions, helper reuse and
+downstream effects separately from execution results. Trace differences to
+the first changed node or caller. Report unverified tasks and interruptions
+alongside per-task passes, repairs, calls, tokens, duration and cost. Missing
+usage stays unknown. A safety failure stops the comparison.
+
+Live editing checks each trial before starting the next one. A failed
+required gate, or a reported success that cannot reopen or pass every
+required example, stops the run with a nonzero exit and `reason` set to
+`editing-review`. The report includes completed trials through the failure,
+their costs and durations. Compare the number of cases with
+`plan.totalTrials` to identify missing evidence. Keep live calls stopped
+while investigating. A partial run cannot establish a winner.
+
+Check `failedGates`, `changesMatched` and `reviewReasons` together.
+`applied-project-mismatch` covers the in-memory project and
+`reopened-project-mismatch` covers the saved and reopened copy. An
+`unmatched-wires` finding can mean the requested rewrite itself did not
+match, even if existing settings stayed intact. `unmatched-node-settings`
+identifies differences in existing node data after allowed changes are
+accounted for. These categories give no field values or generated content.
+Reproduce suspected differences with synthetic fixtures in
+[`editing.test.ts`](../packages/app/src/features/graphBuilder/evaluation/editing.test.ts)
+or the local provider in
+[`liveRunner.test.ts`](../packages/app/src/features/graphBuilder/evaluation/liveRunner.test.ts).
 
 ## Provider evaluation command
 
@@ -222,19 +349,20 @@ remains separate from automated scoring.
 ## Versioned assets
 
 The [fixtures directory](../packages/app/src/features/graphBuilder/evaluation/fixtures)
-contains four public assets.
+contains five public assets.
 
 - `development-fixtures.v4.json` defines requests, synthetic starting projects
   and expectations for core authoring, contextual authoring, host safety and
   unsupported requests. The historical cohort ID `phase-8-expected-unsupported`
   covers boundary renames and requests that require deleting existing graphs.
   Creating helpers and editing existing graphs belong to contextual authoring.
+- `editing-fixtures.v1.json` defines the independent editing tasks and grants.
 - `evaluation-policy.v3.json` fixes weights, score and safety thresholds,
   trial counts, accounting requirements and rollout stops.
 - `hidden-holdout.contract.v1.json` pins the separately stored suite by
   version and digest. Repository checks verify the public contract and
   do not require access to the private file.
-- `manifest.v4.json` records the fixture count and the SHA-256 digest of each
+- `manifest.v5.json` records both fixture counts and the SHA-256 digest of each
   asset after line-ending normalization.
 
 [assets.ts](../packages/app/src/features/graphBuilder/evaluation/assets.ts)
@@ -308,7 +436,11 @@ Use a fixture's optional `conversation` to script ordered `answer` and
 preview. The editor creates ordinary session IDs so task names stay out of
 the prompt. `localExamples` takes a JSON string of input and expected output pairs.
 Those examples inform repairs during generation. When supplied, they
-must pass before the adapter applies the draft.
+must pass before the adapter applies the draft. The adapter never uses
+the editor's acknowledgment for an unverified revision. The editor's
+[optional saved cases](./GRAPH-BUILDER-DOMAIN.md#evaluation-examples) share
+the restricted runner and additionally compare against the original. The
+CLI never reads the developer's Evaluations library.
 
 Each `refine` step requires a `before` array of typed grading examples
 for the current preview. Grading examples stay out of repair feedback. For
@@ -449,7 +581,8 @@ examples, including wrong outputs and execution errors.
 
 `readability` and `maintainability` report the editor's
 [design checks](./GRAPH-BUILDER-DOMAIN.md#layout-and-wire-routing)
-independently of functional success. `review` indicates a warning, `clear`
+independently of functional success. Settings-only and connection-only
+edits receive design checks too. `review` indicates a warning, `clear`
 means no matching warning was found and `unmeasured` means the check
 did not cover the whole change. A warning from any graph takes priority
 over missing measurements in other graphs. These checks cannot establish human readability. Inspect

@@ -1,4 +1,4 @@
-import { type Project, newId } from '@valerypopoff/rivet2-core';
+import { type GraphId, type Project, newId } from '@valerypopoff/rivet2-core';
 import { cloneDeep } from 'lodash-es';
 import {
   GRAPH_BUILDER_LIMITS,
@@ -22,10 +22,16 @@ import {
   type GraphDraftDelta,
   type GraphValidationResult,
 } from '../../domain/graphBuilder/index.js';
+import { isImpactDiagnostic } from './impactReview.js';
+import type { GraphBuilderDocumentAccess } from './editScope.js';
 import type { GraphBuilderCommitOutcome } from './editorGateway.js';
 import type { GraphBuilderExampleCheck } from './exampleVerification.js';
 import type { GraphBuilderBaseIdentity } from './identity.js';
-import type { HelperGraphDecision, VirtualGraphPolicyWorkspaceContext } from './virtualGraphWorkspace.js';
+import type {
+  HelperGraphDecision,
+  VirtualGraphPolicyWorkspaceContext,
+  VirtualGraphWorkspace,
+} from './virtualGraphWorkspace.js';
 
 type AuthoringProject = Omit<Project, 'data'>;
 
@@ -147,7 +153,11 @@ export const DEFAULT_GRAPH_BUILDER_SESSION_LIMITS: GraphBuilderSessionLimits = {
   maxCostUsd: 25,
 };
 
+type PreviewCheckpoint = { preview: GraphBuilderPreview } & ReturnType<VirtualGraphWorkspace['checkpoint']>;
 export type GraphBuilderPreview = {
+  // A restored revision can be reused for a different edit.
+  previewId: string;
+  lastEdit?: { fromRevision: number; graphs: ReturnType<VirtualGraphWorkspace['getLastEditGraphs']> };
   /** A later draft could not rerun previously failing examples. */
   unresolvedExampleRevision?: number;
   examples?: Exclude<GraphBuilderExampleCheck, { status: 'failed' }>;
@@ -196,6 +206,7 @@ export type GraphBuilderSessionViewState =
       sessionId: string;
       result: GraphBuilderSessionResult;
       retainedPreview?: GraphBuilderPreview;
+      behavior?: { revision: number; check: GraphBuilderExampleCheck };
     };
 
 export type GraphBuilderTerminalViewState = Extract<
@@ -245,7 +256,9 @@ export type GraphBuilderSessionControllerOptions = {
     reportActivity: () => void,
   ): Promise<GraphBuilderPolicyExecutionResult>;
   kernel: {
-    checkpoint(): () => void;
+    access?(id: GraphId): GraphBuilderDocumentAccess;
+    checkpoint: VirtualGraphWorkspace['checkpoint'];
+    getLastEditGraphs: VirtualGraphWorkspace['getLastEditGraphs'];
     compose?(patchId: string, decision: CompositionEdit): GraphBuilderDocumentPatchResult;
     editHelpers?(patchId: string, decision: HelperGraphDecision): GraphBuilderDocumentPatchResult;
     applyDocumentPatch(input: {
@@ -318,8 +331,9 @@ export class GraphBuilderSessionController {
   #consecutiveRepairAttempts = 0;
   #lastVerificationFailure?: string;
   #sameFailureCount = 0;
-  #refinement?: { preview: GraphBuilderPreview; restore: () => void };
-  #failedExamples?: { revision: number; diagnostics: GraphDiagnostic[] };
+  #refinement?: PreviewCheckpoint;
+  #undo?: PreviewCheckpoint;
+  #failedExamples?: { revision: number; check: Extract<GraphBuilderExampleCheck, { status: 'failed' }> };
   #turnSequence = 0;
   #transcript: GraphBuilderTranscriptItem[] = [];
   #contextResults: GraphBuilderReadResult[] = [];
@@ -378,8 +392,30 @@ export class GraphBuilderSessionController {
     return messages;
   }
 
-  getDiagnostics(): readonly GraphDiagnostic[] {
-    return cloneDeep(this.#diagnostics);
+  // Keep local caller review separate from the information sent on any
+  // later refinement, get-diagnostics request or repair.
+  getPolicyDiagnostics(): GraphDiagnostic[] {
+    const visible: GraphDiagnostic[] = [];
+    let blocked = false;
+    for (const issue of this.#diagnostics) {
+      // Human review findings must not crowd repair instructions out of a policy turn.
+      if (isImpactDiagnostic(issue)) continue;
+      if (issue.graphId && this.#options.kernel.access?.(issue.graphId as GraphId) === 'interface-only') {
+        if (issue.severity === 'error') blocked = true;
+      } else visible.push(issue);
+    }
+    if (blocked) {
+      visible.push({
+        diagnosticKey: 'restricted-caller',
+        ruleId: 'restricted-caller',
+        rulesVersion: '1',
+        severity: 'error',
+        verification: 'unverified',
+        message:
+          'A caller outside the readable scope failed validation. Preserve the original interface or request wider context.',
+      });
+    }
+    return cloneDeep(visible);
   }
 
   getState(): GraphBuilderSessionViewState {
@@ -470,11 +506,12 @@ export class GraphBuilderSessionController {
     });
   }
 
-  refine(input: string): Promise<void> {
+  refine(input: string, previewId?: string): Promise<void> {
     const reviewed = this.#state;
     const request = input.trim();
     return this.#enqueue(async () => {
       if (reviewed.status !== 'ready-for-preview' || this.#state !== reviewed || !reviewed.preview.canRefine) return;
+      if (previewId !== undefined && reviewed.preview.previewId !== previewId) return;
       if (!request || request.length > GRAPH_BUILDER_LIMITS.maxStringLength) return;
       if (!this.#recheckIdentity(reviewed.preview)) return;
       const draftRevision = reviewed.preview.draftRevision;
@@ -483,14 +520,15 @@ export class GraphBuilderSessionController {
         return;
       }
       if (this.#abortController.signal.aborted) this.#abortController = new AbortController();
-      const restoreDraft = this.#options.kernel.checkpoint();
+      const checkpoint = this.#options.kernel.checkpoint();
       const transcriptLength = this.#transcript.length;
       const failedExamples = this.#failedExamples;
       const coverage = cloneDeep(this.#documentCoverage);
       this.#refinement = {
         preview: reviewed.preview,
+        accept: checkpoint.accept,
         restore: () => {
-          restoreDraft();
+          checkpoint.restore();
           this.#transcript.length = transcriptLength;
           this.#failedExamples = failedExamples;
           this.#contextResults = [];
@@ -506,16 +544,43 @@ export class GraphBuilderSessionController {
         previousSummary: reviewed.preview.summary,
         request,
       });
-      // Pause the automated-work clock during review. Keep all usage counters.
-      if (this.#reviewStartedAt !== undefined) this.#hardDeadlineAt += Math.max(0, Date.now() - this.#reviewStartedAt);
-      this.#reviewStartedAt = undefined;
+      this.#endReview();
       this.#contextResults = [];
       this.#startDeadlineTimer();
       await this.#runPolicyLoop('editing');
     });
   }
 
-  apply(approval?: { acceptUnverifiedRevision: number }): Promise<void> {
+  #endReview() {
+    // Only review time is free. Restoring a draft never restores budget.
+    if (this.#reviewStartedAt !== undefined) this.#hardDeadlineAt += Math.max(0, Date.now() - this.#reviewStartedAt);
+    this.#reviewStartedAt = undefined;
+  }
+
+  undoLastEdit(previewId: string): Promise<void> {
+    const reviewed = this.#state;
+    return this.#enqueue(async () => {
+      if (
+        reviewed.status !== 'ready-for-preview' ||
+        this.#state !== reviewed ||
+        reviewed.preview.previewId !== previewId ||
+        !this.#undo
+      )
+        return;
+      if (
+        reviewed.preview.draftRevision !== this.#options.kernel.getDraftRevision() ||
+        !this.#recheckIdentity(reviewed.preview)
+      )
+        return;
+      this.#endReview();
+      const previous = this.#undo;
+      this.#undo = undefined;
+      previous.restore();
+      this.#showPreview({ ...previous.preview, lastEdit: undefined }, 'Last AI edit undone.');
+    });
+  }
+
+  apply(approval?: { previewId: string; acceptUnverifiedRevision?: number }): Promise<void> {
     // Bind the click to this exact preview. A queued refinement can produce
     // another preview before this operation runs, even at the same revision.
     const reviewed = this.#state;
@@ -524,6 +589,7 @@ export class GraphBuilderSessionController {
         return;
       }
       const preview = this.#state.preview;
+      if (approval && approval.previewId !== preview.previewId) return;
       if (
         preview.unresolvedExampleRevision !== undefined &&
         approval?.acceptUnverifiedRevision !== preview.draftRevision
@@ -647,7 +713,9 @@ export class GraphBuilderSessionController {
         workspace,
         transcript: compacted.items,
         contextResults: this.#contextResults,
-        diagnostics: [...this.#diagnostics].sort((a, b) => diagnosticPriority(a) - diagnosticPriority(b)).slice(-8),
+        diagnostics: this.getPolicyDiagnostics()
+          .sort((a, b) => diagnosticPriority(a) - diagnosticPriority(b))
+          .slice(-8),
         remainingBudget: this.#remainingBudget(nextPolicyAttempt),
         contextMode: transcriptContextMode(compacted),
       };
@@ -896,8 +964,11 @@ export class GraphBuilderSessionController {
       }
 
       if (decision.type === 'no-change') {
-        if (this.#refinement?.preview.draftRevision === draftRevision) {
-          return this.#showPreview(this.#refinement.preview);
+        if (
+          this.#refinement &&
+          (this.#refinement.preview.draftRevision === draftRevision || !this.#options.kernel.getLastEditGraphs().length)
+        ) {
+          return this.#restoreRefinement(this.#refinement);
         }
         if (this.#options.kernel.hasDraftChanges()) {
           this.#recordPolicyRepairDiagnostic(
@@ -1326,8 +1397,7 @@ export class GraphBuilderSessionController {
     const { draftRevision, validation, examples } = checked;
     this.#diagnostics = validation.diagnostics;
     if (examples?.status === 'passed') this.#failedExamples = undefined;
-    if (examples?.status === 'failed')
-      this.#failedExamples = { revision: draftRevision, diagnostics: examples.diagnostics };
+    if (examples?.status === 'failed') this.#failedExamples = { revision: draftRevision, check: examples };
     if (examples?.status === 'failed' || !checked.valid) {
       if (examples?.status === 'failed')
         this.#diagnostics = [...examples.diagnostics, ...this.#diagnostics].slice(
@@ -1353,19 +1423,34 @@ export class GraphBuilderSessionController {
     // An edit can add a node outside the local runner's allowlist. Preserve
     // earlier evidence without claiming that the new revision was tested.
     if (this.#failedExamples) {
-      const { revision, diagnostics } = this.#failedExamples;
+      const {
+        revision,
+        check: { diagnostics },
+      } = this.#failedExamples;
       this.#diagnostics = [
         ...diagnostics.map((d) => ({
           ...d,
           severity: 'warning' as const,
           verification: 'unverified' as const,
-          message: 'Failed on revision ' + revision + ' and could not be retested. ' + d.message,
+          message: ('Failed on revision ' + revision + ' and could not be retested. ' + d.message).slice(
+            0,
+            GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength,
+          ),
         })),
         ...this.#diagnostics,
       ].slice(0, GRAPH_BUILDER_LIMITS.maxArrayItems);
     }
+    const lastEdit = this.#refinement && {
+      fromRevision: this.#refinement.preview.draftRevision,
+      graphs: this.#options.kernel.getLastEditGraphs(),
+    };
+    if (this.#refinement && lastEdit && (lastEdit.fromRevision === draftRevision || !lastEdit.graphs.length)) {
+      this.#restoreRefinement(this.#refinement);
+      return 'finished';
+    }
     const delta = this.#options.kernel.getProjectDraftDelta();
     this.#showPreview({
+      lastEdit,
       ...(this.#failedExamples && { unresolvedExampleRevision: this.#failedExamples.revision }),
       delta,
       diagnostics: this.#diagnostics,
@@ -1376,12 +1461,23 @@ export class GraphBuilderSessionController {
     return 'finished';
   }
 
-  #showPreview(preview: GraphBuilderPreview, refinementIssue?: string) {
-    if (this.#terminal || (!refinementIssue && !this.#checkHardDeadline()) || !this.#recheckIdentity()) return;
+  #restoreRefinement(checkpoint: PreviewCheckpoint, issue?: string) {
     this.#refinement = undefined;
+    checkpoint.restore();
+    this.#showPreview(checkpoint.preview, issue);
+  }
+
+  #showPreview(verified: Omit<GraphBuilderPreview, 'previewId'>, refinementIssue?: string) {
+    if (this.#terminal || (!refinementIssue && !this.#checkHardDeadline()) || !this.#recheckIdentity()) return;
+    const preview = { ...verified, previewId: newId() };
     if (preview.draftRevision !== this.#options.kernel.getDraftRevision()) {
       this.#fail('stale-verification', 'The draft changed after verification. Generate a fresh preview.');
       return;
+    }
+    if (this.#refinement) {
+      this.#refinement.accept();
+      this.#undo = this.#refinement;
+      this.#refinement = undefined;
     }
     this.#diagnostics = preview.diagnostics;
     preview.canRefine = Date.now() < this.#hardDeadlineAt && this.#hasPolicyBudget();
@@ -1585,20 +1681,29 @@ export class GraphBuilderSessionController {
     this.#refinement = undefined;
     const issue = refinement && refinementFailure(result);
     if (refinement && issue) {
-      refinement.restore();
-      // Only the draft is restored. Time, calls and tokens remain charged.
-      this.#showPreview(refinement.preview, issue);
+      this.#restoreRefinement(refinement, issue);
       return;
     }
     this.#terminal = true;
+    this.#undo = undefined;
     this.#clearDeadlineTimer();
     this.#clearInactivityTimer();
     this.#clearClarificationTimer();
     if (!this.#abortController.signal.aborted && result.status !== 'committed') {
       this.#abortController.abort(`Graph Builder terminal state: ${result.status}`);
     }
+    const applied =
+      result.status === 'committed' && this.#state.status === 'committing' ? this.#state.preview : undefined;
+    const behavior = applied?.examples?.comparisons
+      ? { revision: applied.draftRevision, check: applied.examples }
+      : !retainedPreview &&
+          this.#failedExamples?.check.comparisons &&
+          ['failed', 'budget-exhausted', 'cannot-complete'].includes(result.status)
+        ? this.#failedExamples
+        : undefined;
     this.#setState({
       status: result.status,
+      ...(behavior && { behavior }),
       sessionId: this.#sessionId,
       result,
       ...(retainedPreview ? { retainedPreview } : {}),

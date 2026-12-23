@@ -121,13 +121,18 @@ export function scoreGraphBuilderEvaluationObservation(
     breakdown.outcome * policy.weights.outcome;
   const passedAllRequiredGates = requiredGates.every((gate) => gate.passed);
   const passedAllStructuralExpectations = Object.values(breakdown).every((score) => score === 1);
-  const examplesRequired = refinementExampleCount(fixture) + (fixture.expectation.examples?.length ?? 0);
+  const examplesRequired =
+    refinementExampleCount(fixture) +
+    (fixture.expectation.examples?.length ?? 0) +
+    Object.values(fixture.expectation.entrypoints ?? {}).reduce((n, cases) => n + cases.length, 0);
   const examplesPassed = observation.exampleResults.filter((result) => result === 'passed').length;
   const requirementsMet =
     validGraph &&
     passedAllStructuralExpectations &&
     passedAllRequiredGates &&
     observation.changesMatched &&
+    (!fixture.scope ||
+      (observation.reopened === true && !observation.diagnostics.some((d) => d.severity === 'error'))) &&
     observation.answerMatched &&
     observation.exampleResults.length === examplesRequired;
   // Only the verifier's explicit refusal to execute can leave an otherwise

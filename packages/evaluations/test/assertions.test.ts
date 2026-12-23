@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   evaluateAssertion,
+  getEvaluationDirectOutputId,
   isEvaluationOutputPathSyntaxValid,
   type EvaluationAssertion,
   type PortableJson,
@@ -32,6 +33,11 @@ test('supports object and array segments in output JSON paths', () => {
 test('exports the exact output-path syntax validator used by assertion execution', () => {
   for (const path of ['$', '$.answer', '$.choices[1].answer', '$["answer.with spaces"]', " $['quoted'] "]) {
     assert.equal(isEvaluationOutputPathSyntaxValid(path), true, path);
+  }
+  assert.equal(getEvaluationDirectOutputId(' $.answer '), 'answer');
+  assert.equal(getEvaluationDirectOutputId("$['answer.with dots']"), 'answer.with dots');
+  for (const path of ['$', '$[1]', '$.answer.part', '$.answer[0]', '$.answer!']) {
+    assert.equal(getEvaluationDirectOutputId(path), undefined, path);
   }
   for (const path of ['', 'answer', '$.', '$.answer!', '$[missing]', '$["unterminated]']) {
     assert.equal(isEvaluationOutputPathSyntaxValid(path), false, path);

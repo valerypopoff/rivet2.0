@@ -40,7 +40,7 @@ export function graphBuilderConnectionKey(connection: GraphBuilderConnectionDesc
   );
 }
 
-function getChangedPaths(before: unknown, after: unknown, prefix = ''): string[] {
+export function getChangedPaths(before: unknown, after: unknown, prefix = ''): string[] {
   if (areStructurallyEqual(before, after)) {
     return [];
   }

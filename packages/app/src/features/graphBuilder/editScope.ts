@@ -1,15 +1,31 @@
-import type { GraphId, NodeGraph, NodeId } from '@valerypopoff/rivet2-core';
+import type { ChartNode, GraphId, NodeGraph, NodeId } from '@valerypopoff/rivet2-core';
 import {
   GRAPH_BUILDER_LIMITS,
   canonicalGraphBuilderAuthoringStringify,
+  graphBuilderConnectionKey,
   type GraphBuilderAuthoringProject,
 } from '../../domain/graphBuilder/index.js';
+import { captureSelectionRegion, type SelectionEdit } from './selectionRegion.js';
+
+export function boundaryIdentity(
+  node: ChartNode | undefined,
+): { type: string; id: unknown; dataType: unknown } | undefined {
+  if (!node || (node.type !== 'graphInput' && node.type !== 'graphOutput')) {
+    return undefined;
+  }
+  const data = node.data as { id?: unknown; dataType?: unknown } | undefined;
+  return {
+    type: node.type,
+    id: data?.id,
+    dataType: data?.dataType,
+  };
+}
 
 export type GraphBuilderEditScope = (
-  | { kind: 'selected-nodes'; nodeIds: readonly NodeId[] }
+  | { kind: 'selected-nodes'; nodeIds: readonly NodeId[]; allowRestructuring?: boolean }
   | { kind: 'current-graph'; allowCreateGraphs?: boolean }
   | { kind: 'additional-graphs'; graphIds: readonly GraphId[]; allowCreateGraphs?: boolean }
-) & { readGraphIds?: readonly GraphId[] };
+) & { readGraphIds?: readonly GraphId[]; allowRepositioning?: boolean };
 
 export type GraphBuilderDocumentAccess = 'editable' | 'selected-nodes' | 'read-only' | 'interface-only';
 
@@ -45,15 +61,29 @@ export function captureGraphBuilderEditScope(
     throw new Error('Unknown Graph Builder edit scope.');
   }
 
-  // Keep everything outside the grant, including ordering, layout, project
-  // metadata, and the complete wires that cross a selection boundary.
+  const region =
+    scope.kind === 'selected-nodes' && scope.allowRestructuring === true
+      ? captureSelectionRegion(active, selected)
+      : undefined;
+  // The canonical snapshot protects layout and order outside the grant.
+  // Only restructuring permits explicit one-for-one boundary reconnections.
   function protectedGraph(graph: NodeGraph, id: GraphId) {
     if (!writable.has(id)) return graph;
     const { nodes, connections, ...envelope } = graph;
     if (!selected.size) return envelope;
+    if (region) {
+      return {
+        envelope,
+        nodes: nodes.filter((n) => region.outside.has(n.id)),
+        connections: connections.filter((w) => region.outside.has(w.inputNodeId) && region.outside.has(w.outputNodeId)),
+        ports: nodes
+          .filter((n) => n.type === 'graphInput' || n.type === 'graphOutput')
+          .map((n) => [n.id, boundaryIdentity(n)]),
+      };
+    }
     return {
       ...envelope,
-      nodes: nodes.filter((node) => !selected.has(node.id)),
+      nodes: nodes.map((node) => (selected.has(node.id) ? { id: node.id, type: node.type } : node)),
       connections: connections.filter((wire) => !selected.has(wire.inputNodeId) || !selected.has(wire.outputNodeId)),
     };
   }
@@ -69,6 +99,36 @@ export function captureGraphBuilderEditScope(
     });
   }
 
+  // Capture the user's canvas independently of which records survive. A
+  // position grant never permits replacing the rest of a card's styling.
+  const allowRepositioning = scope.allowRepositioning === true;
+  function presentation(node: ChartNode) {
+    const { x, y, ...style } = node.visualData;
+    return canonicalGraphBuilderAuthoringStringify([
+      node.description ?? '',
+      allowRepositioning ? style : node.visualData,
+    ]);
+  }
+  function captureCanvas(graph: NodeGraph) {
+    const cards = new Map(graph.nodes.map((n) => [n.id, presentation(n)]));
+    // A damaged graph can contain duplicate endpoints with different bends.
+    // Keep either original when a repair removes the duplicate.
+    const bends = new Map<string, Set<string>>();
+    for (const wire of graph.connections) {
+      const key = graphBuilderConnectionKey(wire);
+      const positions = bends.get(key) ?? new Set<string>();
+      positions.add(canonicalGraphBuilderAuthoringStringify(wire.bendPoint ?? null));
+      bends.set(key, positions);
+    }
+    return (next: NodeGraph | undefined) =>
+      next &&
+      next.nodes.every((n) => !cards.has(n.id) || cards.get(n.id) === presentation(n)) &&
+      next.connections.every((wire) => {
+        const positions = bends.get(graphBuilderConnectionKey(wire));
+        return !positions || positions.has(canonicalGraphBuilderAuthoringStringify(wire.bendPoint ?? null));
+      });
+  }
+  const canvases = [...writable].map((id) => ({ id, matches: captureCanvas(base.graphs[id]!) }));
   const baseline = protectedState(base);
   const helperLimit =
     scope.kind !== 'selected-nodes' && scope.allowCreateGraphs === true
@@ -81,8 +141,15 @@ export function captureGraphBuilderEditScope(
       if (!writable.has(graphId)) return readable.has(graphId) ? 'read-only' : 'interface-only';
       return selected.size ? 'selected-nodes' : 'editable';
     },
-    isSelected: (id: NodeId) => focus.has(id),
-    permits(candidate: GraphBuilderAuthoringProject, helpers: ReadonlyMap<GraphId, NodeGraph> = new Map()) {
+    allowRestructuring: !!region,
+    allowRepositioning,
+    isSelected: (id: NodeId) => (region ? !region.outside.has(id) : focus.has(id)),
+    permits(
+      candidate: GraphBuilderAuthoringProject,
+      helpers: ReadonlyMap<GraphId, NodeGraph> = new Map(),
+      edit?: SelectionEdit,
+      reviewed?: GraphBuilderAuthoringProject,
+    ) {
       if (helpers.size > helperLimit) return false;
       // Only host-allocated shells can extend the original grant. Their envelopes remain immutable.
       for (const [id, shell] of helpers) {
@@ -95,7 +162,18 @@ export function captureGraphBuilderEditScope(
         )
           return false;
       }
-      return protectedState(candidate, helpers) === baseline;
+      // New helpers and cards from a previous preview are now anchors too.
+      if (reviewed) {
+        for (const id of [...writable, ...helpers.keys()]) {
+          const prior = reviewed.graphs[id];
+          if (prior && !captureCanvas(prior)(candidate.graphs[id])) return false;
+        }
+      }
+      return (
+        protectedState(candidate, helpers) === baseline &&
+        canvases.every(({ id, matches }) => matches(candidate.graphs[id])) &&
+        (!region || region.permits(candidate.graphs[activeGraphId]!, edit))
+      );
     },
   };
 }

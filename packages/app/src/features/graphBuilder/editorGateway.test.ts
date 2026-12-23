@@ -495,9 +495,12 @@ test('commit preserves disconnected recovery wires only while their endpoints su
   const recoverable = connection('source', 'target');
   const removedEndpoint = connection('source', 'removed');
   const restoredLive = connection('target', 'source');
+  const stale = connection('source', 'reused');
+  const frozen = { ['output' as PortId]: { type: 'string' as const, value: 'stale' } };
+  store.set(frozenNodeOutputsState, { [graphId]: { ['reused' as NodeId]: [frozen], ['source' as NodeId]: [frozen] } });
   store.set(recoverableNodeConnectionsStatePerGraph, {
     [graphId]: {
-      ['source' as NodeId]: [recoverable, removedEndpoint, restoredLive],
+      ['source' as NodeId]: [recoverable, removedEndpoint, restoredLive, stale],
     },
   });
 
@@ -505,6 +508,7 @@ test('commit preserves disconnected recovery wires only while their endpoints su
   const draft = structuredClone(context.snapshot.authoringProject);
   draft.graphs[graphId]!.metadata!.name = 'After';
   draft.graphs[graphId]!.nodes = draft.graphs[graphId]!.nodes.filter((candidate) => candidate.id !== 'removed');
+  draft.graphs[graphId]!.nodes.push(node('reused'));
   draft.graphs[graphId]!.connections = [restoredLive];
   const prepared = prepareGraphBuilderCommit({
     base: context.base,
@@ -519,6 +523,7 @@ test('commit preserves disconnected recovery wires only while their endpoints su
   });
 
   assert.equal(outcome.status, 'committed');
+  assert.deepEqual(Object.keys(store.get(frozenNodeOutputsState)[graphId]!), ['source']);
   assert.deepEqual(store.get(recoverableNodeConnectionsStatePerGraph)[graphId], {
     ['source' as NodeId]: [recoverable],
   });
@@ -526,7 +531,7 @@ test('commit preserves disconnected recovery wires only while their endpoints su
   const entry = store.get(commandHistoryStackStatePerGraph)[graphId]![0]!;
   entry.command.undo(entry.data, entry.appliedData, {} as never);
   assert.deepEqual(store.get(recoverableNodeConnectionsStatePerGraph)[graphId], {
-    ['source' as NodeId]: [recoverable, removedEndpoint, restoredLive],
+    ['source' as NodeId]: [recoverable, removedEndpoint, restoredLive, stale],
   });
 
   entry.command.apply(entry.data, entry.appliedData, {} as never);

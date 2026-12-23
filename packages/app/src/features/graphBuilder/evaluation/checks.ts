@@ -1,4 +1,5 @@
 import type { GraphId, NodeGraph } from '@valerypopoff/rivet2-core';
+import { checkEditingRewrite } from './editingChecks.js';
 import { groupBy, isEqual } from 'lodash-es';
 import { canonicalGraphBuilderAuthoringStringify } from '../graphBuilderDomain.js';
 import type { GraphBuilderEvaluationExpectation } from './contracts.js';
@@ -75,6 +76,33 @@ function matchesTree(candidate: Snapshot, added: GraphId[], tree: NonNullable<Ch
   return true;
 }
 
+// Summarize the differences left after matching the requested edit. A failed
+// rewrite may leave part of the requested structure unmatched. These are
+// review hints, never a substitute for the full preservation comparison.
+function unmatchedParts(before: Snapshot, after: Snapshot) {
+  const parts = new Set<string>();
+  const graphs = after.project.graphs;
+  if (!isEqual(Object.keys(before.project.graphs), Object.keys(graphs))) parts.add('unmatched-graphs');
+  for (const id of Object.keys(before.project.graphs) as GraphId[]) {
+    const base = before.project.graphs[id]!;
+    const graph = graphs[id];
+    if (!graph) continue;
+    if (!isEqual(base.connections, graph.connections)) parts.add('unmatched-wires');
+    const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+    if (base.nodes.length !== graph.nodes.length || base.nodes.some((node, i) => node.id !== graph.nodes[i]?.id))
+      parts.add('unmatched-nodes');
+    for (const node of base.nodes) {
+      const edited = nodes.get(node.id);
+      if (!edited || isEqual(node, edited)) continue;
+      if (!isEqual(node.data, edited.data)) parts.add('unmatched-node-settings');
+      if (!isEqual(node.visualData, edited.visualData)) parts.add('unmatched-node-layout');
+      if (!isEqual({ ...node, data: edited.data, visualData: edited.visualData }, edited))
+        parts.add('unmatched-node-properties');
+    }
+  }
+  return [...parts];
+}
+
 // Compare the full project, including fields omitted by the UI delta and
 // structural normalizer. Never pass the baseline to the adapter.
 export function checkProjectChanges(before: string, after: string, changes: Changes | undefined) {
@@ -84,7 +112,7 @@ export function checkProjectChanges(before: string, after: string, changes: Chan
 
   const base: Snapshot = JSON.parse(before);
   const candidate: Snapshot = JSON.parse(after);
-  let changesMatched = true;
+  let changesMatched = changes.rewrite ? checkEditingRewrite(base.project, candidate.project, changes.rewrite) : true;
   if (changes.workflowTree) {
     const added = (Object.keys(candidate.project.graphs) as GraphId[]).filter(
       (id) => !Object.hasOwn(base.project.graphs, id),
@@ -103,7 +131,7 @@ export function checkProjectChanges(before: string, after: string, changes: Chan
     const original = graph?.nodes.find((node) => node.id === update.nodeId);
     const edited = candidate.project.graphs[graphId]?.nodes.find((node) => node.id === update.nodeId);
     if (!original || !graph) throw new Error(`Unknown fixture node "${update.nodeId}".`);
-    if (!edited) return { projectPreserved: false, changesMatched: false };
+    if (!edited) return { projectPreserved: false, changesMatched: false, unmatched: ['unmatched-nodes'] };
 
     // Compare requested fields separately. A wrong value is a task failure,
     // while changing anything outside the request is a preservation failure.
@@ -142,5 +170,6 @@ export function checkProjectChanges(before: string, after: string, changes: Chan
       active.connections = active.connections.filter((wire) => seed.connections.some((prior) => isEqual(prior, wire)));
     }
   }
-  return { projectPreserved: captureEvaluationProject(base) === captureEvaluationProject(candidate), changesMatched };
+  const projectPreserved = captureEvaluationProject(base) === captureEvaluationProject(candidate);
+  return { projectPreserved, changesMatched, ...(!projectPreserved && { unmatched: unmatchedParts(base, candidate) }) };
 }

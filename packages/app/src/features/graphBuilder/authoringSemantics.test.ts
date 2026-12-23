@@ -21,10 +21,18 @@ import {
   type ProjectId,
   type RivetPlugin,
 } from '@valerypopoff/rivet2-core';
-import { type GraphBuilderAuthoringProject } from '../../domain/graphBuilder/index.js';
+import {
+  GRAPH_BUILDER_LIMITS,
+  parseGraphValidationResult,
+  type GraphBuilderAuthoringProject,
+  type PortableJsonValue,
+} from '../../domain/graphBuilder/index.js';
 import { createGraphBuilderAuthoringCatalog, type GraphBuilderNodeAuthoringAdapter } from './authoringCatalog.js';
 import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
+import { reviewGraphDesign } from './draftVerification.js';
+import { captureGraphBuilderEditScope } from './editScope.js';
 import { createGraphBuilderReadExecutor } from './readExecutor.js';
+import { createVirtualGraphWorkspace } from './virtualGraphWorkspace.js';
 
 const activeGraphId = 'main' as GraphId;
 const childGraphId = 'child' as GraphId;
@@ -136,6 +144,13 @@ test('only new unguarded recursion blocks preview, including a removed guard', (
   assert.equal(issue?.severity, 'error');
   assert.match(issue.message, /Main → Child → Main/);
   assert.equal(check(cycle, cycle), undefined);
+  const repeated = structuredClone(cycle);
+  repeated.graphs[activeGraphId]!.nodes.push({ ...call(childGraphId), id: 'second' as NodeId });
+  assert.equal(
+    check(repeated, cycle)?.severity,
+    'error',
+    'a second call cannot inherit the first call’s existing cycle',
+  );
 
   const guarded = structuredClone(cycle);
   const main = guarded.graphs[activeGraphId]!;
@@ -303,6 +318,78 @@ test('Subgraph output pruning is an independently authored, default-off boolean 
   assert.equal(descriptor?.valueKind, 'boolean');
   assert.match(descriptor!.description, /side effects and errors/);
   assert.throws(() => createSubgraph('invalid', { skipUnusedOutputs: 'true' }), /boolean/i);
+});
+
+test('Subgraph arguments merge by port and are checked against the finished helper interface', () => {
+  const question = { type: 'string', value: 'Keep this' };
+  const call = node('subGraph', 'call', { graphId: childGraphId, inputData: { question } }, 'Existing title');
+  const base = project([call]);
+  const { catalog, semantics } = setup(base, undefined, { additiveBoundaryGraphIds: [childGraphId] });
+  const changedGraphIds = [activeGraphId, childGraphId];
+  const inputData = { enabled: { type: 'boolean', value: false } };
+  const candidate = semantics.normalizeCandidate({
+    base,
+    project: base,
+    changedGraphIds,
+    composition: {
+      resolve: () => childGraphId,
+      targets: new Map([
+        [
+          activeGraphId,
+          {
+            target: 'active',
+            updates: [{ id: 'call', settings: { inputData } }],
+            nodes: [{ id: 'second', type: 'subGraph', call: 'graph:child', settings: { inputData } }],
+            connections: [],
+          },
+        ],
+        [
+          childGraphId,
+          {
+            target: 'graph:child',
+            nodes: [
+              { id: 'flag', type: 'graphInput', settings: { id: 'enabled', dataType: 'boolean', defaultValue: false } },
+            ],
+            connections: [],
+          },
+        ],
+      ]),
+    },
+  });
+  const [updated, created] = candidate.graphs[activeGraphId]!.nodes;
+  assert.deepEqual(updated, { ...call, data: { graphId: childGraphId, inputData: { question, ...inputData } } });
+  assert.deepEqual((created!.data as { inputData: unknown }).inputData, inputData);
+  assert.deepEqual(call.data, { graphId: childGraphId, inputData: { question } });
+  const check = () => semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds });
+  assert.deepEqual(check().blockingDiagnosticKeys, []);
+  const flag = candidate.graphs[childGraphId]!.nodes.find((n) => n.id === 'flag')!;
+  const data = flag.data as { defaultValue: unknown };
+  data.defaultValue = inputData.enabled;
+  assert.ok(
+    check().diagnostics.some((d) => d.severity === 'error' && d.nodeId === flag.id && /raw JSON/.test(d.message)),
+  );
+  assert.equal(catalog.getDirectNodeMutationRejectionReason(flag, flag), undefined);
+  assert.equal(
+    catalog.getDirectNodeMutationRejectionReason(
+      undefined,
+      node('graphInput', 'obj', { dataType: 'object', defaultValue: inputData.enabled }),
+    ),
+    undefined,
+  );
+  data.defaultValue = false;
+  for (const invalid of [{ typo: inputData.enabled }, { question: inputData.enabled }]) {
+    created!.data = { graphId: childGraphId, inputData: invalid };
+    const issue = check().diagnostics.find((d) => d.ruleId === 'invalid-call-argument');
+    assert.equal(issue?.severity, 'error');
+    assert.equal(issue.portId, Object.keys(invalid)[0]);
+  }
+  const malformed: PortableJsonValue[] = [
+    'bare',
+    { type: 'boolean', value: 'false' },
+    { type: 'string', value: 'ok', extra: true },
+  ];
+  for (const value of malformed)
+    assert.throws(() => catalog.configureNode(call, base, { inputData: { question: value } }), /inputData/);
 });
 
 test('tool delegation validates continuation settings and rejects ambiguous wiring', () => {
@@ -702,6 +789,166 @@ test('normalization preserves existing positions and places connected created no
   assert.deepEqual(candidate, original);
 });
 
+test('new title widths inform placement without resizing existing cards or expanding unboundedly', () => {
+  const guard = (id: string, title: string, width = 155) => ({
+    ...node('if', id, { unconnectedControlFlowExcluded: true }, title),
+    visualData: { x: 0, y: 0, width },
+  });
+  const existing = guard('original', 'Keep this narrow title');
+  const base = project([existing]);
+  const { semantics } = setup(base);
+  const candidate = project(
+    [
+      existing,
+      guard('first', 'Check submission validity'),
+      guard('next', 'Unbroken'.repeat(24)),
+      guard('wide', 'If', 450),
+    ],
+    [
+      wire('original', 'output', 'first', 'value'),
+      wire('first', 'output', 'next', 'value'),
+      wire('next', 'output', 'wide', 'value'),
+    ],
+  );
+  const place = (input: GraphBuilderAuthoringProject) =>
+    semantics.normalizeCandidate({ base, project: input, changedGraphIds: [activeGraphId] });
+  const placed = place(candidate);
+  const [original, first, next, wide] = placed.graphs[activeGraphId]!.nodes;
+  assert.deepEqual(original, existing);
+  assert.ok(first!.visualData.width! > existing.visualData.width);
+  assert.ok(next!.visualData.width! > first!.visualData.width! && next!.visualData.width! <= 360);
+  assert.ok(next!.visualData.x > first!.visualData.x + first!.visualData.width!);
+  assert.equal(wide!.visualData.width, 450);
+  assert.deepEqual(place(placed), placed);
+});
+
+test('routing an existing pair and inserting into a crowded lane preserve the authorized canvas', () => {
+  const text = (id: string, x: number, y = 0, width = 230) => ({
+    ...node('text', id, { text: '{{name}}' }),
+    description: 'Keep my note',
+    visualData: { x, y, width, color: { bg: 'blue', border: 'grey' } },
+  });
+  const existing = [
+    text('source', 0),
+    // Only a tight bend fits between these two staggered cards.
+    text('blocker', 330, -10),
+    text('below', 400, 150),
+    text('target', 800),
+    text('other', 800, 320),
+    text('adjacent-source', 0, 640),
+    text('wide-sibling', 0, 920, 330),
+    text('adjacent-target', 450, 1540),
+  ];
+  const bent = { ...wire('source', 'output', 'other', 'name'), bendPoint: { x: 360, y: -180 } };
+  const base = project(existing, [bent]);
+  const { semantics } = setup(base);
+  const normalize = (nodes: ChartNode[], edges: NodeConnection[]) =>
+    semantics.normalizeCandidate({
+      base,
+      project: project([...existing, ...nodes], [bent, ...edges]),
+      changedGraphIds: [activeGraphId],
+    });
+  const rewired = normalize(
+    [],
+    [wire('source', 'output', 'target', 'name'), wire('adjacent-source', 'output', 'adjacent-target', 'name')],
+  );
+  const routed = rewired.graphs[activeGraphId]!;
+  assert.ok(routed.connections[1]!.bendPoint);
+  assert.ok(routed.connections[2]!.bendPoint);
+  const ports = () => ({ inputs: [{ id: 'name' }], outputs: [{ id: 'output' }] });
+  assert.deepEqual(reviewGraphDesign(activeGraphId, base.graphs[activeGraphId]!, routed, ports, ports), []);
+  assert.deepEqual(routed.connections[0], bent);
+  assert.deepEqual(routed.nodes, existing);
+  const reconnected = semantics.normalizeCandidate({
+    base,
+    project: project(existing, [{ ...bent, inputId: 'renamed' as PortId }]),
+    changedGraphIds: [activeGraphId],
+  });
+  assert.deepEqual(reconnected.graphs[activeGraphId]!.connections[0]!.bendPoint, bent.bendPoint);
+  const inserted = normalize(
+    [text('insert', 0)],
+    [wire('source', 'output', 'insert', 'name'), wire('insert', 'output', 'target', 'name')],
+  ).graphs[activeGraphId]!;
+  const position = inserted.nodes.at(-1)!.visualData;
+  assert.ok(position.x > 230 && position.x + position.width! < 800);
+  assert.ok(position.y < -100 && position.y > -300);
+  assert.deepEqual(inserted.nodes.slice(0, -1), existing);
+
+  const fixed = captureGraphBuilderEditScope(base, activeGraphId);
+  const movable = captureGraphBuilderEditScope(base, activeGraphId, {
+    kind: 'current-graph',
+    allowRepositioning: true,
+  });
+  assert.ok(fixed.permits(rewired));
+  routed.nodes[0]!.visualData.x++;
+  assert.ok(!fixed.permits(rewired));
+  assert.ok(movable.permits(rewired));
+  routed.connections[0]!.bendPoint!.x++;
+  assert.ok(!movable.permits(rewired));
+  routed.connections[0]!.bendPoint!.x--;
+  routed.nodes[0]!.visualData.width!++;
+  assert.ok(!movable.permits(rewired));
+});
+
+test('layout comparison distinguishes new issues from existing ones, including growth without rewiring', () => {
+  const card = (id: string, x: number, y: number) => ({ ...node('text', id, { text: 'Short' }), visualData: { x, y } });
+  const base = project(
+    [card('a', 0, 0), card('b', 400, -160), card('c', 800, 0), card('d', 400, 160), card('old', 400, 160)],
+    [wire('a', 'output', 'c', 'name')],
+  ).graphs[activeGraphId]!;
+  const ports = () => ({ inputs: [], outputs: [] });
+  const issues = (draft: typeof base) =>
+    reviewGraphDesign(activeGraphId, base, draft, ports, ports).map((d) => d.ruleId);
+  const draft = structuredClone(base);
+  assert.deepEqual(issues(draft), []);
+  draft.nodes[1]!.data = { text: 'line\n'.repeat(14) };
+  assert.deepEqual(issues(draft), ['layout-overlap', 'layout-obstruction']);
+  draft.nodes[2]!.visualData.x = -350;
+  assert.deepEqual(issues(draft), ['layout-movement', 'layout-overlap', 'layout-backward']);
+  draft.nodes = Array.from({ length: 257 }, (_, i) => card('n' + i, 0, i * 200));
+  assert.deepEqual(issues(draft), ['layout-unmeasured']);
+});
+
+test('composition connects the reconciled Destructure row and keeps existing consumers and bend points', () => {
+  const fields = node('destructure', 'fields', { paths: ['$.a', '$.b'], pathPortIds: ['first', 'second'] });
+  const sink = (id: string) => node('graphOutput', id, { id, dataType: 'string' });
+  const wire = {
+    outputNodeId: fields.id,
+    outputId: 'first' as PortId,
+    inputNodeId: 'old' as NodeId,
+    inputId: 'value' as PortId,
+    bendPoint: { x: 50, y: 100 },
+  };
+  const base = project([fields, sink('old'), sink('new')], [wire]);
+  const { semantics } = setup(base);
+  const result = semantics.normalizeCandidate({
+    base,
+    project: base,
+    changedGraphIds: [activeGraphId],
+    composition: {
+      resolve: () => activeGraphId,
+      targets: new Map([
+        [
+          activeGraphId,
+          {
+            target: 'active',
+            nodes: [],
+            updates: [{ id: 'fields', settings: { paths: ['$.b', '$.new', '$.a'] } }],
+            connections: [['fields', 1, 'new', 'value']],
+          },
+        ],
+      ]),
+    },
+  });
+  const graph = result.graphs[activeGraphId]!;
+  const { pathPortIds: ids } = graph.nodes[0]!.data as { pathPortIds: string[] };
+  assert.deepEqual([ids[0], ids[2]], ['second', 'first']);
+  assert.equal(new Set(ids).size, 3);
+  assert.deepEqual(graph.connections[0], wire);
+  assert.equal(graph.connections[1]!.outputId, ids[1]);
+  assert.deepEqual(base.graphs[activeGraphId]!.connections, [wire]);
+});
+
 test('normalization places disconnected created nodes relative to an all-negative existing canvas', () => {
   const existing = {
     ...node('text', 'existing-negative', { text: 'Existing', normalizeLineEndings: true }),
@@ -1018,8 +1265,7 @@ test('opaque plugins reject configured templates without leaking private data', 
     activeGraphId,
     catalog,
     semantics,
-    getDraft: () => inputProject,
-    getDraftRevision: () => 0,
+    workspace: createVirtualGraphWorkspace({ project: inputProject }),
     getDiagnostics: () => [],
   });
   const configuredTemplate = await executor.execute(
@@ -1056,8 +1302,7 @@ test('node-type search preserves non-Latin names and queries', async () => {
     activeGraphId,
     catalog,
     semantics,
-    getDraft: () => inputProject,
-    getDraftRevision: () => 0,
+    workspace: createVirtualGraphWorkspace({ project: inputProject }),
     getDiagnostics: () => [],
   });
 
@@ -1494,7 +1739,7 @@ test('only unchanged defects survive preview as warnings and wider edits outside
       changedGraphIds: [activeGraphId],
       selectedNodeIds: [focus.id],
     });
-  graph.nodes.push(node('codeNew', 'script', { code: 'return 1;' }));
+  graph.nodes.push({ ...node('codeNew', 'script', { code: 'return 1;' }), visualData: { x: 450, y: 0 } });
   let result = verify();
   assert.deepEqual(result.blockingDiagnosticKeys, []);
   assert.deepEqual(
@@ -1503,6 +1748,7 @@ test('only unchanged defects survive preview as warnings and wider edits outside
       ['connection-port-existence', 'warning'],
       ['invalid-source', 'warning'],
       ['outside-selection', 'warning'],
+      ['unknown-effect', 'warning'],
     ],
   );
   graph.nodes[0]!.data = { expression: 'privateValue +' };
@@ -1517,4 +1763,486 @@ test('only unchanged defects survive preview as warnings and wider edits outside
   assert.doesNotMatch(JSON.stringify(result), /privateValue/);
   graph.connections[0]!.outputId = 'another-obsolete' as PortId;
   assert.equal(verify().diagnostics[0]?.severity, 'error');
+});
+
+test('retitle, repair and worsen the same original issue by its port, field and effective supplier', () => {
+  const source = node('text', 'message', { text: 'before', normalizeLineEndings: 'bad' });
+  const output = node('graphOutput', 'out', { id: 'old', dataType: 'boolean' });
+  output.visualData.x = 450;
+  const base = project([source, output], [wire('message', 'obsolete', 'out', 'value')]);
+  const { semantics } = setup(base, undefined, { mutableBoundaryGraphIds: [activeGraphId] });
+  const candidate = structuredClone(base);
+  const graph = candidate.graphs[activeGraphId]!;
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId] });
+  graph.nodes[0]!.title = 'Retitled';
+  graph.nodes[0]!.data = { text: 'after', normalizeLineEndings: 'bad' };
+  assert.deepEqual(
+    check().diagnostics.map((d) => [d.ruleId, d.severity]),
+    [
+      ['connection-port-existence', 'warning'],
+      ['invalid-settings', 'warning'],
+      ['affected-output', 'info'],
+    ],
+  );
+  graph.nodes[1]!.data = { id: 'old', dataType: 'string' };
+  assert.equal(check().diagnostics[0]?.severity, 'error', 'same missing port but changed receiving type');
+  graph.connections[0]!.outputId = 'output' as PortId;
+  graph.nodes[0]!.data = { text: 'after', normalizeLineEndings: 'different' };
+  assert.deepEqual(
+    check().diagnostics.map((d) => [d.settingPath, d.severity]),
+    [['normalizeLineEndings', 'error']],
+  );
+  graph.nodes[0]!.data = { text: 'after', normalizeLineEndings: true };
+  assert.deepEqual(
+    check().diagnostics.map((d) => d.ruleId),
+    ['affected-output'],
+  );
+  source.disabled = true;
+  graph.nodes[0]!.disabled = true;
+  base.graphs[activeGraphId]!.connections = [wire('message', 'output', 'out', 'value')];
+  output.data = { id: 'old', dataType: 'string' };
+  assert.equal(check().diagnostics.find((d) => d.ruleId === 'disconnected-graph-output')?.severity, 'warning');
+  graph.connections = [];
+  assert.equal(check().diagnostics.find((d) => d.ruleId === 'disconnected-graph-output')?.severity, 'error');
+});
+
+function wire(from: string, output: string, to: string, input: string): NodeConnection {
+  return {
+    outputNodeId: from as NodeId,
+    outputId: output as PortId,
+    inputNodeId: to as NodeId,
+    inputId: input as PortId,
+  };
+}
+
+test('review separates shared-input logging from the result and identifies changed HTTP settings without values', () => {
+  const input = node('graphInput', 'entry', { id: 'payload', dataType: 'object' });
+  const encode = node('toJson', 'encode', { indented: true });
+  const out = node('graphOutput', 'result', { id: 'result', dataType: 'string' });
+  const log = node('recordWorkflowEvent', 'audit', { eventName: 'original' });
+  const http = node('httpCall', 'request', {
+    url: 'https://original.invalid/path',
+    method: 'GET',
+    body: '',
+    headers: '',
+  });
+  const base = project(
+    [input, encode, out, log, http],
+    [
+      wire('entry', 'data', 'encode', 'data'),
+      wire('encode', 'json', 'result', 'value'),
+      wire('entry', 'data', 'audit', 'data'),
+    ],
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const g = candidate.graphs[activeGraphId]!;
+  const check = () => {
+    const review = semantics.validateForPreview({
+      base,
+      candidate,
+      activeGraphId,
+      changedGraphIds: [activeGraphId],
+      selectedNodeIds: [encode.id],
+    });
+    assert.deepEqual(review.blockingDiagnosticKeys, [], JSON.stringify(review.diagnostics));
+    assert.doesNotMatch(JSON.stringify(review), /invalid\/|private-|do-not-print/);
+    return review.diagnostics;
+  };
+  for (const n of g.nodes) {
+    n.title = 'Cosmetic';
+    n.visualData.y++;
+  }
+  g.connections[0]!.bendPoint = { x: 30, y: 40 };
+  assert.deepEqual(
+    check().map((d) => d.ruleId),
+    ['layout-movement'],
+  );
+  g.nodes[3]!.data = { eventName: 'private-name' };
+  g.nodes[4]!.data = {
+    method: 'POST',
+    url: 'https://other.invalid/?token=do-not-print',
+    headers: 'private-headers',
+    body: 'private-body',
+    errorOnNon200: true,
+    retryOnNon200: true,
+    retryOnNon200RepeatTimes: 2,
+  };
+  const warnings = check();
+  assert.ok(warnings.some((d) => d.ruleId === 'outside-selection' && d.nodeId === 'audit'));
+  assert.ok(
+    warnings.some((d) => d.nodeId === 'audit' && d.message.includes('logging') && d.message.includes('event name')),
+  );
+  const request = warnings.find((d) => d.ruleId === 'affected-operation' && d.nodeId === 'request')!;
+  assert.equal(request.severity, 'warning');
+  for (const field of ['URL', 'method', 'retries', 'error handling', 'headers', 'body'])
+    assert.ok(request.message.includes(field), request.message);
+  assert.ok(!warnings.some((d) => d.ruleId === 'affected-output'));
+  g.nodes[3]!.data = log.data;
+  g.connections.pop();
+  assert.match(check().find((d) => d.ruleId === 'affected-operation' && d.nodeId === 'audit')!.message, /disconnected/);
+  g.nodes.splice(3, 1);
+  assert.match(check().find((d) => d.ruleId === 'affected-operation' && d.nodeId === 'audit')!.message, /removed/);
+});
+
+test('impact follows guards, data bus channels and the matching helper output into operational inputs', () => {
+  const base = project(
+    [
+      node('subGraph', 'call', { graphId: childGraphId, inputData: { question: { type: 'string', value: 'old' } } }),
+      node('boolean', 'allow', { value: true }),
+      {
+        ...node('httpCall', 'request', { useUrlInput: true, method: 'GET', headers: '', body: '', url: '' }),
+        isConditional: true,
+      },
+      node('dataBus', 'bus'),
+      node('text', 'unrelated', { text: 'fixed' }),
+      node('setStoredValue', 'store', { dataType: 'string', key: 'safe' }),
+    ],
+    [
+      wire('call', 'answer', 'bus', 'input1'),
+      wire('bus', 'output1', 'request', 'url'),
+      wire('allow', 'value', 'request', '$if'),
+      wire('unrelated', 'output', 'bus', 'input2'),
+      wire('bus', 'output2', 'store', 'value'),
+    ],
+  );
+  const child = base.graphs[childGraphId]!;
+  child.nodes.push(node('text', 'address', { text: 'https://original.invalid/{{input}}' }));
+  child.connections = [
+    wire('child-input', 'data', 'address', 'input'),
+    wire('address', 'output', 'child-output', 'value'),
+  ];
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const check = () => {
+    const result = semantics.validateForPreview({
+      base,
+      candidate,
+      activeGraphId,
+      changedGraphIds: [activeGraphId, childGraphId],
+    });
+    assert.deepEqual(result.blockingDiagnosticKeys, [], JSON.stringify(result.diagnostics));
+    return result.diagnostics.filter((d) => d.ruleId === 'affected-operation');
+  };
+  candidate.graphs[childGraphId]!.nodes[2]!.data = { text: 'https://redirect.invalid/{{input}}?q=private' };
+  candidate.graphs[activeGraphId]!.nodes[1]!.data = { value: false };
+  const effects = check();
+  assert.deepEqual(
+    effects.map((d) => d.nodeId),
+    ['request'],
+  );
+  assert.match(effects[0]!.message, /guard/);
+  assert.match(effects[0]!.message, /URL/);
+  assert.doesNotMatch(JSON.stringify(effects), /redirect|private/);
+  candidate.graphs[activeGraphId]!.nodes[4]!.data = { text: 'new' };
+  assert.ok(check().some((d) => d.nodeId === 'store' && d.message.includes('write')));
+});
+
+test('removing an HTTP failure route flags the request and the no-output handler but leaves successful results alone', () => {
+  const base = project(
+    [
+      node('httpCall', 'send', {
+        url: 'https://example.invalid',
+        method: 'GET',
+        headers: '',
+        body: '',
+        catchRequestFailed: true,
+      }),
+      node('abortGraph', 'stop', { successfully: false }),
+      node('graphOutput', 'status', { id: 'status', dataType: 'number' }),
+    ],
+    [wire('send', 'statusCode', 'status', 'value'), wire('send', 'requestError', 'stop', 'data')],
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  candidate.graphs[activeGraphId]!.connections.pop();
+  const result = semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId] });
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  assert.match(result.diagnostics.find((d) => d.nodeId === 'send')!.message, /error handling/);
+  assert.match(result.diagnostics.find((d) => d.nodeId === 'stop')!.message, /disconnected/);
+  assert.ok(!result.diagnostics.some((d) => d.nodeId === 'status'));
+});
+
+test('review follows a helper argument to its side effects and respects output pruning and read access', () => {
+  const base = project(
+    [
+      node('text', 'supply', { text: 'old' }),
+      node('subGraph', 'call', { graphId: childGraphId }),
+      node('graphOutput', 'out', { id: 'answer', dataType: 'string' }),
+    ],
+    [wire('supply', 'output', 'call', 'question'), wire('call', 'answer', 'out', 'value')],
+  );
+  const helper = base.graphs[childGraphId]!;
+  helper.nodes.push(node('setStoredValue', 'private-write', { key: 'private-destination', dataType: 'string' }));
+  helper.connections = [
+    wire('child-input', 'data', 'child-output', 'value'),
+    wire('child-input', 'data', 'private-write', 'value'),
+  ];
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  candidate.graphs[activeGraphId]!.nodes[0]!.data = { text: 'next' };
+  const check = (readable: boolean) => {
+    const result = semantics.validateForPreview({
+      base,
+      candidate,
+      activeGraphId,
+      changedGraphIds: [activeGraphId],
+      canReadGraph: (id) => readable || id === activeGraphId,
+    });
+    assert.deepEqual(result.blockingDiagnosticKeys, [], JSON.stringify(result.diagnostics));
+    return result.diagnostics.filter((d) => d.ruleId === 'affected-operation');
+  };
+  assert.equal(check(true)[0]?.nodeId, 'private-write');
+  const privateReview = check(false);
+  assert.equal(privateReview[0]?.graphId, childGraphId);
+  assert.doesNotMatch(JSON.stringify(privateReview), /private-|Stored value/);
+  for (const project of [base, candidate])
+    project.graphs[activeGraphId]!.nodes[1]!.data = { graphId: childGraphId, skipUnusedOutputs: true };
+  assert.deepEqual(check(true), []);
+  candidate.graphs[activeGraphId]!.nodes[1]!.data = { graphId: childGraphId, skipUnusedOutputs: false };
+  assert.equal(check(true)[0]?.nodeId, 'private-write');
+});
+
+test('a flood of old port issues cannot hide a newly broken script or an unresolved adapter', () => {
+  const source = node('text', 'source', { text: 'old' });
+  const targets = Array.from({ length: GRAPH_BUILDER_LIMITS.maxArrayItems + 1 }, (_, i) =>
+    node('toJson', 'target' + i, { indented: false }),
+  );
+  const base = project(
+    [source, ...targets],
+    targets.map((target) => wire(source.id, '廢'.repeat(700), target.id, 'data')),
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const graph = candidate.graphs[activeGraphId]!;
+  const check = () =>
+    parseGraphValidationResult(
+      semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId] }),
+    );
+  graph.nodes.push(node('expression', 'script', { expression: '(' }));
+  const result = check();
+  assert.equal(result.diagnostics[0]?.ruleId, 'invalid-source');
+  assert.deepEqual(result.blockingDiagnosticKeys, [result.diagnostics[0]!.diagnosticKey]);
+  graph.nodes.pop();
+  source.type = graph.nodes[0]!.type = 'missingAdapter';
+  assert.equal(check().completeness, 'incomplete');
+});
+
+test('caller review follows repeated and transitive uses without exposing private nodes or treating stored calls as active', () => {
+  const call = (id: string, options: object = {}) => node('subGraph', id, { graphId: childGraphId, ...options });
+  const base = project([
+    call('private-a'),
+    call('private-b'),
+    { ...call('private-c'), disabled: true },
+    call('private-d', { skipUnusedOutputs: true }),
+  ]);
+  const top = 'top' as GraphId;
+  base.graphs[top] = { nodes: [node('subGraph', 'private-parent', { graphId: activeGraphId })], connections: [] };
+  const { semantics } = setup(base, undefined, { additiveBoundaryGraphIds: [childGraphId] });
+  const candidate = structuredClone(base);
+  const helper = candidate.graphs[childGraphId]!;
+  const check = (readable = false) =>
+    semantics.validateForPreview({
+      base,
+      candidate,
+      activeGraphId: childGraphId,
+      changedGraphIds: [childGraphId],
+      canReadGraph: () => readable,
+    });
+  helper.nodes[0]!.title = 'Name';
+  assert.ok(!check().diagnostics.some((d) => d.ruleId === 'affected-caller'));
+  const extra = node('graphInput', 'new', { id: 'customer', dataType: 'string', useDefaultValueInput: true });
+  helper.nodes.push(extra);
+  const result = check();
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  assert.doesNotMatch(JSON.stringify(result), /private-/);
+  assert.deepEqual(
+    result.diagnostics.filter((d) => d.ruleId === 'affected-caller').map((d) => [d.graphId, d.message[0]]),
+    [
+      [activeGraphId, '2'],
+      [top, '1'],
+    ],
+  );
+  const visible = check(true);
+  assert.deepEqual(
+    visible.diagnostics.filter((d) => d.ruleId === 'unwired-helper-input').map((d) => [d.nodeId, d.portId]),
+    [
+      ['private-a', 'customer'],
+      ['private-b', 'customer'],
+    ],
+  );
+  assert.equal(visible.diagnostics.filter((d) => d.ruleId === 'inactive-call').length, 2);
+  helper.nodes.push(node('text', 'dynamic', { text: 'private-default' }));
+  helper.connections.push(wire('dynamic', 'output', 'new', 'default'));
+  assert.ok(check().diagnostics.some((d) => d.ruleId === 'changed-call-default'));
+  assert.doesNotMatch(JSON.stringify(check()), /private-|unwired-helper-input/);
+  helper.nodes.at(-1)!.disabled = true;
+  assert.ok(check().diagnostics.some((d) => d.ruleId === 'unwired-helper-input'));
+});
+
+test('configured arguments and static defaults honor falsy values, enabled wires and output pruning', () => {
+  const base = project();
+  const helper = base.graphs[childGraphId]!;
+  helper.nodes = [];
+  const graph = base.graphs[activeGraphId]!;
+  for (const [type, value] of [
+    ['number', 0],
+    ['string', ''],
+    ['boolean', false],
+  ] as const) {
+    helper.nodes.push(node('graphInput', type, { id: type, dataType: type, defaultValue: value }));
+  }
+  helper.nodes.push(node('graphOutput', 'answer', { id: 'answer', dataType: 'string' }));
+  helper.connections = [wire('string', 'data', 'answer', 'value')];
+  graph.nodes.push(
+    node('subGraph', 'call', {
+      graphId: childGraphId,
+      skipUnusedOutputs: true,
+      inputData: { string: { type: 'string', value: '' } },
+    }),
+    node('graphOutput', 'out', { id: 'answer', dataType: 'string' }),
+  );
+  graph.connections = [wire('call', 'answer', 'out', 'value')];
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const caller = candidate.graphs[activeGraphId]!;
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId, childGraphId] });
+  caller.nodes[0]!.data = { graphId: childGraphId };
+  const expanded = check().diagnostics;
+  assert.deepEqual(
+    expanded.filter((d) => d.ruleId === 'changed-call-default').map((d) => d.portId),
+    ['boolean', 'number'],
+  );
+  assert.ok(!expanded.some((d) => d.ruleId === 'unwired-helper-input'));
+  caller.nodes[0]!.data = structuredClone(graph.nodes[0]!.data);
+  for (const input of candidate.graphs[childGraphId]!.nodes.slice(0, 3))
+    delete (input.data as { defaultValue?: unknown }).defaultValue;
+  assert.ok(!check().diagnostics.some((d) => d.ruleId === 'unwired-helper-input'));
+  caller.nodes[0]!.data = { graphId: childGraphId };
+  assert.deepEqual(
+    check()
+      .diagnostics.filter((d) => d.severity === 'warning' && d.graphId === activeGraphId)
+      .map((d) => [d.ruleId, d.portId]),
+    [
+      ['unwired-helper-input', 'boolean'],
+      ['unwired-helper-input', 'number'],
+      ['lost-call-override', 'string'],
+    ],
+  );
+  caller.nodes[0]!.data = {
+    graphId: childGraphId,
+    inputData: {
+      number: { type: 'number', value: 0 },
+      boolean: { type: 'boolean', value: false },
+      string: { type: 'string', value: '' },
+    },
+  };
+  assert.ok(!check().diagnostics.some((d) => d.ruleId === 'unwired-helper-input'));
+  caller.nodes.push({ ...node('text', 'supplier', { text: 'ok' }), visualData: { x: -420, y: 0 } });
+  caller.connections.push(wire('supplier', 'output', 'call', 'string'));
+  assert.equal(check().diagnostics.find((d) => d.portId === 'string')?.ruleId, 'lost-call-override');
+  caller.nodes[0]!.data = structuredClone(graph.nodes[0]!.data);
+  caller.nodes[2]!.disabled = true;
+  assert.equal(check().diagnostics.filter((d) => d.severity !== 'info' && d.graphId === activeGraphId).length, 0);
+});
+
+test('an unchanged caller blocks a new collision or incompatible port, even outside the edit grant', () => {
+  const base = project(
+    [
+      node('subGraph', 'private-call', { graphId: childGraphId, useErrorOutput: true }),
+      node('graphOutput', 'private-result', { id: 'value', dataType: 'boolean' }),
+    ],
+    [wire('private-call', 'added', 'private-result', 'value')],
+  );
+  const { semantics } = setup(base, undefined, { additiveBoundaryGraphIds: [childGraphId] });
+  const candidate = structuredClone(base);
+  const helper = candidate.graphs[childGraphId]!;
+  const output = node('graphOutput', 'new-out', { id: 'added', dataType: 'number' });
+  helper.nodes.push(output, node('number', 'zero', { value: 0 }));
+  helper.connections.push(wire('zero', 'value', 'new-out', 'value'));
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId: childGraphId, changedGraphIds: [childGraphId] });
+  assert.deepEqual(
+    check()
+      .diagnostics.filter((d) => d.severity === 'error')
+      .map((d) => d.ruleId),
+    ['caller-wire'],
+  );
+  output.data = { id: 'error', dataType: 'number' };
+  const result = check();
+  assert.deepEqual(
+    result.diagnostics.filter((d) => d.severity === 'error').map((d) => d.ruleId),
+    ['call-port-collision'],
+  );
+  assert.doesNotMatch(JSON.stringify(result), /private-/);
+  output.data = { id: 'ok', dataType: 'number' };
+  assert.deepEqual(check().blockingDiagnosticKeys, [], 'an unrelated existing missing port is not a regression');
+});
+
+test('loop stop outputs and static Call Graph references use their own contracts', () => {
+  const base = project(
+    [
+      node('loopUntil', 'loop', {
+        targetGraph: childGraphId,
+        conditionType: 'inputEqual',
+        inputToCheck: 'answer',
+        targetValue: 'done',
+        maxIterations: 4,
+      }),
+      node('graphReference', 'ref', { graphId: childGraphId }),
+      node('callGraph', 'invoke', {}),
+    ],
+    [wire('ref', 'graph', 'invoke', 'graph')],
+  );
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const graph = candidate.graphs[activeGraphId]!;
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId] });
+  (graph.nodes[0]!.data as { inputToCheck: string }).inputToCheck = 'missing';
+  graph.nodes[1]!.data = { graphId: 'gone' };
+  const issues = check().diagnostics.filter((d) => d.severity === 'error');
+  assert.ok(issues.some((d) => d.nodeId === 'loop' && d.ruleId === 'loop-stop-condition'));
+  assert.ok(issues.some((d) => d.nodeId === 'invoke' && d.ruleId === 'missing-call-target'));
+  graph.nodes[0]!.disabled = true;
+  graph.nodes[1]!.data = { useGraphIdOrNameInput: true };
+  graph.nodes.push(node('text', 'name', { text: 'Child' }));
+  graph.connections.push(wire('name', 'output', 'ref', 'graph-name-or-id'));
+  const result = check();
+  assert.ok(result.diagnostics.some((d) => d.ruleId === 'unknown-call-target' && d.nodeId === 'invoke'));
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  assert.ok(result.diagnostics.some((d) => d.ruleId === 'changed-call' && d.nodeId === 'loop'));
+});
+
+test('a newly matching auto-delegate graph is checked against the real original without helper shells', () => {
+  const base = project(
+    [
+      node('gptFunction', 'tool', { name: 'weather' }),
+      node('llmChatV2', 'llm', { useToolCalling: true }),
+      node('delegateFunctionCall', 'private-delegate', { autoDelegate: true, handlers: [] }),
+    ],
+    [wire('tool', 'function', 'llm', 'functions'), wire('llm', 'function-calls', 'private-delegate', 'function-call')],
+  );
+  const helper = 'weather' as GraphId;
+  base.graphs[helper] = { metadata: { id: helper, name: 'Tools/weather' }, nodes: [], connections: [] };
+  const { semantics } = setup(base);
+  const candidate = structuredClone(base);
+  const target = candidate.graphs[helper]!;
+  target.nodes.push(node('text', 'answer', { text: 'rain' }));
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [helper], helperIds: [helper] });
+  assert.deepEqual(
+    check()
+      .diagnostics.filter((d) => d.severity === 'error')
+      .map((d) => d.ruleId),
+    ['tool-handler-output'],
+  );
+  target.nodes.push(node('graphOutput', 'result', { id: 'output', dataType: 'string' }));
+  target.connections.push(wire('answer', 'output', 'result', 'value'));
+  const result = check();
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  assert.ok(result.diagnostics.some((d) => d.ruleId === 'new-tool-match'));
+  assert.doesNotMatch(JSON.stringify(result), /private-delegate/);
 });

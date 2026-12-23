@@ -116,16 +116,48 @@ intercepts requests and supplies synthetic credentials and scripted replies.
   on close. Use distinct editable and read-only graphs to keep both pickers
   visible. Check that menus escape the scroll region, **Generate** follows
   all settings and the shortcut hint matches the platform.
+  Check that **Allow moving existing nodes** defaults off and resets on close.
+  **Allow restructuring within selection** starts unchecked and resets
+  when switching to a whole graph. Insert a formatter on the URL wire
+  and inspect the HTTP warning in **Checks → Impact**. Refuse a follow-up
+  that disconnects the outside port, then Apply the retained first preview.
+  The fixture never sends an HTTP request from the workflow.
+- The [local behavior check](../GRAPH-BUILDER-DOMAIN.md#evaluation-examples)
+  fixture supplies a saved suite through `openNodeTestProject`'s
+  `evaluationLibrary` option. In **Checks**, select a complete case before
+  generation. An input-only case must be skipped. Verify that an incorrect
+  draft triggers repair and an added HTTP node leaves the failure visible.
+  Apply requires acknowledgment for that preview. Remove the HTTP node,
+  correct the output and check the original and draft columns. Neither the
+  request nor browser logs may contain private case values. No workflow HTTP
+  request should run.
 - The [review](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history) case
   sends clarification answers and refinement requests through the editor.
   After a refusal or a canceled clarification, the previous preview must
   still be ready to apply. One Undo must reverse the entire applied change.
+  The scripted provider requests caller lookup and node inspection, then
+  updates the prompt, adds an output, wires it and removes an obsolete
+  node in one composition. Verify the protected-settings warning in preview
+  and the removal label in **Changes**. A refinement changes only the prompt
+  on that same draft. Compare **All changes** and **Last AI edit**.
+  **Undo last AI edit** restores the earlier conversation and draft.
+  Refine again and check that the editor still receives one history entry.
+  Check that the provider receives the configured prompt. Keep protected
+  settings and private caller details out of requests and browser logs. The
+  **Checks** tab identifies the affected caller locally by workflow name.
+  Run the [offline editing
+  regression suite](../GRAPH-BUILDER-EVALUATION.md#editing-existing-workflows)
+  to verify edits against the original project and check caller behavior.
 
-The helper scenarios submit one complete composition per preview, with no
-extra provider turn. They open a blank project and a project with an unrelated
-workflow through the workflow tree. They exercise private review, cancellation,
-Apply, Undo, Redo and Ctrl+S. The fixture serves the saved contents again after
-the tab closes and verifies the caller and helper in the reopened editor.
+The helper scenarios open an empty saved graph, a project with an unrelated
+workflow and a project with no saved graphs. Compare **Fit** and **Focus
+edits**, refine just the helper and undo that refinement privately. Verify
+that the helper keeps its ID. Apply, Undo, Redo and save with Ctrl+S. On
+the transient canvas Undo must remove both new entries and Redo must restore
+the entry point. Check the [node titles](../GRAPH-BUILDER-DOMAIN.md#naming-nodes)
+in the preview and after reopening. The helper should show `Text - Welcome`
+even after a settings-only refinement. The saved caller should show
+`Subgraph - Call greeting`. Existing titles should remain unchanged.
 Keep the hosted load and save routes in this test. Loading supplies the
 revision required for a normal save. The provider and hosted API are
 simulated, so no model credentials or real projects are needed. For the

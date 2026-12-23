@@ -5,9 +5,10 @@ import { EvaluationInputError, runGraphBuilderEvaluationCommand } from './runner
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
   process.stdout
-    .write(`yarn evaluate:graph-builder [--model provider:id] [--reasoning level] [--fixture id ...] [--trials n] [--holdout]
+    .write(`yarn evaluate:graph-builder [--model provider:id] [--reasoning level] [--fixture id ...] [--trials n] [--holdout | --editing [--samples name]]
   Previews the evaluation by default. Repeat --fixture to select public cases.
   Reasoning uses the editor model options and defaults to the provider setting.
+  --editing runs the separate public editing benchmark. --samples saves eligible before/after pairs locally.
   --holdout runs the complete pinned private suite with aggregate results only.
   Providers include openai, anthropic, google and custom (requires --base-url).
   Sending requests requires --live, --model, --max-calls and RIVET_GRAPH_BUILDER_EVAL_API_KEY.

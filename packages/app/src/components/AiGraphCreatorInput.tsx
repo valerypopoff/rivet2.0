@@ -10,6 +10,7 @@ import {
 import { MAX_ADDITIONAL_GRAPHS, type GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
 import { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { useCenterViewOnGraph } from '../hooks/useCenterViewOnGraph.js';
+import { evaluationLibraryState } from '../state/evaluations.js';
 import { graphState } from '../state/graph.js';
 import { selectedNodesState } from '../state/graphBuilder.js';
 import { projectState } from '../state/savedGraphs.js';
@@ -37,7 +38,13 @@ export const AiGraphCreatorInput: FC = () => {
   const centerViewOnGraph = useCenterViewOnGraph();
 
   const session = useAiGraphBuilder();
-  const { state, reset } = session;
+  const { state, reset, setSelectedCases } = session;
+  const library = useAtomValue(evaluationLibraryState);
+
+  // Re-select if the source changes during setup. Running sessions keep their snapshot.
+  useEffect(() => {
+    if (!state) setSelectedCases((rows) => (rows.length ? [] : rows));
+  }, [activeGraph, library, state, setSelectedCases]);
   const canStart = !assistModel.missingConfiguration && !needsGraphs;
 
   // An unfinished clarification answer must not become a new edit or block Apply.
@@ -204,7 +211,25 @@ function GraphBuilderScopePicker({
           </label>
         ))}
       </div>
-      {scope.kind === 'selected-nodes' && <small>Only selected nodes and connections between them can change.</small>}
+      {scope.kind === 'selected-nodes' && (
+        <>
+          <div className="scope-options">
+            <label>
+              <input
+                type="checkbox"
+                checked={!!scope.allowRestructuring}
+                onChange={(event) => onChange({ ...scope, allowRestructuring: event.target.checked })}
+              />
+              Allow restructuring within selection
+            </label>
+          </div>
+          <small>
+            {scope.allowRestructuring
+              ? 'Add, remove or replace nodes inside the selection. Connections to outside ports must be preserved.'
+              : 'Only selected nodes and connections between them can change.'}
+          </small>
+        </>
+      )}
       {scope.kind === 'additional-graphs' && (
         <>
           <small>Allow edits to the current graph and up to {MAX_ADDITIONAL_GRAPHS} other graphs.</small>
@@ -244,6 +269,16 @@ function GraphBuilderScopePicker({
           {full && <small>Deselect an additional graph to make room for helpers.</small>}
         </div>
       )}
+      <div className="scope-options">
+        <label>
+          <input
+            type="checkbox"
+            checked={!!scope.allowRepositioning}
+            onChange={(event) => onChange({ ...scope, allowRepositioning: event.target.checked })}
+          />
+          Allow moving existing nodes
+        </label>
+      </div>
       <small>
         The model can see the entire current graph, including unselected nodes
         {scope.kind === 'additional-graphs' ? ', and graphs selected for editing' : ''}.

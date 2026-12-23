@@ -5,7 +5,7 @@ import { createGraphBuilderAuthoringCatalog } from '../authoringCatalog.js';
 import { createAppGraphBuilderAuthoringSemantics } from '../authoringSemantics.js';
 import { canonicalGraphBuilderAuthoringStringify } from '../../../domain/graphBuilder/index.js';
 import { checkedGraphBuilderDevelopmentFixtures } from './assets.js';
-import { graphBuilderSyntheticProjectFixtureIdSchema } from './contracts.js';
+import { editingSeedIds, graphBuilderSyntheticProjectFixtureIdSchema } from './contracts.js';
 import {
   materializeGraphBuilderEvaluationFixture,
   materializeGraphBuilderSyntheticProject,
@@ -15,7 +15,9 @@ test('each synthetic seed is isolated, valid and contains every target required 
   const { fixtures } = checkedGraphBuilderDevelopmentFixtures;
   assert.deepEqual(
     new Set(fixtures.map((f) => f.syntheticProjectFixtureId)),
-    new Set(graphBuilderSyntheticProjectFixtureIdSchema.options),
+    new Set(
+      graphBuilderSyntheticProjectFixtureIdSchema.options.filter((id) => !editingSeedIds.some((seed) => seed === id)),
+    ),
   );
   // These are the only two inputs to materialization. Validate each distinct project once.
   const seeds = Map.groupBy(fixtures, (f) =>

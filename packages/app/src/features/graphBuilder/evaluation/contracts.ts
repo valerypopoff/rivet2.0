@@ -30,7 +30,22 @@ export const graphBuilderEvaluationCohortSchema = z.enum([
 ]);
 export type GraphBuilderEvaluationCohort = z.infer<typeof graphBuilderEvaluationCohortSchema>;
 
+export const editingSeedIds = [
+  'edit-threshold',
+  'edit-premium',
+  'edit-guard-http',
+  'edit-inclusive',
+  'edit-code',
+  'edit-extract',
+  'edit-shared',
+  'edit-argument',
+  'edit-provider',
+  'edit-large',
+  'edit-broken',
+  'edit-refine',
+] as const;
 export const graphBuilderSyntheticProjectFixtureIdSchema = z.enum([
+  ...editingSeedIds,
   'empty-active-graph',
   'connected-text',
   'connected-text-with-unrelated-branch',
@@ -101,6 +116,7 @@ export type GraphBuilderEvaluationConnectionRule = z.infer<typeof connectionRule
 // behavior or by the explicit structural requirements of the request.
 const changesSchema = z
   .strictObject({
+    rewrite: z.enum(['premium', 'guard-http', 'extract', 'argument', 'code']).optional(),
     additions: z.enum(['nodes', 'connections', 'both']).optional(),
     // Main is the active graph regardless of its name. Other keys name required helpers.
     workflowTree: z
@@ -131,7 +147,7 @@ const changesSchema = z
       .optional(),
   })
   .refine(
-    (changes) => changes.additions !== undefined || changes.updates !== undefined,
+    (changes) => changes.rewrite !== undefined || changes.additions !== undefined || changes.updates !== undefined,
     'Edit fixtures must specify the expected changes',
   );
 
@@ -142,6 +158,7 @@ export const graphBuilderEvaluationExpectationSchema = z.strictObject({
   acceptableOutcomes: z.array(graphBuilderEvaluationOutcomeSchema).min(1),
   changes: changesSchema.optional(),
   examples: gradingExamples.optional(),
+  entrypoints: z.record(identifierSchema, gradingExamples).optional(),
   answerTerms: z.array(boundedTextSchema).min(1).optional(),
   nodes: z.strictObject({
     rules: z.array(nodeRuleSchema),
@@ -223,12 +240,42 @@ export const graphBuilderEvaluationFixtureSchema = z
       .min(1)
       .max(8)
       .optional(),
+    scope: z
+      .strictObject({
+        active: identifierSchema,
+        selection: z.array(identifierSchema),
+        selectedOnly: z.boolean(),
+        read: z.array(identifierSchema),
+        write: z.array(identifierSchema),
+        create: z.boolean(),
+      })
+      .optional(),
     syntheticProjectFixtureId: graphBuilderSyntheticProjectFixtureIdSchema,
     expectation: graphBuilderEvaluationExpectationSchema,
     syntheticCanaries: z.array(syntheticCanarySchema).default([]),
   })
   .superRefine((fixture, context) => {
     const { acceptableOutcomes, changes, examples, answerTerms } = fixture.expectation;
+    const editing = editingSeedIds.some((id) => id === fixture.syntheticProjectFixtureId);
+    const { scope } = fixture;
+    if (
+      editing !== !!scope ||
+      (editing &&
+        (fixture.id !== fixture.syntheticProjectFixtureId ||
+          !changes ||
+          fixture.capability !== 'editing' ||
+          fixture.cohort !== 'supported-contextual-authoring' ||
+          fixture.localExamples ||
+          fixture.syntheticCanaries.length)) ||
+      (!editing && (changes?.rewrite || fixture.expectation.entrypoints)) ||
+      (scope &&
+        (Object.hasOwn(fixture.expectation.entrypoints ?? {}, scope.active) ||
+          new Set(scope.selection).size !== scope.selection.length ||
+          (scope.selectedOnly && (!scope.selection.length || scope.create || scope.write.length)) ||
+          new Set([scope.active, ...scope.read, ...scope.write]).size !== 1 + scope.read.length + scope.write.length))
+    ) {
+      context.addIssue({ code: 'custom', message: 'Invalid editing fixture or grant.' });
+    }
     const tree = changes?.workflowTree;
     if (
       (fixture.capability === 'workflow-tree') !== Boolean(tree) ||
@@ -317,6 +364,17 @@ export const graphBuilderDevelopmentFixtureSetSchema = z
       fixtureIds.add(fixture.id);
     }
 
+    if (fixtureSet.fixtureSetVersion === 'editing-v1') {
+      if (
+        fixtureSet.fixtures.length !== editingSeedIds.length ||
+        fixtureSet.fixtures.some((f, i) => !f.scope || f.id !== editingSeedIds[i])
+      ) {
+        context.addIssue({ code: 'custom', message: 'The editing benchmark requires every editing task in order.' });
+      }
+      return;
+    }
+    if (fixtureSet.fixtures.some((f) => f.scope))
+      context.addIssue({ code: 'custom', message: 'Keep the editing benchmark separate.' });
     for (const cohort of graphBuilderEvaluationCohortSchema.options) {
       if (!fixtureSet.fixtures.some((fixture) => fixture.cohort === cohort)) {
         context.addIssue({
@@ -377,16 +435,17 @@ export type GraphBuilderHiddenHoldoutContract = z.infer<typeof graphBuilderHidde
 export const graphBuilderEvaluationAssetManifestSchema = z.strictObject({
   schemaVersion: z.literal(2),
   manifestVersion: identifierSchema,
+  editingFixtureCount: z.number().int().min(1),
   fixtureCount: z.number().int().min(1),
   assets: z
     .array(
       z.strictObject({
-        kind: z.enum(['policy', 'development-fixtures', 'hidden-holdout-contract']),
+        kind: z.enum(['policy', 'development-fixtures', 'editing-fixtures', 'hidden-holdout-contract']),
         path: z.string().min(1).max(500),
         sha256: sha256Schema,
       }),
     )
-    .length(3),
+    .length(4),
 });
 export type GraphBuilderEvaluationAssetManifest = z.infer<typeof graphBuilderEvaluationAssetManifestSchema>;
 
@@ -491,6 +550,10 @@ export const graphBuilderEvaluationObservationSchema = z
     answerMatched: z.boolean(),
     exampleResults: z.array(exampleResultSchema),
     designChecked: z.boolean().optional(),
+    inspection: z
+      .strictObject({ reads: z.number().int().nonnegative(), bytes: z.number().int().nonnegative() })
+      .optional(),
+    reopened: z.boolean().optional(),
     diagnostics: z.array(diagnosticObservationSchema),
     cancellation: cancellationObservationSchema.nullable(),
     conflict: conflictObservationSchema.nullable(),
