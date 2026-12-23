@@ -19,6 +19,13 @@ fixed release. If a package is patched, exercise the affected call paths
 and review the patch again when changing the resolution. Check the version
 and behavior of the actual consumer, including nested copies.
 
+The docs toolchain still uses older CSS selectors with the patched `domutils`
+and `parse5` releases. The [compatibility patch](../.yarn/patches/domutils-npm-4.1.2-compat.patch)
+re-exports node predicates from `domhandler` for those selectors. When updating
+them, try removing the patch and run the Cheerio regression in
+`scripts/checks/dependency-security-regressions.test.mjs` and
+`yarn workspace docs run build` to verify rendering and search indexing.
+
 [The checker](../scripts/checks/check-dependency-audit.mjs) rejects critical
 findings. A high finding requires an unexpired entry covering the advisory,
 package and immediate dependents in [the exception file](../security/dependency-audit-exceptions.json).

@@ -24,6 +24,7 @@ export async function verifyPackageManagerTar(managers) {
       env: { ...process.env, HOME: directory, npm_config_cache: path.join(directory, 'cache') },
     });
   try {
+    await assert.rejects(run('npm', ['init', '-y', '--offline']), /Classic npm init is disabled/);
     const fixture = path.join(directory, 'fixture');
     await fs.mkdir(fixture);
     const manifest = { name: 'rivet-security-fixture', version: '1.0.0', main: 'index.cjs', bin: 'bin.cjs' };
