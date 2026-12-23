@@ -8,27 +8,20 @@ import {
 import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 import { createGraphBuilderAuthoringCatalog, type GraphBuilderNodeAuthoringAdapter } from './authoringCatalog.js';
 import { captureGraphBuilderEditScope, type GraphBuilderEditScope } from './editScope.js';
-import type { GraphBuilderCommitOutcome } from './editorGateway.js';
+import type { GraphBuilderAuthoringProject as AuthoringProject } from '../../domain/graphBuilder/index.js';
 import type { GraphBuilderProjectDataManifestEntry } from './editorSnapshot.js';
 import { createEvaluationVerifier, verifyExamples } from './exampleVerification.js';
 import type { GraphBuilderExample } from './exampleContracts.js';
 import type { GraphReview } from './graphReview.js';
-import type { GraphBuilderBaseIdentity } from './identity.js';
 import { GRAPH_BUILDER_POLICY_VERSION } from './policyManifest.js';
 import { createGraphBuilderReadExecutor } from './readExecutor.js';
-import {
-  GraphBuilderSessionController,
-  type GraphBuilderMetricsSink,
-  type GraphBuilderPolicyExecutionResult,
-  type GraphBuilderPolicyTurn,
-  type GraphBuilderSessionLimits,
-} from './sessionController.js';
+import { GraphBuilderSessionController, type GraphBuilderSessionControllerOptions } from './sessionController.js';
 import { createVirtualGraphWorkspace } from './virtualGraphWorkspace.js';
 
-type AuthoringProject = Omit<Project, 'data'>;
-
-export type CreateGraphBuilderSessionRuntimeOptions = {
-  activeGraphId: GraphId;
+export type CreateGraphBuilderSessionRuntimeOptions = Pick<
+  GraphBuilderSessionControllerOptions,
+  'base' | 'commit' | 'executePolicy' | 'limits' | 'metricsSink' | 'request' | 'sessionId' | 'verifyIdentity'
+> & {
   editScope?: GraphBuilderEditScope;
   /** Preserve the editor selection as context when the developer grants broader access. */
   selectedNodeIds?: readonly NodeId[];
@@ -37,30 +30,15 @@ export type CreateGraphBuilderSessionRuntimeOptions = {
     applyDefaultNodeColors: boolean;
   }>;
   authoringProject: AuthoringProject;
-  base: GraphBuilderBaseIdentity;
-  commit(input: { draft: AuthoringProject; draftRevision: number; summary: string }): GraphBuilderCommitOutcome;
-  executePolicy(
-    turn: GraphBuilderPolicyTurn,
-    abortSignal: AbortSignal,
-    reportActivity: () => void,
-  ): Promise<GraphBuilderPolicyExecutionResult>;
-  limits?: Partial<GraphBuilderSessionLimits>;
-  metricsSink?: GraphBuilderMetricsSink;
   mutableBoundaryGraphIds?: readonly GraphId[];
   policyVersion?: string;
   projectDataManifest?: readonly GraphBuilderProjectDataManifestEntry[];
   referencedProjects: Record<ProjectId, Project>;
   registry: NodeRegistration<any, any>;
-  request: string;
-  examples?: readonly GraphBuilderExample[];
+  examples?: readonly (GraphBuilderExample & { graphId?: GraphId })[];
   /** The editor also protects original outputs without explicit expectations. */
   compareOriginal?: boolean;
   safeSettingsAdapters?: Readonly<Record<string, GraphBuilderNodeAuthoringAdapter>>;
-  sessionId?: string;
-  verifyIdentity(): {
-    matches: boolean;
-    currentFingerprint: string;
-  };
 };
 
 export type GraphBuilderSessionRuntime = Readonly<{
@@ -78,9 +56,10 @@ export type GraphBuilderSessionRuntime = Readonly<{
 export function createGraphBuilderSessionRuntime(
   options: CreateGraphBuilderSessionRuntimeOptions,
 ): GraphBuilderSessionRuntime {
+  const { activeGraphId } = options.base;
   const scope = captureGraphBuilderEditScope(
     options.authoringProject,
-    options.activeGraphId,
+    activeGraphId,
     options.editScope,
     options.selectedNodeIds,
   );
@@ -104,11 +83,12 @@ export function createGraphBuilderSessionRuntime(
   const workspace = createVirtualGraphWorkspace({
     scope,
     project: options.authoringProject,
-    resolvePorts: (project, graphId, nodeId) => semantics.resolveRichPorts({ project, graphId, nodeId }),
+    graphPorts: (project, graphId) => semantics.graphPorts(project, graphId),
     normalizeCandidate: ({ base, candidate, changedGraphIds, current, composition }) =>
       semantics.normalizeCandidate({
         base: current,
         layoutBase: base,
+        original: options.authoringProject,
         composition,
         project: candidate,
         changedGraphIds,
@@ -127,12 +107,10 @@ export function createGraphBuilderSessionRuntime(
     allowExistingIssues: true,
     base: options.authoringProject,
     candidate: options.authoringProject,
-    changedGraphIds: [options.activeGraphId],
+    changedGraphIds: [activeGraphId],
   }).diagnostics;
-  const getDraft = () => workspace.getDraft();
-  const getDraftRevision = () => workspace.getDraftRevision();
   const readExecutor = createGraphBuilderReadExecutor({
-    activeGraphId: options.activeGraphId,
+    activeGraphId,
     projectDataManifest: options.projectDataManifest,
     catalog,
     semantics,
@@ -143,8 +121,7 @@ export function createGraphBuilderSessionRuntime(
   // Creating or editing a helper advances the revision while Main is still empty.
   // These static templates can be reused until the active canvas has nodes.
   const starterTemplates =
-    scope.access(options.activeGraphId) === 'editable' &&
-    options.authoringProject.graphs[options.activeGraphId]?.nodes.length === 0
+    scope.access(activeGraphId) === 'editable' && options.authoringProject.graphs[activeGraphId]?.nodes.length === 0
       ? readExecutor.getStarterTemplates(
           ['graphInput', 'graphOutput', 'text', 'number', 'boolean', 'compare', 'ifElse'].filter(
             (type) => !options.registry.getPluginFor(type),
@@ -160,7 +137,7 @@ export function createGraphBuilderSessionRuntime(
     kernel: workspace,
     initialDiagnostics,
     buildWorkspaceContext: () => {
-      const context = workspace.getPolicyWorkspaceContext(options.activeGraphId, options.projectDataManifest?.length);
+      const context = workspace.getPolicyWorkspaceContext(activeGraphId, options.projectDataManifest?.length);
       return starterTemplates.length && context.overview.nodeCount === 0 ? { ...context, starterTemplates } : context;
     },
     read: (readRequest, readContext) => readExecutor.execute(readRequest, readContext),
@@ -168,16 +145,13 @@ export function createGraphBuilderSessionRuntime(
     verifyExamples: !examples
       ? undefined
       : options.compareOriginal
-        ? createEvaluationVerifier(options.authoringProject.graphs, options.activeGraphId, examples)
-        : (draft, signal) => verifyExamples(draft.graphs[options.activeGraphId]!, examples, signal, draft.graphs),
+        ? createEvaluationVerifier(options.authoringProject.graphs, activeGraphId, examples)
+        : (draft, signal) => verifyExamples(draft.graphs[activeGraphId]!, examples, signal, draft.graphs),
     validateDraft: (draft) =>
       semantics.validateForPreview({
-        activeGraphId: options.activeGraphId,
+        activeGraphId,
         selectedNodeIds: scope.allowRestructuring
-          ? [
-              ...options.authoringProject.graphs[options.activeGraphId]!.nodes,
-              ...draft.graphs[options.activeGraphId]!.nodes,
-            ]
+          ? [...options.authoringProject.graphs[activeGraphId]!.nodes, ...draft.graphs[activeGraphId]!.nodes]
               .map((node) => node.id)
               .filter(scope.isSelected)
           : options.selectedNodeIds,
@@ -200,7 +174,7 @@ export function createGraphBuilderSessionRuntime(
   return {
     controller,
     getReviewGraph: workspace.getReviewGraph.bind(workspace),
-    getDraft,
-    getDraftRevision,
+    getDraft: () => workspace.getDraft(),
+    getDraftRevision: () => workspace.getDraftRevision(),
   };
 }

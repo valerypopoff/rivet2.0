@@ -910,10 +910,11 @@ function editingWorkspace(
   return createVirtualGraphWorkspace({
     project: base,
     scope: captureGraphBuilderEditScope(base, activeGraphId, grant),
-    normalizeCandidate: ({ current, base, candidate, changedGraphIds, composition }) =>
+    normalizeCandidate: ({ current, base: layoutBase, candidate, changedGraphIds, composition }) =>
       semantics.normalizeCandidate({
         base: current,
-        layoutBase: base,
+        original: base,
+        layoutBase,
         project: candidate,
         changedGraphIds,
         composition,
@@ -921,6 +922,121 @@ function editingWorkspace(
     validateCandidate: (input) => semantics.validateCandidate({ ...input, allowExistingIssues: true }),
   });
 }
+
+test('renaming uses the same final title bounds for composition and YAML, and describes cosmetic edits', () => {
+  const ws = editingWorkspace(project());
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const contents = ws.readDocument(path).contents;
+  for (const [i, title] of ['', '    ', 'x'.repeat(257)].entries()) {
+    const update = ws.compose('title-' + i, {
+      type: 'compose',
+      baseRevision: 0,
+      graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'node-1', title }] }],
+    });
+    const yaml = ws.replaceDocument({
+      patchId: 'yaml-' + i,
+      path,
+      expectedDraftRevision: 0,
+      contents: contents.replace('title: Before', 'title: ' + JSON.stringify(title)),
+    });
+    for (const result of [update, yaml]) {
+      assert.equal(result.disposition, 'rejected');
+      assert.match(result.diagnostics[0]!.message, /title.*256/);
+    }
+  }
+  assert.equal(ws.getDraftRevision(), 0);
+  const rename = ws.compose('rename', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'node-1', title: 'User specified' }] }],
+  });
+  assert.equal(rename.disposition, 'applied');
+  assert.equal(ws.getDraft().graphs[activeGraphId]!.nodes[0]!.title, 'User specified');
+  assert.match(ws.getEditNotice([activeGraphId]), /Only node titles/);
+});
+
+test('a targeted correction retains other edits without echoing the submitted value', () => {
+  const ws = editingWorkspace(project());
+  const result = ws.compose('wrong-setting', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [
+      {
+        target: 'active',
+        nodes: [],
+        connections: [],
+        updates: [{ id: 'node-1', title: 'Custom name', settings: { text: ['do-not-repeat'] } }],
+      },
+    ],
+  });
+  assert.equal(result.disposition, 'rejected');
+  assert.match(result.diagnostics[0]!.message, /node node-1.*text.*string.*settingIndex 0/);
+  assert.doesNotMatch(JSON.stringify(result), /do-not-repeat/);
+  const corrected = ws.compose('fix', {
+    type: 'repair-compose',
+    patchId: 'wrong-setting',
+    baseRevision: 0,
+    target: 'active',
+    replacement: { nodeId: 'node-1', settingIndex: 0, value: 'Hello' },
+  });
+  assert.equal(corrected.disposition, 'applied');
+  const node = ws.getDraft().graphs[activeGraphId]!.nodes[0]!;
+  assert.equal(node.title, 'Custom name');
+  assert.equal((node.data as { text: string }).text, 'Hello');
+  assert.match(ws.getEditNotice([activeGraphId]), /1 existing node was renamed/);
+});
+
+test('dropping the only invalid setting keeps sibling edits and allows another targeted repair', () => {
+  const ws = editingWorkspace(project());
+  const rejected = ws.compose('batch', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [
+      {
+        target: 'active',
+        updates: [{ id: 'node-1', settings: { unknownSetting: true } }],
+        nodes: [
+          {
+            id: 'note',
+            type: 'text',
+            title: 'Text - text - greeting',
+            settings: { text: 'Hello', normalizeLineEndings: 5 },
+          },
+        ],
+        connections: [],
+      },
+    ],
+  });
+  assert.equal(rejected.disposition, 'rejected');
+  assert.match(rejected.diagnostics[0]!.message, /node-1.*unknownSetting.*settingIndex 0/);
+  const repair = { type: 'repair-compose', baseRevision: 0, target: 'active' } as const;
+  const second = ws.compose('drop', {
+    ...repair,
+    patchId: 'batch',
+    replacement: { nodeId: 'node-1', settingIndex: 0 },
+  });
+  assert.equal(second.disposition, 'rejected');
+  assert.match(second.diagnostics[0]!.message, /note.*boolean.*settingIndex 1/);
+  assert.equal(ws.getDraftRevision(), 0);
+  const missed = ws.compose('miss', {
+    ...repair,
+    patchId: 'drop',
+    replacement: { nodeId: 'note', settingIndex: 2, value: false },
+  });
+  assert.equal(missed.disposition, 'rejected');
+  assert.match(missed.diagnostics[0]!.message, /settingIndex/);
+  assert.deepEqual(ws.getDraft(), project());
+  const fixed = ws.compose('fix', {
+    ...repair,
+    patchId: 'miss',
+    replacement: { nodeId: 'note', settingIndex: 1, value: false },
+  });
+  assert.equal(fixed.disposition, 'applied');
+  const [original, note] = ws.getDraft().graphs[activeGraphId]!.nodes;
+  assert.deepEqual(original, project().graphs[activeGraphId]!.nodes[0]);
+  assert.equal(note!.title, 'Text - greeting');
+  assert.equal((note!.data as { text: string }).text, 'Hello');
+});
 
 test('composition retries preserve host identities, scope, secrets and untouched records', () => {
   const base = project();

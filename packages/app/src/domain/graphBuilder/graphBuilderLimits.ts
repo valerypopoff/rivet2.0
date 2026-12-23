@@ -4,7 +4,7 @@ export const GRAPH_BUILDER_LIMITS = {
   maxArrayItems: 128,
   maxDecisionRequests: 16,
   maxDeltaEntriesPerKind: 64,
-  maxDeltaNodeTitleLength: 256,
+  maxNodeTitleLength: 256,
   maxDiagnosticMessageLength: 2_000,
   maxDiagnostics: 256,
   maxDictionaryEntries: 128,

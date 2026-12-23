@@ -78,6 +78,32 @@ const treeTypes = new Set([
 ]);
 const localTypes = new Set([...treeTypes, 'toJson']);
 
+class UnsupportedCheck extends Error {}
+
+// Keep complete connected components of the requested outputs. Never cut
+// a wire or introduce an input stub. The isolated graph is checked again.
+function isolateOutputs(graph: NodeGraph, examples: readonly Example[]): NodeGraph | undefined {
+  const outputs = new Set(examples.flatMap((example) => Object.keys(example.outputs)));
+  const keep = new Set(
+    graph.nodes.filter((n) => n.type === 'graphOutput' && outputs.has((n.data as { id: string }).id)).map((n) => n.id),
+  );
+  if (!keep.size) return;
+  const adjacent = new Map(graph.nodes.map((n) => [n.id, new Set<NodeId>()]));
+  if (adjacent.size !== graph.nodes.length) return;
+  for (const { inputNodeId, outputNodeId } of graph.connections) {
+    if (!adjacent.has(inputNodeId) || !adjacent.has(outputNodeId)) return;
+    adjacent.get(inputNodeId)!.add(outputNodeId);
+    adjacent.get(outputNodeId)!.add(inputNodeId);
+  }
+  for (const id of keep) for (const neighbor of adjacent.get(id)!) keep.add(neighbor);
+  if (keep.size === graph.nodes.length) return;
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((n) => keep.has(n.id)),
+    connections: graph.connections.filter((w) => keep.has(w.inputNodeId)),
+  };
+}
+
 function executionTree(root: NodeGraph, available: Project['graphs'], fixture: boolean) {
   const graphs: Project['graphs'] = {};
   const visits: GraphId[] = [];
@@ -88,25 +114,34 @@ function executionTree(root: NodeGraph, available: Project['graphs'], fixture: b
     substitutions = 0,
     jsonNodes = 0,
     expansion = 1;
-  function visit(graph: NodeGraph): boolean {
-    const id = graph.metadata?.id;
-    if (!id || !safeId(id) || stack.has(id) || visits.length >= MAX_FIXTURE_GRAPH_VISITS) return false;
+  function visit(source: NodeGraph) {
+    const id = source.metadata?.id;
+    if (!id || !safeId(id)) throw new UnsupportedCheck('Invalid workflow ID.');
+    if (stack.has(id)) throw new UnsupportedCheck('Recursive workflow call.');
+    if (visits.length >= MAX_FIXTURE_GRAPH_VISITS) throw new UnsupportedCheck('More than 16 workflow visits.');
+    // Comments have no runtime behavior. Leave wired cards in place for validation.
+    const wired = new Set(source.connections.flatMap((w) => [w.inputNodeId, w.outputNodeId]));
+    const graph = fixture
+      ? source
+      : { ...source, nodes: source.nodes.filter((n) => n.type !== 'comment' || wired.has(n.id)) };
     nodes += graph.nodes.length;
     wires += graph.connections.length;
-    if (nodes > 192 || wires > 256 || graph.nodes.length > 96 || graph.connections.length > 128) return false;
+    if (graph.nodes.length > 96 || graph.connections.length > 128)
+      throw new UnsupportedCheck('Workflow exceeds 96 nodes or 128 connections.');
+    if (nodes > 192 || wires > 256) throw new UnsupportedCheck('Call tree exceeds 192 nodes or 256 connections.');
     characters += JSON.stringify(graph).length;
-    if (
-      characters > 131072 ||
-      graph.connections.some((w) => !safeId(w.inputId) || !safeId(w.outputId)) ||
-      hasCycle(graph)
-    )
-      return false;
+    if (characters > 131072) throw new UnsupportedCheck('Call tree exceeds 131,072 characters.');
+    if (graph.connections.some((w) => !safeId(w.inputId) || !safeId(w.outputId)))
+      throw new UnsupportedCheck('Unsupported port ID.');
+    if (hasCycle(graph)) throw new UnsupportedCheck('Circular connections.');
     stack.add(id);
     visits.push(id);
     graphs[id] = graph;
     for (const node of graph.nodes) {
-      if ((node.disabled && (fixture || graph !== root)) || !supportedNode(node, fixture ? treeTypes : localTypes))
-        return false;
+      if ((node.disabled && (fixture || source !== root)) || !supportedNode(node, fixture ? treeTypes : localTypes))
+        throw new UnsupportedCheck(
+          'Unsupported node or execution mode · ' + node.type.slice(0, 80) + ' (' + node.id.slice(0, 80) + ').',
+        );
       if (node.type === 'text') {
         const count = parseInterpolationTemplate((node.data as { text: string }).text).tokens.length;
         substitutions += count;
@@ -123,23 +158,25 @@ function executionTree(root: NodeGraph, available: Project['graphs'], fixture: b
           !safeId(data.graphId) ||
           !Object.hasOwn(available, data.graphId)
         )
-          return false;
+          throw new UnsupportedCheck('Only static calls to local workflows are supported.');
         const child = available[data.graphId];
-        if (!child || child.metadata?.id !== data.graphId || !visit(child)) return false;
+        if (!child || child.metadata?.id !== data.graphId) throw new UnsupportedCheck('Missing local workflow.');
+        visit(child);
       }
-      if (substitutions > 12 || jsonNodes > 2 || expansion > 64) return false;
+      if (substitutions > 12 || jsonNodes > 2 || expansion > 64)
+        throw new UnsupportedCheck('Text or JSON expansion exceeds the local check limits.');
     }
     stack.delete(id);
-    return true;
   }
-  if (!visit(root)) return;
-  if (fixture && Object.keys(graphs).length !== Object.keys(available).length) return;
+  visit(root);
+  if (fixture && Object.keys(graphs).length !== Object.keys(available).length)
+    throw new UnsupportedCheck('Unvisited workflow.');
   return { graphs, calls: fixture ? visits.sort() : undefined };
 }
 
 // Describe only the workflow's declared interface. A missing port may have a
 // private name supplied solely in a local example, so never echo its key.
-type Mismatch = { nodeId?: NodeId; message: string };
+type Mismatch = { nodeId?: NodeId; message: string; port?: string };
 
 function boundaryIssue(
   graph: NodeGraph,
@@ -151,18 +188,20 @@ function boundaryIssue(
   for (const node of graph.nodes.filter((node) => node.type === kind)) {
     const { id, dataType } = node.data as { id: string; dataType: string };
     const port = label + ' ' + JSON.stringify(id.slice(0, 80));
-    if (node.disabled) return { nodeId: node.id, message: 'Enable ' + port + '.' };
+    const location = { nodeId: node.id, port: label + ':' + id };
+    if (node.disabled) return { ...location, message: 'Enable ' + port + '.' };
     if (!remaining.delete(id))
-      return { nodeId: node.id, message: 'No unique binding for ' + port + '. Keep the declared example interface.' };
+      return { ...location, message: 'No unique binding for ' + port + '. Keep the declared example interface.' };
     const expected = values[id]!.type;
     if (expected !== dataType)
       return {
-        nodeId: node.id,
+        ...location,
         message: 'The ' + port + ' declares ' + dataType + ' but the example requires ' + expected + '.',
       };
   }
   if (remaining.size)
     return {
+      port: label + ':missing:' + remaining.size,
       message: 'The graph is missing ' + remaining.size + ' required ' + label + '(s). Check the requested IDs.',
     };
 }
@@ -185,6 +224,7 @@ function outputIssue(graph: NodeGraph, key: string, type: string, actualType: st
       : 'returned ' + actualType + ' instead of ' + type;
   return {
     nodeId: output.id,
+    port: key,
     message:
       'Output ' +
       JSON.stringify(key.slice(0, 80)) +
@@ -208,7 +248,13 @@ type ExampleScope = {
   // In the editor, unasserted original outputs must also be present and keep their types.
   originalOutputs?: Record<string, { type: string }>;
 };
-type ExampleResult = { status: GraphBuilderExampleResult; issue?: Mismatch; actual?: Record<string, DataValue> };
+type ExampleResult = {
+  status: GraphBuilderExampleResult;
+  issue?: Mismatch;
+  actual?: Record<string, DataValue>;
+  reason?: string;
+  checkedOutputs?: Set<string>;
+};
 
 export async function checkExamples(
   graph: NodeGraph | null,
@@ -227,19 +273,35 @@ async function runExamples(
   scope?: ExampleScope,
 ): Promise<ExampleResult[]> {
   if (!examples.length) return [];
-  const all = (status: GraphBuilderExampleResult) => examples.map(() => ({ status }));
+  const all = (status: GraphBuilderExampleResult, reason?: string) => examples.map(() => ({ status, reason }));
   if (!graph) return all('not-run');
 
   const id = graph.metadata?.id;
   signal.throwIfAborted();
   if (!id || !Array.isArray(graph.nodes) || !Array.isArray(graph.connections)) return all('invalid-graph');
   let tree: ReturnType<typeof executionTree>;
+  let partial: Pick<ExampleResult, 'reason' | 'checkedOutputs'> | undefined;
   try {
     tree = executionTree(graph, scope?.graphs ?? {}, scope?.requireFullTree ?? false);
-  } catch {
-    return all('invalid-graph');
+  } catch (error) {
+    if (!(error instanceof UnsupportedCheck)) return all('invalid-graph');
+    // Only requested editor comparisons can use partial evidence. The
+    // benchmark and ordinary verification still require the entire tree.
+    if (!scope?.originalOutputs) return all('unsupported-graph', error.message);
+    try {
+      const slice = isolateOutputs(graph, examples);
+      if (!slice) return all('unsupported-graph', error.message);
+      tree = executionTree(slice, scope.graphs, false);
+      partial = {
+        reason: error.message,
+        checkedOutputs: new Set(
+          slice.nodes.filter((n): n is GraphOutputNode => n.type === 'graphOutput').map((n) => n.data.id),
+        ),
+      };
+    } catch (cause) {
+      return cause instanceof UnsupportedCheck ? all('unsupported-graph', cause.message) : all('invalid-graph');
+    }
   }
-  if (!tree) return all('unsupported-graph');
   const { graphs, calls } = tree;
   const registry = createBuiltInRegistry();
   const project: Project = {
@@ -321,7 +383,7 @@ async function runExamples(
       results.push({ status: 'execution-error', issue });
     }
   }
-  return results;
+  return partial ? results.map((result) => ({ ...result, ...partial })) : results;
 }
 
 export type EvaluationComparison = {
@@ -329,6 +391,8 @@ export type EvaluationComparison = {
   draft: GraphBuilderExampleResult;
   changedOutputs?: string[];
   protectedUnavailable: boolean;
+  originalReason?: string;
+  draftReason?: string;
 };
 
 export type GraphBuilderExampleCheck = (
@@ -357,20 +421,24 @@ export async function verifyExamples(
   return summarize(graph, results);
 }
 
-function summarize(graph: NodeGraph, results: ExampleResult[]): GraphBuilderExampleCheck {
+function summarize(graph: NodeGraph, results: ExampleResult[], targets?: readonly GraphId[]): GraphBuilderExampleCheck {
   if (!results.length) return { status: 'no-examples' };
   const diagnostics: GraphDiagnostic[] = [];
   for (const [index, { status: result, issue }] of results.entries()) {
     if (result === 'unsupported-graph' || result === 'passed') continue;
+    const graphId = targets?.[index] ?? graph.metadata?.id;
     diagnostics.push({
-      // Replacing a node with a new ID does not resolve a failing example.
-      diagnosticKey: ['example', index, result].join(':'),
+      // A different failing port is progress. Node replacements alone are not.
+      // Missing ports contribute only their direction and count, never a private key.
+      diagnosticKey: toBoundedGraphBuilderIdentifier(
+        ['example', index, result, issue?.port].filter((part) => part !== undefined).join(':'),
+      ),
       ...(issue?.nodeId ? { nodeId: toBoundedGraphBuilderIdentifier(issue.nodeId) } : {}),
       ruleId: 'example-' + result,
-      rulesVersion: 'graph-examples-v1',
+      rulesVersion: 'graph-examples-v2',
       severity: 'error',
       verification: 'verified',
-      ...(graph.metadata?.id ? { graphId: graph.metadata.id } : {}),
+      ...(graphId ? { graphId } : {}),
       message: ('Example ' + (index + 1) + '. ' + (issue?.message ?? failureMessages[result])).slice(
         0,
         GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength,
@@ -387,16 +455,44 @@ function summarize(graph: NodeGraph, results: ExampleResult[]): GraphBuilderExam
 export function createEvaluationVerifier(
   original: Project['graphs'],
   activeGraphId: GraphId,
-  examples: readonly Example[],
+  examples: readonly (Example & { graphId?: GraphId })[],
 ) {
-  const graph = original[activeGraphId]!;
-  const originalOutputs = Object.fromEntries(
-    graph.nodes
-      .filter((node): node is GraphOutputNode => node.type === 'graphOutput')
-      .map(({ data }) => [data.id, { type: data.dataType }]),
+  const targets = examples.map((row) => row.graphId ?? activeGraphId);
+  // Only share preflight when the requested components match. An unsupported
+  // output from another suite must not hide a failure on an independent branch.
+  const groups = new Map<string, number[]>();
+  targets.forEach((id, i) => {
+    const key = JSON.stringify([id, ...Object.keys(examples[i]!.outputs).sort()]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(i);
+  });
+  const outputs = new Map(
+    [...new Set(targets)].map((id) => [
+      id,
+      Object.fromEntries(
+        original[id]!.nodes.filter((node): node is GraphOutputNode => node.type === 'graphOutput').map(({ data }) => [
+          data.id,
+          { type: data.dataType },
+        ]),
+      ),
+    ]),
   );
-  const run = (graphs: Project['graphs'], signal: AbortSignal) =>
-    runExamples(graphs[activeGraphId]!, examples, signal, { graphs, originalOutputs, requireFullTree: false });
+  const run = async (graphs: Project['graphs'], signal: AbortSignal) => {
+    const results: ExampleResult[] = [];
+    for (const indexes of groups.values()) {
+      const id = targets[indexes[0]!]!;
+      const rows = await runExamples(
+        graphs[id] ?? null,
+        indexes.map((i) => examples[i]!),
+        signal,
+        { graphs, originalOutputs: outputs.get(id), requireFullTree: false },
+      );
+      indexes.forEach((i, j) => {
+        results[i] = rows[j]!;
+      });
+    }
+    return results;
+  };
   let baseline: ExampleResult[] | undefined;
   return async (draft: Pick<Project, 'graphs'>, signal: AbortSignal): Promise<GraphBuilderExampleCheck> => {
     if (!baseline) {
@@ -406,13 +502,22 @@ export function createEvaluationVerifier(
     }
     const results = await run(draft.graphs, signal);
     signal.throwIfAborted();
-    const candidate = draft.graphs[activeGraphId]!;
     const comparisons = results.map((result, index): EvaluationComparison => {
+      const id = targets[index]!;
+      const candidate = draft.graphs[id]!;
+      const originalOutputs = outputs.get(id)!;
       const before = baseline![index]!;
       const expected = examples[index]!.outputs;
       const changedOutputs: string[] | undefined = before.actual && result.actual ? [] : undefined;
       let protectedUnavailable = false;
       for (const id of Object.keys(originalOutputs)) {
+        if (
+          (before.checkedOutputs && !before.checkedOutputs.has(id)) ||
+          (result.checkedOutputs && !result.checkedOutputs.has(id))
+        ) {
+          if (!Object.hasOwn(expected, id)) protectedUnavailable = true;
+          continue;
+        }
         const prior = before.actual?.[id];
         const next = result.actual?.[id];
         const changed = prior?.type !== next?.type || !isEqual(prior?.value, next?.value);
@@ -427,10 +532,17 @@ export function createEvaluationVerifier(
           result.issue.message = 'Preserve the original behavior. ' + result.issue.message;
         }
       }
-      return { original: before.status, draft: result.status, changedOutputs, protectedUnavailable };
+      return {
+        original: before.status,
+        draft: result.status,
+        changedOutputs,
+        protectedUnavailable,
+        originalReason: before.reason,
+        draftReason: result.reason,
+      };
     });
-    const check = summarize(candidate, results);
-    if (check.status === 'passed' && comparisons.some((c) => c.protectedUnavailable))
+    const check = summarize(original[activeGraphId]!, results, targets);
+    if (check.status === 'passed' && comparisons.some((c) => c.protectedUnavailable || c.draftReason))
       return { status: 'unsupported', comparisons };
     return { ...check, comparisons };
   };

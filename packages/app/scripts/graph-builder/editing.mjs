@@ -9,7 +9,6 @@ import {
   checkedGraphBuilderEditingFixtures as suite,
   createGraphBuilderEvaluationAdapter,
   runGraphBuilderDevelopmentEvaluation,
-  materializeGraphBuilderEvaluationFixture,
 } from '../../src/features/graphBuilder/evaluation/index.ts';
 import { captureEvaluationProject } from '../../src/features/graphBuilder/evaluation/checks.ts';
 import { replayEditingPolicy } from '../../src/features/graphBuilder/evaluation/editingReplay.ts';
@@ -23,7 +22,7 @@ import { GRAPH_BUILDER_POLICY_VERSION } from '../../src/features/graphBuilder/po
 import { canonicalGraphBuilderAuthoringStringify } from '../../src/features/graphBuilder/graphBuilderDomain.ts';
 import { editingSampleWriter } from './editingSamples.ts';
 
-const { values } = parseArgs({ options: { samples: { type: 'string' }, baseline: { type: 'boolean' } } });
+const { values } = parseArgs({ options: { samples: { type: 'string' } } });
 const registry = createBuiltInRegistry();
 const root = new URL('../../../../', import.meta.url);
 const corpus = [
@@ -76,7 +75,6 @@ async function titles(paths) {
       let attempts = 0;
       const errors = [];
       const runtime = createGraphBuilderSessionRuntime({
-        activeGraphId: id,
         authoringProject: structuredClone(project),
         registry,
         referencedProjects: {},
@@ -117,10 +115,12 @@ async function titles(paths) {
 }
 
 const seeds = createHash('sha256');
-for (const task of suite.fixtures)
-  seeds.update(captureEvaluationProject(materializeGraphBuilderEvaluationFixture(task)));
+const replay = createGraphBuilderEvaluationAdapter({ executePolicy: replayEditingPolicy });
 const run = await runGraphBuilderDevelopmentEvaluation({
-  adapter: createGraphBuilderEvaluationAdapter({ executePolicy: replayEditingPolicy }),
+  adapter: (input) => {
+    seeds.update(captureEvaluationProject(input.materialization));
+    return replay(input);
+  },
   fixtureSet: suite,
   trialsPerFixture: 1,
   captureEditingSample: values.samples ? editingSampleWriter(values.samples) : undefined,
@@ -132,6 +132,13 @@ const tasks = run.observations.map((o, i) => ({
   reopened: o.reopened,
   preserved: o.projectPreserved,
   matched: o.changesMatched,
+  coverage: !run.scores[i].examplesRequired
+    ? 'structural only'
+    : o.fixtureId === 'edit-guard-http'
+      ? 'isolated request guard'
+      : o.fixtureId === 'edit-large'
+        ? 'isolated store branch'
+        : 'workflow',
   checks: run.scores[i].examplesRequired,
   passed: run.scores[i].examplesPassed,
   inspection: o.inspection,
@@ -140,7 +147,7 @@ const tasks = run.observations.map((o, i) => ({
 const existing = await titles(corpus),
   saved = await titles(designs);
 const report = {
-  runner: 'editing-replay-v1',
+  runner: 'editing-replay-v2',
   suite: suite.fixtureSetVersion,
   policy: GRAPH_BUILDER_POLICY_VERSION,
   seeds: seeds.digest('hex'),
@@ -150,8 +157,8 @@ const report = {
 };
 console.log(JSON.stringify(report, null, 2));
 assert.deepEqual(
-  tasks.filter((t) => t.verdict !== 'passed').map((t) => t.id),
-  values.baseline ? ['edit-broken'] : [],
+  tasks.map(({ id, verdict }) => [id, verdict]),
+  suite.fixtures.map(({ id }) => [id, 'passed']),
 );
 assert.equal(report.seeds, 'fba1bcb744018f24bdbacae4e1c2bd608acb39252c89048834115ab224f58282', 'Editing seed drift');
 assert.equal(
@@ -160,11 +167,7 @@ assert.equal(
   'Repository corpus drift',
 );
 assert.equal(saved.digest, 'cd459a15df66f661b68602b8262bccfb6f61941122a61a21d024fd14d965c0e1', 'Saved design drift');
-assert.equal(saved.total, 17);
+assert.deepEqual(existing.blocked, []);
+assert.equal(existing.ready, 60);
+assert.deepEqual(saved.blocked, []);
 assert.equal(saved.ready, 17);
-assert.equal(existing.total, 60);
-assert.equal(existing.ready, values.baseline ? 48 : 59);
-assert.deepEqual(
-  existing.blocked.filter((g) => g.errors.includes('captured-port-resolution')).map((g) => g.name),
-  ['Chat'],
-);

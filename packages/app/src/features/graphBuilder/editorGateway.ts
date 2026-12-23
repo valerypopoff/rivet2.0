@@ -93,7 +93,7 @@ export type PreparedGraphBuilderCommit = {
   commitId: string;
   draftRevision: number;
   /** Only changed snapshots. A null entry removes a non-active graph. */
-  nextGraphs: Partial<Record<GraphId, NodeGraph | null>>;
+  nextGraphs: Project['graphs'];
   ownerSessionId?: string;
   summary: string;
 };
@@ -311,7 +311,8 @@ export const tryCommitGraphBuilderDraftState = atom(
       };
     }
 
-    const previousLedgerEntry = get(graphBuilderCommitLedgerState)[input.prepared.commitId];
+    const ledger = get(graphBuilderCommitLedgerState);
+    const previousLedgerEntry = Object.hasOwn(ledger, input.prepared.commitId) && ledger[input.prepared.commitId];
     if (previousLedgerEntry) {
       return previousLedgerEntry.canonicalContent === input.prepared.canonicalContent
         ? cloneDeep(previousLedgerEntry.outcome)
@@ -344,14 +345,7 @@ export const tryCommitGraphBuilderDraftState = atom(
     const { nextGraphs } = input.prepared;
     for (const [rawGraphId, nextGraph] of Object.entries(nextGraphs)) {
       const graphId = rawGraphId as GraphId;
-      if (nextGraph === null && graphId === activeGraphId) {
-        return rememberOutcome(get, set, input.prepared, {
-          status: 'protocol-error',
-          commitId: input.prepared.commitId,
-          reason: 'The prepared commit cannot delete the active graph.',
-        });
-      }
-      if (nextGraph !== null && nextGraph?.metadata?.id !== graphId) {
+      if (nextGraph?.metadata?.id !== graphId) {
         return rememberOutcome(get, set, input.prepared, {
           status: 'protocol-error',
           commitId: input.prepared.commitId,
@@ -368,15 +362,7 @@ export const tryCommitGraphBuilderDraftState = atom(
         reason: 'Stop the running graph before applying Graph Builder changes.',
       });
     const currentProject = get(projectState);
-    const committedProjectGraphs = { ...currentProject.graphs };
-    for (const [rawGraphId, nextGraph] of Object.entries(nextGraphs)) {
-      const graphId = rawGraphId as GraphId;
-      if (nextGraph === null) {
-        delete committedProjectGraphs[graphId];
-      } else if (nextGraph) {
-        committedProjectGraphs[graphId] = cloneDeep(nextGraph);
-      }
-    }
+    const committedProjectGraphs = { ...currentProject.graphs, ...cloneDeep(nextGraphs) };
     // A project opened without graphs starts on a transient canvas. Its
     // first publication must reopen on that graph even if helpers sort first.
     const nextMainGraphId =
@@ -401,8 +387,7 @@ export const tryCommitGraphBuilderDraftState = atom(
 
     // All potentially fallible work is complete. Jotai batches these synchronous
     // writes so subscribers cannot observe graph/project without its history.
-    const removed = changedGraphIds.filter((id) => nextGraphs[id] === null);
-    publishProjectState(get, set, nextProject, activeGraphId, after, removed);
+    publishProjectState(get, set, nextProject, activeGraphId, after, []);
     set(commandHistoryStackStatePerGraph, {
       ...get(commandHistoryStackStatePerGraph),
       [activeGraphId]: [...(get(commandHistoryStackStatePerGraph)[activeGraphId] ?? []), historyEntry],
@@ -435,10 +420,6 @@ export function prepareGraphBuilderCommit(options: {
   ownerSessionId?: string;
   summary: string;
 }): PreparedGraphBuilderCommit {
-  if (!Object.hasOwn(options.draft.graphs, options.base.activeGraphId)) {
-    throw new Error('The Graph Builder draft no longer contains the active graph.');
-  }
-
   const nextGraphs = collectChangedGraphSnapshots(options.base, options.draft);
   const canonicalContent = canonicalPreparedCommitContent({
     base: options.base,
@@ -500,16 +481,34 @@ export function getGraphBuilderEligibilityFromGetter(get: Getter, ownerSessionId
   return { eligible: true };
 }
 
-function captureGraphBuilderEditorContextFromGetter(get: Getter, ownerSessionId?: string): GraphBuilderEditorContext {
-  const project = get(projectState);
-  const graph = get(graphState);
-  const referencedProjects = get(referencedProjectsState);
-  const registry = get(projectNodeRegistryState);
-  const snapshot = createGraphBuilderEditorSnapshot({
-    graph,
-    project,
+function readProjectSnapshot(get: Getter) {
+  return createGraphBuilderEditorSnapshot({
+    graph: get(graphState),
+    project: get(projectState),
     projectData: get(projectDataState),
   });
+}
+
+// Jotai invalidates this session-local value on any project, canvas or data
+// replacement. Other eligibility and identity checks stay live on every read.
+// The atomic commit above always rebuilds its own snapshot from the editor.
+export function createGraphBuilderSessionCapture(store: JotaiStore) {
+  const snapshotState = atom((get) => {
+    get(graphBuilderEditorRevisionState);
+    return readProjectSnapshot(get);
+  });
+  return (ownerSessionId?: string) =>
+    captureGraphBuilderEditorContextFromGetter(store.get, ownerSessionId, store.get(snapshotState));
+}
+
+function captureGraphBuilderEditorContextFromGetter(
+  get: Getter,
+  ownerSessionId?: string,
+  snapshot = readProjectSnapshot(get),
+): GraphBuilderEditorContext {
+  const project = get(projectState);
+  const referencedProjects = get(referencedProjectsState);
+  const registry = get(projectNodeRegistryState);
   const { assistModel } = get(graphBuilderModelState);
   const authoringPreferences = resolveEditorPreferences(get(settingsState));
 
@@ -742,27 +741,24 @@ function canonicalPreparedCommitContent(
 function collectChangedGraphSnapshots(
   base: GraphBuilderBaseIdentity,
   draft: Omit<Project, 'data'>,
-): Partial<Record<GraphId, NodeGraph | null>> {
+): PreparedGraphBuilderCommit['nextGraphs'] {
   const baseProject = readBaseAuthoringProject(base);
-  const graphIds = new Set<GraphId>([
-    ...(Object.keys(baseProject.graphs) as GraphId[]),
-    ...(Object.keys(draft.graphs) as GraphId[]),
-  ]);
-  const changes: Partial<Record<GraphId, NodeGraph | null>> = {};
-
-  for (const graphId of graphIds) {
-    const before = baseProject.graphs[graphId];
-    const after = draft.graphs[graphId];
-    if (after === undefined) {
-      changes[graphId] = null;
-    } else if (
-      before === undefined ||
-      canonicalGraphBuilderAuthoringStringify(before) !== canonicalGraphBuilderAuthoringStringify(after)
-    ) {
-      changes[graphId] = cloneDeep(after);
+  // A discarded private helper never entered the captured project. Only
+  // history may remove a published graph when undoing its creation.
+  for (const graphId of Object.keys(baseProject.graphs) as GraphId[]) {
+    if (!Object.hasOwn(draft.graphs, graphId) || !draft.graphs[graphId]) {
+      throw new Error('The Graph Builder draft is missing an existing graph.');
     }
   }
 
+  const changes: PreparedGraphBuilderCommit['nextGraphs'] = {};
+  for (const graphId of Object.keys(draft.graphs) as GraphId[]) {
+    const before = baseProject.graphs[graphId];
+    const after = draft.graphs[graphId]!;
+    if (!before || canonicalGraphBuilderAuthoringStringify(before) !== canonicalGraphBuilderAuthoringStringify(after)) {
+      changes[graphId] = cloneDeep(after);
+    }
+  }
   return changes;
 }
 

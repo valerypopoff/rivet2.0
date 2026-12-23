@@ -1,5 +1,5 @@
-import developmentFixturesJson from './fixtures/development-fixtures.v4.json';
-import editingFixturesJson from './fixtures/editing-fixtures.v1.json';
+import developmentFixturesJson from './fixtures/development-fixtures.v5.json';
+import editingFixturesJson from './fixtures/editing-fixtures.v2.json';
 import evaluationPolicyJson from './fixtures/evaluation-policy.v3.json';
 import hiddenHoldoutContractJson from './fixtures/hidden-holdout.contract.v1.json';
 import {

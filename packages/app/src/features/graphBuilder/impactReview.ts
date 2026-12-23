@@ -6,6 +6,7 @@ import {
   toBoundedGraphBuilderIdentifier,
   type GraphDiagnostic,
 } from '../../domain/graphBuilder/index.js';
+import { AI_ASSIST_GENERATOR_CHAT_NODE_TYPE } from '../../utils/aiAssistGeneratorPorts.js';
 import type { GraphDependencyIndex } from '../../utils/graphDependencyDiscovery.js';
 import { requestedNodes, type GraphCall, type ProjectCalls } from './helperGraphs.js';
 
@@ -13,6 +14,10 @@ const IMPACT_VERSION = 'impact-v1';
 
 export function isImpactDiagnostic(issue: GraphDiagnostic) {
   return issue.rulesVersion === IMPACT_VERSION;
+}
+
+export function isScriptNode(type: string) {
+  return type === 'codeNew' || type === 'code' || type === 'expression' || type === 'jsMap' || type === 'jsFilter';
 }
 
 function executionSettings({ title, description, visualData, variants, ...runtime }: ChartNode) {
@@ -32,19 +37,33 @@ const operations = new Map<string, string>([
   ['raiseEvent', 'Event emission'],
   ['reportProgress', 'Progress reporting'],
   ['setGlobal', 'Global write'],
+  ['getStoredValue', 'Stored value read'],
   ['setStoredValue', 'Stored value write'],
+  ['readFile', 'File read'],
+  ['readAllFiles', 'File reads'],
+  ['readDirectory', 'Directory listing'],
+  ['vectorNearestNeighbors', 'Vector database search'],
   ['vectorStore', 'Vector database write'],
+  ['getKnowledgeSourceStatus', 'Knowledge source lookup'],
+  ['searchKnowledge', 'Knowledge search'],
   ['syncKnowledgeSource', 'Knowledge sync'],
+  ['getAllDatasets', 'Dataset listing'],
+  ['getDatasetRow', 'Dataset row read'],
+  ['loadDataset', 'Dataset read'],
+  ['datasetNearestNeighbors', 'Dataset search'],
   ['createDataset', 'Dataset creation'],
   ['appendToDataset', 'Dataset append'],
   ['replaceDataset', 'Dataset replacement'],
   ['llmChatV2', 'Model request'],
+  [AI_ASSIST_GENERATOR_CHAT_NODE_TYPE, 'Model request'],
   ['llmProfile', 'Model profile'],
   ['chat', 'Model request'],
   ['chatLoop', 'Chat loop'],
   ['getEmbedding', 'Embedding request'],
   ['classifierEvaluate', 'Classifier request'],
   ['externalCall', 'External call'],
+  ['mcpDiscovery', 'MCP discovery'],
+  ['mcpGetPrompt', 'MCP prompt request'],
   ['mcpToolCall', 'MCP tool call'],
   ['gptFunction', 'Tool definition'],
   ['delegateFunctionCall', 'Tool dispatch'],
@@ -190,12 +209,11 @@ export function reviewImpact(before: ProjectCalls, after: ProjectCalls, context:
 
   const roots = new Map<GraphId, Set<NodeId>>();
   for (const graphId of new Set(context.changedGraphIds)) {
-    if (!before.project.graphs[graphId]?.nodes.length) continue;
-    const old = before.index(graphId),
-      next = after.index(graphId);
+    const old = before.project.graphs[graphId]?.nodes.length ? before.index(graphId) : undefined;
+    const next = after.index(graphId);
     const changed = new Set<NodeId>();
-    for (const id of new Set([...old.nodesById.keys(), ...next.nodesById.keys()])) {
-      const a = old.nodesById.get(id),
+    for (const id of new Set([...(old?.nodesById.keys() ?? []), ...next.nodesById.keys()])) {
+      const a = old?.nodesById.get(id),
         b = next.nodesById.get(id);
       if (a && b && deepEqual(executionSettings(a), executionSettings(b))) continue;
       changed.add(id);
@@ -203,6 +221,11 @@ export function reviewImpact(before: ProjectCalls, after: ProjectCalls, context:
       entry.direct = true;
       if (!a || !b) entry.observed.add(b ? 'added' : 'removed');
       else for (const name of changedFields(a, b)) entry.observed.add(name);
+    }
+    // On an empty canvas or a new helper every operation is already an addition.
+    if (!old) {
+      if (changed.size) roots.set(graphId, changed);
+      continue;
     }
     // A changed wire affects its consumer, not unrelated users of its source.
     for (const index of [old, next]) {
@@ -276,12 +299,13 @@ export function reviewImpact(before: ProjectCalls, after: ProjectCalls, context:
     }
     const { type } = context.effectiveNode(snapshot, node);
     const output = type === 'graphOutput';
-    const unknown = type === 'code' || type === 'codeNew' || context.isPlugin(type);
+    const unknown = isScriptNode(type) || context.isPlugin(type);
     const settingRisk = observed.has('error handling') || observed.has('retries');
     const label = output
       ? 'Graph output'
       : operations.get(type) ?? (unknown ? 'Custom operation' : settingRisk ? 'Execution policy' : undefined);
-    if (!label || (output && nested && !roots.has(graphId))) continue;
+    if (!label || (output && (!before.project.graphs[graphId]?.nodes.length || (nested && !roots.has(graphId)))))
+      continue;
     const facts = observed.size ? ' — ' + [...observed].sort().join(', ') : '';
     const potential = upstream.size ? ' Upstream changes may affect the ' + [...upstream].join(' and ') + '.' : '';
     const risk = unknown
@@ -372,7 +396,7 @@ function trace(
     }
   }
 
-  for (const [id, seeds] of roots) for (const seed of seeds) visit(id, seed, false);
+  for (const [id, seeds] of roots) if (snapshot.project.graphs[id]) for (const seed of seeds) visit(id, seed, false);
   for (const { graphId, node, nested } of queue.values()) {
     if (!nested)
       for (const wire of snapshot.index(graphId).connectionsByOutputNodeId.get(node.id) ?? [])

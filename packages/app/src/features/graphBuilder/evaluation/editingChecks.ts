@@ -1,4 +1,7 @@
 import {
+  IfNodeImpl,
+  type IfNode,
+  type PortId,
   analyzeCodeOutputs,
   getCodeOutputFields,
   prepareCodeOutputEdit,
@@ -8,6 +11,7 @@ import {
   type NodeGraph,
   type Project,
 } from '@valerypopoff/rivet2-core';
+import type { GraphBuilderExample, GraphBuilderExampleResult } from '../exampleContracts.js';
 import ts from 'typescript';
 import { isEqual } from 'lodash-es';
 import type { GraphBuilderEvaluationExpectation } from './contracts.js';
@@ -221,4 +225,44 @@ export function checkEditingRewrite(base: Project, candidate: Project, kind: Rew
       ],
     )
   );
+}
+
+// Offline synthetic fixture only. Probe the body supplied to the request
+// using the real If implementation. Never instantiate the HTTP operation.
+export async function checkRequestGuard(
+  graph: NodeGraph,
+  example: GraphBuilderExample,
+): Promise<GraphBuilderExampleResult> {
+  const body = graph.connections.find((w) => w.inputNodeId === 'request' && w.inputId === 'req_body');
+  const guard = graph.nodes.find((n) => n.id === body?.outputNodeId);
+  if (!body || guard?.type !== 'if' || !ordinary(guard)) return 'invalid-graph';
+  const valueAt = (port: string) => {
+    const wire = graph.connections.find((w) => w.inputNodeId === guard.id && w.inputId === port);
+    return wire?.outputId === 'data' ? example.inputs[wire.outputNodeId] : undefined;
+  };
+  const condition = valueAt('if'),
+    value = valueAt('value');
+  if (!condition || !value) return 'boundary-mismatch';
+  const result = await new IfNodeImpl(guard as IfNode).process({
+    ['if' as PortId]: condition,
+    ['value' as PortId]: value,
+  });
+  const sent = result[body.outputId];
+  const correct =
+    example.outputs.forwarded?.value === true
+      ? isEqual(sent, example.inputs.body)
+      : sent?.type === 'control-flow-excluded';
+  return correct ? 'passed' : 'output-mismatch';
+}
+
+// The full 144-node fixture exceeds the local verifier limit. Inspect only
+// this known independent branch and refuse to cut any dependencies.
+export function storeBranch(graph: NodeGraph): NodeGraph | null {
+  const ids = new Set(['amount-34', 'limit-34', 'test-34', 'store-34']);
+  if (graph.connections.some((w) => ids.has(w.outputNodeId) !== ids.has(w.inputNodeId))) return null;
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((n) => ids.has(n.id)),
+    connections: graph.connections.filter((w) => ids.has(w.inputNodeId)),
+  };
 }

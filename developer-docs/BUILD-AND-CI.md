@@ -470,19 +470,20 @@ Use [Refactor Baseline And Verification](./REFACTOR-BASELINE.md) to assemble the
 complete pre/post-refactor checks. `build:all` and `test:all` are aliases for the
 shared Rivet package set, not exhaustive checks of every workspace and deployment.
 
-`check-graph-builder-policy.mjs` owns the small transactional policy project's
-serialized topology and runtime manifest. It deserializes
-[`graph-builder-policy.rivet-project`](../packages/app/graphs/graph-builder-policy.rivet-project),
-checks its two stable graph/LLM/output seams against
-[`graph-builder-policy.manifest.json`](../packages/app/graphs/graph-builder-policy.manifest.json),
-instantiates every node through the four-node minimal registry, verifies every
-connected port, and rejects extra graphs, nodes, capabilities, outputs, stale
-schema edges, prompt drift, serialized secrets/headers, tools, retries, cache,
-partial output, reasoning, usage, request-status/body exposure, or alternate
-custom-provider programmatic/environment credential lookup names. It then
-compares both files with the output of the Core node factories and serializer,
-so a structurally safe but stale asset also fails. Run the focused unit and
-asset checks with:
+[`check-graph-builder-policy.mjs`](../scripts/checks/check-graph-builder-policy.mjs)
+checks the [policy project](../packages/app/graphs/graph-builder-policy.rivet-project)
+against its [manifest](../packages/app/graphs/graph-builder-policy.manifest.json)
+and the [host contract](../packages/app/src/features/graphBuilder/policyAssetContract.ts).
+The project contains one graph. Its input carries the policy turn, a Text
+node supplies the system prompt, and the Chat node returns a string through
+the decision output. A minimal registry resolves each connected port.
+
+The checker verifies the graph ID in both the project map and graph metadata.
+It rejects unexpected nodes or wires, prompt drift, additional capabilities,
+serialized credentials or headers, alternate credential lookups, tools,
+retries, caching and extra outputs. It also regenerates both files in memory
+with Core's factories and serializer to detect stale assets. Run the focused
+checks with the following commands.
 
 ```powershell
 node .yarn/releases/yarn-4.17.1.cjs tsx --test scripts/checks/check-graph-builder-policy.test.mjs
@@ -500,15 +501,14 @@ so adding a transactional asset does not silently leave packaging prerequisites
 behind.
 
 Policy-runner unit and mocked-provider contract tests use
-`policyRunnerTestFixture.ts` to construct the same sealed two-variant shape in
-memory. They must not read the serialized repository asset directly: exact
+`policyRunnerTestFixture.ts` to construct the same single sealed policy graph in
+memory. Keep serialized repository assets out of these tests. Exact
 asset text, prompt hash, serialization, and freshness remain the checker's
 responsibility, while runtime tests own processor behavior and provider wire
-contracts. The current runtime selects the text variant for every provider, so
+contracts. The runtime expects one exact JSON object as text for every provider, so
 the wire tests must reject a Graph Builder `json_schema` request for OpenAI,
-Anthropic, Google, and Custom providers. The packaged schema variant stays
-freshness-checked but inactive until a separate provider-safe decision DTO and
-normalization adapter are implemented and tested.
+Anthropic, Google, and Custom providers. The local decision schema still
+validates every response, including settings with arbitrary keys.
 
 After an intentional checked prompt, topology, manifest, or Core-default
 change, regenerate both files together:

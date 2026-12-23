@@ -111,6 +111,7 @@ export function inspectNodes(
   request: Extract<GraphBuilderReadRequest, { type: 'inspect-nodes' }>,
 ): PortableJsonObject {
   const calls = discoverGraphCalls(project);
+  const portsByGraph = new Map<GraphId, ReturnType<AppGraphBuilderAuthoringSemantics['graphPorts']>>();
   const readable = (id: GraphId) => workspace.access(id) !== 'interface-only';
   const location = nodeLocations(workspace);
   const nodes: PortableJsonObject[] = [];
@@ -165,7 +166,12 @@ export function inspectNodes(
     };
     if (fields.settingsTruncated) truncated = true;
     try {
-      const ports = semantics.resolveRichPorts({ graphId, nodeId: id, project });
+      let graph = portsByGraph.get(graphId);
+      if (!graph) {
+        graph = semantics.graphPorts(project, graphId);
+        portsByGraph.set(graphId, graph);
+      }
+      const ports = graph.resolve(id);
       fields.ports = describePorts(ports, MAX_PORTS);
       if (ports.inputs.length > MAX_PORTS || ports.outputs.length > MAX_PORTS) {
         fields.portsTruncated = true;

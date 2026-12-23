@@ -28,7 +28,7 @@ import { captureEvaluationProject, checkProjectChanges } from './evaluation/chec
 import { checkExamples, verifyExamples } from './exampleVerification.js';
 import { parseGraphBuilderExamples } from './exampleContracts.js';
 import type { GraphBuilderBaseIdentity } from './identity.js';
-import { prepareGraphBuilderNodeEdits } from './nodeEdits.js';
+import { prepareGraphBuilderPortEdits } from './nodeEdits.js';
 import { createGraphBuilderSessionRuntime } from './sessionRuntime.js';
 import type { GraphBuilderPolicyTurn } from './sessionController.js';
 import { policyResult } from './policyRunnerTestFixture.js';
@@ -145,7 +145,6 @@ test('Graph Builder reads the full private YAML, uses canonical templates, and a
   let committedDraft: GraphBuilderAuthoringProject | undefined;
 
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     commit: ({ draft, draftRevision, summary }) => {
@@ -359,7 +358,6 @@ test('large workspaces send a focused overview and can look up nodes, graph path
   graph.connections.push(connection('n-138', 'output', 'n-139', 'missing'));
   const turns: GraphBuilderPolicyTurn[] = [];
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     registry,
@@ -454,7 +452,6 @@ test('reading a sibling grants replacement coverage but only an explicit grant a
     const turns: GraphBuilderPolicyTurn[] = [];
     let committed: GraphBuilderAuthoringProject | undefined;
     const runtime = createGraphBuilderSessionRuntime({
-      activeGraphId,
       authoringProject: project,
       base: baseIdentity(),
       registry,
@@ -548,7 +545,6 @@ test('transactional Code edits keep a selected node wired across renames and rej
   let step = 0;
   let committed: GraphBuilderAuthoringProject | undefined;
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     registry,
@@ -635,7 +631,6 @@ test('a private caller can block preview without disclosing its details to repai
   const turns: GraphBuilderPolicyTurn[] = [];
   const metrics: unknown[] = [];
   const { controller } = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     registry,
@@ -655,7 +650,7 @@ test('a private caller can block preview without disclosing its details to repai
             {
               target: 'active',
               nodes: [
-                { id: 'reason', type: 'text', settings: { text: 'Missing name' } },
+                { id: 'reason', type: 'text', title: 'Missing name message', settings: { text: 'Missing name' } },
                 { id: 'out', type: 'graphOutput', settings: { id: 'error', dataType: 'string' } },
               ],
               connections: [['reason', 'output', 'out', 'value']],
@@ -699,7 +694,6 @@ test('the original argument stays the baseline across accepted edits, rejected b
   const seen: number[] = [];
   let applied: GraphBuilderAuthoringProject | undefined;
   const { controller, getDraft } = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     registry,
@@ -763,7 +757,6 @@ test('clarifications and refinements edit one private draft, review from the ori
   const turns: GraphBuilderPolicyTurn[] = [];
   const commits: GraphBuilderAuthoringProject[] = [];
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     base: baseIdentity(),
     registry,
@@ -855,7 +848,7 @@ test('new Code field wires follow allocated IDs and existing identities take pri
   const edited = structuredClone(graph);
   edited.nodes[0]!.data = { code: 'return { current: 1, old: 2, extra: 3 };' };
   edited.connections.push(connection('code', 'field:extra', 'text', 'input'));
-  prepareGraphBuilderNodeEdits(graph, edited, registry);
+  prepareGraphBuilderPortEdits(graph, edited);
   const fields = getCodeOutputFields((edited.nodes[0] as CodeNewNode).data);
   assert.deepEqual(edited.connections[0], graph.connections[0]);
   assert.equal(edited.connections[1]!.outputId, fields.find(({ key }) => key === 'extra')!.id);
@@ -875,13 +868,13 @@ test('case edits follow reordered rows, migrate companion wires and require expl
   };
   const edited = structuredClone(graph);
   edited.nodes[0]!.data = { ...(match.data as object), cases: ['B', 'A'] };
-  prepareGraphBuilderNodeEdits(graph, edited, registry);
+  prepareGraphBuilderPortEdits(graph, edited);
   const { casePortIds } = edited.nodes[0]!.data as { casePortIds: string[] };
   assert.equal(edited.connections[0]!.inputId, `value-${casePortIds[1]}`);
   assert.equal(edited.connections[1]!.outputId, casePortIds[1]);
   const removed = structuredClone(edited);
   removed.nodes[0]!.data = { cases: ['B'] };
-  assert.throws(() => prepareGraphBuilderNodeEdits(edited, removed, registry), /remove the affected wires/u);
+  assert.throws(() => prepareGraphBuilderPortEdits(edited, removed), /remove the affected wires/u);
 });
 
 test('legacy Code list edits use the manual identifier rules for both ends of the node', () => {
@@ -893,7 +886,7 @@ test('legacy Code list edits use the manual identifier rules for both ends of th
   };
   const edited = structuredClone(graph);
   edited.nodes[0]!.data = { ...(legacy.data as object), inputNames: ['start here'], outputNames: ['end-here'] };
-  prepareGraphBuilderNodeEdits(graph, edited, registry);
+  prepareGraphBuilderPortEdits(graph, edited);
   assert.deepEqual(edited.connections, [
     connection('source', 'output', 'legacy', 'start_here'),
     connection('legacy', 'end_here', 'sink', 'input'),
@@ -915,6 +908,55 @@ test('local examples need bounded, typed output expectations and safe keys', () 
     assert.equal(parseGraphBuilderExamples(invalid), undefined);
 });
 
+test('repairing different outputs of one case is progress even when each mismatch is the same type', async () => {
+  const registry = registerBuiltInNodes(new NodeRegistration());
+  const project = createProject(registry);
+  const graph = project.graphs[activeGraphId]!;
+  const keys = ['a', 'b', 'c'];
+  graph.nodes = keys.flatMap((key, index) => [
+    instantiateNode(registry, 'number', 'num-' + key, 'Number', 0, index * 200, { value: 0 }),
+    instantiateNode(registry, 'graphOutput', 'out-' + key, 'Output', 500, index * 200, { id: key, dataType: 'number' }),
+  ]);
+  graph.connections = keys.map((key) => connection('num-' + key, 'value', 'out-' + key, 'value'));
+  const runtime = createGraphBuilderSessionRuntime({
+    authoringProject: project,
+    base: baseIdentity(),
+    registry,
+    referencedProjects: {},
+    request: 'Set all three results to one',
+    compareOriginal: true,
+    examples: parseGraphBuilderExamples('[{"inputs":{},"outputs":{"a":1,"b":1,"c":1}}]'),
+    verifyIdentity: () => ({ matches: true, currentFingerprint: 'unchanged' }),
+    commit: () => assert.fail('Only preview the result'),
+    executePolicy: async (turn) => {
+      const id = 'num-' + (keys[turn.draftRevision - 1] ?? 'a');
+      return policyResult(turn, {
+        type: 'compose',
+        baseRevision: turn.draftRevision,
+        complete: true,
+        graphs: [
+          {
+            target: 'active',
+            nodes: [],
+            connections: [],
+            updates: [{ id, settings: { value: turn.draftRevision ? 1 : 2 } }],
+          },
+        ],
+      });
+    },
+  });
+  await runtime.controller.start();
+  const state = runtime.controller.getState();
+  assert.equal(state.status, 'ready-for-preview');
+  assert.equal(state.preview.draftRevision, 4);
+  assert.equal(state.preview.examples?.status, 'passed');
+  const trace = runtime.controller.getTrace();
+  assert.deepEqual(
+    trace.attempts.map((t) => t.issues.includes('example-output-mismatch')),
+    [true, true, true, false],
+  );
+});
+
 test('only the exact repaired draft earns local example evidence, without leaking the example or trusting the model', async () => {
   const registry = registerBuiltInNodes(new NodeRegistration());
   const project = createProject(registry);
@@ -933,7 +975,6 @@ test('only the exact repaired draft earns local example evidence, without leakin
     let commits = 0;
     const turns: GraphBuilderPolicyTurn[] = [];
     const runtime = createGraphBuilderSessionRuntime({
-      activeGraphId,
       authoringProject: project,
       base: baseIdentity(),
       registry,
@@ -968,12 +1009,16 @@ test('only the exact repaired draft earns local example evidence, without leakin
           doc.graph.nodes.pop();
           doc.graph.nodes[1]!.data = { text: '{{input}}!' };
         }
-        if (scenario === 'unsupported' || (turn.draftRevision === 1 && ['lost', 'restored'].includes(scenario)))
+        if (scenario === 'unsupported' || (turn.draftRevision === 1 && ['lost', 'restored'].includes(scenario))) {
+          // The checked component now passes. Skipping the independent Code
+          // node still cannot clear the earlier failure or authorize Apply.
+          doc.graph.nodes[1]!.data = { text: '{{input}}!' };
           doc.graph.nodes.push(
-            instantiateNode(registry, 'codeNew', 'unsafe', 'Code', 200, 400, {
+            instantiateNode(registry, 'codeNew', 'unsafe', 'Local computation', 200, 400, {
               code: 'throw new Error("must not run")',
             }),
           );
+        }
         return policyResult(turn, {
           type: 'replace-document',
           complete: true,
@@ -1044,7 +1089,18 @@ test('only the exact repaired draft earns local example evidence, without leakin
         state.preview.diagnostics.map((d) => [d.ruleId, d.nodeId]),
         [['affected-output', 'out']],
       );
-    } else assert.equal(state.preview.examples?.status, scenario);
+    } else {
+      assert.equal(state.preview.examples?.status, scenario);
+      await runtime.controller.apply({ previewId: state.preview.previewId });
+      if (scenario === 'unsupported') {
+        assert.equal(commits, 0);
+        await runtime.controller.apply({
+          previewId: state.preview.previewId,
+          acceptUnverifiedRevision: state.preview.draftRevision,
+        });
+      }
+      assert.equal(commits, 1);
+    }
     await runtime.controller.cancel();
   }
 });
@@ -1057,7 +1113,6 @@ test('a single canvas builds, repairs and reviews nested calls with generated ID
   const findings: string[] = [];
   let step = 0;
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     registry,
     referencedProjects: {},
@@ -1182,7 +1237,7 @@ test('a single canvas builds, repairs and reviews nested calls with generated ID
             [
               input('amount'),
               input('limit'),
-              { ...template.templates[0]!.node, id: 'child' as NodeId },
+              { ...template.templates[0]!.node, id: 'child' as NodeId, title: 'Evaluate child rule' },
               output('result'),
             ],
             [...argumentsFor('child'), connection('child', 'enough', 'result', 'value')],
@@ -1369,7 +1424,7 @@ test('composition stages helpers atomically, corrects rejected records and verif
         target: 'new:check',
         name: 'Threshold',
         nodes: [
-          { id: 'zero', type: 'number', settings: { value: 0, round: false } },
+          { id: 'zero', type: 'number', title: 'Lower bound', settings: { value: 0, round: false } },
           { ...compare, title: '' },
           output,
         ],
@@ -1383,7 +1438,6 @@ test('composition stages helpers atomically, corrects rejected records and verif
   };
   const turns: GraphBuilderPolicyTurn[] = [];
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     registry,
     referencedProjects: {},
@@ -1421,6 +1475,14 @@ test('composition stages helpers atomically, corrects rejected records and verif
       [0, 1],
       [0, 1],
     ],
+  );
+  assert.deepEqual(
+    turns[1]!.transcript.filter((item) => item.type === 'decision').map((item) => item.decision),
+    [proposal],
+  );
+  assert.deepEqual(
+    turns[2]!.transcript.filter((item) => item.type === 'decision').map((item) => item.decision.type),
+    ['repair-compose'],
   );
   assert.match(turns[2]!.diagnostics[0]!.repairHint!, /Target active.*Connection 0.*bad/);
   assert.equal(state.preview.draftRevision, 1);
@@ -1498,12 +1560,11 @@ test('incremental composition uses actual dynamic ports and lays out all session
   project.graphs[activeGraphId] = { metadata: { id: activeGraphId, name: 'Main' }, nodes: [], connections: [] };
   const nodes = [
     { type: 'graphInput', id: 'in', settings: { id: 'record', dataType: 'object' } },
-    { type: 'destructure', id: 'fields' },
+    { type: 'destructure', id: 'fields', title: 'Select fields' },
     { type: 'graphOutput', id: 'out', settings: { id: 'value', dataType: 'string' } },
   ];
   async function generate(incremental: boolean) {
     const runtime = createGraphBuilderSessionRuntime({
-      activeGraphId,
       authoringProject: project,
       registry,
       referencedProjects: {},
@@ -1553,7 +1614,6 @@ test('a failed multi-graph refinement restores only the latest verified draft an
   const turns: GraphBuilderPolicyTurn[] = [];
   let committed: GraphBuilderAuthoringProject | undefined;
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     registry,
     referencedProjects: {},
@@ -1576,7 +1636,13 @@ test('a failed multi-graph refinement restores only the latest verified draft an
             type: 'compose',
             baseRevision,
             complete: true,
-            graphs: [{ target: 'active', nodes: [{ id: 'text' + turns.length, type: 'text' }], connections: [] }],
+            graphs: [
+              {
+                target: 'active',
+                nodes: [{ id: 'text' + turns.length, type: 'text', title: 'Message ' + turns.length }],
+                connections: [],
+              },
+            ],
           });
         case 3:
           return policyResult(turn, { type: 'create-graphs', baseRevision, names: ['Temporary'] });
@@ -1634,7 +1700,6 @@ test('five refinements, canceled repair and private undo keep the reviewed layou
   const turns: GraphBuilderPolicyTurn[] = [];
   const commits: GraphBuilderAuthoringProject[] = [];
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     registry,
     authoringProject: base,
     base: baseIdentity(),
@@ -1645,12 +1710,19 @@ test('five refinements, canceled repair and private undo keep the reviewed layou
       commits.push(draft);
       return { status: 'committed', commitId: 'edit', draftRevision, summary };
     },
-    limits: { maxPolicyAttempts: 10, maxCostUsd: 10, maxInputTokens: 10000, maxOutputTokens: 10000 },
-    executePolicy: async (turn) => {
+    limits: {
+      maxPolicyAttempts: 10,
+      maxCostUsd: 10,
+      maxInputTokens: 10000,
+      maxOutputTokens: 10000,
+      maxRepairAttempts: 1,
+    },
+    executePolicy: async (turn, _signal, _activity, onDispatch) => {
       turns.push(turn);
       const last = turn.transcript.at(-1);
       const edit = last?.type === 'refinement' ? last.request : 'initial';
       if (turn.phase === 'repairing') {
+        onDispatch({ inputTokens: 50, outputTokens: 100, costUsd: 0.25 });
         await runtime.controller.cancel();
         return policyResult(turn, { type: 'ready', summary: 'late' });
       }
@@ -1663,9 +1735,9 @@ test('five refinements, canceled repair and private undo keep the reviewed layou
             target: 'active',
             connections: edit === 'step 1' ? [['prefix', 'output', 'text', 'name']] : [],
             nodes: !turn.draftRevision
-              ? [{ id: 'text', type: 'text', settings: { text: 'Hello {{name}}' } }]
+              ? [{ id: 'text', type: 'text', title: 'Greet by name', settings: { text: 'Hello {{name}}' } }]
               : edit === 'step 1'
-                ? [{ id: 'prefix', type: 'text' }]
+                ? [{ id: 'prefix', type: 'text', title: 'Salutation' }]
                 : [],
             updates:
               turn.draftRevision > 1
@@ -1709,9 +1781,12 @@ test('five refinements, canceled repair and private undo keep the reviewed layou
     turn.transcript.flatMap((t) => (t.type === 'refinement' ? [t.request] : [])),
     ['step 1', 'step 2', 'step 3', 'step 4', 'replacement'],
   );
-  assert.equal(turn.remainingBudget.costUsd, 3);
-  assert.equal(turn.remainingBudget.inputTokens, 10000 - 7 * 12);
-  assert.equal(turn.remainingBudget.outputTokens, 10000 - 7 * 8);
+  assert.equal(turn.remainingBudget.repairAttempts, 1, 'a canceled repair must not shorten the next user request');
+  assert.equal(turn.remainingBudget.costUsd, 2.75);
+  assert.equal(turn.remainingBudget.costUnknown, true);
+  assert.equal(turn.remainingBudget.inputTokens, 10000 - 7 * 12 - 50);
+  assert.equal(turn.remainingBudget.outputTokens, 10000 - 7 * 8 - 100);
+  assert.equal(controller.getTrace().usage.costUsd, 8, 'the pending call has no reported cost');
   await controller.apply({ previewId: canceled.previewId });
   await controller.undoLastEdit(canceled.previewId);
   assert.deepEqual(ready(), replacement);
@@ -1726,7 +1801,6 @@ test('design warnings reach preview without a second unsolicited model edit', as
   project.graphs[activeGraphId] = { metadata: { id: activeGraphId, name: 'Main' }, nodes: [], connections: [] };
   let calls = 0;
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId,
     authoringProject: project,
     registry,
     referencedProjects: {},
@@ -1744,10 +1818,10 @@ test('design warnings reach preview without a second unsolicited model edit', as
           {
             target: 'active',
             nodes: [
-              { type: 'number', id: 'left' },
-              { type: 'number', id: 'right' },
-              { type: 'compare', id: 'first' },
-              { type: 'compare', id: 'second' },
+              { type: 'number', id: 'left', title: 'left operand' },
+              { type: 'number', id: 'right', title: 'right operand' },
+              { type: 'compare', id: 'first', title: 'first comparison' },
+              { type: 'compare', id: 'second', title: 'second comparison' },
               { type: 'graphOutput', id: 'out', settings: { id: 'equal', dataType: 'boolean' } },
             ],
             connections: [

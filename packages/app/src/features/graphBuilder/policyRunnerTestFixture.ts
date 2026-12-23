@@ -14,6 +14,7 @@ import {
 } from '@valerypopoff/rivet2-core';
 import * as YAML from 'yaml';
 import { GRAPH_BUILDER_PROTOCOL_VERSION, type GraphBuilderDecision } from '../../domain/graphBuilder/index.js';
+import { GRAPH_BUILDER_POLICY_IDS } from './policyAssetContract.js';
 import { GRAPH_BUILDER_POLICY_MANIFEST, GRAPH_BUILDER_POLICY_VERSION } from './policyManifest.js';
 import { GRAPH_BUILDER_POLICY_SYSTEM_PROMPT } from './policyPrompt.js';
 import type { GraphBuilderPolicyExecutionResult, GraphBuilderPolicyTurn } from './sessionController.js';
@@ -141,44 +142,24 @@ export function createTestPolicyWorkspace(id = 'graph') {
  * should not read repository files.
  */
 export function createGraphBuilderPolicyTestProject(): Project {
-  const schema = GRAPH_BUILDER_POLICY_MANIFEST.variants.schema;
-  const text = GRAPH_BUILDER_POLICY_MANIFEST.variants.text;
-  const schemaGraph = {
+  const { graphId, policyTurnInputNodeId, llmNodeId, decisionOutputNodeId } = GRAPH_BUILDER_POLICY_MANIFEST.graph;
+  const { systemPrompt } = GRAPH_BUILDER_POLICY_IDS;
+  const graph = {
     metadata: {
-      id: schema.graphId as GraphId,
-      name: 'Policy Decision (Schema)',
-      description: 'Synthetic Graph Builder schema-policy test graph.',
-    },
-    nodes: [
-      createGraphInput(schema.policyTurnInputNodeId, 'policyTurn', 'string'),
-      createGraphInput(schema.responseSchemaInputNodeId!, 'responseSchema', 'object'),
-      createSystemPrompt('gbps-system-prompt'),
-      createLlmNode(schema.llmNodeId, 'json_schema'),
-      createGraphOutput(schema.decisionOutputNodeId, 'any'),
-    ],
-    connections: [
-      connection(schema.policyTurnInputNodeId, 'data', schema.llmNodeId, 'prompt'),
-      connection(schema.responseSchemaInputNodeId!, 'data', schema.llmNodeId, 'responseSchema'),
-      connection('gbps-system-prompt', 'output', schema.llmNodeId, 'systemPrompt'),
-      connection(schema.llmNodeId, 'response', schema.decisionOutputNodeId, 'value'),
-    ],
-  };
-  const textGraph = {
-    metadata: {
-      id: text.graphId as GraphId,
+      id: graphId as GraphId,
       name: 'Policy Decision (Text)',
       description: 'Synthetic Graph Builder text-policy test graph.',
     },
     nodes: [
-      createGraphInput(text.policyTurnInputNodeId, 'policyTurn', 'string'),
-      createSystemPrompt('gbpt-system-prompt'),
-      createLlmNode(text.llmNodeId, ''),
-      createGraphOutput(text.decisionOutputNodeId, 'string'),
+      createGraphInput(policyTurnInputNodeId),
+      createSystemPrompt(systemPrompt),
+      createLlmNode(llmNodeId),
+      createGraphOutput(decisionOutputNodeId),
     ],
     connections: [
-      connection(text.policyTurnInputNodeId, 'data', text.llmNodeId, 'prompt'),
-      connection('gbpt-system-prompt', 'output', text.llmNodeId, 'systemPrompt'),
-      connection(text.llmNodeId, 'response', text.decisionOutputNodeId, 'value'),
+      connection(policyTurnInputNodeId, 'data', llmNodeId, 'prompt'),
+      connection(systemPrompt, 'output', llmNodeId, 'systemPrompt'),
+      connection(llmNodeId, 'response', decisionOutputNodeId, 'value'),
     ],
   };
 
@@ -189,8 +170,7 @@ export function createGraphBuilderPolicyTestProject(): Project {
       description: 'In-memory fixture for policy runner tests.',
     },
     graphs: {
-      [schemaGraph.metadata.id]: schemaGraph,
-      [textGraph.metadata.id]: textGraph,
+      [graph.metadata.id]: graph,
     },
     plugins: [],
     references: [],
@@ -205,11 +185,11 @@ function withIdentity<T extends ChartNode>(node: T, id: string, title: string): 
   };
 }
 
-function createGraphInput(id: string, inputId: string, dataType: 'object' | 'string') {
-  const node = withIdentity(GraphInputNodeImpl.create(), id, inputId);
+function createGraphInput(id: string) {
+  const node = withIdentity(GraphInputNodeImpl.create(), id, 'policyTurn');
   node.data = {
-    id: inputId,
-    dataType,
+    id: 'policyTurn',
+    dataType: 'string',
     useDefaultValueInput: false,
   };
   return node;
@@ -224,7 +204,7 @@ function createSystemPrompt(id: string) {
   return textNode;
 }
 
-function createLlmNode(id: string, responseFormat: 'json_schema' | '') {
+function createLlmNode(id: string) {
   const node = withIdentity(LLMChatV2NodeImpl.create(), id, 'Policy Decision');
   node.data = {
     ...node.data,
@@ -235,10 +215,7 @@ function createLlmNode(id: string, responseFormat: 'json_schema' | '') {
     customProviderApiKeyEnvVarName: '',
     temperature: undefined,
     maxTokens: 32_768,
-    responseFormat,
-    responseSchemaName: responseFormat === 'json_schema' ? 'graph_builder_decision' : '',
-    responseSchemaDescription:
-      responseFormat === 'json_schema' ? 'One GraphBuilderDecision for the current policy turn.' : '',
+    responseFormat: '',
     useAsGraphPartialOutput: false,
     retryOnNon200: false,
     retryOnNon200RepeatTimes: 0,
@@ -248,11 +225,11 @@ function createLlmNode(id: string, responseFormat: 'json_schema' | '') {
   return node;
 }
 
-function createGraphOutput(id: string, dataType: 'any' | 'string') {
+function createGraphOutput(id: string) {
   const node = withIdentity(GraphOutputNodeImpl.create(), id, 'Decision');
   node.data = {
     id: 'decision',
-    dataType,
+    dataType: 'string',
   };
   return node;
 }

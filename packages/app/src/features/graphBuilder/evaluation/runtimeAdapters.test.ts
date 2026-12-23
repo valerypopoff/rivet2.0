@@ -22,6 +22,7 @@ test('Transactional evaluation rewards equivalent working graphs and rejects a s
           nodes[1]!.data = { text: trial === 3 ? '{{input}}?' : '{{input}}!' };
           if (trial === 2) {
             const suffix = seed.registry.createDynamic('text');
+            suffix.title = 'Exclamation mark';
             suffix.data = { text: '!' };
             suffix.visualData.y = 200;
             nodes.push(suffix);
@@ -88,6 +89,7 @@ test('structural tasks check the requested settings and preserve existing wiring
           editOrReady(turn, (graph) => {
             graph.nodes.find((node) => node.id === 'worker')!.isSplitRun = true;
             const loop = createGraphBuilderSyntheticNodeRegistry().createDynamic('loopUntil');
+            loop.title = 'Repeat until completion';
             Object.assign(loop.data!, { targetGraph: 'evaluation-helper-graph', maxIterations: trial === 2 ? 10 : 5 });
             graph.nodes.push(loop);
             if (trial === 3) graph.connections = graph.connections.filter((wire) => wire.inputId !== 'cycle');
@@ -205,7 +207,10 @@ test('the evaluation adapter rejects a stale identity at Apply', async () => {
           editOrReady(
             turn,
             (graph) => {
-              graph.nodes.push(createGraphBuilderSyntheticNodeRegistry().createDynamic('text'));
+              graph.nodes.push({
+                ...createGraphBuilderSyntheticNodeRegistry().createDynamic('text'),
+                title: 'Greeting',
+              });
             },
             'apply-patch',
           ),

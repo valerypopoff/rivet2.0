@@ -74,6 +74,15 @@ function projectDelta(graphDelta: GraphDraftDelta = delta()): GraphBuilderProjec
 
 class FakeKernel {
   private draft = emptyProject();
+  access() {
+    return 'editable' as const;
+  }
+  compose(): never {
+    assert.fail('Unexpected composition');
+  }
+  editHelpers(): never {
+    assert.fail('Unexpected helper edit');
+  }
   private revision = 0;
 
   checkpoint() {
@@ -173,6 +182,10 @@ class FakeKernel {
 
   getDraft() {
     return structuredClone(this.draft);
+  }
+
+  getEditNotice() {
+    return '';
   }
 
   getLastEditGraphs() {
@@ -358,7 +371,7 @@ test('document replacement requires complete current-document coverage visible t
   assert.deepEqual(kernel.replacedDocuments, [{ path, contents: createReplacementDecision().content }]);
 });
 
-test('a failed refinement preserves earlier reads of an unchanged sibling across compaction', async () => {
+test('compacted reads cannot authorize replacing a sibling after a failed refinement', async () => {
   const kernel = new FakeKernel();
   const workspace = createTestPolicyWorkspace();
   const path = 'graphs/helper.yaml';
@@ -375,7 +388,7 @@ test('a failed refinement preserves earlier reads of an unchanged sibling across
   let calls = 0;
   const { controller } = createController({
     kernel,
-    limits: { maxTranscriptBytes: 5_000, maxPolicyAttempts: 5 },
+    limits: { maxTranscriptBytes: 5_000, maxPolicyAttempts: 6 },
     buildWorkspaceContext: () => workspace,
     executePolicy: async (turn) => {
       calls++;
@@ -389,6 +402,10 @@ test('a failed refinement preserves earlier reads of an unchanged sibling across
         return policyResult(turn, { ...createPatchDecision(), complete: true });
       }
       if (calls === 4) throw new Error('Offline');
+      if (calls === 6) {
+        assert.equal(turn.diagnostics[0]?.ruleId, 'replacement-requires-complete-document');
+        return policyResult(turn, { type: 'no-change', summary: 'Keep the original preview.' });
+      }
       return policyResult(turn, {
         type: 'replace-document',
         path,
@@ -424,8 +441,9 @@ test('a failed refinement preserves earlier reads of an unchanged sibling across
   await controller.refine('Update the helper read earlier');
   const reviewed = controller.getState();
   assert.equal(reviewed.status, 'ready-for-preview');
-  assert.equal(reviewed.preview.draftRevision, 2);
-  assert.deepEqual(kernel.replacedDocuments, [{ path, contents: 'updated helper' }]);
+  assert.equal(calls, 6);
+  assert.equal(reviewed.preview.draftRevision, 1);
+  assert.deepEqual(kernel.replacedDocuments, []);
 });
 
 test('a stale document replacement is rejected with diagnostics and repaired on a later turn', async () => {
@@ -645,6 +663,36 @@ test('context reads run in parallel and are returned to the next policy turn in 
   assert.equal(controller.getState().status, 'ready-for-preview');
 });
 
+test('a failed context read leaves an independent pending read usable', async () => {
+  const turns: GraphBuilderPolicyTurn[] = [];
+  const { controller } = createController({
+    executePolicy: async (turn) => {
+      turns.push(turn);
+      return policyResult(
+        turn,
+        turns.length === 1
+          ? {
+              type: 'request-context',
+              requests: [{ type: 'get-diagnostics' }, { type: 'list-project-resources', kinds: ['graph'], limit: 1 }],
+            }
+          : createPatchOrReadyDecision(turn),
+      );
+    },
+    read: async (_request, context) => {
+      if (!context.requestIndex) throw new Error('Reader unavailable');
+      await setImmediate();
+      context.abortSignal.throwIfAborted();
+      return readResult(context, { count: 1 });
+    },
+  });
+  await controller.start();
+  assert.equal(controller.getState().status, 'ready-for-preview');
+  assert.deepEqual(
+    turns[1]!.contextResults.map((r) => r.status),
+    ['failed', 'ok'],
+  );
+});
+
 test('aggregate read results are bounded before the next policy turn instead of exhausting the session', async () => {
   const largePayload = Array.from({ length: 10 }, (_, index) => `${index}:${'x'.repeat(16_000)}`);
   let policyCalls = 0;
@@ -799,7 +847,8 @@ for (const stop of ['cancel', 'inactivity', 'hard deadline']) {
     });
 
     const session = controller.start();
-    const [turn, signal, heartbeat] = await pending.promise;
+    const [turn, signal, heartbeat, onDispatch] = await pending.promise;
+    onDispatch({ inputTokens: 500, outputTokens: 1000, costUsd: 0.02 });
     assert.equal(signal.aborted, false);
     if (stop === 'cancel') {
       await controller.cancel();
@@ -828,8 +877,29 @@ for (const stop of ['cancel', 'inactivity', 'hard deadline']) {
     assert.equal(metrics[0]?.outcome, outcome);
     assert.equal(metrics[0]?.inputTokens, undefined);
     assert.equal(metrics[0]?.usageCompleteness, 'unavailable');
+    const attempt = controller.getTrace().attempts[0]!;
+    assert.equal(attempt.error, 'aborted');
+    assert.equal(attempt.usage.reservation?.costUsd, 0.02);
+    assert.equal(attempt.usage.costUsd, undefined);
   });
 }
+
+test('canceling from a state observer stops before dispatch and consumes no attempt', async () => {
+  let dispatched = false;
+  const { controller } = createController({
+    executePolicy: async (turn) => {
+      dispatched = true;
+      return policyResult(turn, createPatchDecision());
+    },
+  });
+  controller.subscribe(({ status }) => {
+    if (status === 'gathering-context') void controller.cancel();
+  });
+  await controller.start();
+  assert.equal(controller.getState().status, 'canceled');
+  assert.equal(dispatched, false);
+  assert.equal(controller.getTrace().attempts.length, 0);
+});
 
 test('an adapter promise is observed when cancellation happens before the wait is attached', async () => {
   const { controller } = createController({
@@ -1015,6 +1085,40 @@ test('failed provider usage is counted and takes budget precedence over the prov
   ]);
 });
 
+test('partial accounting reserves the remaining allowance without reporting it as measured spend', async () => {
+  const budgets: GraphBuilderPolicyTurn['remainingBudget'][] = [];
+  const { controller } = createController({
+    limits: { maxInputTokens: 200, maxOutputTokens: 100, maxCostUsd: 1 },
+    executePolicy: async (turn, _signal, _heartbeat, onDispatch) => {
+      budgets.push(turn.remainingBudget);
+      // A partial provider response need not repeat the allowance from dispatch.
+      onDispatch({
+        inputTokens: 100,
+        outputTokens: Math.min(60, turn.remainingBudget.outputTokens),
+        costUsd: Math.min(0.75, turn.remainingBudget.costUsd),
+      });
+      return {
+        ...policyResult(turn, createPatchOrReadyDecision(turn)),
+        usage: { completeness: 'partial', inputTokens: 10 },
+      };
+    },
+  });
+  await controller.start();
+  assert.equal(budgets[1]!.inputTokens, 190);
+  assert.equal(budgets[1]!.outputTokens, 40);
+  assert.equal(budgets[1]!.costUsd, 0.25);
+  assert.equal(budgets[1]!.costUnknown, true);
+  const trace = controller.getTrace();
+  assert.equal(trace.usage.costUsd, undefined);
+  assert.equal(trace.usage.inputTokens, 20);
+  assert.equal(trace.usage.completeness, 'partial');
+  assert.deepEqual(
+    trace.attempts.map((t) => t.decision),
+    ['apply-patch', 'ready'],
+  );
+  assert.doesNotMatch(JSON.stringify(trace), /graphs\/graph.yaml|Create a text node/);
+  assert.equal(controller.getState().status, 'ready-for-preview');
+});
 test('a zero usage budget prevents the first provider request', async () => {
   let policyCalls = 0;
   const { controller } = createController({
@@ -1423,6 +1527,37 @@ test('a new payload for the same read is progress', async () => {
   await controller.start();
   assert.equal(controller.getState().status, 'ready-for-preview');
   assert.equal(reads, 3);
+});
+
+test('a repeated-read warning can displace a large result without exhausting the session', async () => {
+  async function run(maxPolicyTurnBytes: number) {
+    const turns: GraphBuilderPolicyTurn[] = [];
+    const { controller } = createController({
+      limits: { maxPolicyTurnBytes, maxTranscriptBytes: 1500 },
+      read: async (_request, context) => readResult(context, { content: '界'.repeat(4000) }),
+      executePolicy: async (turn) => {
+        turns.push(turn);
+        return policyResult(
+          turn,
+          turns.length < 3
+            ? { type: 'request-context', requests: [{ type: 'get-diagnostics' }] }
+            : createPatchOrReadyDecision(turn),
+        );
+      },
+    });
+    await controller.start();
+    assert.equal(controller.getState().status, 'ready-for-preview');
+    return turns[2]!;
+  }
+
+  const full = await run(32000);
+  assert.equal(full.contextResults[0]?.status, 'ok');
+  // Leave room for the result or the new warning, but not both.
+  const limit = Buffer.byteLength(JSON.stringify(full)) - 100;
+  const constrained = await run(limit);
+  assert.ok(Buffer.byteLength(JSON.stringify(constrained)) <= limit);
+  assert.equal(constrained.contextResults[0]?.status, 'failed');
+  assert.ok(constrained.diagnostics.some((d) => d.ruleId === 'repeated-read'));
 });
 
 test('transcript compaction keeps a digest identity for every earlier decision and read', async () => {

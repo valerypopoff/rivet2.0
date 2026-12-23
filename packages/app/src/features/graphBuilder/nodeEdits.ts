@@ -1,23 +1,27 @@
 import {
   NODE_PREFAB_INSTANCE_TYPE,
   getCodeOutputFields,
+  getNodePrefabDisplayName,
+  getNodePrefabInstancePrefabId,
   hasValidStoredOrderedPortIds,
   prepareCodeOutputEdit,
   type ChartNode,
   type CodeNewNode,
   type NodeConnection,
   type NodeGraph,
-  type NodeRegistration,
   type PortId,
+  type Project,
   type StringListPortBinding,
 } from '@valerypopoff/rivet2-core';
 import deepEqual from 'fast-deep-equal';
+import { GRAPH_BUILDER_LIMITS } from '../../domain/graphBuilder/index.js';
 import {
   createEditableStringListRows,
   prepareStringListPortBindingEdit,
   reconcileEditableStringListRows,
   type EditableStringListRow,
 } from '../../domain/graphEditing/stringListPortBinding.js';
+import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
 import { generatedBuiltInHelp } from '../../graphBuilderAssets.js';
 
 const outputMetadata = [
@@ -176,13 +180,18 @@ export function prepareGraphBuilderListEdits(
   return connections;
 }
 
-function newNodeTitle(node: ChartNode, displayType: string): string {
+function newNodeTitle(node: ChartNode, catalog: GraphBuilderAuthoringCatalogSnapshot): string {
+  const { displayType, defaultTitle } = catalog.getTitleDefaults(node.type);
   let name = node.title.trim();
-  // Accept a bare purpose or a title copied from a template or earlier draft.
   const types = [displayType.toLowerCase(), node.type.toLowerCase()];
-  const prefix = types.find((type) => name.toLowerCase().startsWith(type + ' - '));
-  if (prefix) name = name.slice(prefix.length + 3).trim();
-  else if (types.includes(name.toLowerCase())) name = '';
+  // Normalize repeated display/runtime prefixes once, including mixed-case ones.
+  let lower = name.toLowerCase();
+  let prefix: string | undefined;
+  while ((prefix = types.find((type) => lower.startsWith(type + ' - ')))) {
+    name = name.slice(prefix.length + 3).trimStart();
+    lower = lower.slice(prefix.length + 3).trimStart();
+  }
+  if (lower === defaultTitle?.toLowerCase() || types.some((type) => lower === type || lower === type + ' -')) name = '';
 
   if (!name && (node.type === 'graphInput' || node.type === 'graphOutput')) {
     const port = (node.data as { id?: unknown } | undefined)?.id;
@@ -192,19 +201,39 @@ function newNodeTitle(node: ChartNode, displayType: string): string {
 }
 
 /** Normalize only the private candidate. Scope and validation see all resulting wire changes. */
-export function prepareGraphBuilderNodeEdits(
+export function prepareGraphBuilderNodeTitles(
   previous: NodeGraph,
   candidate: NodeGraph,
-  registry: Pick<NodeRegistration, 'getDynamicDisplayName'>,
+  original: Project,
+  catalog: GraphBuilderAuthoringCatalogSnapshot,
 ): void {
+  const id = previous.metadata?.id;
+  const originalNodes = id ? original.graphs[id]?.nodes ?? [] : previous.nodes;
+  const originalIds = new Set(originalNodes.map((n) => n.id));
+  const titles = new Map(previous.nodes.map((node) => [node.id, node.title]));
+  for (const node of candidate.nodes) {
+    // Preserve existing labels, including legacy ones, unless edited.
+    if (titles.get(node.id) === node.title) continue;
+    if (node.type === NODE_PREFAB_INSTANCE_TYPE) {
+      if (titles.has(node.id)) throw new Error(`Library node "${node.id}" inherits its title. Omit the rename.`);
+      node.title = getNodePrefabDisplayName(original, getNodePrefabInstancePrefabId(node));
+      continue;
+    }
+    if (node.title.trim() && !originalIds.has(node.id)) node.title = newNodeTitle(node, catalog);
+    const max = GRAPH_BUILDER_LIMITS.maxNodeTitleLength;
+    if (!node.title.trim() || node.title.length > max)
+      throw new Error(
+        `Node "${node.id}" needs a nonempty title of at most ${max} characters including the type prefix.`,
+      );
+  }
+}
+
+export function prepareGraphBuilderPortEdits(previous: NodeGraph, candidate: NodeGraph): void {
   const byId = new Map(previous.nodes.map((node) => [node.id, node]));
   for (const node of candidate.nodes) {
+    if (node.type !== 'codeNew' && !bindings.has(node.type)) continue;
     const old = byId.get(node.id);
     const before = old?.type === node.type ? old : undefined;
-    if (!old && node.type !== NODE_PREFAB_INSTANCE_TYPE) {
-      node.title = newNodeTitle(node, registry.getDynamicDisplayName(node.type));
-    }
-    if (node.type !== 'codeNew' && !bindings.has(node.type)) continue;
     const reconcile = (prior: ChartNode | undefined, next: ChartNode, wires: NodeConnection[]) => {
       if (prior && deepEqual(prior.data, next.data)) return wires;
       if (next.type !== 'codeNew') return prepareGraphBuilderListEdits(prior, next, wires);

@@ -2,7 +2,7 @@ import { css } from '@emotion/react';
 import { useAtomValue } from 'jotai';
 import { useMemo, useState } from 'react';
 import {
-  bindEvaluationCases,
+  evaluationCaseGroups,
   snapshotEvaluationExamples,
   type GraphBuilderCase,
 } from '../features/graphBuilder/evaluationCases.js';
@@ -10,6 +10,7 @@ import { MAX_EXAMPLES, type GraphBuilderExampleResult } from '../features/graphB
 import type { GraphBuilderExampleCheck } from '../features/graphBuilder/exampleVerification.js';
 import type { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { evaluationLibraryLoadState, evaluationLibraryState } from '../state/evaluations.js';
+import { projectState } from '../state/savedGraphs.js';
 import { graphState } from '../state/graph.js';
 
 type CaseSelection = Pick<ReturnType<typeof useAiGraphBuilder>, 'selectedCases' | 'setSelectedCases'>;
@@ -47,15 +48,15 @@ const caseStyles = css`
 
 export function GraphBuilderCasePicker({ selectedCases, setSelectedCases }: CaseSelection) {
   const graph = useAtomValue(graphState);
+  const project = useAtomValue(projectState);
   const library = useAtomValue(evaluationLibraryState);
   const loading = useAtomValue(evaluationLibraryLoadState);
   const [tooLarge, setTooLarge] = useState(false);
   const groups = useMemo(() => {
-    const datasets = new Map(library.datasets.map((d) => [d.id, d]));
-    return library.data.suites
-      .filter((suite) => suite.targetGraphId === graph.metadata?.id)
-      .map((suite) => ({ suite, ...bindEvaluationCases(graph, suite, datasets.get(suite.datasetId)) }));
-  }, [graph, library]);
+    const active = graph.metadata?.id;
+    if (!active) return [];
+    return evaluationCaseGroups({ ...project, graphs: { ...project.graphs, [active]: graph } }, active, library);
+  }, [graph, project, library]);
 
   function toggle(row: GraphBuilderCase, include: boolean) {
     const next = include ? [...selectedCases, row] : selectedCases.filter((c) => c.key !== row.key);
@@ -73,7 +74,7 @@ export function GraphBuilderCasePicker({ selectedCases, setSelectedCases }: Case
         <strong>
           Behavior checks · {selectedCases.length} of {MAX_EXAMPLES} selected
         </strong>
-        Choose saved Evaluation cases for this workflow before generating. Rivet compares the original and draft
+        Choose saved cases for this workflow, its helpers or related callers. Rivet compares the original and draft
         locally, using only supported built-in nodes. Without cases, only static checks run.
         <div className="note">
           Case data stays local. Rivet can tell the model which case number, port or node failed.
@@ -93,9 +94,12 @@ export function GraphBuilderCasePicker({ selectedCases, setSelectedCases }: Case
           No saved suites for this workflow. In Evaluations, bind all inputs and add an exact output expectation.
         </div>
       ) : (
-        groups.map(({ suite, cases, notes, protectedOutputs }) => (
+        groups.map(({ suite, workflow, cases, notes, protectedOutputs }) => (
           <div key={suite.id}>
-            <strong>{suite.name}</strong>
+            <strong>
+              {workflow && workflow + ' · '}
+              {suite.name}
+            </strong>
             {cases[0] && (
               <div className="note">
                 Check {Object.keys(cases[0].example.outputs).join(', ')} against expected values.
@@ -180,29 +184,38 @@ export function GraphBuilderBehaviorChecks({
             <span>Original</span>
             <span>Draft</span>
           </div>
-          {check.comparisons.map(({ original, draft, changedOutputs, protectedUnavailable }, i) => (
-            <div className="case-result" key={i}>
-              <span>
-                {i + 1}. {selectedCases[i]?.suite} · {selectedCases[i]?.name}
-              </span>
-              {resultLabel(original)}
-              {protectedUnavailable && draft === 'passed' ? (
-                <span className="unknown">Unverified · Original output unavailable</span>
-              ) : (
-                resultLabel(draft)
-              )}
-              <span className="note">
-                {changedOutputs === undefined
-                  ? 'Output comparison unavailable.'
-                  : changedOutputs.length
-                    ? 'Changed outputs · ' + changedOutputs.join(', ')
-                    : 'Outputs unchanged.'}
-                {protectedUnavailable && ' A protected output could not be verified against the original.'}
-              </span>
-            </div>
-          ))}
+          {check.comparisons.map(
+            ({ original, draft, changedOutputs, protectedUnavailable, originalReason, draftReason }, i) => (
+              <div className="case-result" key={i}>
+                <span>
+                  {i + 1}. {selectedCases[i]?.workflow && selectedCases[i]!.workflow + ' · '}
+                  {selectedCases[i]?.suite} · {selectedCases[i]?.name}
+                </span>
+                {originalReason && original === 'passed' ? 'Partial · Checked outputs passed' : resultLabel(original)}
+                {draftReason && draft === 'passed' ? (
+                  <span className="unknown">Partial · Checked outputs passed</span>
+                ) : protectedUnavailable && draft === 'passed' ? (
+                  <span className="unknown">Unverified · Original output unavailable</span>
+                ) : (
+                  resultLabel(draft)
+                )}
+                <span className="note">
+                  {changedOutputs === undefined
+                    ? 'Output comparison unavailable.'
+                    : changedOutputs.length
+                      ? 'Changed outputs · ' + changedOutputs.join(', ')
+                      : originalReason || draftReason
+                        ? 'No differences in compared outputs.'
+                        : 'Outputs unchanged.'}
+                  {originalReason && <div>Original · {originalReason}</div>}
+                  {draftReason && <div>Draft · {draftReason}</div>}
+                  {protectedUnavailable && ' A protected output could not be compared.'}
+                </span>
+              </div>
+            ),
+          )}
           <div className="note">
-            These results cover only the active workflow and selected cases. Other inputs and callers remain unverified.
+            These results cover only the selected cases. Other inputs and callers remain unverified.
           </div>
         </>
       )}

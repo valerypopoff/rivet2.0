@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createBuiltInRegistry, type NodeGraph, type NodeId, type PortId } from '@valerypopoff/rivet2-core';
+import {
+  createBuiltInRegistry,
+  type GraphId,
+  type NodeGraph,
+  type NodeId,
+  type PortId,
+} from '@valerypopoff/rivet2-core';
 import type { EvaluationSuite, EvaluationDataset } from '@valerypopoff/rivet2-evaluations';
 import { parseGraphDiagnostic } from './graphBuilderDomain.js';
 import { checkedGraphBuilderEditingFixtures } from './evaluation/assets.js';
 import { referenceEdit } from './evaluation/editingReplay.js';
 import { materializeGraphBuilderEvaluationFixture } from './evaluation/syntheticProjects.js';
-import { bindEvaluationCases, snapshotEvaluationExamples } from './evaluationCases.js';
+import { createEmptyEvaluationLibrary } from '@valerypopoff/rivet2-evaluations';
+import {
+  bindEvaluationCases,
+  evaluationCaseGroups,
+  captureEvaluationCases,
+  relatedCaseGraphs,
+  snapshotEvaluationExamples,
+} from './evaluationCases.js';
 import { createEvaluationVerifier } from './exampleVerification.js';
 
 function shipping() {
@@ -96,6 +109,60 @@ test('only enabled cases with explicit typed bindings and whole-output expectati
   assert.equal(snapshotEvaluationExamples(Array(9).fill(available.cases[0]!.example)), undefined);
 });
 
+test('Generate checks the live selection in click order and freezes it for the session', () => {
+  const { project, id, suite, dataset } = shipping();
+  const library = createEmptyEvaluationLibrary();
+  library.data.suites.push(suite);
+  library.datasets.push(dataset);
+  const rows = evaluationCaseGroups(project, id, library)[0]!.cases;
+  const selected = [rows[3]!, rows[1]!];
+  const capture = () => captureEvaluationCases(project, id, library, selected);
+  const captured = capture()!;
+  assert.deepEqual(
+    captured.map((row) => [row.graphId, row.inputs.amount!.value]),
+    [
+      [id, 60],
+      [id, 49],
+    ],
+  );
+  dataset.cases[1]!.enabled = false;
+  assert.equal(capture(), undefined);
+  dataset.cases[1]!.enabled = true;
+  dataset.cases[3]!.values.expected = true;
+  assert.equal(capture(), undefined);
+  assert.equal(captured[0]!.outputs.free!.value, false);
+});
+
+test('a shared helper edit checks selected callers in selection order without expanding scope', async () => {
+  const fixture = checkedGraphBuilderEditingFixtures.fixtures.find((f) => f.id === 'edit-shared')!;
+  const { project, activeGraphId } = materializeGraphBuilderEvaluationFixture(fixture);
+  assert.deepEqual([...relatedCaseGraphs(project, 'main' as GraphId)].sort(), [
+    'checkout',
+    'helper',
+    'main',
+    'private',
+  ]);
+  const draft = structuredClone(project);
+  referenceEdit(fixture.id, draft.graphs[activeGraphId]!, 0);
+  const rows = ['main', 'checkout', 'main'].map((id, i) => ({
+    graphId: id as GraphId,
+    inputs: { amount: { type: 'number' as const, value: 65 } },
+    outputs: { free: { type: 'boolean' as const, value: i === 1 } },
+  }));
+  const check = await createEvaluationVerifier(
+    project.graphs,
+    activeGraphId,
+    rows,
+  )(draft, new AbortController().signal);
+  assert.equal(check.status, 'failed');
+  assert.deepEqual(
+    check.comparisons!.map((r) => r.draft),
+    ['passed', 'output-mismatch', 'passed'],
+  );
+  assert.equal(check.diagnostics[0]!.graphId, 'checkout');
+  assert.match(check.diagnostics[0]!.message, /Example 2/);
+});
+
 test('selected cases allow the 50 to 75 change, preserve premium behavior and catch an unrelated output regression', async () => {
   const { project, original, id, draft, candidate, suite, dataset } = shipping();
   const rows = bindEvaluationCases(original, suite, dataset).cases;
@@ -165,7 +232,7 @@ test('opening a previously excluded protected branch is a regression', async () 
   assert.match(change.diagnostics[0]!.message, /Preserve.*audit/);
 });
 
-test('each version is preflighted in full, and neither missing evidence nor new ports can earn a pass', async (t) => {
+test('partial checks catch wrong values without executing independent HTTP branches or earning a full pass', async (t) => {
   const { original, project, draft, candidate, id, suite, dataset } = shipping();
   const row = bindEvaluationCases(original, suite, dataset).cases[0]!;
   const registry = createBuiltInRegistry();
@@ -174,6 +241,7 @@ test('each version is preflighted in full, and neither missing evidence nor new 
   });
   const signal = new AbortController().signal;
   const verify = createEvaluationVerifier(project.graphs, id, [row.example]);
+  const failures = new Set<string>();
   for (const type of ['graphInput', 'graphOutput']) {
     const node = registry.createDynamic(type);
     node.data = { id: 'extra', dataType: 'number' };
@@ -181,26 +249,44 @@ test('each version is preflighted in full, and neither missing evidence nor new 
     const result = await verify(draft, signal);
     assert.equal(result.status, 'failed');
     assert.equal(result.comparisons?.[0]?.draft, 'boundary-mismatch');
+    failures.add(result.diagnostics[0]!.diagnosticKey);
     candidate.nodes.pop();
   }
+  assert.equal(failures.size, 2, 'fixing the input and then the output must count as progress');
   function addUnsafe(graph: NodeGraph) {
     const http = registry.createDynamic('httpCall');
     http.data = { url: 'https://no-fetch.invalid', method: 'GET' };
     graph.nodes.push(http);
   }
-  addUnsafe(original);
-  const compare = createEvaluationVerifier(project.graphs, id, [row.example]);
-  const missing = await compare(draft, signal);
+  const comment = registry.createDynamic('comment');
+  for (let i = 0; i < 97; i++) candidate.nodes.push({ ...comment, id: ('comment-' + i) as NodeId });
+  assert.equal((await verify(draft, signal)).status, 'passed');
+  addUnsafe(candidate);
+  const partial = await verify(draft, signal);
+  assert.equal(partial.status, 'unsupported');
+  assert.equal(partial.comparisons?.[0]?.draft, 'passed');
+  assert.match(partial.comparisons![0]!.draftReason!, /httpCall/);
+  const incorrect = {
+    ...row.example,
+    outputs: { free: { type: 'boolean' as const, value: !row.example.outputs.free!.value } },
+  };
+  // Once the HTTP node feeds the selected branch the component is no longer isolated.
+  const http = candidate.nodes.at(-1)!;
+  const audit = candidate.connections.find((w) => w.inputNodeId === 'audit')!;
+  audit.outputNodeId = http.id;
+  const mixed = await createEvaluationVerifier(project.graphs, id, [
+    { ...row.example, outputs: { audit: row.example.inputs.amount! } },
+    incorrect,
+    row.example,
+  ])(draft, signal);
+  assert.equal(mixed.status, 'failed');
+  assert.deepEqual(
+    mixed.comparisons?.map((c) => c.draft),
+    ['unsupported-graph', 'output-mismatch', 'passed'],
+  );
+  assert.match(mixed.diagnostics[0]!.message, /Example 2/);
+  const missing = await createEvaluationVerifier(draft.graphs, id, [row.example])(project, signal);
   assert.equal(missing.status, 'unsupported');
   assert.equal(missing.comparisons?.[0]?.protectedUnavailable, true);
-  const allBound = { ...row.example, outputs: { ...row.example.outputs, audit: row.example.inputs.amount! } };
-  const safe = await createEvaluationVerifier(project.graphs, id, [allBound])(draft, signal);
-  assert.equal(safe.status, 'passed');
-  assert.equal(safe.comparisons?.[0]?.original, 'unsupported-graph');
-  addUnsafe(candidate);
-  const unsafe = await verify(draft, signal);
-  assert.equal(unsafe.status, 'unsupported');
-  assert.equal(unsafe.comparisons?.[0]?.original, 'passed');
-  assert.equal(unsafe.comparisons?.[0]?.draft, 'unsupported-graph');
   assert.equal(fetch.mock.callCount(), 0);
 });

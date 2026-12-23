@@ -3,7 +3,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v4.json' with { type: 'json' };
+import developmentFixtures from '../../packages/app/src/features/graphBuilder/evaluation/fixtures/development-fixtures.v5.json' with { type: 'json' };
 import {
   defaultGraphBuilderEvaluationFixtureDirectory,
   hashEvaluationAsset,
@@ -35,7 +35,7 @@ test('freshness detects drift and refreshes the manifest without reverting the e
   const fixtureDirectory = path.join(temporaryRoot, 'fixtures');
   try {
     await cp(defaultGraphBuilderEvaluationFixtureDirectory, fixtureDirectory, { recursive: true });
-    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v4.json');
+    const fixturePath = path.join(fixtureDirectory, 'development-fixtures.v5.json');
     const fixtureSource = structuredClone(developmentFixtures);
     fixtureSource.fixtures[0].request = `${fixtureSource.fixtures[0].request} Intentional drift.`;
     const edited = `${JSON.stringify(fixtureSource, null, 2)}\n`;

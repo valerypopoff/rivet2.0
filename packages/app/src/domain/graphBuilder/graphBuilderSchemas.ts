@@ -68,15 +68,31 @@ export function getGraphBuilderDecisionRepair(error: unknown): Pick<GraphDiagnos
     const types = read ? GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES : GRAPH_BUILDER_TRANSACTIONAL_DECISION_TYPES;
     return invalid(`Choose one ${location}.type from ${Object.values(types).join(', ')}.`);
   }
-  if (issue.code === 'unrecognized_keys') return invalid(`Remove unlisted fields from ${location}.`);
+  if (issue.code === 'unrecognized_keys' && root !== 'graphs')
+    return invalid(`Remove unlisted fields from ${location}.`);
   const schema = read ? graphBuilderReadRequestSchema : graphBuilderDecisionSchema;
   if (typeof field !== 'string' || !schema.options.some((option) => Object.hasOwn(option.shape, field))) {
     if (read && issue.code === 'custom') return invalid(`Remove the duplicate request at ${location}.`);
     return invalid(`Check ${location} against its required fields and types.`);
   }
-  const name = location + '.' + field;
+  let name = location + '.' + field;
+  if (root === 'graphs' && typeof index === 'number') {
+    name += `[${index}]`;
+    if (typeof key === 'string' && Object.hasOwn(composeGraph.shape, key)) {
+      name += '.' + key;
+      const [, , , item, property] = issue.path;
+      if (typeof item === 'number') {
+        name += `[${item}]`;
+        const record = key === 'updates' ? composeUpdate : key === 'nodes' ? composeNode : undefined;
+        if (record && typeof property === 'string' && Object.hasOwn(record.shape, property)) name += '.' + property;
+      }
+    }
+    if (issue.code === 'unrecognized_keys') return invalid(`Remove unlisted fields from ${name}.`);
+  }
   if (issue.code === 'too_big')
-    return invalid(`Reduce ${name} to at most ${issue.maximum}. Split larger batches across turns.`);
+    return invalid(
+      `Reduce ${name} to at most ${issue.maximum}.${issue.origin === 'array' ? ' Split larger batches across turns.' : ''}`,
+    );
   if (issue.code === 'too_small') return invalid(`Provide at least ${issue.minimum} for ${name}.`);
   if (issue.code === 'invalid_type') return invalid(`Supply ${name} as ${issue.expected}.`);
   if (field === 'authoringChoiceIds' || field === 'authoringSettings')
@@ -304,7 +320,7 @@ const composeNode = z.strictObject({
 });
 const composeUpdate = z.strictObject({
   id: boundedIdentifierSchema,
-  title: z.string().max(256).optional(),
+  title: z.string().max(GRAPH_BUILDER_LIMITS.maxStringLength).optional(),
   settings: portableJsonObjectSchema.optional(),
   disabled: z.boolean().optional(),
   isConditional: z.boolean().optional(),
@@ -344,6 +360,15 @@ const repairCompositionSchema = z.strictObject({
   target: boundedIdentifierSchema,
   replacement: z.union([
     composeNode,
+    z.strictObject({
+      nodeId: boundedIdentifierSchema,
+      settingIndex: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(GRAPH_BUILDER_LIMITS.maxDictionaryEntries - 1),
+      value: portableJsonValueSchema.optional(),
+    }),
     z.strictObject({
       index: z
         .number()
@@ -515,7 +540,7 @@ export type GraphBuilderConnectionDescriptor = z.infer<typeof graphBuilderConnec
 const graphBuilderNodeDeltaSchema = z.strictObject({
   nodeId: boundedIdentifierSchema,
   type: boundedIdentifierSchema,
-  title: z.string().max(GRAPH_BUILDER_LIMITS.maxDeltaNodeTitleLength),
+  title: z.string().max(GRAPH_BUILDER_LIMITS.maxNodeTitleLength),
 });
 
 const graphBuilderUpdatedNodeDeltaSchema = graphBuilderNodeDeltaSchema.extend({

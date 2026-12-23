@@ -131,7 +131,7 @@ export function scoreGraphBuilderEvaluationObservation(
     passedAllStructuralExpectations &&
     passedAllRequiredGates &&
     observation.changesMatched &&
-    (!fixture.scope ||
+    (!(fixture.scope || fixture.conversation?.[0]?.action === 'reopen') ||
       (observation.reopened === true && !observation.diagnostics.some((d) => d.severity === 'error'))) &&
     observation.answerMatched &&
     observation.exampleResults.length === examplesRequired;

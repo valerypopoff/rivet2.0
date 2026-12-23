@@ -75,9 +75,9 @@ function describeNode(node: ChartNode) {
     nodeId: node.id,
     type: node.type,
     title:
-      node.title.length <= GRAPH_BUILDER_LIMITS.maxDeltaNodeTitleLength
+      node.title.length <= GRAPH_BUILDER_LIMITS.maxNodeTitleLength
         ? node.title
-        : `${node.title.slice(0, GRAPH_BUILDER_LIMITS.maxDeltaNodeTitleLength - 1)}…`,
+        : `${node.title.slice(0, GRAPH_BUILDER_LIMITS.maxNodeTitleLength - 1)}…`,
   };
 }
 

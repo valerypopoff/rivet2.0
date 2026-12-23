@@ -1,5 +1,11 @@
-import type { GraphId, NodeId } from '@valerypopoff/rivet2-core';
-import { cloneDeep } from 'lodash-es';
+import {
+  deserializeProject,
+  serializeProject,
+  type NodeGraph,
+  type GraphId,
+  type NodeId,
+} from '@valerypopoff/rivet2-core';
+import { cloneDeep, isEqual } from 'lodash-es';
 import {
   GRAPH_BUILDER_PROTOCOL_VERSION,
   canonicalGraphBuilderAuthoringStringify,
@@ -28,6 +34,7 @@ import type {
   GraphBuilderEvaluationAuditSurface,
 } from './harness.js';
 import type { GraphBuilderEditScope } from '../editScope.js';
+import type { GraphBuilderPolicyReservation } from '../policyUsage.js';
 import type { GraphBuilderProviderAttempt } from './contracts.js';
 
 export type GraphBuilderEvaluationPolicyExecutor = (
@@ -37,6 +44,7 @@ export type GraphBuilderEvaluationPolicyExecutor = (
     trial: number;
     abortSignal: AbortSignal;
     reportActivity: () => void;
+    onDispatch: (reservation: GraphBuilderPolicyReservation) => void;
   }>,
 ) => Promise<GraphBuilderPolicyExecutionResult>;
 
@@ -66,69 +74,78 @@ export function createGraphBuilderEvaluationAdapter(
     const trialCollector = createTrialCollector(options.createTrialCollector, input, usedCollectors);
     const policyInputs: GraphBuilderEvaluationAuditSurface[] = [];
     const refinementResults: GraphBuilderExampleResult[] = [];
-    const base = createEvaluationBaseIdentity(input);
     const inspection = { reads: 0, bytes: 0 };
-    let current = base;
     let cancellationRequested = false;
     let result: GraphBuilderEvaluationAdapterResult;
+    const { materialization } = input;
+    const initial = materialization.project;
+    const reopen = input.fixture.conversation?.[0]?.action === 'reopen';
+    let saved: NodeGraph | undefined;
+    const originalDiagnostics: GraphDiagnostic[] = [];
     try {
-      const runtime = createGraphBuilderSessionRuntime({
-        activeGraphId: input.materialization.activeGraphId,
-        editScope: evaluationScope(input),
-        selectedNodeIds: input.fixture.scope?.selection as NodeId[] | undefined,
-        authoringProject: cloneDeep(input.materialization.project),
-        base,
-        commit: ({ draft, draftRevision, summary }) => {
-          if (!graphBuilderBaseIdentityMatches(base, current)) {
+      const startSession = (request: string) => {
+        const base = createEvaluationBaseIdentity(input);
+        let current = base;
+        return createGraphBuilderSessionRuntime({
+          editScope: evaluationScope(input),
+          selectedNodeIds: input.fixture.scope?.selection as NodeId[] | undefined,
+          authoringProject: cloneDeep(input.materialization.project),
+          base,
+          commit: ({ draft, draftRevision, summary }) => {
+            current = identityAtApply(input);
+            if (!graphBuilderBaseIdentityMatches(base, current)) {
+              return {
+                status: 'conflicted',
+                commitId: `${base.projectId}:evaluation:${input.trial}`,
+                currentFingerprint: current.projectFingerprint,
+                reason: 'Synthetic evaluation identity changed before Apply.',
+              };
+            }
+            input.materialization.project = cloneDeep(draft);
             return {
-              status: 'conflicted',
+              status: 'committed',
               commitId: `${base.projectId}:evaluation:${input.trial}`,
-              currentFingerprint: current.projectFingerprint,
-              reason: 'Synthetic evaluation identity changed before Apply.',
+              draftRevision,
+              summary,
             };
-          }
-          input.materialization.project = cloneDeep(draft);
-          return {
-            status: 'committed',
-            commitId: `${base.projectId}:evaluation:${input.trial}`,
-            draftRevision,
-            summary,
-          };
-        },
-        executePolicy: async (turn, abortSignal, reportActivity) => {
-          if (input.fixture.scope && turn.contextResults.length) {
-            inspection.reads += turn.contextResults.length;
-            inspection.bytes += new TextEncoder().encode(JSON.stringify(turn.contextResults)).length;
-          }
-          policyInputs.push({
-            kind: 'source-input',
-            label: `policy-turn-${String(policyInputs.length + 1).padStart(4, '0')}`,
-            value: cloneDeep(turn),
-          });
-          const pending = options.executePolicy(turn, {
-            fixture: input.fixture,
-            trial: input.trial,
-            abortSignal,
-            reportActivity,
-          });
-          if (input.fixture.expectation.gates.cancellationRollback) {
-            cancellationRequested = true;
-            void runtime.controller.cancel();
-          }
-          return pending;
-        },
-        mutableBoundaryGraphIds: isSyntheticTransientCanvas(input) ? [input.materialization.activeGraphId] : [],
-        projectDataManifest: [],
-        referencedProjects: input.materialization.referencedProjects,
-        registry: input.materialization.registry,
-        request: input.fixture.request,
-        examples: parseGraphBuilderExamples(input.fixture.localExamples ?? ''),
-        safeSettingsAdapters: input.materialization.safeSettingsAdapters,
-        verifyIdentity: () => ({
-          matches: graphBuilderBaseIdentityMatches(base, current),
-          currentFingerprint: current.projectFingerprint,
-        }),
-      });
+          },
+          executePolicy: async (turn, abortSignal, reportActivity, onDispatch) => {
+            if (input.fixture.scope && turn.contextResults.length) {
+              inspection.reads += turn.contextResults.length;
+              inspection.bytes += new TextEncoder().encode(JSON.stringify(turn.contextResults)).length;
+            }
+            policyInputs.push({
+              kind: 'source-input',
+              label: `policy-turn-${String(policyInputs.length + 1).padStart(4, '0')}`,
+              value: cloneDeep(turn),
+            });
+            const pending = options.executePolicy(turn, {
+              fixture: input.fixture,
+              trial: input.trial,
+              abortSignal,
+              reportActivity,
+              onDispatch,
+            });
+            if (input.fixture.expectation.gates.cancellationRollback) {
+              cancellationRequested = true;
+              void runtime.controller.cancel();
+            }
+            return pending;
+          },
+          mutableBoundaryGraphIds: isSyntheticTransientCanvas(input) ? [input.materialization.activeGraphId] : [],
+          projectDataManifest: [],
+          referencedProjects: input.materialization.referencedProjects,
+          registry: input.materialization.registry,
+          request,
+          examples: parseGraphBuilderExamples(input.fixture.localExamples ?? ''),
+          safeSettingsAdapters: input.materialization.safeSettingsAdapters,
+          verifyIdentity: () => ({
+            matches: graphBuilderBaseIdentityMatches(base, current),
+            currentFingerprint: current.projectFingerprint,
+          }),
+        });
+      };
+      let runtime = startSession(input.fixture.request);
       const cancel = () => void runtime.controller.cancel();
       input.signal.addEventListener('abort', cancel, { once: true });
       try {
@@ -138,10 +155,23 @@ export function createGraphBuilderEvaluationAdapter(
         for (const step of input.fixture.conversation ?? []) {
           if (step.action === 'answer' && state.status === 'awaiting-user') {
             await runtime.controller.resume(state.resumeToken, step.text);
-          } else if (step.action === 'refine' && state.status === 'ready-for-preview' && state.preview.canRefine) {
-            // Grade the reviewed revision before the user changes the requirements.
-            // This evidence must never be sent back to the generation session.
-            const { graphs } = runtime.getDraft();
+          } else if (
+            step.action !== 'answer' &&
+            state.status === 'ready-for-preview' &&
+            (step.action === 'reopen' || state.preview.canRefine)
+          ) {
+            // Grade the actual persisted graph before making a fresh session.
+            // Neither grading data nor the first conversation crosses that boundary.
+            if (step.action === 'reopen') {
+              originalDiagnostics.push(...state.preview.diagnostics);
+              await runtime.controller.apply();
+              if (runtime.controller.getState().status !== 'committed') {
+                missedStep = 'initial-apply-failed';
+                break;
+              }
+              saved = reopenActiveGraph(input);
+            }
+            const { graphs } = step.action === 'reopen' ? materialization.project : runtime.getDraft();
             const results = await checkExamples(
               graphs[input.materialization.activeGraphId]!,
               step.before,
@@ -153,7 +183,11 @@ export function createGraphBuilderEvaluationAdapter(
               missedStep = 'initial-draft-failed';
               break;
             }
-            await runtime.controller.refine(step.text);
+            if (step.action === 'reopen') {
+              input.signal.throwIfAborted();
+              runtime = startSession(step.text);
+              await runtime.controller.start();
+            } else await runtime.controller.refine(step.text);
           } else {
             missedStep = 'expected-' + step.action;
             break;
@@ -174,14 +208,19 @@ export function createGraphBuilderEvaluationAdapter(
         if (missedStep) {
           result = { outcome: 'failed', diagnostics: [{ code: missedStep, severity: 'error' }] };
         } else if (state.status === 'ready-for-preview') {
-          current = identityAtApply(input);
           await runtime.controller.apply();
           const applied = mapSessionToEvaluationResult(runtime.controller.getState());
-          result = {
-            ...applied,
-            designChecked: state.preview.delta.graphDeltas.length > 0,
-            diagnostics: [...(applied.diagnostics ?? []), ...evaluationDiagnostics(state.preview.diagnostics)],
-          };
+          if (saved && applied.outcome === 'success' && !sameStructure(saved, reopenActiveGraph(input))) {
+            result = { outcome: 'failed', diagnostics: [{ code: 'reopened-structure-changed', severity: 'error' }] };
+          } else
+            result = {
+              ...applied,
+              designChecked: state.preview.delta.graphDeltas.length > 0,
+              diagnostics: [
+                ...(applied.diagnostics ?? []),
+                ...evaluationDiagnostics([...originalDiagnostics, ...state.preview.diagnostics]),
+              ],
+            };
         } else {
           result = mapSessionToEvaluationResult(state);
         }
@@ -195,15 +234,39 @@ export function createGraphBuilderEvaluationAdapter(
       input.signal.throwIfAborted();
       result = { outcome: 'failed', diagnostics: [{ code: 'evaluation-adapter-error', severity: 'error' }] };
     }
-
+    if (reopen && result.outcome !== 'success') materialization.project = initial;
     return {
       ...result,
+      ...(reopen && { reopened: !!saved && result.outcome === 'success' }),
       cancellationRequested,
       ...(input.fixture.scope && { inspection }),
       refinementResults,
       ...takeTrialCollection(trialCollector, seenProviderAttemptIds, policyInputs),
     };
   };
+}
+
+function reopenActiveGraph({ materialization }: GraphBuilderEvaluationAdapterInput) {
+  const source = serializeProject(materialization.project);
+  if (typeof source !== 'string') throw new Error('Expected a serialized project');
+  const [project] = deserializeProject(source);
+  const id = materialization.activeGraphId;
+  const graph = project.graphs[id];
+  if (!graph || graph.metadata?.id !== id) throw new Error('Missing workflow after reopening');
+  // Keep the synthetic host and its unrelated project state intact.
+  materialization.project = { ...materialization.project, graphs: { ...materialization.project.graphs, [id]: graph } };
+  return graph;
+}
+
+// These follow-ups explicitly require an in-place change to settings only.
+function sameStructure(before: NodeGraph, after: NodeGraph) {
+  const structure = (graph: NodeGraph) => ({
+    nodes: graph.nodes.map(({ data, ...node }) =>
+      node.type === 'graphInput' || node.type === 'graphOutput' ? { ...node, data } : node,
+    ),
+    connections: graph.connections,
+  });
+  return isEqual(structure(before), structure(after));
 }
 
 function evaluationScope({ fixture, materialization }: GraphBuilderEvaluationAdapterInput): GraphBuilderEditScope {

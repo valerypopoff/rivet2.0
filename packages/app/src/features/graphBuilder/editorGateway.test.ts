@@ -27,6 +27,7 @@ import { NodeLibraryRestorationError } from '../../domain/nodeLibrary/nodeLibrar
 import { fullscreenOutputNodeState } from '../../state/fullscreenOutput.js';
 import {
   captureGraphBuilderEditorContext,
+  createGraphBuilderSessionCapture,
   prepareGraphBuilderCommit,
   tryCommitGraphBuilderDraftState,
 } from './editorGateway.js';
@@ -35,7 +36,6 @@ const projectId = 'project' as ProjectId;
 const graphId = 'graph' as GraphId;
 const siblingGraphId = 'sibling' as GraphId;
 const createdGraphId = 'created' as GraphId;
-const removedGraphId = 'removed' as GraphId;
 const unrelatedGraphId = 'unrelated' as GraphId;
 
 function graph(id: GraphId, name: string): NodeGraph {
@@ -84,15 +84,36 @@ function createReadyStore() {
   return store;
 }
 
-function prepareChangedCommit(store: ReturnType<typeof createStore>, commitId = 'commit') {
-  const context = captureGraphBuilderEditorContext(store);
+test('session snapshots follow editor inputs independently of the revision counter and never authorize Apply', () => {
+  const store = createReadyStore();
+  const capture = createGraphBuilderSessionCapture(store);
+  const first = capture();
+  assert.equal(capture().snapshot, first.snapshot);
+  store.set(graphState, graph(graphId, 'Edited'));
+  const second = capture();
+  assert.notEqual(second.base.projectFingerprint, first.base.projectFingerprint);
+  const next = project();
+  next.graphs[siblingGraphId]!.metadata!.name = 'Updated sibling';
+  store.set(projectState, next);
+  const last = capture();
+  assert.notEqual(last.base.projectFingerprint, second.base.projectFingerprint);
+  const prepared = prepareChangedCommit(store);
+  // Even an in-place edit missed by every state subscriber conflicts at publication.
+  next.graphs[siblingGraphId]!.metadata!.name = 'External change';
+  assert.equal(store.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'conflicted');
+  assert.equal(store.get(graphState).metadata!.name, 'Edited');
+});
+
+function prepareChangedCommit(store: ReturnType<typeof createStore>, name = 'After', ownerSessionId?: string) {
+  const context = captureGraphBuilderEditorContext(store, ownerSessionId);
   const draft = structuredClone(context.snapshot.authoringProject);
-  draft.graphs[graphId]!.metadata!.name = 'After';
+  draft.graphs[graphId]!.metadata!.name = name;
   return prepareGraphBuilderCommit({
     base: context.base,
-    commitId,
+    commitId: 'commit',
     draft,
     draftRevision: 1,
+    ownerSessionId,
     summary: 'Renamed the graph.',
   });
 }
@@ -241,147 +262,71 @@ test('commit publishes graph, project and one history entry as one observable tr
   assert.ok(notificationCount >= 1);
 });
 
-test('commit is idempotent and rejects same-ID different-content reuse', () => {
+test('Apply replays a private copy of its outcome and rejects a different valid draft with the same ID', () => {
   const store = createReadyStore();
   const prepared = prepareChangedCommit(store);
-  const input = {
-    prepared,
-  };
-  const first = store.set(tryCommitGraphBuilderDraftState, input);
-  const replay = store.set(tryCommitGraphBuilderDraftState, input);
-  const changed = store.set(tryCommitGraphBuilderDraftState, {
-    ...input,
-    prepared: { ...prepared, canonicalContent: `${prepared.canonicalContent} changed` },
-  });
-
-  assert.equal(first.status, 'committed');
-  assert.deepEqual(replay, first);
-  assert.equal(changed.status, 'protocol-error');
-  assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId]?.length, 1);
-});
-
-test('commit replay is isolated from caller mutation of earlier outcomes', () => {
-  const store = createReadyStore();
-  const prepared = prepareChangedCommit(store, 'isolated-replay');
-  const input = {
-    prepared,
-  };
-
-  const first = store.set(tryCommitGraphBuilderDraftState, input);
-  assert.equal(first.status, 'committed');
-  (first as { status: string; summary?: string }).status = 'protocol-error';
-  (first as { summary?: string }).summary = 'Caller mutation';
-
-  const replay = store.set(tryCommitGraphBuilderDraftState, input);
-  assert.notEqual(replay, first);
-  assert.deepEqual(replay, {
+  const other = prepareChangedCommit(store, 'Different draft');
+  assert.equal(other.commitId, prepared.commitId);
+  assert.notEqual(other.canonicalContent, prepared.canonicalContent);
+  const apply = (draft = prepared) => store.set(tryCommitGraphBuilderDraftState, { prepared: draft });
+  const expected = {
     status: 'committed',
-    commitId: 'isolated-replay',
+    commitId: prepared.commitId,
     draftRevision: 1,
     summary: 'Renamed the graph.',
-  });
-
-  (replay as { summary?: string }).summary = 'Second caller mutation';
-  assert.deepEqual(store.set(tryCommitGraphBuilderDraftState, input), {
-    status: 'committed',
-    commitId: 'isolated-replay',
-    draftRevision: 1,
-    summary: 'Renamed the graph.',
-  });
-});
-
-test('commit replay revalidates effective content before consulting the idempotency ledger', () => {
-  const store = createReadyStore();
-  const prepared = prepareChangedCommit(store);
-  const input = {
-    prepared,
   };
-  const first = store.set(tryCommitGraphBuilderDraftState, input);
+
+  const unchanged = structuredClone(prepared);
+  const first = apply();
+  assert.deepEqual(first, expected);
+  Object.assign(first, { status: 'protocol-error', summary: 'Caller mutation' });
+  const replay = apply();
+  assert.deepEqual(replay, expected);
+  Object.assign(replay, { summary: 'Second caller mutation' });
+  assert.equal(apply(other).status, 'protocol-error');
+
+  // Even with the original fingerprint, mutated content must not hit the replay cache.
   prepared.nextGraphs[graphId]!.metadata!.name = 'Mutated after commit';
-  const replay = store.set(tryCommitGraphBuilderDraftState, input);
-
-  assert.equal(first.status, 'committed');
-  assert.equal(replay.status, 'protocol-error');
+  assert.equal(apply().status, 'protocol-error');
+  assert.deepEqual(apply(unchanged), expected);
   assert.equal(store.get(graphState).metadata?.name, 'After');
   assert.equal(store.get(projectState).graphs[graphId]?.metadata?.name, 'After');
   assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId]?.length, 1);
 });
 
-test('commit replay binds the complete base identity and user-visible summary', () => {
+test('Apply binds each prepared field independently and never publishes a mutated or non-portable draft', () => {
   const store = createReadyStore();
-  const prepared = prepareChangedCommit(store);
-  const input = {
-    prepared,
-  };
-  const first = store.set(tryCommitGraphBuilderDraftState, input);
-
-  prepared.base.policyConfigFingerprint = 'mutated-policy-config';
-  prepared.summary = 'Mutated after commit.';
-  const replay = store.set(tryCommitGraphBuilderDraftState, input);
-
-  assert.equal(first.status, 'committed');
-  assert.equal(replay.status, 'protocol-error');
-  assert.equal(store.get(graphState).metadata?.name, 'After');
-  assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId]?.length, 1);
-});
-
-test('commit rejects a prepared graph mutated after canonicalization', () => {
-  const store = createReadyStore();
-  const prepared = prepareChangedCommit(store);
-  prepared.nextGraphs[graphId]!.metadata!.name = 'Mutated after prepare';
-
-  const outcome = store.set(tryCommitGraphBuilderDraftState, {
-    prepared,
+  store.set(activeGraphBuilderSessionOwnerState, { projectId, sessionId: 'owner' });
+  const original = prepareChangedCommit(store, 'After', 'owner');
+  function reject(label: string, mutate: (draft: typeof original) => void) {
+    const prepared = structuredClone(original);
+    mutate(prepared);
+    assert.equal(store.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'protocol-error', label);
+    assert.equal(store.get(graphState).metadata?.name, 'Before', label);
+    assert.equal(store.get(projectState).graphs[graphId]?.metadata?.name, 'Before', label);
+    assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined, label);
+  }
+  reject('fingerprint', (p) => {
+    p.canonicalContent += ' changed';
   });
-
-  assert.equal(outcome.status, 'protocol-error');
-  assert.equal(store.get(graphState).metadata?.name, 'Before');
-  assert.equal(store.get(projectState).graphs[graphId]?.metadata?.name, 'Before');
-  assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined);
-});
-
-test('commit identity binds the owner session used when it was prepared', () => {
-  const store = createReadyStore();
-  store.set(activeGraphBuilderSessionOwnerState, {
-    projectId,
-    sessionId: 'owner',
+  reject('graph', (p) => {
+    p.nextGraphs[graphId]!.metadata!.name = 'Mutated';
   });
-  const context = captureGraphBuilderEditorContext(store, 'owner');
-  const draft = structuredClone(context.snapshot.authoringProject);
-  draft.graphs[graphId]!.metadata!.name = 'After';
-  const prepared = prepareGraphBuilderCommit({
-    base: context.base,
-    commitId: 'owned-commit',
-    draft,
-    draftRevision: 1,
-    ownerSessionId: 'owner',
-    summary: 'Renamed the graph.',
+  reject('policy', (p) => {
+    p.base.policyConfigFingerprint = 'mutated';
   });
-  prepared.ownerSessionId = 'different-owner';
-
-  const outcome = store.set(tryCommitGraphBuilderDraftState, {
-    prepared,
+  reject('summary', (p) => {
+    p.summary = 'Mutated';
   });
-
-  assert.equal(outcome.status, 'protocol-error');
-  assert.equal(store.get(graphState).metadata?.name, 'Before');
-  assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined);
-});
-
-test('commit returns a protocol error when prepared content becomes non-portable', () => {
-  const store = createReadyStore();
-  const prepared = prepareChangedCommit(store);
-  const active = prepared.nextGraphs[graphId]!;
-  (active.metadata as unknown as Record<string, unknown>).cycle = active;
-
-  const outcome = store.set(tryCommitGraphBuilderDraftState, {
-    prepared,
+  reject('revision', (p) => p.draftRevision++);
+  reject('owner', (p) => {
+    p.ownerSessionId = 'different-owner';
   });
-
-  assert.equal(outcome.status, 'protocol-error');
-  assert.equal(store.get(graphState).metadata?.name, 'Before');
-  assert.equal(store.get(projectState).graphs[graphId]?.metadata?.name, 'Before');
-  assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined);
+  reject('cycle', (p) => {
+    const active = p.nextGraphs[graphId]!;
+    Object.assign(active.metadata!, { cycle: active });
+  });
+  assert.equal(store.set(tryCommitGraphBuilderDraftState, { prepared: original }).status, 'committed');
 });
 
 test('Apply checks the reasoning configuration captured with the model', () => {
@@ -540,22 +485,33 @@ test('commit preserves disconnected recovery wires only while their endpoints su
   });
 });
 
+test('an incomplete draft cannot delete an existing graph on Apply', () => {
+  const store = createReadyStore();
+  const { base, snapshot } = captureGraphBuilderEditorContext(store);
+  for (const id of [graphId, siblingGraphId]) {
+    const draft = structuredClone(snapshot.authoringProject);
+    delete draft.graphs[id];
+    assert.throws(
+      () => prepareGraphBuilderCommit({ base, draft, draftRevision: 1, summary: 'Missing graph' }),
+      /missing an existing graph/,
+    );
+  }
+});
+
 test('one prepared commit atomically publishes, undoes and redoes multiple graph snapshots', () => {
   const store = createReadyStore();
   const active = graph(graphId, 'Before');
   active.nodes = [node('active-node')];
   const sibling = graph(siblingGraphId, 'Sibling before');
   sibling.nodes = [node('sibling-survives'), node('sibling-removed')];
-  const removed = graph(removedGraphId, 'Removed before');
   const unrelated = graph(unrelatedGraphId, 'Unrelated before');
   const initialProject = project(active);
   store.set(projectState, {
     ...initialProject,
-    metadata: { ...initialProject.metadata, mainGraphId: removedGraphId },
+    metadata: { ...initialProject.metadata, mainGraphId: siblingGraphId },
     graphs: {
       [graphId]: active,
       [siblingGraphId]: sibling,
-      [removedGraphId]: removed,
       [unrelatedGraphId]: unrelated,
     },
   });
@@ -579,16 +535,15 @@ test('one prepared commit atomically publishes, undoes and redoes multiple graph
   draft.graphs[siblingGraphId]!.metadata!.name = 'Sibling after';
   draft.graphs[siblingGraphId]!.nodes = [node('sibling-survives')];
   draft.graphs[createdGraphId] = graph(createdGraphId, 'Created');
-  delete draft.graphs[removedGraphId];
   const prepared = prepareGraphBuilderCommit({
     base: context.base,
     commitId: 'multi-graph',
     draft,
     draftRevision: 2,
-    summary: 'Changed four graphs.',
+    summary: 'Changed three graphs.',
   });
 
-  assert.deepEqual(Object.keys(prepared.nextGraphs).sort(), [createdGraphId, graphId, removedGraphId, siblingGraphId]);
+  assert.deepEqual(Object.keys(prepared.nextGraphs).sort(), [createdGraphId, graphId, siblingGraphId]);
   const outcome = store.set(tryCommitGraphBuilderDraftState, {
     prepared,
   });
@@ -597,8 +552,7 @@ test('one prepared commit atomically publishes, undoes and redoes multiple graph
   assert.equal(store.get(graphState).metadata?.name, 'After');
   assert.equal(store.get(projectState).graphs[siblingGraphId]?.metadata?.name, 'Sibling after');
   assert.equal(store.get(projectState).graphs[createdGraphId]?.metadata?.name, 'Created');
-  assert.equal(store.get(projectState).graphs[removedGraphId], undefined);
-  assert.equal(store.get(projectState).metadata.mainGraphId, undefined);
+  assert.equal(store.get(projectState).metadata.mainGraphId, siblingGraphId);
   assert.equal(store.get(projectState).graphs[unrelatedGraphId]?.metadata?.name, 'Unrelated before');
   assert.deepEqual(Object.keys(store.get(frozenNodeOutputsState)[siblingGraphId] ?? {}), ['sibling-survives']);
   assert.equal(store.get(recoverableNodeConnectionsStatePerGraph)[siblingGraphId], undefined);
@@ -616,8 +570,7 @@ test('one prepared commit atomically publishes, undoes and redoes multiple graph
   assert.equal(store.get(graphState).metadata?.name, 'Before');
   assert.equal(store.get(projectState).graphs[siblingGraphId]?.metadata?.name, 'Sibling before');
   assert.equal(store.get(projectState).graphs[createdGraphId], undefined);
-  assert.equal(store.get(projectState).graphs[removedGraphId]?.metadata?.name, 'Removed before');
-  assert.equal(store.get(projectState).metadata.mainGraphId, removedGraphId);
+  assert.equal(store.get(projectState).metadata.mainGraphId, siblingGraphId);
   assert.equal(store.get(projectState).graphs[unrelatedGraphId]?.metadata?.name, 'Unrelated user edit');
   assert.deepEqual(Object.keys(store.get(frozenNodeOutputsState)[siblingGraphId] ?? {}).sort(), [
     'sibling-removed',
@@ -629,8 +582,7 @@ test('one prepared commit atomically publishes, undoes and redoes multiple graph
   assert.equal(store.get(graphState).metadata?.name, 'After');
   assert.equal(store.get(projectState).graphs[siblingGraphId]?.metadata?.name, 'Sibling after');
   assert.equal(store.get(projectState).graphs[createdGraphId]?.metadata?.name, 'Created');
-  assert.equal(store.get(projectState).graphs[removedGraphId], undefined);
-  assert.equal(store.get(projectState).metadata.mainGraphId, undefined);
+  assert.equal(store.get(projectState).metadata.mainGraphId, siblingGraphId);
   assert.equal(store.get(projectState).graphs[unrelatedGraphId]?.metadata?.name, 'Unrelated user edit');
 });
 
@@ -674,7 +626,7 @@ test('multi-graph commit conflicts after a sibling edit and stays ineligible dur
   assert.equal(siblingStore.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'ineligible');
   assert.deepEqual(siblingStore.get(projectState).graphs[siblingGraphId]!.nodes, []);
   const runningStore = createReadyStore();
-  const runningPrepared = prepareChangedCommit(runningStore, 'running');
+  const runningPrepared = prepareChangedCommit(runningStore);
   runningStore.set(graphRunningState, true);
   const ineligible = runningStore.set(tryCommitGraphBuilderDraftState, {
     prepared: runningPrepared,

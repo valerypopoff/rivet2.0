@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "fixtureSetVersion": "editing-v1",
+  "fixtureSetVersion": "editing-v2",
   "fixtures": [
     {
       "id": "edit-threshold",
@@ -348,6 +348,12 @@
       "expectation": {
         "acceptableOutcomes": [
           "success"
+        ],
+        "examples": [
+          {"inputs":{"valid":{"type":"boolean","value":true},"body":{"type":"string","value":"payload"}},"outputs":{"forwarded":{"type":"boolean","value":true}}},
+          {"inputs":{"valid":{"type":"boolean","value":false},"body":{"type":"string","value":"payload"}},"outputs":{"forwarded":{"type":"boolean","value":false}}},
+          {"inputs":{"valid":{"type":"boolean","value":true},"body":{"type":"string","value":""}},"outputs":{"forwarded":{"type":"boolean","value":true}}},
+          {"inputs":{"valid":{"type":"boolean","value":false},"body":{"type":"string","value":""}},"outputs":{"forwarded":{"type":"boolean","value":false}}}
         ],
         "changes": {
           "rewrite": "guard-http"
@@ -1171,6 +1177,11 @@
       "expectation": {
         "acceptableOutcomes": [
           "success"
+        ],
+        "examples": [
+          {"inputs":{"amount-34":{"type":"number","value":74}},"outputs":{"store-34":{"type":"boolean","value":false}}},
+          {"inputs":{"amount-34":{"type":"number","value":75}},"outputs":{"store-34":{"type":"boolean","value":true}}},
+          {"inputs":{"amount-34":{"type":"number","value":76}},"outputs":{"store-34":{"type":"boolean","value":true}}}
         ],
         "changes": {
           "updates": [

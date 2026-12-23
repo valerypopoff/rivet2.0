@@ -17,7 +17,7 @@ import {
 } from './policyManifest.js';
 
 export const GRAPH_BUILDER_AUTHORING_CONTRACT_VERSION = '2';
-export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '5';
+export const GRAPH_BUILDER_VALIDATION_RULES_VERSION = '8';
 
 export type GraphBuilderBaseIdentity = {
   activeGraphId: GraphId;
@@ -98,6 +98,20 @@ export function createGraphBuilderPolicyConfigFingerprint(assistModel: ResolvedA
     ...(assistModel.reasoning && { reasoning: assistModel.reasoning }),
     responseMode: GRAPH_BUILDER_POLICY_RESPONSE_MODE,
   });
+}
+
+export function toPortableBaseIdentity(base: GraphBuilderBaseIdentity) {
+  return {
+    projectId: base.projectId,
+    activeGraphId: base.activeGraphId,
+    editorRevision: base.editorRevision,
+    projectFingerprint: base.projectFingerprint,
+    registryContractFingerprint: base.registryContractFingerprint,
+    referencedProjectsFingerprint: base.referencedProjectsFingerprint,
+    policyConfigFingerprint: base.policyConfigFingerprint,
+    validationRulesVersion: base.validationRulesVersion,
+    protocolVersion: base.protocolVersion,
+  };
 }
 
 export function graphBuilderBaseIdentityMatches(

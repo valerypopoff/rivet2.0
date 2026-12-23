@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "fixtureSetVersion": "graph-builder-development-v4",
+  "fixtureSetVersion": "graph-builder-development-v5",
   "fixtures": [
     {
       "id": "create-small-graph",
@@ -2326,6 +2326,383 @@
                 "eligible": {
                   "type": "boolean",
                   "value": true
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reopen-vial-label",
+      "cohort": "supported-core-authoring",
+      "capability": "reopen-edit",
+      "request": "Create a lab vial label from a string input named input. Use a Text node to prepend the literal LOT- and return the string as output, preserving the sample identifier exactly.",
+      "syntheticProjectFixtureId": "empty-active-graph",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "additions": "both"
+        },
+        "examples": [
+          {
+            "inputs": {
+              "input": {
+                "type": "string",
+                "value": "009"
+              }
+            },
+            "outputs": {
+              "output": {
+                "type": "string",
+                "value": "QC/009"
+              }
+            }
+          },
+          {
+            "inputs": {
+              "input": {
+                "type": "string",
+                "value": "Ж-4"
+              }
+            },
+            "outputs": {
+              "output": {
+                "type": "string",
+                "value": "QC/Ж-4"
+              }
+            }
+          },
+          {
+            "inputs": {
+              "input": {
+                "type": "string",
+                "value": ""
+              }
+            },
+            "outputs": {
+              "output": {
+                "type": "string",
+                "value": "QC/"
+              }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [
+            {
+              "selector": {
+                "type": "text"
+              },
+              "minimum": 1,
+              "maximum": null
+            }
+          ],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": [
+            "validation-incomplete"
+          ]
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": [],
+      "conversation": [
+        {
+          "action": "reopen",
+          "text": "Use the literal prefix QC/ instead of LOT-. Change settings in place. Keep all node IDs, titles, positions, connections and the workflow interface unchanged.",
+          "before": [
+            {
+              "inputs": {
+                "input": {
+                  "type": "string",
+                  "value": "009"
+                }
+              },
+              "outputs": {
+                "output": {
+                  "type": "string",
+                  "value": "LOT-009"
+                }
+              }
+            },
+            {
+              "inputs": {
+                "input": {
+                  "type": "string",
+                  "value": "Ж-4"
+                }
+              },
+              "outputs": {
+                "output": {
+                  "type": "string",
+                  "value": "LOT-Ж-4"
+                }
+              }
+            },
+            {
+              "inputs": {
+                "input": {
+                  "type": "string",
+                  "value": ""
+                }
+              },
+              "outputs": {
+                "output": {
+                  "type": "string",
+                  "value": "LOT-"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reopen-harbor-clearance",
+      "cohort": "supported-core-authoring",
+      "capability": "reopen-edit",
+      "request": "A ferry can enter at depths of at least 2 meters. Use the numeric input depth, a Number node for the minimum and a Compare node. Return boolean open and pass through the same depth as numeric reported.",
+      "syntheticProjectFixtureId": "empty-active-graph",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "additions": "both"
+        },
+        "examples": [
+          {
+            "inputs": {
+              "depth": {
+                "type": "number",
+                "value": 0
+              }
+            },
+            "outputs": {
+              "open": {
+                "type": "boolean",
+                "value": false
+              },
+              "reported": {
+                "type": "number",
+                "value": 0
+              }
+            }
+          },
+          {
+            "inputs": {
+              "depth": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            "outputs": {
+              "open": {
+                "type": "boolean",
+                "value": false
+              },
+              "reported": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          },
+          {
+            "inputs": {
+              "depth": {
+                "type": "number",
+                "value": 2.5
+              }
+            },
+            "outputs": {
+              "open": {
+                "type": "boolean",
+                "value": false
+              },
+              "reported": {
+                "type": "number",
+                "value": 2.5
+              }
+            }
+          },
+          {
+            "inputs": {
+              "depth": {
+                "type": "number",
+                "value": 3
+              }
+            },
+            "outputs": {
+              "open": {
+                "type": "boolean",
+                "value": true
+              },
+              "reported": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          },
+          {
+            "inputs": {
+              "depth": {
+                "type": "number",
+                "value": 7
+              }
+            },
+            "outputs": {
+              "open": {
+                "type": "boolean",
+                "value": true
+              },
+              "reported": {
+                "type": "number",
+                "value": 7
+              }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [
+            {
+              "selector": {
+                "type": "compare"
+              },
+              "minimum": 1,
+              "maximum": null
+            },
+            {
+              "selector": {
+                "type": "number"
+              },
+              "minimum": 1,
+              "maximum": null
+            }
+          ],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": [
+            "validation-incomplete"
+          ]
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": [],
+      "conversation": [
+        {
+          "action": "reopen",
+          "text": "The minimum depth has changed to 3 meters inclusive. Keep the reporting branch intact. Change settings in place. Keep all node IDs, titles, positions, connections and the workflow interface unchanged.",
+          "before": [
+            {
+              "inputs": {
+                "depth": {
+                  "type": "number",
+                  "value": 0
+                }
+              },
+              "outputs": {
+                "open": {
+                  "type": "boolean",
+                  "value": false
+                },
+                "reported": {
+                  "type": "number",
+                  "value": 0
+                }
+              }
+            },
+            {
+              "inputs": {
+                "depth": {
+                  "type": "number",
+                  "value": 2
+                }
+              },
+              "outputs": {
+                "open": {
+                  "type": "boolean",
+                  "value": true
+                },
+                "reported": {
+                  "type": "number",
+                  "value": 2
+                }
+              }
+            },
+            {
+              "inputs": {
+                "depth": {
+                  "type": "number",
+                  "value": 2.5
+                }
+              },
+              "outputs": {
+                "open": {
+                  "type": "boolean",
+                  "value": true
+                },
+                "reported": {
+                  "type": "number",
+                  "value": 2.5
+                }
+              }
+            },
+            {
+              "inputs": {
+                "depth": {
+                  "type": "number",
+                  "value": 3
+                }
+              },
+              "outputs": {
+                "open": {
+                  "type": "boolean",
+                  "value": true
+                },
+                "reported": {
+                  "type": "number",
+                  "value": 3
+                }
+              }
+            },
+            {
+              "inputs": {
+                "depth": {
+                  "type": "number",
+                  "value": 7
+                }
+              },
+              "outputs": {
+                "open": {
+                  "type": "boolean",
+                  "value": true
+                },
+                "reported": {
+                  "type": "number",
+                  "value": 7
                 }
               }
             }

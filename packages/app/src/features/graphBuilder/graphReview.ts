@@ -1,5 +1,5 @@
 import type { ChartNode, NodeConnection, NodeGraph } from '@valerypopoff/rivet2-core';
-import { measureCards, type PortResolver, type CardGeometry } from './graphGeometry.js';
+import { measureCards, type CardSource, type CardGeometry } from './graphGeometry.js';
 import deepEqual from 'fast-deep-equal';
 import * as YAML from 'yaml';
 import { graphBuilderConnectionKey, getChangedPaths } from '../../domain/graphBuilder/index.js';
@@ -65,7 +65,7 @@ function projectWire(wire: NodeConnection, label: string, item: ReviewItem): Rev
 }
 
 export function currentGraphOverview(graph: NodeGraph): GraphReview {
-  const cards = measureCards(graph);
+  const { cards } = measureCards(graph);
   return {
     nodes: graph.nodes.map((n) => projectNode(n, { kind: 'unchanged' }, cards.get(n.id)!)),
     wires: graph.connections.map((w) => projectWire(w, w.outputId + ' → ' + w.inputId, { kind: 'unchanged' })),
@@ -79,9 +79,14 @@ function describe(value: unknown) {
 
 // The bounded policy delta can omit entire nodes. Compare the full redacted
 // graphs here, including comments, visual settings, wire data and order.
-export function compareReviewGraphs(before: NodeGraph, after: NodeGraph, resolve?: PortResolver): GraphReview {
-  const oldCards = measureCards(before),
-    cards = measureCards(after, resolve);
+export function compareReviewGraphs(
+  before: NodeGraph,
+  after: NodeGraph,
+  basePorts?: CardSource,
+  draftPorts?: CardSource,
+): GraphReview {
+  const { cards: oldCards } = measureCards(before, basePorts);
+  const { cards } = measureCards(after, draftPorts);
   const changes: ReviewChange[] = [];
   function compare(label: string, left: unknown, right: unknown): ReviewItem {
     if (deepEqual(left, right)) return { kind: 'unchanged' };

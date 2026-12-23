@@ -19,7 +19,7 @@ export async function validateGraphBuilderEvaluationAssets({
   fixtureDirectory = defaultGraphBuilderEvaluationFixtureDirectory,
   write = false,
 } = {}) {
-  const manifestPath = path.join(fixtureDirectory, 'manifest.v5.json');
+  const manifestPath = path.join(fixtureDirectory, 'manifest.v7.json');
   let manifestSource = JSON.parse(await readFile(manifestPath, 'utf8'));
   let manifest = parseGraphBuilderEvaluationAssetManifest(manifestSource);
   const assetKinds = new Set(manifest.assets.map((asset) => asset.kind));
@@ -46,7 +46,7 @@ export async function validateGraphBuilderEvaluationAssets({
   const policy = parseGraphBuilderEvaluationPolicy(requireAsset(loadedAssets, 'policy'));
   const fixtureSet = parseGraphBuilderDevelopmentFixtureSet(requireAsset(loadedAssets, 'development-fixtures'));
   const editing = parseGraphBuilderDevelopmentFixtureSet(requireAsset(loadedAssets, 'editing-fixtures'));
-  if (editing.fixtureSetVersion !== 'editing-v1' || fixtureSet.fixtureSetVersion === 'editing-v1') {
+  if (editing.fixtureSetVersion !== 'editing-v2' || fixtureSet.fixtureSetVersion === 'editing-v2') {
     throw new Error('Editing and development fixtures must use separate suites.');
   }
   const hiddenHoldout = parseGraphBuilderHiddenHoldoutContract(requireAsset(loadedAssets, 'hidden-holdout-contract'));

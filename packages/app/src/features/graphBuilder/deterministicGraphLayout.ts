@@ -1,19 +1,20 @@
 import type { ChartNode, NodeConnection, NodeId, NodeGraph } from '@valerypopoff/rivet2-core';
 import { graphBuilderConnectionKey } from '../../domain/graphBuilder/index.js';
-import { fitCreatedNodeTitle, measureCards, portY, type CardGeometry, type PortResolver } from './graphGeometry.js';
+import { fitCreatedNodeTitle, measureCards, portY, type CardSource } from './graphGeometry.js';
+import {
+  COLLISION_PADDING,
+  HORIZONTAL_GAP,
+  VERTICAL_GAP,
+  type PositionedNode,
+  type PlacedWire,
+  intersectsRow,
+  retainedBands,
+  endpoints,
+  crossesCard,
+  routeNewWires,
+} from './graphWireRouting.js';
 
 const DEFAULT_NODE_HEIGHT = 180;
-const HORIZONTAL_GAP = 120;
-const VERTICAL_GAP = 104;
-const COLLISION_PADDING = 24;
-
-type PositionedNode = {
-  id: NodeId;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
 
 function median(values: readonly number[]): number | undefined {
   if (values.length === 0) {
@@ -22,15 +23,6 @@ function median(values: readonly number[]): number | undefined {
   const sorted = [...values].sort((left, right) => left - right);
   const midpoint = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[midpoint - 1]! + sorted[midpoint]!) / 2 : sorted[midpoint]!;
-}
-
-function overlaps(left: PositionedNode, right: PositionedNode): boolean {
-  return (
-    left.x < right.x + right.width + COLLISION_PADDING &&
-    left.x + left.width + COLLISION_PADDING > right.x &&
-    left.y < right.y + right.height + COLLISION_PADDING &&
-    left.y + left.height + COLLISION_PADDING > right.y
-  );
 }
 
 function safeCoordinate(value: number): number {
@@ -194,30 +186,33 @@ function buildComponentTopology(
   return { componentByNodeId, outgoing, ranks, weakGroups };
 }
 
-function findCollisionFreeY(candidate: PositionedNode, occupied: readonly PositionedNode[], local: boolean): number {
-  // In an existing graph, search both sides of the insertion. Jump across a
-  // blocking stack instead of moving an insertion to the end of the canvas.
-  if (local) {
-    let above = candidate.y,
-      below = candidate.y;
-    const column = occupied.filter(
-      (b) => b.x < candidate.x + candidate.width + COLLISION_PADDING && b.x + b.width + COLLISION_PADDING > candidate.x,
-    );
-    for (const box of column.sort((a, b) => a.y - b.y)) {
-      if (overlaps({ ...candidate, y: below }, box)) below = box.y + box.height + COLLISION_PADDING;
-    }
-    for (const box of column.sort((a, b) => b.y + b.height - a.y - a.height)) {
-      if (overlaps({ ...candidate, y: above }, box)) above = box.y - candidate.height - COLLISION_PADDING;
-    }
-    return candidate.y - above < below - candidate.y ? above : below;
-  }
+function findCollisionFreeY(
+  candidate: PositionedNode,
+  occupied: readonly PositionedNode[],
+  local: boolean,
+  retained: PlacedWire[],
+): number {
+  const column: { y: number; height: number }[] = occupied.filter(
+    (b) => b.x < candidate.x + candidate.width + COLLISION_PADDING && b.x + b.width + COLLISION_PADDING > candidate.x,
+  );
+  const bands = retainedBands(candidate, retained);
+  column.push(...bands);
+  const anchored = local || bands.length > 0;
+  // Walk a stack once. Disconnected groups keep their regular row spacing.
   const step = candidate.height + VERTICAL_GAP;
-  let y = candidate.y;
-  for (let attempt = 0; attempt <= occupied.length; attempt++) {
-    if (!occupied.some((other) => overlaps({ ...candidate, y }, other))) return y;
-    y += step;
+  let below = candidate.y;
+  for (const box of column.sort((a, b) => a.y - b.y)) {
+    if (!intersectsRow(below, candidate.height, box)) continue;
+    const edge = box.y + box.height + COLLISION_PADDING;
+    below = anchored ? edge : below + Math.ceil((edge - below) / step) * step;
   }
-  return occupied.reduce((bottom, node) => Math.max(bottom, node.y + node.height + VERTICAL_GAP), y);
+  if (!anchored || below === candidate.y) return below;
+  // An insertion can often stay closer to its neighbours above the stack.
+  let above = candidate.y;
+  for (const box of column.sort((a, b) => b.y + b.height - a.y - a.height)) {
+    if (intersectsRow(above, candidate.height, box)) above = box.y - candidate.height - COLLISION_PADDING;
+  }
+  return candidate.y - above < below - candidate.y ? above : below;
 }
 
 function withinLayoutLimit(graph: NodeGraph) {
@@ -226,20 +221,44 @@ function withinLayoutLimit(graph: NodeGraph) {
 
 // Anchor the last reviewed canvas. Batches in the same turn can still be
 // laid out together as their connections and dynamic ports become known.
-export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph, resolvePorts: PortResolver): void {
+export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph, source: CardSource): void {
   const baseNodeIds = new Set(base.nodes.map((node) => node.id));
   const createdNodes = graph.nodes.filter((node) => !baseNodeIds.has(node.id));
   const anchoredWires = new Set(base.connections.map(graphBuilderConnectionKey));
-  const routes = withinLayoutLimit(graph)
-    ? graph.connections.filter((wire) => !anchoredWires.has(graphBuilderConnectionKey(wire)))
-    : [];
-  if (!createdNodes.length && !routes.length) return;
+  const bounded = withinLayoutLimit(graph);
+  if (
+    !createdNodes.length &&
+    (!bounded || graph.connections.every((w) => anchoredWires.has(graphBuilderConnectionKey(w))))
+  )
+    return;
 
   const createdIds = new Set(createdNodes.map((node) => node.id));
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const existingNodes = graph.nodes.filter((node) => !createdIds.has(node.id));
   for (const node of createdNodes) fitCreatedNodeTitle(node);
-  const cards = measureCards(graph, resolvePorts);
+  const { cards } = measureCards(graph, source);
+  const routes: NodeConnection[] = [];
+  const retained: PlacedWire[] = [];
+  const columns: PositionedNode[][] = [];
+  if (bounded)
+    for (const wire of graph.connections) {
+      if (!nodesById.has(wire.inputNodeId) || !nodesById.has(wire.outputNodeId)) continue;
+      // A port migration can change the key but keep the original manual bend.
+      const bend = wire.bendPoint;
+      if (
+        anchoredWires.has(graphBuilderConnectionKey(wire)) ||
+        (bend &&
+          base.connections.some(
+            (old) =>
+              old.outputNodeId === wire.outputNodeId &&
+              old.inputNodeId === wire.inputNodeId &&
+              old.bendPoint?.x === bend.x &&
+              old.bendPoint.y === bend.y,
+          ))
+      ) {
+        retained.push({ ...endpoints(wire, nodesById, cards), bend, wire });
+      } else routes.push(wire);
+    }
   const nodeHeight = (node: ChartNode) => cards.get(node.id)!.height;
   const nodeWidth = (node: ChartNode) => cards.get(node.id)!.width;
   const occupied = existingNodes.map((node) => ({
@@ -349,6 +368,8 @@ export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph
           ? existingTop
           : (median(parents) ?? centerY) - totalHeight / 2;
 
+      const column: PositionedNode[] = [];
+      columns.push(column);
       for (const nodeId of rankedNodeIds) {
         const node = nodesById.get(nodeId)!;
         const candidate: PositionedNode = {
@@ -359,140 +380,25 @@ export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph
           height: nodeHeight(node),
         };
         candidate.y = safeCoordinate(
-          findCollisionFreeY(candidate, occupied, baseXCandidatesByGroup[groupIndex]!.length > 0),
+          findCollisionFreeY(candidate, occupied, baseXCandidatesByGroup[groupIndex]!.length > 0, retained),
         );
         node.visualData.x = candidate.x;
         node.visualData.y = candidate.y;
         occupied.push(candidate);
+        column.push(candidate);
         nextY = candidate.y + candidate.height + VERTICAL_GAP;
       }
     }
   }
 
-  for (const wire of routes) {
-    if (!nodesById.has(wire.inputNodeId) || !nodesById.has(wire.outputNodeId)) continue;
-    // A port migration can keep a manual bend while changing the wire key.
-    const bendPoint = wire.bendPoint;
-    if (
-      bendPoint &&
-      base.connections.some(
-        (old) =>
-          old.outputNodeId === wire.outputNodeId &&
-          old.inputNodeId === wire.inputNodeId &&
-          old.bendPoint?.x === bendPoint.x &&
-          old.bendPoint.y === bendPoint.y,
-      )
-    )
-      continue;
-    // A provisional route may be stale after a later batch in this turn.
-    delete wire.bendPoint;
-    const { start, end } = endpoints(wire, nodesById, cards);
-    const bend = routeWire(start, end, occupied);
-    if (bend) wire.bendPoint = bend;
-  }
-}
-
-type Point = { x: number; y: number };
-
-// The editor draws forward cubic wires with both handles at the midpoint.
-// Their y is monotone, so testing the two sides of a card is sufficient.
-function curveY(start: Point, end: Point, x: number) {
-  if (x <= start.x) return start.y;
-  if (x >= end.x) return end.y;
-  const fraction = (x - start.x) / (end.x - start.x);
-  let lo = 0,
-    hi = 1;
-  for (let i = 0; i < 10; i++) {
-    const t = (lo + hi) / 2;
-    if (t * (1.5 - 1.5 * t + t * t) < fraction) lo = t;
-    else hi = t;
-  }
-  const t = (lo + hi) / 2;
-  return start.y + (end.y - start.y) * t * t * (3 - 2 * t);
-}
-
-function endpoints(wire: NodeConnection, nodes: Map<NodeId, ChartNode>, cards: Map<NodeId, CardGeometry>) {
-  const from = nodes.get(wire.outputNodeId)!.visualData;
-  const to = nodes.get(wire.inputNodeId)!.visualData;
-  const source = cards.get(wire.outputNodeId)!;
-  const target = cards.get(wire.inputNodeId)!;
-  return {
-    start: { x: from.x + source.width, y: from.y + portY(source, 'outputs', wire.outputId) },
-    end: { x: to.x, y: to.y + portY(target, 'inputs', wire.inputId) },
-  };
-}
-
-function crosses(a: Point, b: Point, box: PositionedNode, padding: number) {
-  if (box.x + box.width <= a.x || box.x >= b.x) return false;
-  const left = curveY(a, b, box.x - padding);
-  const right = curveY(a, b, box.x + box.width + padding);
-  return Math.max(left, right) >= box.y - padding && Math.min(left, right) <= box.y + box.height + padding;
-}
-
-function routeWire(start: Point, end: Point, boxes: PositionedNode[]): Point | undefined {
-  // Even adjacent columns can have a wider sibling in the wire's path.
-  if (end.x <= start.x) return;
-  const between = boxes.filter((b) => b.x + b.width > start.x && b.x < end.x);
-  if (!between.some((box) => crosses(start, end, box, 12))) return;
-
-  // Aim for the gaps on either side of obstructions, including on long wires
-  // where a fixed percentage of the span can land inside a column.
-  const mid = (start.x + end.x) / 2;
-  const xs = new Set([mid, start.x + 62, end.x - 62]);
-  const levels = new Set([start.y, end.y]);
-  for (const box of between) {
-    xs.add(box.x - 60);
-    xs.add(box.x + box.width / 2);
-    xs.add(box.x + box.width + 60);
-    for (const gap of [COLLISION_PADDING, 40, HORIZONTAL_GAP]) {
-      levels.add(box.y - gap);
-      levels.add(box.y + box.height + gap);
-    }
-  }
-  let best: Point | undefined;
-  let tight: Point | undefined;
-  let score = Infinity;
-  let tightScore = Infinity;
-  let attempts = 0;
-  for (const y of levels) {
-    const distance = Math.abs(start.y - y) + Math.abs(end.y - y);
-    if (distance > Math.abs(start.y - end.y) + 1600 || distance > score) continue;
-    for (const candidate of xs) {
-      const x = Math.round(candidate);
-      if (x <= start.x || x >= end.x) continue;
-      if (++attempts > 2048) return best ?? tight;
-      const cost = distance + Math.abs(x - mid) * 0.08 + Math.abs(y - curveY(start, end, x)) * 0.2;
-      if (cost >= score) continue;
-      const point = { x, y: Math.round(y) };
-      // A narrow clear route is still preferable to hiding a wire under a card.
-      const blocked = (gap: number) =>
-        between.some((box) => crosses(start, point, box, gap) || crosses(point, end, box, gap));
-      if (blocked(12)) {
-        if (!best && cost < tightScore && !blocked(3)) {
-          tightScore = cost;
-          tight = point;
-        }
-        continue;
-      }
-      score = cost;
-      best = point;
-    }
-  }
-  return best ?? tight;
+  if (routes.length) routeNewWires(routes, nodesById, cards, occupied, columns, retained);
 }
 
 // Compare pairs and routes by identity. Removing one old obstruction must
 // never cancel out a new one elsewhere. These are estimates, not renderings.
-function inspectLayout(graph: NodeGraph, resolve: PortResolver) {
-  let incomplete = false;
-  const cards = measureCards(graph, (id) => {
-    try {
-      return resolve(id);
-    } catch (error) {
-      incomplete = true;
-      throw error;
-    }
-  });
+function inspectLayout(graph: NodeGraph, source: CardSource) {
+  const { cards, incomplete } = measureCards(graph, source);
+  let missingEndpoint = false;
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const boxes = graph.nodes.map(({ id, visualData: { x, y } }) => ({
     id,
@@ -513,7 +419,7 @@ function inspectLayout(graph: NodeGraph, resolve: PortResolver) {
   const obstructions = new Set<string>();
   for (const wire of graph.connections) {
     if (!nodes.has(wire.outputNodeId) || !nodes.has(wire.inputNodeId)) {
-      incomplete = true;
+      missingEndpoint = true;
       continue;
     }
     const { start, end } = endpoints(wire, nodes, cards);
@@ -525,22 +431,16 @@ function inspectLayout(graph: NodeGraph, resolve: PortResolver) {
     }
     for (const box of boxes) {
       if (box.id === wire.outputNodeId || box.id === wire.inputNodeId) continue;
-      if (bend ? crosses(start, bend, box, -4) || crosses(bend, end, box, -4) : crosses(start, end, box, -4))
-        obstructions.add(JSON.stringify([key, box.id]));
+      if (crossesCard({ start, end, bend }, box, -4)) obstructions.add(JSON.stringify([key, box.id]));
     }
   }
-  return { overlaps, backward, obstructions, incomplete };
+  return { overlaps, backward, obstructions, incomplete: incomplete || missingEndpoint };
 }
 
-export function compareGraphLayout(
-  base: NodeGraph,
-  draft: NodeGraph,
-  resolveBase: PortResolver,
-  resolveDraft: PortResolver,
-) {
+export function compareGraphLayout(base: NodeGraph, draft: NodeGraph, basePorts: CardSource, draftPorts: CardSource) {
   if (!withinLayoutLimit(base) || !withinLayoutLimit(draft)) return;
-  const before = inspectLayout(base, resolveBase);
-  const after = inspectLayout(draft, resolveDraft);
+  const before = inspectLayout(base, basePorts);
+  const after = inspectLayout(draft, draftPorts);
   const added = (key: 'overlaps' | 'backward' | 'obstructions') =>
     [...after[key]].filter((id) => !before[key].has(id)).length;
   return {

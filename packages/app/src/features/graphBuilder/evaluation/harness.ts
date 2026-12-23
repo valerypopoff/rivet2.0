@@ -9,7 +9,7 @@ import {
 import { cloneDeep } from 'lodash-es';
 import { hashGraphBuilderString } from '../graphBuilderDomain.js';
 import { checkExamples } from '../exampleVerification.js';
-import { newHelperIds } from './editingChecks.js';
+import { newHelperIds, checkRequestGuard, storeBranch } from './editingChecks.js';
 import { captureEvaluationProject, checkProjectChanges } from './checks.js';
 import {
   GRAPH_BUILDER_EVALUATION_SCHEMA_VERSION,
@@ -56,6 +56,7 @@ export type GraphBuilderEvaluationAdapterResult = Readonly<{
   diagnostics?: readonly EvaluationDiagnostic[];
   designChecked?: boolean;
   inspection?: GraphBuilderEvaluationObservation['inspection'];
+  reopened?: boolean;
   refinementResults?: readonly GraphBuilderExampleResult[];
   cancellationRequested?: boolean;
   conflict?: EvaluationConflict | null;
@@ -322,6 +323,7 @@ async function runFixtureTrial({
     exampleResults,
     designChecked: result.designChecked,
     ...(original && { inspection: result.inspection, reopened: !!saved }),
+    ...(fixture.conversation?.[0]?.action === 'reopen' && { reopened: result.reopened === true }),
     diagnostics,
     cancellation,
     conflict: result.conflict ?? null,
@@ -347,8 +349,18 @@ async function checkEditingExamples(
       results.push(...cases.map(() => 'not-run' as const));
       continue;
     }
-    const run = ({ graphs }: Project) =>
-      checkExamples(graphs[id] ?? null, cases, signal, { graphs, requireFullTree: false });
+    const run = ({ graphs }: Project) => {
+      const graph = graphs[id];
+      if (graph && id === activeGraphId && fixture.syntheticProjectFixtureId === 'edit-guard-http') {
+        return Promise.all(
+          cases.map((example) => (signal.aborted ? ('not-run' as const) : checkRequestGuard(graph, example))),
+        );
+      }
+      if (graph && id === activeGraphId && fixture.syntheticProjectFixtureId === 'edit-large') {
+        return checkExamples(storeBranch(graph), cases, signal);
+      }
+      return checkExamples(graph ?? null, cases, signal, { graphs, requireFullTree: false });
+    };
     const applied = await run(project),
       saved = await run(reopened);
     // Each assertion earns credit once, only if it holds on both versions.

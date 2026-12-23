@@ -243,6 +243,9 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
 }) => {
   const leaks: string[] = [];
   const privateData = /local-only-|suite-secret|case-secret|assertion-secret/;
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'showSaveFilePicker');
+  });
   page.on('console', (msg) => {
     if (privateData.test(msg.text())) leaks.push(msg.type());
   });
@@ -255,11 +258,12 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
     if (turn.phase === 'repairing') repairs.push(turn.diagnostics[0]!.ruleId);
     const revision = turn.draftRevision;
     const graph =
-      revision === 1
+      revision === 1 || revision === 3
         ? {
+            updates: [{ id: 'format', settings: { text: '{{name}}!' } }],
             nodes: [
               {
-                id: 'network',
+                id: 'network-' + revision,
                 type: 'httpCall',
                 title: 'Fetch',
                 settings: { url: 'https://must-not-run.invalid/test' },
@@ -268,7 +272,7 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
           }
         : {
             updates: [{ id: 'format', settings: { text: revision === 0 ? '{{name}}?' : '{{name}}!' } }],
-            removeNodes: revision === 2 ? ['network'] : [],
+            removeNodes: revision === 2 ? ['network-1'] : [],
             nodes: [],
           };
     return {
@@ -360,7 +364,8 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
   await expect(button('Apply')).toBeDisabled();
   await button('Checks').click();
   await expect(editor.getByText(/Failed on revision 1/)).toBeVisible();
-  await expect(editor.getByText('Unverified · Unsupported workflow')).toBeVisible();
+  await expect(editor.getByText('Partial · Checked outputs passed')).toBeVisible();
+  await expect(editor.getByText(/Draft · Unsupported node or execution mode · httpCall/)).toBeVisible();
   await acknowledgment.check();
   await expect(button('Apply')).toBeEnabled();
   await editor.getByPlaceholder('Request changes…').fill('Remove the HTTP call and fix the greeting.');
@@ -370,6 +375,29 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
   await button('Checks').click();
   const result = editor.locator('.case-result').filter({ hasText: 'case-secret' });
   await expect(result).toContainText(/Failed · Output mismatch.*Passed.*Changed outputs · greeting/);
+  await editor.getByText(/^Session trace ·/).click();
+  const download = page.waitForEvent('download');
+  await button('Export trace').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('graph-builder-trace.json');
+  const chunks: Buffer[] = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  const trace = Buffer.concat(chunks).toString();
+  expect(trace).not.toMatch(privateData);
+  expect(trace).not.toContain('must-not-run.invalid');
+  expect(JSON.parse(trace).attempts.map((entry: { behavior: string }) => entry.behavior)).toEqual([
+    'failed',
+    'unsupported',
+    'passed',
+  ]);
+  await editor.getByPlaceholder('Request changes…').fill('Add a status check.');
+  await button('Request changes').click();
+  const unverified = editor.getByRole('checkbox', { name: /I accept revision 4/ });
+  await expect(unverified).toBeVisible();
+  await expect(unverified).not.toBeChecked();
+  await expect(button('Apply')).toBeDisabled();
+  await button('Undo last AI edit').click();
+  await expect(button('Apply')).toBeEnabled();
   await button('Apply').click();
   await expect(button('View graph')).toBeVisible();
   await expect(editor.getByText(/Applied to the editor.*Passed/)).toBeVisible();

@@ -3,13 +3,14 @@ import { useStore } from 'jotai';
 import { cloneDeep } from 'lodash-es';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  captureGraphBuilderEditorContext,
+  createGraphBuilderSessionCapture,
+  type GraphBuilderEditorContext,
   prepareGraphBuilderCommit,
   tryCommitGraphBuilderDraftState,
 } from '../features/graphBuilder/editorGateway.js';
-import { snapshotEvaluationExamples, type GraphBuilderCase } from '../features/graphBuilder/evaluationCases.js';
+import { captureEvaluationCases, type GraphBuilderCase } from '../features/graphBuilder/evaluationCases.js';
 import type { GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
-import { graphBuilderBaseIdentityMatches } from '../features/graphBuilder/identity.js';
+import { graphBuilderBaseIdentityMatches, toPortableBaseIdentity } from '../features/graphBuilder/identity.js';
 import {
   createGraphBuilderSessionRuntime,
   type GraphBuilderSessionRuntime,
@@ -21,9 +22,10 @@ import {
   type GraphBuilderSessionController,
   type GraphBuilderSessionViewState,
 } from '../features/graphBuilder/sessionController.js';
-import { waitForGraphBuilderStartupTask } from '../features/graphBuilder/startupTask.js';
+import { waitForGraphBuilderTask } from '../features/graphBuilder/sessionTask.js';
 import { useEnvironmentProvider } from '../providers/ProvidersContext.js';
 import { frozenNodeOutputsState } from '../state/dataFlow.js';
+import { evaluationLibraryLoadState, evaluationLibraryState } from '../state/evaluations.js';
 import { selectedNodesState } from '../state/graphBuilder.js';
 import { activeGraphBuilderSessionOwnerState } from '../state/graphBuilderAi.js';
 import { settingsState } from '../state/settings.js';
@@ -31,6 +33,8 @@ import { fillMissingSettingsFromEnvironmentVariables } from '../utils/tauri.js';
 
 type GraphBuilderSession = {
   conversation?: GraphBuilderMessage[];
+  trace?: ReturnType<GraphBuilderSessionController['getTrace']> &
+    Pick<GraphBuilderEditorContext['assistModel'], 'model' | 'provider' | 'reasoning'>;
   getReviewGraph?: GraphBuilderSessionRuntime['getReviewGraph'];
   capturedModelDisplayName?: string;
   sessionId?: string;
@@ -93,9 +97,10 @@ export function useAiGraphBuilder() {
       }
 
       const selectedNodeIds = [...store.get(selectedNodesState)];
-      let initialContext: ReturnType<typeof captureGraphBuilderEditorContext>;
+      const captureContext = createGraphBuilderSessionCapture(store);
+      let initialContext: GraphBuilderEditorContext;
       try {
-        initialContext = captureGraphBuilderEditorContext(store);
+        initialContext = captureContext();
       } catch {
         const failedSessionId = newId();
         setSession({
@@ -127,16 +132,21 @@ export function useAiGraphBuilder() {
         return;
       }
 
-      const examples = snapshotEvaluationExamples(selectedCases.map((row) => row.example));
-      if (
-        selectedCases.length &&
-        (!examples || selectedCases.some((row) => row.graphId !== initialContext.base.activeGraphId))
-      ) {
+      const examples =
+        selectedCases.length && !store.get(evaluationLibraryLoadState)
+          ? captureEvaluationCases(
+              initialContext.snapshot.authoringProject,
+              initialContext.base.activeGraphId,
+              store.get(evaluationLibraryState),
+              selectedCases,
+            )
+          : undefined;
+      if (selectedCases.length && !examples) {
         setSession({
           state: failedSessionState(
             newId(),
             'invalid-cases',
-            'Start over and select compatible cases for the current workflow.',
+            'The selected cases changed or are unavailable. Start over and reselect them in Checks.',
           ),
         });
         return;
@@ -162,22 +172,18 @@ export function useAiGraphBuilder() {
       });
 
       try {
-        const runtimeSettingsResult = await waitForGraphBuilderStartupTask(
+        const runtimeSettingsResult = await waitForGraphBuilderTask(
           fillMissingSettingsFromEnvironmentVariables(store.get(settingsState), [], {
             environmentProvider,
           }),
           startupAbort.signal,
         );
-        if (runtimeSettingsResult.status === 'aborted') {
-          releaseOwnership(sessionId);
-          return;
-        }
-        const runtimeSettings = Object.freeze(cloneDeep(runtimeSettingsResult.value)) as Readonly<RuntimeSettings>;
         if (startupAbort.signal.aborted || !mountedRef.current) {
           releaseOwnership(sessionId);
           return;
         }
 
+        const runtimeSettings = Object.freeze(cloneDeep(runtimeSettingsResult)) as Readonly<RuntimeSettings>;
         const currentOwner = store.get(activeGraphBuilderSessionOwnerState);
         if (currentOwner?.sessionId !== sessionId || currentOwner.projectId !== initialContext.base.projectId) {
           setSession({
@@ -188,7 +194,7 @@ export function useAiGraphBuilder() {
           return;
         }
 
-        const context = captureGraphBuilderEditorContext(store, sessionId);
+        const context = captureContext(sessionId);
         if (!context.eligibility.eligible || !graphBuilderBaseIdentityMatches(initialContext.base, context.base)) {
           setSession({
             capturedModelDisplayName: initialContext.assistModel.displayName,
@@ -204,7 +210,6 @@ export function useAiGraphBuilder() {
           sessionId,
           request: request.trim(),
           base: context.base,
-          activeGraphId: context.base.activeGraphId,
           editScope,
           examples,
           compareOriginal: true,
@@ -218,15 +223,16 @@ export function useAiGraphBuilder() {
             applyDefaultNodeColors: context.authoringPreferences.applyDefaultNodeColors,
           },
           mutableBoundaryGraphIds: context.snapshot.transientGraph ? [context.base.activeGraphId] : [],
-          executePolicy: (turn, abortSignal, reportActivity) =>
+          executePolicy: (turn, abortSignal, reportActivity, onDispatch) =>
             policyRunner.execute(turn, {
               assistModel: context.assistModel,
               runtimeSettings,
               abortSignal,
               onActivity: reportActivity,
+              onDispatch,
             }),
           verifyIdentity: () => {
-            const live = captureGraphBuilderEditorContext(store, sessionId);
+            const live = captureContext(sessionId);
             return {
               matches: live.eligibility.eligible && graphBuilderBaseIdentityMatches(context.base, live.base),
               currentFingerprint: live.base.projectFingerprint,
@@ -262,6 +268,12 @@ export function useAiGraphBuilder() {
             sessionId,
             state: nextState,
             conversation: controller.getConversation(),
+            trace: {
+              ...controller.getTrace(),
+              provider: context.assistModel.provider,
+              model: context.assistModel.model,
+              reasoning: context.assistModel.reasoning,
+            },
             ...('preview' in nextState || ('retainedPreview' in nextState && nextState.retainedPreview)
               ? { getReviewGraph }
               : {}),
@@ -389,17 +401,7 @@ function conflictedSessionState(
     sessionId,
     result: {
       status: 'conflicted',
-      base: {
-        projectId: base.projectId,
-        activeGraphId: base.activeGraphId,
-        editorRevision: base.editorRevision,
-        projectFingerprint: base.projectFingerprint,
-        registryContractFingerprint: base.registryContractFingerprint,
-        referencedProjectsFingerprint: base.referencedProjectsFingerprint,
-        policyConfigFingerprint: base.policyConfigFingerprint,
-        validationRulesVersion: base.validationRulesVersion,
-        protocolVersion: base.protocolVersion,
-      },
+      base: toPortableBaseIdentity(base),
       currentFingerprint,
     },
   };

@@ -211,6 +211,9 @@ function summarizeRun(
         [
           'expected-answer',
           'expected-refine',
+          'expected-reopen',
+          'initial-apply-failed',
+          'reopened-structure-changed',
           'initial-draft-failed',
           'refinement-failed',
           'local-examples-unverified',
@@ -298,13 +301,13 @@ export async function runGraphBuilderEvaluationCommand(
   const runner = createGraphBuilderPolicyRunner({ loadPolicyProject: async () => project });
   const adapter = createGraphBuilderEvaluationAdapter({
     createTrialCollector: trials.createTrialCollector,
-    executePolicy: (turn, { abortSignal, reportActivity }) => {
+    executePolicy: (turn, { abortSignal, reportActivity, onDispatch }) => {
       if (turn.phase === 'repairing')
         trials.recordRepair(
           turn.diagnostics.find((d) => d.ruleId.startsWith('example-') && d.severity === 'error')?.ruleId ??
             turn.diagnostics.at(-1)?.ruleId,
         );
-      return runner.execute(turn, { ...settings, abortSignal, onActivity: reportActivity });
+      return runner.execute(turn, { ...settings, abortSignal, onActivity: reportActivity, onDispatch });
     },
   });
 

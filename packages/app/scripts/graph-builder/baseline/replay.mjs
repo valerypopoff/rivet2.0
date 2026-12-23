@@ -3,6 +3,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createBuiltInRegistry, deserializeProject, serializeProject } from '@valerypopoff/rivet2-core';
+import { createGraphBuilderAuthoringCatalog } from '../../../src/features/graphBuilder/authoringCatalog.ts';
+import { createAppGraphBuilderAuthoringSemantics } from '../../../src/features/graphBuilder/authoringSemantics.ts';
+import { layoutGraphBuilderCreatedNodes } from '../../../src/features/graphBuilder/deterministicGraphLayout.ts';
 import { createGraphBuilderSessionRuntime } from '../../../src/features/graphBuilder/sessionRuntime.ts';
 import { policyResult } from '../../../src/features/graphBuilder/policyRunnerTestFixture.ts';
 import { checkExamples } from '../../../src/features/graphBuilder/exampleVerification.ts';
@@ -81,6 +84,28 @@ for (const [problem, designs] of byTask) {
 }
 console.log('Offline cases passed', total, 'scripted calls', runs.length);
 
+// Replay each complete composition with unchanged node IDs. Time only placement,
+// port resolution and routing, excluding the controller and grading examples.
+function checkLayout(project, run) {
+  const options = { registry, referencedProjects: {} };
+  const catalog = createGraphBuilderAuthoringCatalog({ ...options, project });
+  const semantics = createAppGraphBuilderAuthoringSemantics({ ...options, catalog });
+  for (const graph of Object.values(project.graphs)) {
+    const empty = { ...graph, nodes: [], connections: [] };
+    const times = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const copy = structuredClone(graph);
+      for (const wire of copy.connections) delete wire.bendPoint;
+      for (const node of copy.nodes) Object.assign(node.visualData, { x: 0, y: 0 });
+      const start = performance.now();
+      layoutGraphBuilderCreatedNodes(empty, copy, semantics.graphPorts(project, graph.metadata.id));
+      times.push(performance.now() - start);
+      assert.deepEqual(copy, graph, run + ' must reproduce the same layout');
+    }
+    console.log('Layout', run, graph.metadata.name, times.sort((a, b) => a - b)[1].toFixed(2), 'ms');
+  }
+}
+
 async function replay(run, problem, examples) {
   let calls = 0;
   const [source] = deserializeProject(read(run + '.rivet-project'));
@@ -99,7 +124,6 @@ async function replay(run, problem, examples) {
     plugins: [],
   };
   const runtime = createGraphBuilderSessionRuntime({
-    activeGraphId: 'main',
     authoringProject: project,
     registry,
     referencedProjects: {},
@@ -119,7 +143,9 @@ async function replay(run, problem, examples) {
   assert.equal(state.status, 'ready-for-preview', run + ' ' + JSON.stringify(state).slice(0, 950));
   assert.equal(calls, 1, run + ' should need exactly one complete composition');
   assert.equal(state.preview.examples?.status, 'no-examples');
-  const contents = serializeProject(runtime.getDraft());
+  const draft = runtime.getDraft();
+  checkLayout(draft, run);
+  const contents = serializeProject(draft);
   const [saved] = deserializeProject(contents);
   // The original designs supply the purpose. Check the full saved title independently.
   for (const graph of Object.values(source.graphs)) {

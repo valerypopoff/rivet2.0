@@ -10,6 +10,7 @@ import {
   canonicalGraphBuilderStringify,
   compareGraphBuilderStrings,
   graphBuilderStringTupleKey,
+  getGraphBuilderDecisionRepair,
   graphValidationResultSchema,
   hashCanonicalGraphBuilderValue,
   hashGraphBuilderString,
@@ -217,6 +218,28 @@ test('authoring canonicalization cannot be replaced by inherited toJSON hooks', 
   } finally {
     delete (Object.prototype as { toJSON?: unknown }).toJSON;
     delete (Array.prototype as { toJSON?: unknown }).toJSON;
+  }
+});
+
+test('composition repair reports the nested setting location without echoing provider fields', () => {
+  for (const [patch, pattern] of [
+    [{ title: 42 }, /graphs\[0\].updates\[0\].title as string/],
+    [{ unexpected: 'content' }, /unlisted fields from decision.graphs\[0\].updates\[0\]/],
+  ] as const) {
+    assert.throws(
+      () =>
+        parseGraphBuilderDecision({
+          type: 'compose',
+          baseRevision: 0,
+          graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'a', ...patch }] }],
+        }),
+      (error) => {
+        const { message } = getGraphBuilderDecisionRepair(error);
+        assert.match(message, pattern);
+        assert.doesNotMatch(message, /unexpected|content|42|Split larger/);
+        return true;
+      },
+    );
   }
 });
 

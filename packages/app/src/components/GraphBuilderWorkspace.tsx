@@ -12,6 +12,7 @@ import {
   isGraphBuilderTerminalViewState,
   type GraphBuilderPreview,
 } from '../features/graphBuilder/sessionController.js';
+import { useIOProvider } from '../providers/ProvidersContext.js';
 import { wrapAsync } from '../utils/errorHandling.js';
 import type { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { graphState } from '../state/graph.js';
@@ -293,7 +294,7 @@ export function GraphBuilderWorkspace({
   const preview = state && 'preview' in state ? state.preview : terminal?.retainedPreview;
   const ready = state?.status === 'ready-for-preview';
   const [acknowledged, setAcknowledged] = useState<GraphBuilderPreview>();
-  const needsApproval = preview?.unresolvedExampleRevision !== undefined;
+  const needsApproval = preview?.examples?.status === 'unsupported';
   const approval =
     needsApproval && acknowledged === preview ? { acceptUnverifiedRevision: preview.draftRevision } : undefined;
   const answering = state?.status === 'awaiting-user';
@@ -443,8 +444,10 @@ export function GraphBuilderWorkspace({
                 checked={acknowledged === preview}
                 onChange={(event) => setAcknowledged(event.target.checked ? preview : undefined)}
               />
-              I accept revision {preview.draftRevision} without retesting the failure on revision{' '}
-              {preview.unresolvedExampleRevision}.
+              I accept revision {preview.draftRevision}{' '}
+              {preview.unresolvedExampleRevision !== undefined
+                ? `without retesting the failure on revision ${preview.unresolvedExampleRevision}.`
+                : 'without verifying all selected cases.'}
             </label>
           )}
           {(ready || state?.status === 'committing') && (
@@ -558,6 +561,7 @@ function Review({ preview, session }: { preview?: GraphBuilderPreview; session: 
                   : 'Not run · No draft results available.'}
               </div>
             )}
+            {session.trace && <SessionTrace trace={session.trace} />}
           </Checks>
         )
       ) : !graph ? (
@@ -593,6 +597,11 @@ function Review({ preview, session }: { preview?: GraphBuilderPreview; session: 
         <div className="review-status">
           {preview ? (
             <>
+              {lastEdit ? (
+                preview.lastEdit?.notice && <div>{preview.lastEdit.notice}</div>
+              ) : (
+                <div>{preview.summary}</div>
+              )}
               Private draft · Revision {preview.draftRevision} · {behaviorSummary(preview.examples)}{' '}
               {preview.unresolvedExampleRevision !== undefined && (
                 <strong style={{ color: 'var(--warning)' }}>
@@ -675,6 +684,49 @@ function Changes({
         <ComparisonEditor previousText={item.before} currentText={item.after} wrapLines />
       </Suspense>
     </div>
+  );
+}
+
+function SessionTrace({ trace }: { trace: NonNullable<Session['trace']> }) {
+  const io = useIOProvider();
+  const estimated = trace.usage.costUsd;
+  const complete = trace.attempts.every((t) => t.usage.costUsd !== undefined);
+  return (
+    <details>
+      <summary>
+        Session trace · {trace.attempts.length} {trace.attempts.length === 1 ? 'attempt' : 'attempts'} ·{' '}
+        {estimated === undefined
+          ? 'Cost unavailable'
+          : '$' + estimated.toFixed(4) + (complete ? ' estimated' : ' estimated, some costs unknown')}
+      </summary>
+      <ol>
+        {trace.attempts.map(({ phase, decision, reads, edit, validation, behavior, durationMs, error, issues }, i) => (
+          <li key={i}>
+            {[
+              phase,
+              decision,
+              reads?.map((r) => [r.type, r.status].filter(Boolean).join(' · ')).join(', '),
+              edit,
+              validation && 'Validation ' + validation,
+              behavior && 'Behavior ' + behavior,
+              error,
+              ...issues,
+              durationMs !== undefined && durationMs + ' ms',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </li>
+        ))}
+      </ol>
+      <Button
+        onClick={wrapAsync(
+          () => io.saveString(JSON.stringify(trace, null, 2), 'graph-builder-trace.json'),
+          'Export Graph Builder trace',
+        )}
+      >
+        Export trace
+      </Button>
+    </details>
   );
 }
 

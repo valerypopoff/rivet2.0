@@ -125,10 +125,17 @@ intercepts requests and supplies synthetic credentials and scripted replies.
 - The [local behavior check](../GRAPH-BUILDER-DOMAIN.md#evaluation-examples)
   fixture supplies a saved suite through `openNodeTestProject`'s
   `evaluationLibrary` option. In **Checks**, select a complete case before
-  generation. An input-only case must be skipped. Verify that an incorrect
-  draft triggers repair and an added HTTP node leaves the failure visible.
-  Apply requires acknowledgment for that preview. Remove the HTTP node,
-  correct the output and check the original and draft columns. Neither the
+  generation. An input-only case must be skipped. If a selected case changes
+  or is disabled before **Generate**, require a fresh selection. Unrelated
+  changes must leave the selection usable. After generation starts, keep
+  checking the captured examples. Verify that an incorrect draft triggers
+  repair. Correct the output and add a disconnected HTTP
+  node. Check for partial evidence, the prior failure and an acknowledgment
+  requirement. Remove the HTTP node and check both result columns. Export
+  the session trace and verify the attempt outcomes without exposing the
+  request, HTTP URL or case values. Add a new
+  HTTP operation after the pass and verify that Apply requires fresh
+  acknowledgment. Undo that change and apply the passing preview. Neither the
   request nor browser logs may contain private case values. No workflow HTTP
   request should run.
 - The [review](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history) case
@@ -162,6 +169,13 @@ Keep the hosted load and save routes in this test. Loading supplies the
 revision required for a normal save. The provider and hosted API are
 simulated, so no model credentials or real projects are needed. For the
 optional full-corpus layout check, follow the [offline replay guide](../GRAPH-BUILDER-EVALUATION.md#offline-workflow-reconstruction).
+Run the fixed designs and [paired edits](../GRAPH-BUILDER-EVALUATION.md#editing-existing-workflows)
+separately. The layout spec checks rendered card IDs and measures the full
+wire paths. It checks empty canvases directly in the saved project. An edit
+must preserve existing positions and avoid new obstructions.
+When checking a linked library node, compare the body rendered by the editor
+with the space reserved in the draft. For return wires, check the horizontal
+bridge and both turns.
 
 For packages/studio-server-web changes:
 

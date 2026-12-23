@@ -18,8 +18,10 @@ import {
   type GraphBuilderAuthoringProject,
   type GraphDiagnostic,
 } from '../../domain/graphBuilder/index.js';
+import { indexConnectionsByNode } from '../../domain/graphEditing/indexConnectionsByNode.js';
 import { compareGraphLayout } from './deterministicGraphLayout.js';
-import type { PortResolver } from './graphGeometry.js';
+import { isScriptNode } from './impactReview.js';
+import type { CardSource } from './graphGeometry.js';
 import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
 
 type Context = {
@@ -46,11 +48,7 @@ function inspect(project: GraphBuilderAuthoringProject, context: Context): Map<s
     graphNodes: graph.nodes.map((node) => nodes[node.id]!),
     connections: graph.connections,
   });
-  const incident = new Map(executionNodes.map((node) => [node.id, [] as NodeConnection[]]));
-  for (const wire of connections) {
-    incident.get(wire.inputNodeId)?.push(wire);
-    if (wire.inputNodeId !== wire.outputNodeId) incident.get(wire.outputNodeId)?.push(wire);
-  }
+  const incident = indexConnectionsByNode(connections);
 
   const findings = new Map<string, Finding>();
   for (const node of executionNodes) {
@@ -78,8 +76,11 @@ function inspect(project: GraphBuilderAuthoringProject, context: Context): Map<s
         report('disabled-graph-output', 'Enable the Graph Output so it can return a value.', node.data);
       continue;
     }
-    if (!catalog.canResolveNodeType(type)) {
-      report('unverified-node', 'This node has no captured port adapter. Its inputs could not be checked.', node.data);
+    let inputs: readonly NodeInputDefinition[];
+    try {
+      inputs = context.inputs(node, incident[nodeId] ?? [], nodes, project);
+    } catch {
+      report('unverified-node', 'This node’s input definitions could not be resolved.', node.data);
       continue;
     }
     const data = (node.data ?? {}) as Record<string, unknown>;
@@ -92,7 +93,7 @@ function inspect(project: GraphBuilderAuthoringProject, context: Context): Map<s
         key,
       );
     }
-    if (type === 'codeNew' || type === 'code' || type === 'expression' || type === 'jsMap' || type === 'jsFilter') {
+    if (isScriptNode(type)) {
       const field =
         type === 'expression' ? 'expression' : type === 'jsMap' || type === 'jsFilter' ? 'callbackBody' : 'code';
       const source = data[field];
@@ -100,7 +101,7 @@ function inspect(project: GraphBuilderAuthoringProject, context: Context): Map<s
         report('invalid-source', 'Fix the JavaScript syntax in ' + field + ' on this ' + type + ' node.', source);
       }
     }
-    const wires = incident.get(nodeId)!;
+    const wires = incident[nodeId] ?? [];
     const connected = new Set(
       wires
         .filter((w) => w.inputNodeId === nodeId && nodes[w.outputNodeId] && !nodes[w.outputNodeId]!.disabled)
@@ -149,18 +150,13 @@ function inspect(project: GraphBuilderAuthoringProject, context: Context): Map<s
         '$if',
       );
     }
-    try {
-      const inputs = context.inputs(node, wires, nodes, project);
-      for (const input of findMissingRequiredInputs(inputs, (id) => connected.has(id))) {
-        report(
-          'missing-required-input',
-          'Connect an enabled source to the required input "' + String(input.id).slice(0, 160) + '".',
-          missingSupply(input.id, input),
-          input.id,
-        );
-      }
-    } catch {
-      report('unverified-node', 'Check this node’s settings. Its input definitions could not be resolved.', node.data);
+    for (const input of findMissingRequiredInputs(inputs, (id) => connected.has(id))) {
+      report(
+        'missing-required-input',
+        'Connect an enabled source to the required input "' + String(input.id).slice(0, 160) + '".',
+        missingSupply(input.id, input),
+        input.id,
+      );
     }
   }
   return findings;
@@ -195,8 +191,8 @@ export function reviewGraphDesign(
   graphId: GraphId,
   base: NodeGraph,
   draft: NodeGraph,
-  resolveBase: PortResolver,
-  resolveDraft: PortResolver,
+  basePorts: CardSource,
+  draftPorts: CardSource,
 ): GraphDiagnostic[] {
   const existing = new Map(base.nodes.map((n) => [n.id, n]));
   const added = draft.nodes.filter((n) => !existing.has(n.id));
@@ -217,7 +213,7 @@ export function reviewGraphDesign(
     });
   if (moved.length)
     advise('layout-movement', 'Existing cards moved: ' + moved.length + '. Check their positions in Graph.');
-  const layout = compareGraphLayout(base, draft, resolveBase, resolveDraft);
+  const layout = compareGraphLayout(base, draft, basePorts, draftPorts);
   if (!layout)
     advise('layout-unmeasured', 'Layout comparison skipped above 256 nodes or 512 wires. Inspect the canvas manually.');
   else {

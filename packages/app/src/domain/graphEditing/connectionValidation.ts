@@ -13,6 +13,8 @@ import {
   type SubGraphNode,
 } from '@valerypopoff/rivet2-core';
 
+import { indexConnectionsByNode } from './indexConnectionsByNode.js';
+
 type NodePortIds =
   | {
       inputPortIds: Set<PortId>;
@@ -39,20 +41,6 @@ export type AsyncBranchTopologyViolation = {
   nestedGraphId?: GraphId;
   message: string;
 };
-
-function getConnectionsByNodeId(connections: readonly NodeConnection[]): Record<NodeId, NodeConnection[]> {
-  const connectionsByNodeId: Record<NodeId, NodeConnection[]> = {};
-
-  for (const connection of connections) {
-    connectionsByNodeId[connection.inputNodeId] ??= [];
-    connectionsByNodeId[connection.inputNodeId]!.push(connection);
-
-    connectionsByNodeId[connection.outputNodeId] ??= [];
-    connectionsByNodeId[connection.outputNodeId]!.push(connection);
-  }
-
-  return connectionsByNodeId;
-}
 
 /** Unavailable target data must never authorize deletion of authored wires. */
 export function hasSubGraphPortDefinitions(
@@ -274,7 +262,7 @@ export function filterValidSubGraphConnections({
   referencedProjects: Record<ProjectId, Project>;
   projectNodeRegistry: NodeRegistration<any, any>;
 }): NodeConnection[] {
-  const connectionsByNodeId = getConnectionsByNodeId(connections);
+  const connectionsByNodeId = indexConnectionsByNode(connections);
   const portIdsByNodeId = new Map<NodeId, NodePortIds>();
 
   const getPortIds = (node: ChartNode) => {

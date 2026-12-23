@@ -235,6 +235,7 @@ export const graphBuilderEvaluationFixtureSchema = z
         z.discriminatedUnion('action', [
           z.strictObject({ action: z.literal('answer'), text: message }),
           z.strictObject({ action: z.literal('refine'), text: message, before: gradingExamples }),
+          z.strictObject({ action: z.literal('reopen'), text: message, before: gradingExamples }),
         ]),
       )
       .min(1)
@@ -275,6 +276,20 @@ export const graphBuilderEvaluationFixtureSchema = z
           new Set([scope.active, ...scope.read, ...scope.write]).size !== 1 + scope.read.length + scope.write.length))
     ) {
       context.addIssue({ code: 'custom', message: 'Invalid editing fixture or grant.' });
+    }
+    if (
+      fixture.conversation?.some((step) => step.action === 'reopen') &&
+      (fixture.conversation.length !== 1 ||
+        fixture.syntheticProjectFixtureId !== 'empty-active-graph' ||
+        changes?.workflowTree ||
+        !examples ||
+        fixture.localExamples ||
+        fixture.syntheticCanaries.length)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Reopen tasks require a single fresh workflow, one follow-up and independent grading examples.',
+      });
     }
     const tree = changes?.workflowTree;
     if (
@@ -341,7 +356,7 @@ export type GraphBuilderEvaluationFixture = z.infer<typeof graphBuilderEvaluatio
 
 export function refinementExampleCount(fixture: GraphBuilderEvaluationFixture) {
   return (
-    fixture.conversation?.reduce((count, step) => count + (step.action === 'refine' ? step.before.length : 0), 0) ?? 0
+    fixture.conversation?.reduce((count, step) => count + (step.action === 'answer' ? 0 : step.before.length), 0) ?? 0
   );
 }
 
@@ -364,7 +379,7 @@ export const graphBuilderDevelopmentFixtureSetSchema = z
       fixtureIds.add(fixture.id);
     }
 
-    if (fixtureSet.fixtureSetVersion === 'editing-v1') {
+    if (fixtureSet.fixtureSetVersion === 'editing-v2') {
       if (
         fixtureSet.fixtures.length !== editingSeedIds.length ||
         fixtureSet.fixtures.some((f, i) => !f.scope || f.id !== editingSeedIds[i])

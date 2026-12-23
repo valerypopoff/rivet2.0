@@ -9,18 +9,30 @@ import {
   type GraphBuilderAuthoringProject,
 } from '../../domain/graphBuilder/index.js';
 import { isGeneratedPort } from './nodeEdits.js';
-import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
+import { GraphBuilderSettingError, type GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
 import type { AppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
 
-export type RejectedComposition = { patchId: string; proposal: ComposeDecision };
+function compositionSettingError(where: string, error: unknown) {
+  const reason =
+    error instanceof GraphBuilderSettingError
+      ? error.message
+      : 'Unsupported template or settings. Request the configured template.';
+  return new Error(where + ': ' + reason);
+}
+
+type NodeUpdate = NonNullable<ComposeDecision['graphs'][number]['updates']>[number];
+
+function hasUpdateFields({ id, settings, ...fields }: NodeUpdate) {
+  return Object.keys(fields).length > 0 || Object.keys(settings ?? {}).length > 0;
+}
 
 // A correction replaces just one record. The combined proposal must still pass
 // every protocol limit and the same transaction checks as a fresh submission.
-export function recoverComposition(edit: CompositionEdit, rejected?: RejectedComposition): ComposeDecision {
-  if (edit.type === 'compose') return edit;
-  if (!rejected || rejected.patchId !== edit.patchId || rejected.proposal.baseRevision !== edit.baseRevision)
-    throw new Error('Only the last rejected composition at this revision can be repaired. Submit a fresh composition.');
-  const proposal = structuredClone(rejected.proposal);
+export function repairComposition(
+  original: ComposeDecision,
+  edit: Exclude<CompositionEdit, ComposeDecision>,
+): ComposeDecision {
+  const proposal = structuredClone(original);
   const graph = proposal.graphs.find((g) => g.target === edit.target);
   if (!graph) throw new Error('Unknown graph target in composition repair.');
   const replacement = edit.replacement;
@@ -28,6 +40,17 @@ export function recoverComposition(edit: CompositionEdit, rejected?: RejectedCom
     const index = graph.nodes.findIndex((n) => n.id === replacement.id);
     if (index < 0) throw new Error('Replace a node by its original graph-local ID.');
     graph.nodes[index] = replacement;
+  } else if ('settingIndex' in replacement) {
+    const records = [...graph.nodes, ...(graph.updates ?? [])].filter((node) => node.id === replacement.nodeId);
+    const settings = records.length === 1 ? records[0]!.settings : undefined;
+    const key = settings && Object.keys(settings)[replacement.settingIndex];
+    if (!settings || key === undefined) throw new Error('Choose a single original node and its reported settingIndex.');
+    if (replacement.value === undefined) {
+      delete settings[key];
+      // Drop only the update emptied by this repair. An addition still creates a node.
+      if (graph.updates)
+        graph.updates = graph.updates.filter((update) => update.id !== replacement.nodeId || hasUpdateFields(update));
+    } else settings[key] = replacement.value;
   } else {
     if (replacement.index >= graph.connections.length)
       throw new Error('Replace a connection by its original zero-based index.');
@@ -110,16 +133,13 @@ export function composeGraphNodes(
         const update = updates.get(node.id);
         if (!update) return node;
         const { id, settings, ...fields } = update;
-        if (fields.title !== undefined && !fields.title.trim()) throw new Error('Supply a nonempty title or omit it.');
-        if (!Object.keys(fields).length && !Object.keys(settings ?? {}).length)
+        if (!hasUpdateFields(update))
           throw new Error(spec.target + ' node ' + id + ': supply a setting, title or flag to update.');
         try {
           const configured = settings ? catalog.configureNode(node, project, settings) : node;
           return { ...configured, ...fields };
-        } catch {
-          throw new Error(
-            spec.target + ' node ' + id + ': unsupported settings. Check the template for this node type.',
-          );
+        } catch (error) {
+          throw compositionSettingError(spec.target + ' node ' + id, error);
         }
       });
 
@@ -131,8 +151,6 @@ export function composeGraphNodes(
       ids.add(id);
       const choice = catalog.resolveAuthoringChoiceId(node.type);
       if (!choice) throw new Error(where + ': unknown node type. Request a template.');
-      if (node.title !== undefined && (!node.title.trim() || node.title.length > 256))
-        throw new Error(where + ': supply a nonempty title up to 256 characters, or omit it.');
       const settings = { ...node.settings };
       if (node.call !== undefined) {
         if (choice !== 'registered:subGraph' || Object.hasOwn(settings, 'graphId'))
@@ -148,10 +166,8 @@ export function composeGraphNodes(
         });
         if (node.title !== undefined) created.title = node.title;
         graph.nodes.push(created);
-      } catch {
-        throw new Error(
-          where + ': unsupported template or settings. Request its configured template or use an exact document edit.',
-        );
+      } catch (error) {
+        throw compositionSettingError(where, error);
       }
     }
   }
@@ -167,11 +183,12 @@ export function composeGraphConnections(
   for (const [graphId, spec] of targets) {
     const graph = project.graphs[graphId]!;
     const removed = new Set(spec.removeConnections?.map((wire) => graphBuilderStringTupleKey(...wire)));
+    const { resolve, nodesById } = semantics.graphPorts(project, graphId);
     const port = (id: string, ref: string | number, side: 'inputs' | 'outputs'): PortId => {
       if (typeof ref === 'string') return ref as PortId;
-      const ports = semantics.resolveRichPorts({ project, graphId, nodeId: id as NodeId })[side];
+      const ports = resolve(id as NodeId)[side];
       const resolved = ports[ref];
-      const node = graph.nodes.find((node) => node.id === id);
+      const node = nodesById[id as NodeId];
       if (
         !node ||
         !resolved ||

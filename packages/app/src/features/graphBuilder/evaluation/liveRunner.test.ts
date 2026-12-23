@@ -65,7 +65,7 @@ test('preview is credential-free and invalid or unbounded runs are rejected befo
   );
   assert.equal(editing.status, 'dry-run');
   assert.equal(editing.plan.totalTrials, 36);
-  assert.equal(editing.plan.fixtureSetVersion, 'editing-v1');
+  assert.equal(editing.plan.fixtureSetVersion, 'editing-v2');
   const configured = await runGraphBuilderEvaluationCommand([...base, '--max-calls', '1'], options);
   assert.equal(configured.status, 'dry-run');
   assert.equal(configured.plan.totalTrials, 3);
@@ -323,7 +323,7 @@ test('the protected suite rejects a substituted file before credentials or dispa
   const saved = process.env.RIVET_GRAPH_BUILDER_HOLDOUT;
   try {
     process.env.RIVET_GRAPH_BUILDER_HOLDOUT = fileURLToPath(
-      new URL('./fixtures/development-fixtures.v4.json', import.meta.url),
+      new URL('./fixtures/development-fixtures.v5.json', import.meta.url),
     );
     await assert.rejects(
       runGraphBuilderEvaluationCommand(['--holdout', '--model', 'anthropic:' + model, '--live', '--max-calls', '1'], {
@@ -399,7 +399,7 @@ function suffixGraph(suffix: string) {
     target: 'active',
     nodes: [
       { type: 'graphInput', id: 'in', settings: { id: 'input', dataType: 'string' } },
-      { type: 'text', id: 'format', settings: { text: '{{input}}' + suffix } },
+      { type: 'text', id: 'format', title: 'Format message', settings: { text: '{{input}}' + suffix } },
       { type: 'graphOutput', id: 'out', settings: { id: 'output', dataType: 'string' } },
     ],
     connections: [
@@ -408,6 +408,53 @@ function suffixGraph(suffix: string) {
     ],
   };
 }
+
+test('reopened projects start a clean edit and fail if the right result also renames an existing node', async () => {
+  for (const rename of [false, true]) {
+    const calls: GraphBuilderPolicyTurn[] = [];
+    const report = await run(
+      [...provider, '--fixture', 'reopen-vial-label', ...singleTrial(2)],
+      async (input, init) => {
+        const body = await new Request(input, init).json();
+        calls.push(JSON.parse(body.messages[0].content[0].text));
+        const graph = suffixGraph('');
+        graph.nodes[1]!.settings = { text: 'LOT-{{input}}' };
+        return reply({
+          type: 'compose',
+          baseRevision: 0,
+          complete: true,
+          graphs: [
+            calls.length === 1
+              ? graph
+              : {
+                  target: 'active',
+                  nodes: [],
+                  connections: [],
+                  updates: [
+                    {
+                      id: 'format',
+                      settings: { text: 'QC/{{input}}' },
+                      ...(rename && { title: 'Unrequested rename' }),
+                    },
+                  ],
+                },
+          ],
+        });
+      },
+    );
+    assert.equal(report.status, 'completed');
+    assert.equal(calls.length, 2);
+    assert.notEqual(calls[0]!.sessionId, calls[1]!.sessionId);
+    assert.equal(calls[1]!.draftRevision, 0);
+    assert.deepEqual(calls[1]!.transcript, []);
+    assert.match(calls[1]!.workspace.activeDocument.content, /LOT-/);
+    assert.doesNotMatch(JSON.stringify(calls), /Ж-4/);
+    const trial = report.cases[0]!;
+    assert.equal(trial.successful, !rename);
+    if (rename) assert.equal(trial.missedInteraction, 'reopened-structure-changed');
+    else assert.deepEqual(trial.exampleResults, Array(6).fill('passed'));
+  }
+});
 
 test('failed drafts cannot earn credit from a later answer or a restored preview', async () => {
   for (const [suffix, failure, firstResult, expectedCalls] of [
@@ -454,8 +501,8 @@ test('scripted trials follow real clarifications, local repairs and refinements 
                 target: 'active',
                 nodes: [
                   { type: 'graphInput', id: 'in', settings: { id: 'amount', dataType: 'number' } },
-                  { type: 'number', id: 'minimum', settings: { value: 200 } },
-                  { type: 'compare', id: 'check', settings: { comparisonFunction: '>' } },
+                  { type: 'number', id: 'minimum', title: 'Minimum amount', settings: { value: 200 } },
+                  { type: 'compare', id: 'check', title: 'Above minimum', settings: { comparisonFunction: '>' } },
                   { type: 'graphOutput', id: 'out', settings: { id: 'eligible', dataType: 'boolean' } },
                 ],
                 connections: [

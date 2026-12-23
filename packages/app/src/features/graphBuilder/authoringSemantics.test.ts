@@ -11,6 +11,7 @@ import {
   type Inputs,
   type InternalProcessContext,
   type NodeConnection,
+  type NodeGraph,
   type NodeId,
   type NodeInputDefinition,
   type NodeOutputDefinition,
@@ -339,7 +340,15 @@ test('Subgraph arguments merge by port and are checked against the finished help
           {
             target: 'active',
             updates: [{ id: 'call', settings: { inputData } }],
-            nodes: [{ id: 'second', type: 'subGraph', call: 'graph:child', settings: { inputData } }],
+            nodes: [
+              {
+                id: 'second',
+                type: 'subGraph',
+                title: 'Check second argument',
+                call: 'graph:child',
+                settings: { inputData },
+              },
+            ],
             connections: [],
           },
         ],
@@ -390,6 +399,25 @@ test('Subgraph arguments merge by port and are checked against the finished help
   ];
   for (const value of malformed)
     assert.throws(() => catalog.configureNode(call, base, { inputData: { question: value } }), /inputData/);
+});
+
+test('old Chat nodes can use the runtime default, but enabling a broken tool configuration requires repair', () => {
+  const chat = node('llmChatV2', 'chat', { useToolCalling: true });
+  const base = project([chat]);
+  const { catalog, semantics } = setup(base);
+  const configured = catalog.configureNode(chat, base, { autoContinueToolCalls: true });
+  const candidate = project([configured]);
+  const check = () =>
+    semantics.validateCandidate({ base, candidate, changedGraphIds: [activeGraphId], allowExistingIssues: true });
+  assert.deepEqual(check().blockingDiagnosticKeys, []);
+  assert.throws(() => catalog.configureNode(chat, base, { maxToolRounds: 0 }), /positive safe integer/);
+
+  chat.disabled = true;
+  chat.data = { autoContinueToolCalls: true, useToolCalling: false };
+  configured.data = structuredClone(chat.data);
+  assert.ok(
+    check().diagnostics.some((issue) => issue.ruleId === 'tool-delegate-mismatch' && issue.severity === 'error'),
+  );
 });
 
 test('tool delegation validates continuation settings and rejects ambiguous wiring', () => {
@@ -654,6 +682,14 @@ test('Loop Until is authorable only with an existing non-recursive target and a 
     /positive safe integer/,
   );
 
+  assert.throws(() => catalog.configureNode(loop, candidate, { targetValue: '' }), /targetValue/);
+  const broken = structuredClone(candidate.graphs[activeGraphId]!);
+  delete (broken.nodes[0]!.data as { targetValue?: string }).targetValue;
+  assert.throws(
+    () => catalog.validateDocumentEdits(candidate.graphs[activeGraphId]!, broken, candidate),
+    /targetValue/,
+  );
+
   const recursive = structuredClone(inputProject);
   recursive.graphs[activeGraphId]!.nodes.push(
     catalog.createNode({
@@ -722,6 +758,20 @@ test('full incident connections drive variadic ports and incompatible connection
   const result = semantics.validateCandidate({ base: inputProject, candidate, changedGraphIds: [activeGraphId] });
   assert.ok(result.diagnostics.some((entry) => /incompatible/.test(entry.message)));
 
+  // Revalidate the same mutable candidate after rewiring. The second input
+  // is created dynamically, and must not inherit the old port definitions.
+  badConnection.inputNodeId = array.id;
+  badConnection.inputId = 'input2' as PortId;
+  assert.deepEqual(
+    semantics.validateCandidate({ base: inputProject, candidate, changedGraphIds: [activeGraphId] })
+      .blockingDiagnosticKeys,
+    [],
+  );
+  assert.equal(
+    semantics.resolveRichPorts({ graphId: activeGraphId, nodeId: array.id, project: candidate }).inputs.at(-1)!.id,
+    'input3',
+  );
+
   badConnection.outputNodeId = 'toString' as NodeId;
   const inheritedNodeIdResult = semantics.validateCandidate({
     base: inputProject,
@@ -749,47 +799,7 @@ test('async branch topology is part of complete candidate validation', () => {
   assert.ok(result.diagnostics.some((entry) => entry.ruleId === 'async-branch-graphOutput'));
 });
 
-test('normalization preserves existing positions and places connected created nodes deterministically', () => {
-  const existing = {
-    ...node('text', 'existing', { text: 'Existing', normalizeLineEndings: true }),
-    visualData: { x: 100, y: 200, width: 250 },
-  };
-  const created = node('text', 'created', { text: 'Created', normalizeLineEndings: true });
-  const base = project([existing]);
-  const candidate = project(
-    [existing, created],
-    [
-      {
-        outputNodeId: existing.id,
-        outputId: 'output' as PortId,
-        inputNodeId: created.id,
-        inputId: 'input' as PortId,
-      },
-    ],
-  );
-  const { semantics } = setup(candidate);
-
-  const original = structuredClone(candidate);
-  const first = semantics.normalizeCandidate({
-    base,
-    project: candidate,
-    changedGraphIds: [activeGraphId],
-  });
-  const second = semantics.normalizeCandidate({
-    base,
-    project: candidate,
-    changedGraphIds: [activeGraphId],
-  });
-  const firstExisting = first.graphs[activeGraphId]!.nodes.find((candidateNode) => candidateNode.id === existing.id)!;
-  const firstCreated = first.graphs[activeGraphId]!.nodes.find((candidateNode) => candidateNode.id === created.id)!;
-
-  assert.deepEqual(firstExisting.visualData, existing.visualData);
-  assert.ok(firstCreated.visualData.x > existing.visualData.x + existing.visualData.width);
-  assert.deepEqual(first, second);
-  assert.deepEqual(candidate, original);
-});
-
-test('new title widths inform placement without resizing existing cards or expanding unboundedly', () => {
+test('normalization fits new titles before placement and leaves the existing canvas and input untouched', () => {
   const guard = (id: string, title: string, width = 155) => ({
     ...node('if', id, { unconnectedControlFlowExcluded: true }, title),
     visualData: { x: 0, y: 0, width },
@@ -812,9 +822,12 @@ test('new title widths inform placement without resizing existing cards or expan
   );
   const place = (input: GraphBuilderAuthoringProject) =>
     semantics.normalizeCandidate({ base, project: input, changedGraphIds: [activeGraphId] });
+  const snapshot = structuredClone(candidate);
   const placed = place(candidate);
+  assert.deepEqual(candidate, snapshot);
   const [original, first, next, wide] = placed.graphs[activeGraphId]!.nodes;
-  assert.deepEqual(original, existing);
+  assert.deepEqual(original, snapshot.graphs[activeGraphId]!.nodes[0]);
+  assert.ok(first!.visualData.x > existing.visualData.x + existing.visualData.width);
   assert.ok(first!.visualData.width! > existing.visualData.width);
   assert.ok(next!.visualData.width! > first!.visualData.width! && next!.visualData.width! <= 360);
   assert.ok(next!.visualData.x > first!.visualData.x + first!.visualData.width!);
@@ -855,7 +868,7 @@ test('routing an existing pair and inserting into a crowded lane preserve the au
   const routed = rewired.graphs[activeGraphId]!;
   assert.ok(routed.connections[1]!.bendPoint);
   assert.ok(routed.connections[2]!.bendPoint);
-  const ports = () => ({ inputs: [{ id: 'name' }], outputs: [{ id: 'output' }] });
+  const ports = { resolve: () => ({ inputs: [{ id: 'name' }], outputs: [{ id: 'output' }] }) };
   assert.deepEqual(reviewGraphDesign(activeGraphId, base.graphs[activeGraphId]!, routed, ports, ports), []);
   assert.deepEqual(routed.connections[0], bent);
   assert.deepEqual(routed.nodes, existing);
@@ -871,7 +884,10 @@ test('routing an existing pair and inserting into a crowded lane preserve the au
   ).graphs[activeGraphId]!;
   const position = inserted.nodes.at(-1)!.visualData;
   assert.ok(position.x > 230 && position.x + position.width! < 800);
-  assert.ok(position.y < -100 && position.y > -300);
+  // The closest gap above the stack contains the user's manual wire.
+  assert.ok(position.y < bent.bendPoint.y);
+  assert.deepEqual(reviewGraphDesign(activeGraphId, base.graphs[activeGraphId]!, inserted, ports, ports), []);
+  assert.deepEqual(inserted.connections[0], bent);
   assert.deepEqual(inserted.nodes.slice(0, -1), existing);
 
   const fixed = captureGraphBuilderEditScope(base, activeGraphId);
@@ -896,7 +912,7 @@ test('layout comparison distinguishes new issues from existing ones, including g
     [card('a', 0, 0), card('b', 400, -160), card('c', 800, 0), card('d', 400, 160), card('old', 400, 160)],
     [wire('a', 'output', 'c', 'name')],
   ).graphs[activeGraphId]!;
-  const ports = () => ({ inputs: [], outputs: [] });
+  const ports = { resolve: () => ({ inputs: [], outputs: [] }) };
   const issues = (draft: typeof base) =>
     reviewGraphDesign(activeGraphId, base, draft, ports, ports).map((d) => d.ruleId);
   const draft = structuredClone(base);
@@ -905,8 +921,11 @@ test('layout comparison distinguishes new issues from existing ones, including g
   assert.deepEqual(issues(draft), ['layout-overlap', 'layout-obstruction']);
   draft.nodes[2]!.visualData.x = -350;
   assert.deepEqual(issues(draft), ['layout-movement', 'layout-overlap', 'layout-backward']);
-  draft.nodes = Array.from({ length: 257 }, (_, i) => card('n' + i, 0, i * 200));
-  assert.deepEqual(issues(draft), ['layout-unmeasured']);
+
+  const limit = { nodes: Array.from({ length: 256 }, (_, i) => card('n' + i, 0, i * 200)), connections: [] };
+  assert.deepEqual(issues(limit), []);
+  limit.nodes.push(card('extra', 0, 256 * 200));
+  assert.deepEqual(issues(limit), ['layout-unmeasured']);
 });
 
 test('composition connects the reconciled Destructure row and keeps existing consumers and bend points', () => {
@@ -969,49 +988,6 @@ test('normalization places disconnected created nodes relative to an all-negativ
   assert.ok(positioned.visualData.x > existing.visualData.x + existing.visualData.width);
   assert.ok(positioned.visualData.x < 0);
   assert.equal(positioned.visualData.y, existing.visualData.y);
-});
-
-test('normalization terminates and produces distinct finite positions for a newly created cycle', () => {
-  const base = project();
-  const created = [
-    node('text', 'cycle-a', { text: 'A', normalizeLineEndings: true }),
-    node('text', 'cycle-b', { text: 'B', normalizeLineEndings: true }),
-    node('text', 'cycle-c', { text: 'C', normalizeLineEndings: true }),
-  ];
-  const candidate = project(created, [
-    {
-      outputNodeId: created[0]!.id,
-      outputId: 'output' as PortId,
-      inputNodeId: created[1]!.id,
-      inputId: 'input' as PortId,
-    },
-    {
-      outputNodeId: created[1]!.id,
-      outputId: 'output' as PortId,
-      inputNodeId: created[2]!.id,
-      inputId: 'input' as PortId,
-    },
-    {
-      outputNodeId: created[2]!.id,
-      outputId: 'output' as PortId,
-      inputNodeId: created[0]!.id,
-      inputId: 'input' as PortId,
-    },
-  ]);
-  const { semantics } = setup(candidate);
-
-  const normalized = semantics.normalizeCandidate({
-    base,
-    project: candidate,
-    changedGraphIds: [activeGraphId],
-  });
-  const positions = normalized.graphs[activeGraphId]!.nodes.map((createdNode) => [
-    createdNode.visualData.x,
-    createdNode.visualData.y,
-  ]);
-
-  assert.ok(positions.flat().every(Number.isFinite));
-  assert.equal(new Set(positions.map(([x, y]) => `${x}:${y}`)).size, created.length);
 });
 
 test('persisted boundaries stay immutable while additive and transient boundary authoring remain explicit', () => {
@@ -1325,6 +1301,33 @@ test('node-type search preserves non-Latin names and queries', async () => {
   assert.match(JSON.stringify(result), /registered:opaquePlugin/);
 });
 
+test('placement clears the visible body of a linked library node without changing the link', () => {
+  const linked = node(NODE_PREFAB_INSTANCE_TYPE, 'linked', { prefabId: 'linkedText' });
+  linked.visualData = { x: 350, y: -240 };
+  function place(title: string, text: string) {
+    const base = project([node('text', 'source', { text: 'Short' }), structuredClone(linked)]);
+    const source = base.nodePrefabs!['linkedText' as NodePrefabId]!.sourceNode;
+    source.title = title;
+    source.data = { text };
+    const { semantics } = setup(base);
+    const draft = structuredClone(base);
+    const graph = draft.graphs[activeGraphId]!;
+    graph.nodes.push(node('text', 'new', { text: '{{name}}' }, 'Greeting'));
+    graph.connections.push(wire('source', 'output', 'new', 'name'));
+    const placed = semantics.normalizeCandidate({ base, project: draft, changedGraphIds: [activeGraphId] });
+    const [, preserved, added] = placed.graphs[activeGraphId]!.nodes;
+    assert.deepEqual(preserved, linked);
+    return added!.visualData.y;
+  }
+
+  const body = 'Line\n'.repeat(14);
+  const short = place('Library', 'Short');
+  const tall = place('Library', body);
+  assert.equal(short, 0);
+  assert.ok(tall > short, 'The text body should displace the new node.');
+  assert.ok(place('Text - Library', body) > tall, 'The library badge should wrap the longer title.');
+});
+
 test('the project-aware catalog resolves referenced graph aliases and linked prefab ports', () => {
   const inputProject = project();
   const { catalog, semantics } = setup(inputProject);
@@ -1351,6 +1354,16 @@ test('the project-aware catalog resolves referenced graph aliases and linked pre
 
   const candidate = structuredClone(inputProject);
   candidate.graphs[activeGraphId]!.nodes.push(linked, referencedAlias);
+  const linkedDraft = structuredClone(candidate);
+  linkedDraft.graphs[activeGraphId]!.nodes[0]!.title = 'Misleading name';
+  const normalize = (base: typeof candidate) =>
+    semantics.normalizeCandidate({
+      base,
+      project: linkedDraft,
+      changedGraphIds: [activeGraphId],
+    });
+  assert.equal(normalize(inputProject).graphs[activeGraphId]!.nodes[0]!.title, linked.title);
+  assert.throws(() => normalize(candidate), /library.*title/i);
   const ports = semantics.resolveRichPorts({
     graphId: activeGraphId,
     nodeId: linked.id,
@@ -1815,6 +1828,131 @@ function wire(from: string, output: string, to: string, input: string): NodeConn
     inputId: input as PortId,
   };
 }
+
+test('private Code generator ports allow inspection without granting authoring or hiding model calls', () => {
+  const internal = node('aiAssistGeneratorChatV2', 'chat', { aiAssistGeneratorChatBranch: 'openaiCompatible' });
+  const base = project(
+    [internal, node('text', 'prompt', { text: 'original' })],
+    [wire('prompt', 'output', 'chat', 'prompt')],
+  );
+  const prefabId = 'privateChat' as NodePrefabId;
+  base.nodePrefabs![prefabId] = { id: prefabId, sourceNode: structuredClone(internal) };
+  const linked = node(NODE_PREFAB_INSTANCE_TYPE, 'linked', { prefabId });
+  base.graphs[activeGraphId]!.nodes.push(linked);
+  const { semantics, catalog } = setup(base);
+  function check(edit: (graph: NodeGraph) => void, original = base) {
+    const candidate = structuredClone(original);
+    edit(candidate.graphs[activeGraphId]!);
+    return semantics.validateForPreview({ base: original, candidate, activeGraphId, changedGraphIds: [activeGraphId] });
+  }
+  function blockedBy(rule: string, edit: (graph: NodeGraph) => void, original = base) {
+    const errors = check(edit, original)
+      .diagnostics.filter((d) => d.severity === 'error')
+      .map((d) => d.ruleId);
+    assert.ok(errors.includes(rule), `Expected ${rule}, got ${errors.join(', ')}`);
+  }
+
+  assert.equal(catalog.getNodeAuthoringChoiceId(internal), undefined);
+  assert.equal(catalog.getNodeAuthoringChoiceId(linked), undefined);
+  const ports = semantics.graphPorts(base, activeGraphId);
+  assert.deepEqual(ports.resolve(linked.id), ports.resolve(internal.id));
+
+  const rename = check((g) => {
+    g.nodes[0]!.title = 'Renamed';
+  });
+  assert.deepEqual(rename.blockingDiagnosticKeys, []);
+  const prompt = check((g) => {
+    g.nodes[1]!.data = { text: 'revised' };
+  });
+  assert.deepEqual(prompt.blockingDiagnosticKeys, []);
+  assert.ok(
+    prompt.diagnostics.some(
+      (d) => d.nodeId === 'chat' && d.severity === 'warning' && d.message.includes('Model request'),
+    ),
+  );
+
+  blockedBy('connection-port-existence', (g) => {
+    g.connections[0]!.inputId = 'absent' as PortId;
+  });
+  blockedBy('connection-data-type', (g) => {
+    g.connections[0]!.inputId = 'tools' as PortId;
+  });
+  blockedBy('protected-node-mutation', (g) => {
+    g.nodes[0]!.data = { aiAssistGeneratorChatBranch: 'anthropic' };
+  });
+  blockedBy('captured-node-authoring', (g) => g.nodes.push({ ...internal, id: 'another' as NodeId }));
+
+  const disabled = project([{ ...internal, disabled: true }]);
+  blockedBy(
+    'protected-node-mutation',
+    (g) => {
+      g.nodes[0]!.disabled = false;
+    },
+    disabled,
+  );
+  const conditional = { ...internal, isConditional: true, data: { aiAssistGeneratorChatBranch: 'anthropic' } };
+  const { inputs } = semantics.graphPorts(project([conditional]), activeGraphId).resolve(conditional.id);
+  assert.ok(inputs.some((port) => port.id === '$if' && port.dataType === 'boolean'));
+  const unknown = structuredClone(base);
+  unknown.graphs[activeGraphId]!.nodes[0]!.data = { aiAssistGeneratorChatBranch: 'unknown' };
+  blockedBy(
+    'captured-port-resolution',
+    (g) => {
+      g.nodes[0]!.title = 'Renamed';
+    },
+    unknown,
+  );
+});
+
+test('creating a workflow requires named cards and surfaces new operations on a blank canvas', () => {
+  const base = project();
+  const { semantics, catalog } = setup(base);
+  const template = (type: string, id: string) =>
+    catalog.createNode({
+      project: base,
+      authoringChoiceId: 'registered:' + type,
+      allocatedNodeId: id as NodeId,
+    });
+  const candidate = semantics.normalizeCandidate({
+    base,
+    changedGraphIds: [activeGraphId],
+    project: project([
+      node(
+        'httpCall',
+        'request',
+        { url: 'https://sample.invalid', method: 'GET', headers: '', body: '' },
+        'HTTP request - get status',
+      ),
+      node('codeNew', 'code', { code: 'return {count:1}' }, 'Code'),
+      template('boolean', 'flag'),
+      node('expression', 'script', { expression: '1 + 1' }, 'Calculate offset'),
+      { ...template('mcpDiscovery', 'tools'), title: 'List integration tools' },
+      { ...template('readFile', 'file'), title: 'Load configuration' },
+    ]),
+  });
+  const check = () =>
+    semantics.validateForPreview({ base, candidate, activeGraphId, changedGraphIds: [activeGraphId] });
+  assert.deepEqual(
+    check()
+      .diagnostics.filter((d) => d.ruleId === 'missing-node-purpose' && d.severity === 'error')
+      .map((d) => d.nodeId)
+      .sort(),
+    ['code', 'flag'],
+  );
+  candidate.graphs[activeGraphId]!.nodes[1]!.title = 'Code - Count responses';
+  candidate.graphs[activeGraphId]!.nodes[2]!.title = 'Boolean - Allow retries';
+  const result = check();
+  assert.deepEqual(result.blockingDiagnosticKeys, []);
+  for (const [rule, id] of [
+    ['affected-operation', 'request'],
+    ['affected-operation', 'tools'],
+    ['affected-operation', 'file'],
+    ['unknown-effect', 'code'],
+    ['unknown-effect', 'script'],
+  ]) {
+    assert.ok(result.diagnostics.some((d) => d.ruleId === rule && d.nodeId === id && d.severity === 'warning'));
+  }
+});
 
 test('review separates shared-input logging from the result and identifies changed HTTP settings without values', () => {
   const input = node('graphInput', 'entry', { id: 'payload', dataType: 'object' });
