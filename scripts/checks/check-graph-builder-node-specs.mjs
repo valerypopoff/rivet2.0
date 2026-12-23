@@ -5,6 +5,7 @@ import { NodeRegistration, dataTypes, registerBuiltInNodes } from '@valerypopoff
 import { isGraphBuilderSecretFieldName } from '../../packages/app/src/features/graphBuilder/secretFields.ts';
 import {
   BUILT_IN_NODE_DOCUMENTATION_SLUGS,
+  getNodeReferenceFileName,
   INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE,
 } from '../../packages/app/src/utils/nodeDocumentation.ts';
 
@@ -136,7 +137,7 @@ async function buildHelpAsset(registry) {
     if (INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE.has(type)) continue;
     const slug = BUILT_IN_NODE_DOCUMENTATION_SLUGS[type];
     if (!slug) throw new Error(`Missing node-reference mapping for "${type}".`);
-    const content = readFileSync(join(nodeDocsPath, `${slug}.mdx`), 'utf8');
+    const content = readFileSync(join(nodeDocsPath, getNodeReferenceFileName(slug)), 'utf8');
     descriptions[type] = extractHelpDescription(content);
     const node = registry.createDynamic(type);
     const editors = await registry.createDynamicImpl(node).getEditors({

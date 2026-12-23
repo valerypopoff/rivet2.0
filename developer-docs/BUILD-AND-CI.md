@@ -491,14 +491,12 @@ node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy
 ```
 
 `yarn check:graph-builder-assets` is the release-facing aggregate gate. It
-checks the policy, generated node help and node specifications. The node-spec command first builds Core's ESM
-output because the app authoring catalog deliberately consumes Core through its
-public package export; this keeps the aggregate gate valid in fresh CI
-checkouts where `packages/core/dist` does not exist yet. The checker then uses
-that same compiled export for its built-in registry, avoiding a mixed
-source/compiled module graph. Keep release workflows on this aggregate command
-so adding a transactional asset does not silently leave packaging prerequisites
-behind.
+checks the policy, generated node help and node specifications. The authoring
+catalog imports the public ESM exports of Core and Evaluations. The node-spec
+command runs the Evaluations ESM build, which builds Core first through its
+[TypeScript project reference](../packages/evaluations/tsconfig.json).
+Keep release workflows on this aggregate command. When changing catalog
+imports, verify it in a clean checkout without prebuilt workspace outputs.
 
 Policy-runner unit and mocked-provider contract tests use
 `policyRunnerTestFixture.ts` to construct the same single sealed policy graph in
@@ -538,12 +536,16 @@ Keep credentialed runs outside CI.
 authoring catalog through the same app adapter used by transactional Graph
 Builder sessions and compares its compact portable metadata with
 [`graph-builder-node-specs.generated.json`](../packages/app/graphs/graph-builder-node-specs.generated.json).
-Its package command builds `@valerypopoff/rivet2-core` ESM first; do not invoke
-the `.mjs` file directly unless that output is already present and current.
 The checker also uses the editor's exact node-reference slug map and the
 built-in nodes' editor definitions to generate
 [`graph-builder-node-help.generated.json`](../packages/app/graphs/graph-builder-node-help.generated.json).
-It calls built-in editors on fresh nodes in an empty project with no
+Use [`getNodeReferenceFileName`](../packages/app/src/utils/nodeDocumentation.ts)
+for source paths. Keep the public ID's case in URLs and sidebar entries.
+For example, `RNG` resolves to [`rng.mdx`](../packages/docs/docs/node-reference/rng.mdx).
+The documentation test compares directory entries exactly so Windows catches
+case mismatches before the Linux build.
+
+The checker calls built-in editors on fresh nodes in an empty project with no
 provider discovery. Only bounded descriptions, reviewed control kinds,
 static choices, numeric limits and string-list port bindings are retained.
 The live catalog adds project-specific choices and short guidance for
