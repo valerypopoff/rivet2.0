@@ -1,8 +1,9 @@
 import { EventCellTable } from './WorkflowEventTable';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { WorkflowEventSelectPortal } from './WorkflowEventSelect';
 import type { UiGraphComponent } from '@valerypopoff/rivet2-core';
 import type { EventViewResult } from '../../studio-server-shared/workflow-events-charts';
+import { EventTimeView, eventTimeView, readEventTimeZone, watchEventTimeZone } from './workflowEventTimeZone';
 import { WorkflowEventPeriod } from './WorkflowEventPeriod';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import { EventChartScope } from './useEventChartPreference';
@@ -76,18 +77,31 @@ export default function WorkflowEventDashboard({ component, path, revisionKey }:
 function DashboardCard({ path, selection, scope }: { path: string; selection: Selection; scope: string }) {
   const [card, setCard] = useState<HTMLElement | null>(null);
   const [period, setPeriod] = useState<EventPeriod>();
-  const [page, setPage] = useState<Page & { history: Page[] }>({ history: [] });
+  const [page, setPage] = useState<Page & { history: Page[]; timeZone: string }>(() => ({
+    history: [],
+    timeZone: readEventTimeZone(),
+  }));
   const [result, setResult] = useState<EventViewResult>();
   const [error, setError] = useState<{ message: string; retry?: boolean }>();
   const [loading, setLoading] = useState(true);
-  const { history, cursor } = page;
-  const body = JSON.stringify({ ...selection, period: page.period, cursor });
+  const { history, cursor, timeZone } = page;
+  const view = useMemo(() => eventTimeView(timeZone), [timeZone]);
+  const body = JSON.stringify({ ...selection, period: page.period, cursor, timeZone: timeZone || undefined });
 
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
+    // Once the server resolves a rolling or saved period, a zone change must
+    // reuse those exact instants, even when the viewer has edited the form.
+    let appliedPeriod = page.period;
     setLoading(true);
     setError(undefined);
+    watchEventTimeZone(signal, (zone) => {
+      if (zone === timeZone) return;
+      request.abort();
+      setResult(undefined);
+      setPage({ period: appliedPeriod, history: [], timeZone: zone });
+    });
     accessChanged.addEventListener(
       path,
       () => {
@@ -125,10 +139,11 @@ function DashboardCard({ path, selection, scope }: { path: string; selection: Se
       }
       const data: EventViewResult = await response.json();
       if (signal.aborted) return;
+      appliedPeriod = data.range;
       setResult(data);
       if (!page.period || 'last' in page.period) {
         const { last, range } = data;
-        setPeriod((edited) => (last ? withEventRunRange(edited ?? { ...range, last }, last, range) : range));
+        setPeriod((edited) => (last ? withEventRunRange(edited ?? { ...range, last }, last, range) : edited ?? range));
       }
     }
     void load()
@@ -141,86 +156,94 @@ function DashboardCard({ path, selection, scope }: { path: string; selection: Se
         if (!signal.aborted) setLoading(false);
       });
     return () => request.abort();
-  }, [path, body, page]);
+  }, [path, body, page, timeZone]);
 
   const table = result && 'table' in result ? result.table : undefined;
   const back = history.at(-1);
   const nextCursor = table?.nextCursor;
   return (
-    <WorkflowEventSelectPortal.Provider value={card}>
-      <section
-        ref={setCard}
-        className="rivet-web-app-card workflow-event-dashboard"
-        aria-label={result?.name}
-        aria-busy={loading}
-      >
-        {result && <strong>{result.name}</strong>}
-        {period && (
-          <form
-            className="workflow-events-controls workflow-events-results-bar"
-            onSubmit={(event) => {
-              event.preventDefault();
-              try {
-                const range = resolveEventPeriod(period);
-                setPage({ period: period.last ? { last: period.last } : range, history: [] });
-              } catch (error) {
-                setError({ message: error instanceof Error ? error.message : 'Choose a valid date range.' });
-              }
-            }}
-          >
-            <WorkflowEventPeriod period={period} onChange={(change) => setPeriod({ ...period, ...change })} />
-            <div className="workflow-events-actions">
-              <button type="submit" className="rivet-web-app-button" disabled={loading} aria-busy={loading}>
-                {loading && <span className="rivet-web-app-running-indicator" aria-hidden="true" />}
-                Refresh
-              </button>
-            </div>
-          </form>
-        )}
-        {error && <div role="alert">{error.message}</div>}
-        {error?.retry && !period && (
-          <button type="button" className="rivet-web-app-button" onClick={() => setPage({ history: [] })}>
-            Retry
-          </button>
-        )}
-        {loading && !period && <div role="status">Loading…</div>}
-        {result?.warning && (
-          <div role="status" className="workflow-events-warning">
-            {result.warning}
-          </div>
-        )}
-        {result && <DashboardResult result={result} scope={scope} pageOnly={!!(back || nextCursor)} />}
-        {result && table && (back || nextCursor) && (
-          <div className="workflow-event-pages">
-            {back && (
-              <button
-                type="button"
-                className="rivet-web-app-button"
-                disabled={loading}
-                onClick={() => setPage({ ...back, history: history.slice(0, -1) })}
-              >
-                Previous page
-              </button>
-            )}
-            {nextCursor && (
-              <button
-                type="button"
-                className="rivet-web-app-button"
-                disabled={loading}
-                onClick={() =>
-                  setPage({
-                    period: result.range,
-                    cursor: nextCursor,
-                    history: [...history, { period: result.range, cursor }],
-                  })
+    <EventTimeView.Provider value={view}>
+      <WorkflowEventSelectPortal.Provider value={card}>
+        <section
+          ref={setCard}
+          className="rivet-web-app-card workflow-event-dashboard"
+          aria-label={result?.name}
+          aria-busy={loading}
+        >
+          {result && <strong>{result.name}</strong>}
+          {period && !period.last && timeZone && <small className="workflow-event-dashboard-zone">{timeZone}</small>}
+          {period && (
+            <form
+              className="workflow-events-controls workflow-events-results-bar"
+              onSubmit={(event) => {
+                event.preventDefault();
+                try {
+                  const range = resolveEventPeriod(period);
+                  setPage({ timeZone, period: period.last ? { last: period.last } : range, history: [] });
+                } catch (error) {
+                  setError({ message: error instanceof Error ? error.message : 'Choose a valid date range.' });
                 }
-              >
-                Next page
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-    </WorkflowEventSelectPortal.Provider>
+              }}
+            >
+              <WorkflowEventPeriod
+                period={period}
+                showTimeZone={false}
+                onChange={(change) => setPeriod({ ...period, ...change })}
+              />
+              <div className="workflow-events-actions">
+                <button type="submit" className="rivet-web-app-button" disabled={loading} aria-busy={loading}>
+                  {loading && <span className="rivet-web-app-running-indicator" aria-hidden="true" />}
+                  Refresh
+                </button>
+              </div>
+            </form>
+          )}
+          {error && <div role="alert">{error.message}</div>}
+          {error?.retry && !period && (
+            <button type="button" className="rivet-web-app-button" onClick={() => setPage({ timeZone, history: [] })}>
+              Retry
+            </button>
+          )}
+          {loading && !period && <div role="status">Loading…</div>}
+          {result?.warning && (
+            <div role="status" className="workflow-events-warning">
+              {result.warning}
+            </div>
+          )}
+          {result && <DashboardResult result={result} scope={scope} pageOnly={!!(back || nextCursor)} />}
+          {result && table && (back || nextCursor) && (
+            <div className="workflow-event-pages">
+              {back && (
+                <button
+                  type="button"
+                  className="rivet-web-app-button"
+                  disabled={loading}
+                  onClick={() => setPage({ timeZone, ...back, history: history.slice(0, -1) })}
+                >
+                  Previous page
+                </button>
+              )}
+              {nextCursor && (
+                <button
+                  type="button"
+                  className="rivet-web-app-button"
+                  disabled={loading}
+                  onClick={() =>
+                    setPage({
+                      timeZone,
+                      period: result.range,
+                      cursor: nextCursor,
+                      history: [...history, { period: result.range, cursor }],
+                    })
+                  }
+                >
+                  Next page
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </WorkflowEventSelectPortal.Provider>
+    </EventTimeView.Provider>
   );
 }

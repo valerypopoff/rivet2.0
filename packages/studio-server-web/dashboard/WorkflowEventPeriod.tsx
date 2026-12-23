@@ -14,7 +14,11 @@ export type PeriodProps = {
   onChange: (change: Partial<EventPeriod>) => void;
 };
 
-export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
+export function WorkflowEventPeriod({
+  period,
+  onChange,
+  showTimeZone = true,
+}: PeriodProps & { showTimeZone?: boolean }) {
   const { last } = period;
   const { timeZone, input } = useEventTimeView();
   const zone = timeZone || 'local time';
@@ -71,7 +75,7 @@ export function WorkflowEventPeriod({ period, onChange }: PeriodProps) {
           {dateInput('from')}
           <span aria-hidden="true">—</span>
           {dateInput('to')}
-          {timeZone && <span>{timeZone}</span>}
+          {showTimeZone && timeZone && <span>{timeZone}</span>}
         </div>
       )}
     </>

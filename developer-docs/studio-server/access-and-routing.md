@@ -907,8 +907,9 @@ It contains no project, app or result data. All reads use
 `POST /:slug/dashboard`. Check app access before parsing,
 recheck after upload and require the page's revision key. The server resolves
 the component ID against that app and reads its saved definition. The viewer
-can supply a period and an Events table cursor. Reject overrides of the
-definition, output type, filters, columns, and time split. Responses are
+can supply a period, a validated viewing `timeZone` and an Events table cursor.
+Reject overrides of the definition, output type, filters, columns, and time
+split unit. The zone can only shift an existing split. Responses are
 `no-store` and contain only the projected table or chart and display metadata.
 App access grants no access to the catalog or the general query API.
 

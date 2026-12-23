@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import { sortEventRows } from '../dashboard/workflowEventSort';
-import { eventTimeView, eventViewQuery } from '../dashboard/workflowEventTimeZone';
 import { buildNodeQuery, restoreNodeQuery } from '../dashboard/workflowEventNodeQuery';
 import {
   analysisFields,
@@ -14,6 +13,8 @@ import {
 } from '../dashboard/entityAnalytics';
 import {
   analysisTable,
+  eventTimeView,
+  eventViewQuery,
   summaryTable,
   workflowEventColumnValue,
 } from '../../studio-server-shared/workflow-events-presentation';
@@ -63,7 +64,11 @@ import type {
   WorkflowEventQuery,
   WorkflowEventRow,
 } from '../../studio-server-shared/workflow-events-types';
-import type { CombineCell, CombineResult } from '../../studio-server-shared/workflow-events-combine';
+import {
+  combineColumns,
+  type CombineCell,
+  type CombineResult,
+} from '../../studio-server-shared/workflow-events-combine';
 import type { AnalysisQuery } from '../../studio-server-shared/workflow-events-analytics';
 import { prepareCombinedEventsCsv, prepareWorkflowEventsCsv } from '../dashboard/workflowEventsCsv';
 import {
@@ -1254,10 +1259,18 @@ test('Combine keeps alias identity, typed paths and headers across save and edit
     s.keys = [key];
   }
   d.match = 'fields';
-  d.columns = [{ alias: d.sources[0]!.id, key, label: 'Business ID' }];
+  d.columns[0]!.label = 'Source 1 · Time (UTC)';
+  d.columns[1]!.label = 'Checkout time';
+  d.columns.push({ alias: d.sources[0]!.id, key, label: 'Business ID' });
   d.conditions = { combinator: 'and', rules: [{ field: refId(d.sources[0]!.id, f), operator: '=', value: '0' }] };
   const saved = captureCombine(d),
     reopened = restoreCombine(saved);
+  const headers = (zone: string) => combineColumns(saved, zone).map((column) => column.label);
+  assert.deepEqual(headers('Asia/Tbilisi'), ['Source 1 · Time', 'Checkout time', 'Business ID']);
+  assert.deepEqual(
+    headers('UTC'),
+    d.columns.map((column) => column.label),
+  );
   assert.deepEqual(captureCombine(reopened), saved);
   reopened.sources[0]!.label = 'Renamed source';
   assert.deepEqual(captureCombine(reopened).filter, saved.filter);

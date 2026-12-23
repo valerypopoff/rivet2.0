@@ -23,10 +23,13 @@ import {
   analysisTable,
   bucketSortKeys,
   combineTableOrder,
+  eventTimeView,
+  eventViewQuery,
   newestFirstOrder,
   rawEventColumnLabel,
   summaryTable,
   timeBucketColumn,
+  timestampRanks,
   workflowEventCellText,
   workflowEventColumnValue,
 } from '../../../studio-server-shared/workflow-events-presentation.js';
@@ -35,13 +38,14 @@ import { createHttpError } from '../utils/httpError.js';
 import { analysisRepository } from './analytics-settings.js';
 import { getSavedCombineRepository } from './combine-settings.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
-import { savedLookback } from './query-definition.js';
+import { eventTimeZoneSchema, savedLookback } from './query-definition.js';
 import { executableSavedQuery, readSavedWorkflowEventQueries } from './saved-queries.js';
 import type { WorkflowEventStore } from './store.js';
 
 const instant = z.string().max(64).datetime({ offset: true });
 const bounds = z.strictObject({ from: instant, to: instant }).refine(({ from, to }) => isWorkflowEventRange(from, to));
 const options = {
+  timeZone: eventTimeZoneSchema.optional(),
   period: z.union([bounds, z.strictObject({ last: savedLookback.unwrap() })]).optional(),
   cursor: z.string().min(1).max(4096).optional(),
 };
@@ -121,19 +125,33 @@ function projectChart(chart: EventChart): EventChart {
 function projectRows<Row extends { bucketStart?: string }>(
   rows: Row[],
   timeBucket: EventTimeBucket | undefined,
-  columns: { label: string; value(row: Row): unknown }[],
+  columns: { label: string; time?: boolean; value(row: Row): unknown }[],
   order: EventTableData['order'],
   missing: string,
+  formatTime?: (value: string) => string,
 ): EventTableData {
   const bucket = timeBucketColumn(timeBucket);
+  const offset = bucket ? 1 : 0;
   const headers = [...(bucket ? [bucket.label] : []), ...columns.map((c) => c.label)];
   const sortKeys = bucketSortKeys(timeBucket, rows);
+  if (formatTime) {
+    columns.forEach((column, i) => {
+      if (!column.time) return;
+      sortKeys[i + offset] = timestampRanks(
+        rows.map((row) => {
+          const value = column.value(row);
+          return typeof value === 'string' ? value : '';
+        }),
+      );
+    });
+  }
   const cells = rows.map((row, index) => [
     ...(bucket ? [bucket.format(row.bucketStart!)] : []),
     ...columns.map((column, i) => {
       const value = column.value(row);
-      if (value === noMatch || value == null) (sortKeys[i + Number(!!bucket)] ??= {})[index] = null;
+      if (value === noMatch || value == null) (sortKeys[i + offset] ??= {})[index] = null;
       if (value === noMatch) return 'No match';
+      if (formatTime && column.time && typeof value === 'string') return formatTime(value);
       return value === undefined ? missing : workflowEventCellText(value);
     }),
   ]);
@@ -146,7 +164,7 @@ function requireItem<T>(item: T | undefined): T {
 }
 
 export async function readDashboard(
-  { type, saved, period, cursor }: Selection,
+  { type, saved, period, cursor, timeZone = '' }: Selection,
   store: Pick<WorkflowEventStore, 'query' | 'analyze' | 'combine'>,
   signal: AbortSignal,
   verifyAvailable: () => void,
@@ -154,13 +172,14 @@ export async function readDashboard(
   const graph = type === 'eventChart';
   if (cursor && (graph || saved.kind !== 'query' || !period || !('from' in period)))
     throw createHttpError(400, 'Invalid dashboard page.');
+  const formatTime = timeZone ? eventTimeView(timeZone).formatTime : undefined;
   if (saved.kind === 'report') {
     const {
       value: { reports, entities },
     } = await analysisRepository.read();
     const item = requireItem(reports.find((r) => r.id === saved.id));
     const dates = periodFor(item.query.source, item.last, period);
-    const query = { ...item.query, source: { ...item.query.source, ...dates.range } };
+    const query = eventViewQuery({ ...item.query, source: { ...item.query.source, ...dates.range } }, timeZone);
     const entityName = entities.find((e) => JSON.stringify(e.field) === JSON.stringify(query.entity))?.name;
     const result = await store.analyze(query, signal, verifyAvailable);
     const base = {
@@ -171,10 +190,11 @@ export async function readDashboard(
           ? 'Some IDs, groups or measurements were missing or invalid and were excluded.'
           : undefined,
     };
-    if (graph) return { ...base, chart: projectChart(analysisChart({ query, result, entityName })) };
+    if (graph) return { ...base, chart: projectChart(analysisChart({ query, result, entityName }, formatTime)) };
     const { headers, cells, order, sortKeys } = analysisTable(query, result, {
       columns: item.columns,
       display: true,
+      formatTime,
       entityName,
     });
     return { ...base, table: { headers, cells, order, sortKeys } };
@@ -182,7 +202,7 @@ export async function readDashboard(
   if (saved.kind === 'combine') {
     const item = requireItem((await combinations()).find((r) => r.id === saved.id));
     const dates = periodFor(item.definition, item.last, period);
-    const query = { ...item.definition, ...dates.range };
+    const query = eventViewQuery({ ...item.definition, ...dates.range }, timeZone);
     const result = await store.combine(query, signal, verifyAvailable);
     const base = {
       name: item.name,
@@ -195,25 +215,27 @@ export async function readDashboard(
     const table = projectRows(
       result.rows,
       query.timeBucket,
-      combineColumns(query),
+      combineColumns(query, timeZone).map((column) => ({ ...column, time: column.field.kind === 'time' })),
       combineTableOrder(query),
       'Missing',
+      formatTime,
     );
     return { ...base, table };
   }
   const item = requireItem((await readSavedWorkflowEventQueries()).queries.find((r) => r.id === saved.id));
   const base = { name: item.name, ...periodFor(item.definition.query, item.last, period) };
-  const query = { ...executableSavedQuery(item.definition), ...base.range };
+  const query = eventViewQuery({ ...executableSavedQuery(item.definition), ...base.range }, timeZone);
   const { columns } = item.definition;
   if (query.mode === 'events' && !graph) {
     const includeRunMetadata = columns.some(eventColumnNeedsRunMetadata);
     const { rows, nextCursor } = await store.query({ ...query, includeRunMetadata, cursor }, signal, verifyAvailable);
     const order = newestFirstOrder(columns.indexOf('time'), !!query.timeBucket);
     const selected = columns.map((column) => ({
-      label: rawEventColumnLabel(column),
+      label: column === 'time' && timeZone ? `Time (${timeZone})` : rawEventColumnLabel(column),
+      time: column === 'time',
       value: (row: WorkflowEventRow) => workflowEventColumnValue(row, column),
     }));
-    const table = projectRows(rows, query.timeBucket, selected, order, '');
+    const table = projectRows(rows, query.timeBucket, selected, order, '', formatTime);
     return { ...base, table: { ...table, nextCursor } };
   }
   if (cursor) throw createHttpError(400, 'Invalid dashboard page.');

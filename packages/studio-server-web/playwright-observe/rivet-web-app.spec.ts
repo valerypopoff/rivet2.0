@@ -1034,11 +1034,14 @@ async function checkDashboardPaging(table: Locator) {
   await expect(cells.last()).toHaveText('');
 }
 
-test('dashboard viewers can change only dates, page results and remember the graph style', async ({ page }) => {
-  // An operator on the same origin can have a different viewing zone from the saved dashboard.
-  await page.addInitScript(() => localStorage.setItem('rivet.workflow-events.timeZone', 'Asia/Tbilisi'));
+test('dashboard cards follow the viewing zone, page results and remember the graph style', async ({ page }) => {
   const { url, range } = await serveDashboard(page);
   const reads: Record<string, unknown>[] = [];
+  function expectReads(...requests: Record<string, unknown>[]) {
+    const expected = requests.map((request) => ({ revisionKey: 'old-revision', ...request }));
+    expect(reads).toHaveLength(expected.length);
+    expect(reads.splice(0)).toEqual(expect.arrayContaining(expected));
+  }
   await page.route(url + '/dashboard', (route) => {
     const body = route.request().postDataJSON();
     reads.push(body);
@@ -1056,11 +1059,11 @@ test('dashboard viewers can change only dates, page results and remember the gra
               chart: {
                 metric: 'Visitors',
                 dimension: 'Story',
-                bucket: { unit: 'day', timeZone: 'UTC' },
+                bucket: { unit: 'day', timeZone: body.timeZone ?? 'UTC' },
                 points: counts.flatMap((value, index) => {
                   const period = new Date(Date.UTC(2026, 11, 20 - days + index)).toISOString();
                   return [
-                    { period, key: '0', label: body.period ? 'Green' : 'Blue', value },
+                    { period, key: '0', label: body.period?.last ? 'Green' : 'Blue', value },
                     { period, key: '1', label: 'Red', value: 5 },
                   ];
                 }),
@@ -1077,7 +1080,10 @@ test('dashboard viewers can change only dates, page results and remember the gra
                       ['9007199254740992'],
                       ...Array.from({ length: 24 }, (_, i) => [String(124 - i)]),
                     ]
-                  : [['<img src=x>'], ...Array.from({ length: 24 }, (_, i) => [String(24 - i)])],
+                  : [
+                      [body.period?.from && body.period.from !== range.from ? 'Edited range' : '<img src=x>'],
+                      ...Array.from({ length: 24 }, (_, i) => [String(24 - i)]),
+                    ],
                 sortKeys: body.cursor ? { 0: { 0: null } } : {},
                 nextCursor: body.cursor ? null : 'page2',
               },
@@ -1090,12 +1096,10 @@ test('dashboard viewers can change only dates, page results and remember the gra
   const table = page.getByRole('region', { name: 'Visits', exact: true });
   await expect(chart.getByRole('spinbutton')).toHaveValue('6');
   await expect(chart).toContainText('Day (UTC)');
+  await expect(chart.locator('.event-chart-heading')).toHaveCount(0);
   await expect(table.getByRole('cell').first()).toHaveText('<img src=x>');
   await expect(page.getByRole('combobox', { name: 'Split by time' })).toHaveCount(0);
-  expect(reads).toHaveLength(2);
-  expect(reads).toEqual(
-    expect.arrayContaining(['chart', 'table'].map((componentId) => ({ componentId, revisionKey: 'old-revision' }))),
-  );
+  expectReads({ componentId: 'chart' }, { componentId: 'table' });
   const background = (element: HTMLElement | SVGElement) => getComputedStyle(element).backgroundColor;
   const actionColor = await page.getByRole('button', { name: 'Run graph' }).evaluate(background);
   await expect(table.getByRole('button', { name: 'Next page' })).toHaveCSS('background-color', actionColor);
@@ -1116,8 +1120,19 @@ test('dashboard viewers can change only dates, page results and remember the gra
     await expect(unit).toContainText(choice);
   }
   await checkDashboardPaging(table);
-  expect(reads).toHaveLength(3);
-  expect(reads.at(-1)).toEqual({ componentId: 'table', revisionKey: 'old-revision', period: range, cursor: 'page2' });
+  expectReads({ componentId: 'table', period: range, cursor: 'page2' });
+  // Saving in another tab must preserve both cards' applied instants, not advance
+  // the rolling window, submit edits or carry over the previous calendar's cursor.
+  await chart.getByRole('spinbutton').fill('12');
+  const settings = await page.context().newPage();
+  await settings.route('http://example.test/settings', (route) => route.fulfill({ body: 'Settings' }));
+  await settings.goto('http://example.test/settings');
+  const timeZone = 'Asia/Tbilisi';
+  await settings.evaluate((zone) => localStorage.setItem('rivet.workflow-events.timeZone', zone), timeZone);
+  await expect(chart).toContainText('Day (Asia/Tbilisi)');
+  await expect(table.getByRole('button', { name: 'Next page' })).toBeEnabled();
+  await expect(chart.getByRole('spinbutton')).toHaveValue('12');
+  expectReads({ componentId: 'chart', period: range, timeZone }, { componentId: 'table', period: range, timeZone });
   const last = chart.getByRole('button', { name: 'Last', exact: true });
   await expect(last).toHaveCSS('background-color', 'rgb(255, 153, 0)');
   await expect(chart.getByRole('button', { name: 'Lines' })).toHaveCSS(
@@ -1151,25 +1166,34 @@ test('dashboard viewers can change only dates, page results and remember the gra
   await expect(chart.getByRole('button', { name: 'Remove Green' })).toBeVisible();
   await chart.getByRole('button', { name: 'Remove Red' }).click();
   await expect(chart.locator('.chart-value-label')).toHaveText(Array.from({ length: 25 }, (_, i) => String(i % 8)));
-  expect(reads.at(-1)).toEqual({
+  expectReads({
     componentId: 'chart',
-    revisionKey: 'old-revision',
+    timeZone,
     period: { last: { amount: 24, unit: 'days' } },
   });
   await expect(table.getByRole('spinbutton')).toHaveValue('6');
   await table.getByRole('button', { name: 'Exact dates' }).click();
-  const from = table.getByLabel('From (local time)');
+  const from = table.getByLabel('From (Asia/Tbilisi)');
+  await expect(from).toHaveValue('2026-12-14T16:05');
   const edited = '2026-12-15T09:30';
   await from.fill(edited);
-  const instant = await page.evaluate((value) => new Date(value).toISOString(), edited);
+  const instant = '2026-12-15T05:30:00.000Z';
   await table.getByRole('button', { name: 'Refresh' }).click();
-  await expect(table.getByRole('cell', { name: '<img src=x>', exact: true })).toBeVisible();
-  expect(reads.at(-1)).toEqual({
+  await expect(table.getByRole('cell').first()).toHaveText('Edited range');
+  expectReads({
     componentId: 'table',
-    revisionKey: 'old-revision',
+    timeZone,
     period: { ...range, from: instant },
   });
   await page.reload();
+  await expect(chart).toContainText('Day (Asia/Tbilisi)');
+  await expect(table.getByRole('cell').first()).toHaveText('<img src=x>');
+  expectReads({ componentId: 'chart', timeZone }, { componentId: 'table', timeZone });
+  await settings.evaluate(() => localStorage.removeItem('rivet.workflow-events.timeZone'));
+  await settings.close();
+  await expect(chart).toContainText('Day (UTC)');
+  await expect(table).toHaveAttribute('aria-busy', 'false');
+  expectReads({ componentId: 'chart', period: range }, { componentId: 'table', period: range });
   await expect(chart.getByRole('button', { name: 'Columns', pressed: true })).toBeVisible();
 });
 

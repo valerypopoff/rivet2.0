@@ -38,6 +38,62 @@ export function eventTimeMinute(value: string, precise = false) {
   return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : value;
 }
 
+// Apply the viewing zone only to executable reads, never to the saved definition.
+export function eventViewQuery<T extends { timeBucket?: EventTimeBucket }>(query: T, timeZone: string): T {
+  const bucket = query.timeBucket;
+  return bucket && timeZone && bucket.timeZone !== timeZone ? { ...query, timeBucket: { ...bucket, timeZone } } : query;
+}
+
+export function eventTimeView(timeZone: string) {
+  const formatter = new Intl.DateTimeFormat('en', {
+    timeZone: timeZone || undefined,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'shortOffset',
+  });
+  // datetime-local requires ISO fields. Never parse a locale's punctuation or field order.
+  function parts(ms: number) {
+    const p = Object.fromEntries(formatter.formatToParts(ms).map(({ type, value }) => [type, value]));
+    const minute = `${p.year!.padStart(4, '0')}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+    return { minute, second: `${minute}:${p.second}`, offset: p.timeZoneName };
+  }
+
+  function formatTime(value: string, precise = false) {
+    const ms = Date.parse(value);
+    if (!timeZone || timeZone === 'UTC' || !Number.isFinite(ms)) return eventTimeMinute(value, precise);
+    const { minute, second, offset } = parts(ms);
+    // Date truncates microseconds. Keep the original fraction when distinguishing measurements.
+    const stamp = precise ? second + (/\.\d+/.exec(value)?.[0] ?? '') : minute;
+    return stamp.replace('T', ' ') + ' ' + offset;
+  }
+
+  const input = {
+    display(value: string) {
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) ? parts(ms).minute : '';
+    },
+    instant(value: string) {
+      if (!value) return '';
+      const wall = Date.parse(value + ':00Z');
+      if (!Number.isFinite(wall)) return '';
+      // Try offsets on both sides of a clock change. Earlier wins for repeats, neither for gaps.
+      for (const probe of [wall - 86400000, wall + 86400000]) {
+        const offset = Date.parse(parts(probe).second + 'Z') - probe;
+        const candidate = wall - offset;
+        if (Number.isFinite(candidate) && parts(candidate).second === value + ':00')
+          return new Date(candidate).toISOString();
+      }
+      return '';
+    },
+  };
+  return { timeZone, input, formatTime };
+}
+
 // Keep calendar labels in the report's zone. Include the offset for repeated hours during fall-back.
 export function timeBucketColumn(bucket?: EventTimeBucket) {
   if (!bucket) return;
@@ -120,6 +176,13 @@ function ranks<T>(items: T[], compare: (a: T, b: T) => number) {
     result[i] = rank;
   });
   return result;
+}
+
+export function timestampRanks(times: string[]) {
+  return ranks(times, (a, b) => {
+    if (!a || !b) return Number(!!a) - Number(!!b);
+    return isWorkflowEventRange(a, b) ? -1 : isWorkflowEventRange(b, a) ? 1 : 0;
+  });
 }
 
 const groupLabels = new Intl.Collator(undefined, { numeric: true });
@@ -237,10 +300,7 @@ export function analysisTable(
   const sortKeys = display ? bucketSortKeys(query.timeBucket, result.rows) : {};
   const valueColumn = output.findIndex((c) => c.value === 'value');
   if (display && dateValue && valueColumn >= 0) {
-    sortKeys[valueColumn] = ranks(
-      result.rows.map((row) => String(row.value)),
-      (a, b) => (isWorkflowEventRange(a, b) ? -1 : isWorkflowEventRange(b, a) ? 1 : 0),
-    );
+    sortKeys[valueColumn] = timestampRanks(result.rows.map((row) => String(row.value)));
   }
   const timeLabels =
     display && dateValue && valueColumn >= 0 && query.statistic === 'distribution'

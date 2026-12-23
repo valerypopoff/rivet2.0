@@ -60,21 +60,23 @@ export const savedLookback = z
   .refine((last) => !!eventLookbackStart(last, Date.now()))
   .optional();
 
+export const eventTimeZoneSchema = z
+  .string()
+  .max(100)
+  .regex(/^[A-Za-z][A-Za-z0-9_+\-/]*$/)
+  .refine((timeZone) => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
 export const eventBucketSchema = z
   .strictObject({
     unit: z.enum(eventBucketUnits),
-    timeZone: z
-      .string()
-      .max(100)
-      .regex(/^[A-Za-z][A-Za-z0-9_+\-/]*$/)
-      .refine((timeZone) => {
-        try {
-          new Intl.DateTimeFormat('en', { timeZone });
-          return true;
-        } catch {
-          return false;
-        }
-      }),
+    timeZone: eventTimeZoneSchema,
   })
   .optional();
 

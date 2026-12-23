@@ -335,7 +335,8 @@ Use the zone for the split read itself so daily counts match the displayed
 calendar. Replay from page one if the effective zone changes. Keep original
 query definitions, raw timestamps, sorting instants and recording unchanged.
 CSV bucket labels follow the read, while timestamp cells retain full precision.
-Web apps and the Query workflow events node do not inherit this preference.
+The web app builder and viewer use the same preference when they share
+browser storage with Settings. The Query workflow events node runs independently.
 
 **Exact dates** uses date inputs with a 60-second step separated by an
 em dash. Accessible names identify the start, exclusive end and time zone.
@@ -1087,10 +1088,15 @@ Combine events query, or Entity analytics report. Add two components pointing
 at the same saved item to show both outputs. Each loads independently and
 starts with the saved **Last** or **Exact dates** period. **Refresh** applies
 the viewer's dates to that component. Paging keeps the same absolute bounds.
-The saved time split and its zone stay fixed. Graph switchers are remembered
+The saved split unit stays fixed. Graph switchers are remembered
 per component in that browser. The chart includes the same numeric labels,
 series picker, hover and keyboard details and ranking controls as the explorer
 when applicable.
+
+Web app graphs use the saved query or report name as the card title. Only
+the Workflow events modal shows the generated metric and grouping heading.
+Keep the metric switcher when available and omit the entire heading row
+when the web app has no switcher to show.
 
 Web app tables and graphs keep the explorer's result layout. The surrounding
 cards and actions use the same styles as other web app components. The time,
@@ -1111,7 +1117,25 @@ Tables use the saved column selection where available. Graphs use the default
 grouping and metric from the explorer's chart for the saved result. Events
 graphs count across all pages. The server sends the chosen projection only.
 Chart points use opaque series IDs to preserve groups without exposing
-internal keys. Time buckets use the saved time zone for display.
+internal keys.
+
+Builder previews and app viewers send the optional analytics `timeZone` with
+each read. The server validates it with the split schema and applies it before
+grouping events, Combine results or entity measurements. This makes counts
+and labels agree across midnight and clock changes. Only typed time columns
+and measurements use the viewer's formatter. For timestamps displayed to
+the minute, send their chronological ranks as sort keys so sorting still
+distinguishes instants in the same minute. Index the keys by visible column,
+including the leading time bucket when present. Keep missing values last.
+
+Saving a different zone refreshes open cards that share the preference.
+Start at page one with the last response's absolute bounds, including for
+**Last** periods. Keep pending form edits separate. Only **Refresh** submits
+those edits or advances the rolling window. Automatic omits the override.
+Visitors in other browsers, origins or isolated iframe storage use their own
+preference or the saved split zone. Publishing never copies the author's
+browser preference into the app.
+
 Cards flag incomplete summaries and excluded data without exposing underlying
 rows or filters. The browser queues reads from the same page because the server
 has a single Workflow events reader. **Retry** on a failed initial read uses the
@@ -1413,12 +1437,16 @@ exclusive end is outside the range.
 - The dashboard cases in `rivet-web-app.spec.ts` use the generated viewer.
   They check saved-period retry, cancellation of queued reads on access loss,
   page-local sorting across distinct cursor pages, editable dates with a fixed
-  split, labels, PNG download and chart preferences after reload. Seed a
-  different operator time zone to verify the viewer keeps its saved split
-  and local date inputs. A new group reusing a display ID must not inherit
+  split, labels, PNG download and chart preferences after reload. Change the
+  viewing zone in another tab while a lookback edit is pending. Check that
+  each card reuses its own applied time range, drops the old cursor and keeps
+  the draft until Refresh. Check that exact dates round-trip and that switching
+  back to Automatic removes the zone override from both requests.
+  A new group reusing a display ID must not inherit
   the previous group's selection.
 - The published dashboard case in `api-profile.test.ts` uses 51 matching events
-  across two days. It checks that the cursor is bound to the date range, chart
+  across two UTC days that fall on one day in Asia/Tbilisi. It checks
+  that the cursor is bound to the date range, chart
   totals include both pages, and saved filters exclude other projects and
   sources. Of the three users on day two, one visited on day one within
   the saved filters, one in a different project and one via another source.

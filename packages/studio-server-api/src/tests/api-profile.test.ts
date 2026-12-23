@@ -1683,7 +1683,7 @@ test('a published dashboard binds dates to the selected output and protects save
     const writeVisits = async (query: WorkflowEventQuery | null) => {
       const definition = {
         query,
-        columns: [visible, { kind: 'data', path: ['optional'] }],
+        columns: [visible, { kind: 'data', path: ['optional'] }, 'time'],
         fieldTypes: [],
         projectId: 'game',
         source: 'published-endpoint',
@@ -1750,6 +1750,8 @@ test('a published dashboard binds dates to the selected output and protects save
         { saved: report },
         { type: 'eventChart' },
         { period: { ...period, timeBucket: null } },
+        { timeZone: 'Bad/Zone' },
+        { timeBucket: { unit: 'week', timeZone: 'UTC' } },
         { period: { ...period, to: period.from } },
         { distinctHistory: { kind: 'first' } },
         { filter: {} },
@@ -1776,27 +1778,38 @@ test('a published dashboard binds dates to the selected output and protects save
         name: 'Visits',
         range: period,
         table: {
-          headers: ['Day (UTC)', 'Data: story', 'Data: optional'],
-          cells: [['2026-09-01', 'Blue', '']],
+          headers: ['Day (UTC)', 'Data: story', 'Data: optional', 'Time (UTC)'],
+          cells: [['2026-09-01', 'Blue', '', '2026-09-01T23:20:00.000000Z']],
           sortKeys: { 2: { 0: null } },
-          order: { column: 0, direction: 'descending' },
+          order: { column: 3, direction: 'descending' },
           nextCursor: null,
         },
       });
-      const checkTrend = async (metric: string, dayOne: number, dayTwo: number) => {
-        const chart: EventChart = (await read({ componentId: 'trend' })).chart;
+      const readTrend = async (metric: string, timeZone?: string) => {
+        const chart: EventChart = (await read({ componentId: 'trend', timeZone })).chart;
         assert.equal(chart.metric, metric);
-        assert.deepEqual(chart.bucket, { unit: 'day', timeZone: 'UTC' });
-        assert.deepEqual(
-          chart.points.map(({ period, value }) => [period, value]),
-          [
-            ['2026-09-01T00:00:00.000000Z', dayOne],
-            ['2026-09-02T00:00:00.000000Z', dayTwo],
-          ],
-        );
+        assert.deepEqual(chart.bucket, { unit: 'day', timeZone: timeZone ?? 'UTC' });
+        return chart.points.map(({ period, value }) => [period, value]);
       };
+      const checkUtcTrend = async (metric: string, dayOne: number, dayTwo: number) => {
+        assert.deepEqual(await readTrend(metric), [
+          ['2026-09-01T00:00:00.000000Z', dayOne],
+          ['2026-09-02T00:00:00.000000Z', dayTwo],
+        ]);
+      };
+      // Both UTC days fall on the same local day. The saved split must survive the override.
+      const timeZone = 'Asia/Tbilisi';
+      const zoned = (await read({ timeZone })).table;
+      assert.deepEqual(zoned.headers, ['Day (Asia/Tbilisi)', 'Data: story', 'Data: optional', 'Time (Asia/Tbilisi)']);
+      assert.deepEqual(zoned.cells.at(-1), ['2026-09-02', 'Blue', '', '2026-09-02 03:22 GMT+4']);
+      assert.equal(zoned.sortKeys[3][0], 49);
+      assert.deepEqual(await readTrend('Event count', timeZone), [
+        ['2026-08-31T20:00:00.000000Z', 0],
+        ['2026-09-01T20:00:00.000000Z', 51],
+        ['2026-09-02T20:00:00.000000Z', 0],
+      ]);
       // Both days include only the selected project and source, even beyond the first page.
-      await checkTrend('Event count', 20, 31);
+      await checkUtcTrend('Event count', 20, 31);
       const depth = await read({ componentId: 'depth', period: undefined });
       const groups: { key: string; label: string; value: number; contributors: number }[] = depth.chart.points;
       assert.deepEqual(
@@ -1817,7 +1830,15 @@ test('a published dashboard binds dates to the selected output and protects save
       // The first Blue visit is new until the viewer moves From past it.
       const distinct = { ...visits, mode: 'summary' as const, metric: 'distinct' as const, distinctField: entity };
       await writeVisits({ ...distinct, distinctHistory: { kind: 'returning' } });
-      await checkTrend('Distinct · Data: user', 0, 1);
+      await checkUtcTrend('Distinct · Data: user', 0, 1);
+      // The repeat visitor has no earlier day of activity in the viewing zone.
+      const localReturning = (await read({ timeZone })).table;
+      assert.deepEqual(localReturning.headers, ['Day (Asia/Tbilisi)', 'Count']);
+      assert.deepEqual(localReturning.cells, [
+        ['2026-09-01', '0'],
+        ['2026-09-02', '0'],
+        ['2026-09-03', '0'],
+      ]);
       const partial = await read({ period: { ...period, from: '2026-09-01T23:21:00Z' } });
       assert.deepEqual(partial.table.cells, [
         ['2026-09-01', '1'],
@@ -1836,12 +1857,12 @@ test('a published dashboard binds dates to the selected output and protects save
           rules: [{ kind: 'returning' }, { operator: 'in', value: { variableId, type: 'string' } }],
         },
       });
-      await checkTrend('Distinct · Data: user', 0, 2);
+      await checkUtcTrend('Distinct · Data: user', 0, 2);
       const newDay = await read({ period: { ...period, from: '2026-09-02T00:00:00Z' } });
       assert.deepEqual(newDay.table.cells, [['2026-09-02', '2']]);
       assert.deepEqual(newDay.table.headers, partial.table.headers);
       await includeUsers(['secret-id-2', 'secret-id-3']);
-      await checkTrend('Distinct · Data: user', 0, 3);
+      await checkUtcTrend('Distinct · Data: user', 0, 3);
       await writeVisits(null);
       assert.equal((await post({})).status, 404);
     } finally {

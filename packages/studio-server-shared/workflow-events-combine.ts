@@ -47,10 +47,13 @@ export function combineColumnSources(query: CombineQuery) {
   return query.columns.map(({ alias }) => query.sources.findIndex((source) => source.id === alias));
 }
 
-export function combineColumns(query: CombineQuery) {
+export function combineColumns(query: CombineQuery, timeZone = '') {
   const sources = combineColumnSources(query);
   return query.columns.map(({ field, label }, index) => {
     const source = sources[index]!;
+    const name = query.sources[source]?.label;
+    if (field.kind === 'time' && timeZone && timeZone !== 'UTC' && name && label === name + ' · Time (UTC)')
+      label = name + ' · Time';
     return {
       field,
       label,
