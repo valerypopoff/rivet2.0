@@ -1,0 +1,593 @@
+version: 4
+data:
+  graphs:
+    bi0xDV9uwf_WhBmDjTwA_:
+      metadata:
+        description: ""
+        id: bi0xDV9uwf_WhBmDjTwA_
+        name: Publishing Decision
+      nodes:
+        '[after]:compare "4. After last day?"':
+          data:
+            comparisonFunction: ">"
+          outgoingConnections:
+            - output->"4. Expired" choose_expired/if
+          visualData: 470/-130/190/null//
+        '[before]:compare "3. Before first day?"':
+          data:
+            comparisonFunction: <
+          outgoingConnections:
+            - output->"3. Embargo" choose_embargo/if
+          visualData: 470/-390/190/null//
+        '[choose_clearance]:ifElse "8. Clearance or editorial"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"7. Partner exclusive" choose_exclusive/false
+          visualData: 1410/0/205/null//
+        '[choose_credit_ready]:ifElse "9a. Credit ready?"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"9. Editorial?" choose_editorial/true
+          visualData: 470/650/205/null//
+        '[choose_editorial]:ifElse "9. Editorial?"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"8. Clearance or editorial" choose_clearance/true
+          visualData: 940/0/205/null//
+        '[choose_embargo]:ifElse "3. Embargo"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"2. Revoked" choose_revoked/false
+          visualData: 3760/0/205/null//
+        '[choose_exclusive]:ifElse "7. Partner exclusive"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"6. Territory OK" choose_territory/true
+          visualData: 1880/0/205/null//
+        '[choose_expired]:ifElse "4. Expired"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"3. Embargo" choose_embargo/false
+          visualData: 3290/0/205/null//
+        '[choose_internal]:ifElse "5. Internal bypass"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"4. Expired" choose_expired/false
+          visualData: 2820/0/205/null//
+        '[choose_invalid]:ifElse "1. Invalid window"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Decision" out_decision/value
+          visualData: 4700/0/205/null//
+        '[choose_revoked]:ifElse "2. Revoked"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"1. Invalid window" choose_invalid/false
+          visualData: 4230/0/205/null//
+        '[choose_territory]:ifElse "6. Territory OK"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"5. Internal bypass" choose_internal/false
+          visualData: 2350/0/205/null//
+        '[clearance_ok]:compare "8. Cleared or editorial?"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"8. Clearance or editorial" choose_clearance/if
+          visualData: 470/390/190/null//
+        '[exclusive_partner]:compare "7. Partner and exclusive?"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"7. Partner exclusive" choose_exclusive/if
+          visualData: 470/130/190/null//
+        '[in_cleared]:graphInput "Cleared"':
+          data:
+            dataType: boolean
+            id: cleared
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"8. Cleared or editorial?" clearance_ok/a
+          visualData: 0/-1040/330/null/transparent/var(--node-color-3)
+        '[in_credit]:graphInput "Credit ready"':
+          data:
+            dataType: boolean
+            id: creditReady
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"9a. Credit ready?" choose_credit_ready/if
+          visualData: 0/-520/330/null/transparent/var(--node-color-3)
+        '[in_editorial]:graphInput "Editorial"':
+          data:
+            dataType: boolean
+            id: editorial
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"8. Cleared or editorial?" clearance_ok/b
+            - data->"9. Editorial?" choose_editorial/if
+          visualData: 0/-780/330/null/transparent/var(--node-color-3)
+        '[in_exclusive]:graphInput "Exclusive"':
+          data:
+            dataType: boolean
+            id: exclusive
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"7. Partner and exclusive?" exclusive_partner/b
+          visualData: 0/-260/330/null/transparent/var(--node-color-3)
+        '[in_first]:graphInput "First day"':
+          data:
+            dataType: number
+            id: firstDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"1. Window reversed?" reversed/a
+            - data->"3. Before first day?" before/b
+          visualData: 0/-2340/330/null/transparent/var(--node-color-3)
+        '[in_internal]:graphInput "Internal"':
+          data:
+            dataType: boolean
+            id: internal
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"5. Internal bypass" choose_internal/if
+          visualData: 0/-1560/330/null/transparent/var(--node-color-3)
+        '[in_last]:graphInput "Last day"':
+          data:
+            dataType: number
+            id: lastDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"1. Window reversed?" reversed/b
+            - data->"4. After last day?" after/b
+          visualData: 0/-2080/330/null/transparent/var(--node-color-3)
+        '[in_partner]:graphInput "Partner"':
+          data:
+            dataType: boolean
+            id: partner
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"7. Partner and exclusive?" exclusive_partner/a
+          visualData: 0/0/330/null/transparent/var(--node-color-3)
+        '[in_revoked]:graphInput "Revoked"':
+          data:
+            dataType: boolean
+            id: revoked
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"2. Revoked" choose_revoked/if
+          visualData: 0/-1820/330/null/transparent/var(--node-color-3)
+        '[in_territory]:graphInput "Territory OK"':
+          data:
+            dataType: boolean
+            id: territoryOK
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"6. Territory OK" choose_territory/if
+          visualData: 0/-1300/330/null/transparent/var(--node-color-3)
+        '[in_today]:graphInput "Today"':
+          data:
+            dataType: number
+            id: today
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"3. Before first day?" before/a
+            - data->"4. After last day?" after/a
+          visualData: 0/-2600/330/null/transparent/var(--node-color-3)
+        '[out_decision]:graphOutput "Decision"':
+          data:
+            dataType: string
+            id: decision
+          visualData: 5170/0/330/null/transparent/var(--node-color-3)
+        '[reversed]:compare "1. Window reversed?"':
+          data:
+            comparisonFunction: ">"
+          outgoingConnections:
+            - output->"1. Invalid window" choose_invalid/if
+          visualData: 470/-650/190/null//
+        '[txt_clearance]:text "CLEARANCE"':
+          data:
+            normalizeLineEndings: false
+            text: CLEARANCE
+          outgoingConnections:
+            - output->"8. Clearance or editorial" choose_clearance/false
+          visualData: 0/780/330/null/transparent/var(--node-color-4)
+        '[txt_credit]:text "CREDIT"':
+          data:
+            normalizeLineEndings: false
+            text: CREDIT
+          outgoingConnections:
+            - output->"9a. Credit ready?" choose_credit_ready/false
+          visualData: 0/520/330/null/transparent/var(--node-color-4)
+        '[txt_embargo]:text "EMBARGO"':
+          data:
+            normalizeLineEndings: false
+            text: EMBARGO
+          outgoingConnections:
+            - output->"3. Embargo" choose_embargo/true
+          visualData: 0/2080/330/null/transparent/var(--node-color-4)
+        '[txt_exclusive]:text "EXCLUSIVE"':
+          data:
+            normalizeLineEndings: false
+            text: EXCLUSIVE
+          outgoingConnections:
+            - output->"7. Partner exclusive" choose_exclusive/true
+          visualData: 0/1040/330/null/transparent/var(--node-color-4)
+        '[txt_expired]:text "EXPIRED"':
+          data:
+            normalizeLineEndings: false
+            text: EXPIRED
+          outgoingConnections:
+            - output->"4. Expired" choose_expired/true
+          visualData: 0/1820/330/null/transparent/var(--node-color-4)
+        '[txt_internal]:text "INTERNAL"':
+          data:
+            normalizeLineEndings: false
+            text: INTERNAL
+          outgoingConnections:
+            - output->"5. Internal bypass" choose_internal/true
+          visualData: 0/1560/330/null/transparent/var(--node-color-4)
+        '[txt_invalid]:text "INVALID"':
+          data:
+            normalizeLineEndings: false
+            text: INVALID
+          outgoingConnections:
+            - output->"1. Invalid window" choose_invalid/true
+          visualData: 0/2600/330/null/transparent/var(--node-color-4)
+        '[txt_publish]:text "PUBLISH"':
+          data:
+            normalizeLineEndings: false
+            text: PUBLISH
+          outgoingConnections:
+            - output->"9. Editorial?" choose_editorial/false
+            - output->"9a. Credit ready?" choose_credit_ready/true
+          visualData: 0/260/330/null/transparent/var(--node-color-4)
+        '[txt_region]:text "REGION"':
+          data:
+            normalizeLineEndings: false
+            text: REGION
+          outgoingConnections:
+            - output->"6. Territory OK" choose_territory/false
+          visualData: 0/1300/330/null/transparent/var(--node-color-4)
+        '[txt_revoked]:text "REVOKED"':
+          data:
+            normalizeLineEndings: false
+            text: REVOKED
+          outgoingConnections:
+            - output->"2. Revoked" choose_revoked/true
+          visualData: 0/2340/330/null/transparent/var(--node-color-4)
+    kTmp3dngWL4Pm12pQAICQ:
+      metadata:
+        description: ""
+        id: kTmp3dngWL4Pm12pQAICQ
+        name: Preview Eligibility
+      nodes:
+        '[bool_false]:boolean "Not revoked"':
+          data:
+            value: false
+          outgoingConnections:
+            - value->"License not revoked" not_revoked/b
+          visualData: 0/780/160/null//
+        '[in_first]:graphInput "First day"':
+          data:
+            dataType: number
+            id: firstDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First day at or before last day" valid_window/a
+            - data->"Today at or after first day" started/b
+          visualData: 0/-520/330/null/transparent/var(--node-color-3)
+        '[in_internal]:graphInput "Internal"':
+          data:
+            dataType: boolean
+            id: internal
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Internal or in territory and started"
+              internal_or_territory/a
+          visualData: 0/260/330/null/transparent/var(--node-color-3)
+        '[in_last]:graphInput "Last day"':
+          data:
+            dataType: number
+            id: lastDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First day at or before last day" valid_window/b
+            - data->"Today at or before last day" unexpired/b
+          visualData: 0/-260/330/null/transparent/var(--node-color-3)
+        '[in_revoked]:graphInput "Revoked"':
+          data:
+            dataType: boolean
+            id: revoked
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"License not revoked" not_revoked/a
+          visualData: 0/0/330/null/transparent/var(--node-color-3)
+        '[in_territory]:graphInput "Territory OK"':
+          data:
+            dataType: boolean
+            id: territoryOK
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"In territory and started" territory_and_started/a
+          visualData: 0/520/330/null/transparent/var(--node-color-3)
+        '[in_today]:graphInput "Today"':
+          data:
+            dataType: number
+            id: today
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Today at or after first day" started/a
+            - data->"Today at or before last day" unexpired/a
+          visualData: 0/-780/330/null/transparent/var(--node-color-3)
+        '[internal_or_territory]:compare "Internal or in territory and started"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"May preview" preview_eligible/b
+          visualData: 1410/-130/190/null//
+        '[not_revoked]:compare "License not revoked"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Valid window and not revoked" valid_and_unrevoked/b
+          visualData: 470/390/190/null//
+        '[out_preview]:graphOutput "May preview"':
+          data:
+            dataType: boolean
+            id: mayPreview
+          visualData: 2350/0/330/null/transparent/var(--node-color-3)
+        '[preview_eligible]:compare "May preview"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"May preview" out_preview/value
+          visualData: 1880/0/190/null//
+        '[started]:compare "Today at or after first day"':
+          data:
+            comparisonFunction: ">="
+          outgoingConnections:
+            - output->"In territory and started" territory_and_started/b
+          visualData: 470/130/190/null//
+        '[territory_and_started]:compare "In territory and started"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Internal or in territory and started"
+              internal_or_territory/b
+          visualData: 940/-130/190/null//
+        '[unexpired]:compare "Today at or before last day"':
+          data:
+            comparisonFunction: <=
+          outgoingConnections:
+            - output->"Valid, unrevoked and unexpired" valid_and_unexpired/b
+          visualData: 470/-130/190/null//
+        '[valid_and_unexpired]:compare "Valid, unrevoked and unexpired"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"May preview" preview_eligible/a
+          visualData: 1410/130/190/null//
+        '[valid_and_unrevoked]:compare "Valid window and not revoked"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Valid, unrevoked and unexpired" valid_and_unexpired/a
+          visualData: 940/130/190/null//
+        '[valid_window]:compare "First day at or before last day"':
+          data:
+            comparisonFunction: <=
+          outgoingConnections:
+            - output->"Valid window and not revoked" valid_and_unrevoked/a
+          visualData: 470/-390/190/null//
+    main:
+      metadata:
+        description: ""
+        id: main
+        name: Main
+      nodes:
+        '[credit_text]:text "CREDIT"':
+          data:
+            normalizeLineEndings: false
+            text: CREDIT
+          outgoingConnections:
+            - output->"Decision is CREDIT" is_credit/b
+          visualData: 0/1430/330/null/transparent/var(--node-color-4)
+        '[in_asset]:graphInput "Asset ID"':
+          data:
+            dataType: string
+            id: assetId
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Asset receipt" receipt_text/assetId
+          visualData: 0/1170/330/null/transparent/var(--node-color-3)
+        '[in_cleared]:graphInput "Cleared"':
+          data:
+            dataType: boolean
+            id: cleared
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Publishing decision" publishing/cleared
+          visualData: 0/-130/330/null/transparent/var(--node-color-3)
+        '[in_credit]:graphInput "Credit ready"':
+          data:
+            dataType: boolean
+            id: creditReady
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Publishing decision" publishing/creditReady
+          visualData: 0/390/330/null/transparent/var(--node-color-3)
+        '[in_editorial]:graphInput "Editorial"':
+          data:
+            dataType: boolean
+            id: editorial
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Editorial and reaches credit or publish" needs_credit/a
+            - data->"Publishing decision" publishing/editorial
+          visualData: 0/130/330/null/transparent/var(--node-color-3)
+        '[in_exclusive]:graphInput "Exclusive"':
+          data:
+            dataType: boolean
+            id: exclusive
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Publishing decision" publishing/exclusive
+          visualData: 0/650/330/null/transparent/var(--node-color-3)
+        '[in_first]:graphInput "First day"':
+          data:
+            dataType: number
+            id: firstDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/firstDay
+            - data->"Publishing decision" publishing/firstDay
+          visualData: 0/-1430/330/null/transparent/var(--node-color-3)
+        '[in_internal]:graphInput "Internal"':
+          data:
+            dataType: boolean
+            id: internal
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/internal
+            - data->"Publishing decision" publishing/internal
+          visualData: 0/-650/330/null/transparent/var(--node-color-3)
+        '[in_last]:graphInput "Last day"':
+          data:
+            dataType: number
+            id: lastDay
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/lastDay
+            - data->"Publishing decision" publishing/lastDay
+          visualData: 0/-1170/330/null/transparent/var(--node-color-3)
+        '[in_partner]:graphInput "Partner"':
+          data:
+            dataType: boolean
+            id: partner
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Publishing decision" publishing/partner
+          visualData: 0/910/330/null/transparent/var(--node-color-3)
+        '[in_revoked]:graphInput "Revoked"':
+          data:
+            dataType: boolean
+            id: revoked
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/revoked
+            - data->"Publishing decision" publishing/revoked
+          visualData: 0/-910/330/null/transparent/var(--node-color-3)
+        '[in_territory]:graphInput "Territory OK"':
+          data:
+            dataType: boolean
+            id: territoryOK
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/territoryOK
+            - data->"Publishing decision" publishing/territoryOK
+          visualData: 0/-390/330/null/transparent/var(--node-color-3)
+        '[in_today]:graphInput "Today"':
+          data:
+            dataType: number
+            id: today
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Preview eligibility" preview/today
+            - data->"Publishing decision" publishing/today
+          visualData: 0/-1690/330/null/transparent/var(--node-color-3)
+        '[is_credit]:compare "Decision is CREDIT"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"CREDIT or PUBLISH" reaches_credit_or_publish/a
+          visualData: 940/-520/190/null//
+        '[is_publish]:compare "Decision is PUBLISH"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"CREDIT or PUBLISH" reaches_credit_or_publish/b
+          visualData: 940/-260/190/null//
+        '[needs_credit]:compare "Editorial and reaches credit or publish"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Needs credit" out_credit/value
+          visualData: 1880/0/190/null//
+        '[out_credit]:graphOutput "Needs credit"':
+          data:
+            dataType: boolean
+            id: needsCredit
+          visualData: 2350/0/330/null/transparent/var(--node-color-3)
+        '[out_decision]:graphOutput "Decision"':
+          data:
+            dataType: string
+            id: decision
+          visualData: 940/260/330/null/transparent/var(--node-color-3)
+        '[out_preview]:graphOutput "May preview"':
+          data:
+            dataType: boolean
+            id: mayPreview
+          visualData: 940/520/330/null/transparent/var(--node-color-3)
+        '[out_receipt]:graphOutput "Receipt"':
+          data:
+            dataType: string
+            id: receipt
+          visualData: 1410/130/330/null/transparent/var(--node-color-3)
+        '[preview]:subGraph "Preview eligibility"':
+          data:
+            graphId: kTmp3dngWL4Pm12pQAICQ
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - mayPreview->"May preview" out_preview/value
+          visualData: 470/130/330/null/transparent/var(--node-color-2)
+        '[publish_text]:text "PUBLISH"':
+          data:
+            normalizeLineEndings: false
+            text: PUBLISH
+          outgoingConnections:
+            - output->"Decision is PUBLISH" is_publish/b
+          visualData: 0/1690/330/null/transparent/var(--node-color-4)
+        '[publishing]:subGraph "Publishing decision"':
+          data:
+            graphId: bi0xDV9uwf_WhBmDjTwA_
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - decision->"Asset receipt" receipt_text/decision
+            - decision->"Decision is CREDIT" is_credit/a
+            - decision->"Decision is PUBLISH" is_publish/a
+            - decision->"Decision" out_decision/value
+          visualData: 470/-130/330/null/transparent/var(--node-color-2)
+        '[reaches_credit_or_publish]:compare "CREDIT or PUBLISH"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Editorial and reaches credit or publish" needs_credit/b
+          visualData: 1410/-130/190/null//
+        '[receipt_text]:text "Asset receipt"':
+          data:
+            normalizeLineEndings: false
+            text: "{{assetId}}|{{decision}}"
+          outgoingConnections:
+            - output->"Receipt" out_receipt/value
+          visualData: 940/0/330/null/transparent/var(--node-color-4)
+  metadata:
+    description: Synthetic workflow tree evaluation
+    id: synthetic-rights
+    mainGraphId: main
+    title: Workflow rights
+  plugins: []
+  references: []

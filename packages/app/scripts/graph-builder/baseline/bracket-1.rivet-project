@@ -1,0 +1,381 @@
+version: 4
+data:
+  graphs:
+    Rq7DB3SJsJ6k6k6RVpqXA:
+      metadata:
+        description: ""
+        id: Rq7DB3SJsJ6k6k6RVpqXA
+        name: Match
+      nodes:
+        '[absentA]:compare "First is absent"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Both finalists eligible" bothEligible/a
+            - output->"If first absent choose second" winner/if
+          visualData: 470/-520/190/null//
+        '[absentB]:compare "Second is absent"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Both finalists eligible" bothEligible/b
+            - output->"If second absent choose first" missingBSeed/if
+          visualData: 470/-260/190/null//
+        '[bothEligible]:compare "Both finalists eligible"':
+          data:
+            comparisonFunction: nor
+          outgoingConnections:
+            - output->"Equal scores with two eligible acts" validTie/a
+          visualData: 940/130/190/null//
+        '[equalScores]:compare "Scores are equal"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Equal scores with two eligible acts" validTie/b
+            - output->"First wins a score tie" tieBreakA/a
+          visualData: 470/260/190/null//
+        '[higherA]:compare "First score is higher"':
+          data:
+            comparisonFunction: ">"
+          outgoingConnections:
+            - output->"First wins by score or tie-break" rankA/a
+          visualData: 470/0/190/null//
+        '[missingBSeed]:ifElse "If second absent choose first"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"If first absent choose second" winner/false
+          visualData: 2350/0/205/null//
+        '[noWinner]:compare "No eligible winner"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Zero score when no winner" safeScore/if
+          visualData: 3290/0/190/null//
+        '[outputScore]:graphOutput "Winner score"':
+          data:
+            dataType: number
+            id: winningScore
+          visualData: 4700/0/330/null/transparent/var(--node-color-3)
+        '[outputTie]:graphOutput "Eligible score tie"':
+          data:
+            dataType: boolean
+            id: tie
+          visualData: 1880/130/330/null/transparent/var(--node-color-3)
+        '[outputWinner]:graphOutput "Match winner"':
+          data:
+            dataType: number
+            id: winner
+          visualData: 3290/260/330/null/transparent/var(--node-color-3)
+        '[rankA]:compare "First wins by score or tie-break"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Winner when both eligible" rankedSeed/if
+          visualData: 1410/-130/190/null//
+        '[rankedSeed]:ifElse "Winner when both eligible"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"If second absent choose first" missingBSeed/false
+          visualData: 1880/-130/205/null//
+        '[safeScore]:ifElse "Zero score when no winner"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Winner score" outputScore/value
+          visualData: 4230/0/205/null//
+        '[scoreA]:graphInput "First score"':
+          data:
+            dataType: number
+            id: scoreA
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First score is higher" higherA/a
+            - data->"Scores are equal" equalScores/a
+            - data->"Select winner score" selectedScore/true
+          visualData: 0/0/330/null/transparent/var(--node-color-3)
+        '[scoreB]:graphInput "Second score"':
+          data:
+            dataType: number
+            id: scoreB
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First score is higher" higherA/b
+            - data->"Scores are equal" equalScores/b
+            - data->"Select winner score" selectedScore/false
+          visualData: 0/260/330/null/transparent/var(--node-color-3)
+        '[seedA]:graphInput "First original seed (0 = absent)"':
+          data:
+            dataType: number
+            id: seedA
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First is absent" absentA/a
+            - data->"First original seed is smaller" smallerA/a
+            - data->"If second absent choose first" missingBSeed/true
+            - data->"Winner is first seed" winnerIsA/b
+            - data->"Winner when both eligible" rankedSeed/true
+          visualData: 0/-520/330/null/transparent/var(--node-color-3)
+        '[seedB]:graphInput "Second original seed (0 = absent)"':
+          data:
+            dataType: number
+            id: seedB
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"First original seed is smaller" smallerA/b
+            - data->"If first absent choose second" winner/true
+            - data->"Second is absent" absentB/a
+            - data->"Winner when both eligible" rankedSeed/false
+          visualData: 0/-260/330/null/transparent/var(--node-color-3)
+        '[selectedScore]:ifElse "Select winner score"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Zero score when no winner" safeScore/false
+          visualData: 3760/0/205/null//
+        '[smallerA]:compare "First original seed is smaller"':
+          data:
+            comparisonFunction: <
+          outgoingConnections:
+            - output->"First wins a score tie" tieBreakA/b
+          visualData: 470/520/190/null//
+        '[tieBreakA]:compare "First wins a score tie"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"First wins by score or tie-break" rankA/b
+          visualData: 940/-130/190/null//
+        '[validTie]:compare "Equal scores with two eligible acts"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Eligible score tie" outputTie/value
+          visualData: 1410/130/190/null//
+        '[winnerIsA]:compare "Winner is first seed"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Select winner score" selectedScore/if
+          visualData: 3290/-260/190/null//
+        '[winner]:ifElse "If first absent choose second"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Match winner" outputWinner/value
+            - output->"No eligible winner" noWinner/a
+            - output->"Winner is first seed" winnerIsA/a
+          visualData: 2820/0/205/null//
+        '[zero]:number "No winner"':
+          data:
+            round: false
+            roundTo: 0
+            value: 0
+          outgoingConnections:
+            - value->"First is absent" absentA/b
+            - value->"No eligible winner" noWinner/b
+            - value->"Second is absent" absentB/b
+            - value->"Zero score when no winner" safeScore/true
+          visualData: 0/520/230/null//
+    main:
+      metadata:
+        description: ""
+        id: main
+        name: Main
+      nodes:
+        '[absent]:number "Absent seed"':
+          data:
+            round: false
+            roundTo: 0
+            value: 0
+          outgoingConnections:
+            - value->"Seed 1 or absent if withdrawn" eligible1/true
+            - value->"Seed 2 or absent if withdrawn" eligible2/true
+            - value->"Seed 3 or absent if withdrawn" eligible3/true
+            - value->"Seed 4 or absent if withdrawn" eligible4/true
+          visualData: 0/520/230/null//
+        '[eligible1]:ifElse "Seed 1 or absent if withdrawn"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Semifinal A — seeds 1 and 4" semifinalA/seedA
+          visualData: 470/-390/205/null//
+        '[eligible2]:ifElse "Seed 2 or absent if withdrawn"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Semifinal B — seeds 2 and 3" semifinalB/seedA
+          visualData: 470/130/205/null//
+        '[eligible3]:ifElse "Seed 3 or absent if withdrawn"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Semifinal B — seeds 2 and 3" semifinalB/seedB
+          visualData: 470/390/205/null//
+        '[eligible4]:ifElse "Seed 4 or absent if withdrawn"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Semifinal A — seeds 1 and 4" semifinalA/seedB
+          visualData: 470/-130/205/null//
+        '[final]:subGraph "Final — semifinal winners"':
+          data:
+            graphId: Rq7DB3SJsJ6k6k6RVpqXA
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - tie->"Finalists tied on score" outputFinalTie/value
+            - winner->"Champion" outputChampion/value
+            - winningScore->"Champion score (0 if none)" outputWinningScore/value
+          visualData: 1410/-260/330/null/transparent/var(--node-color-2)
+        '[out1]:graphInput "Seed 1 withdrawn"':
+          data:
+            dataType: boolean
+            id: out1
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Seed 1 or absent if withdrawn" eligible1/if
+          visualData: 0/-1300/330/null/transparent/var(--node-color-3)
+        '[out2]:graphInput "Seed 2 withdrawn"':
+          data:
+            dataType: boolean
+            id: out2
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Seed 2 or absent if withdrawn" eligible2/if
+          visualData: 0/-260/330/null/transparent/var(--node-color-3)
+        '[out3]:graphInput "Seed 3 withdrawn"':
+          data:
+            dataType: boolean
+            id: out3
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Seed 3 or absent if withdrawn" eligible3/if
+          visualData: 0/260/330/null/transparent/var(--node-color-3)
+        '[out4]:graphInput "Seed 4 withdrawn"':
+          data:
+            dataType: boolean
+            id: out4
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Seed 4 or absent if withdrawn" eligible4/if
+          visualData: 0/-780/330/null/transparent/var(--node-color-3)
+        '[outputChampion]:graphOutput "Champion"':
+          data:
+            dataType: number
+            id: champion
+          visualData: 1880/-260/330/null/transparent/var(--node-color-3)
+        '[outputFinalTie]:graphOutput "Finalists tied on score"':
+          data:
+            dataType: boolean
+            id: finalTie
+          visualData: 1880/260/330/null/transparent/var(--node-color-3)
+        '[outputWinnerA]:graphOutput "Semifinal A winner"':
+          data:
+            dataType: number
+            id: winnerA
+          visualData: 1410/0/330/null/transparent/var(--node-color-3)
+        '[outputWinnerB]:graphOutput "Semifinal B winner"':
+          data:
+            dataType: number
+            id: winnerB
+          visualData: 1410/260/330/null/transparent/var(--node-color-3)
+        '[outputWinningScore]:graphOutput "Champion score (0 if none)"':
+          data:
+            dataType: number
+            id: winningScore
+          visualData: 1880/0/330/null/transparent/var(--node-color-3)
+        '[score1]:graphInput "Seed 1 score"':
+          data:
+            dataType: number
+            id: score1
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Semifinal A — seeds 1 and 4" semifinalA/scoreA
+          visualData: 0/-1560/330/null/transparent/var(--node-color-3)
+        '[score2]:graphInput "Seed 2 score"':
+          data:
+            dataType: number
+            id: score2
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Semifinal B — seeds 2 and 3" semifinalB/scoreA
+          visualData: 0/-520/330/null/transparent/var(--node-color-3)
+        '[score3]:graphInput "Seed 3 score"':
+          data:
+            dataType: number
+            id: score3
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Semifinal B — seeds 2 and 3" semifinalB/scoreB
+          visualData: 0/0/330/null/transparent/var(--node-color-3)
+        '[score4]:graphInput "Seed 4 score"':
+          data:
+            dataType: number
+            id: score4
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Semifinal A — seeds 1 and 4" semifinalA/scoreB
+          visualData: 0/-1040/330/null/transparent/var(--node-color-3)
+        '[seed1]:number "Original seed 1"':
+          data:
+            round: false
+            roundTo: 0
+            value: 1
+          outgoingConnections:
+            - value->"Seed 1 or absent if withdrawn" eligible1/false
+          visualData: 0/780/230/null//
+        '[seed2]:number "Original seed 2"':
+          data:
+            round: false
+            roundTo: 0
+            value: 2
+          outgoingConnections:
+            - value->"Seed 2 or absent if withdrawn" eligible2/false
+          visualData: 0/1300/230/null//
+        '[seed3]:number "Original seed 3"':
+          data:
+            round: false
+            roundTo: 0
+            value: 3
+          outgoingConnections:
+            - value->"Seed 3 or absent if withdrawn" eligible3/false
+          visualData: 0/1560/230/null//
+        '[seed4]:number "Original seed 4"':
+          data:
+            round: false
+            roundTo: 0
+            value: 4
+          outgoingConnections:
+            - value->"Seed 4 or absent if withdrawn" eligible4/false
+          visualData: 0/1040/230/null//
+        '[semifinalA]:subGraph "Semifinal A — seeds 1 and 4"':
+          data:
+            graphId: Rq7DB3SJsJ6k6k6RVpqXA
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - winner->"Final — semifinal winners" final/seedA
+            - winner->"Semifinal A winner" outputWinnerA/value
+            - winningScore->"Final — semifinal winners" final/scoreA
+          visualData: 940/-130/330/null/transparent/var(--node-color-2)
+        '[semifinalB]:subGraph "Semifinal B — seeds 2 and 3"':
+          data:
+            graphId: Rq7DB3SJsJ6k6k6RVpqXA
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - winner->"Final — semifinal winners" final/seedB
+            - winner->"Semifinal B winner" outputWinnerB/value
+            - winningScore->"Final — semifinal winners" final/scoreB
+          visualData: 940/130/330/null/transparent/var(--node-color-2)
+  metadata:
+    description: Synthetic workflow tree evaluation
+    id: synthetic-bracket
+    mainGraphId: main
+    title: Workflow bracket
+  plugins: []
+  references: []

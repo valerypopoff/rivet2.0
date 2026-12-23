@@ -19,13 +19,18 @@ export type ParsedGraphBuilderUnifiedDiff = Readonly<{
   hunks: GraphBuilderUnifiedDiffHunk[];
 }>;
 
+export type GraphBuilderDiffSyntaxRule = 'invalid-unified-diff' | 'diff-hunk-count-mismatch';
+
+// Messages can be sent back on a repair turn. Keep paths and patch text out of them.
 export class GraphBuilderUnifiedDiffError extends Error {
   readonly path?: string;
+  readonly ruleId: GraphBuilderDiffSyntaxRule;
 
-  constructor(message: string, options: { path?: string } = {}) {
+  constructor(message: string, options: { path?: string; ruleId?: GraphBuilderDiffSyntaxRule } = {}) {
     super(message);
     this.name = 'GraphBuilderUnifiedDiffError';
     this.path = options.path;
+    this.ruleId = options.ruleId ?? 'invalid-unified-diff';
   }
 }
 
@@ -49,7 +54,7 @@ function parseHeaderPath(rawPath: string, prefix: 'a/' | 'b/'): string {
   const path = rawPath.startsWith(prefix) ? rawPath.slice(prefix.length) : rawPath;
   if (!isNormalizedGraphBuilderVirtualDocumentPath(path)) {
     throw new GraphBuilderUnifiedDiffError(
-      `Unified diff header path "${rawPath}" is not a normalized relative virtual-document path.`,
+      'Use a normalized relative virtual-document path in each diff header, without timestamps or traversal.',
     );
   }
   return path;
@@ -91,7 +96,7 @@ export function parseGraphBuilderUnifiedDiff(unifiedDiff: string): ParsedGraphBu
   if (lines.at(-1) === '') {
     lines.pop();
   }
-  if (lines.length < 4 || !lines[0]?.startsWith('--- ') || !lines[1]?.startsWith('+++ ')) {
+  if (!lines[0]?.startsWith('--- ') || !lines[1]?.startsWith('+++ ')) {
     throw new GraphBuilderUnifiedDiffError(
       'Unified diff must begin with exactly one ---/+++ virtual file header pair.',
     );
@@ -109,12 +114,16 @@ export function parseGraphBuilderUnifiedDiff(unifiedDiff: string): ParsedGraphBu
   let lineIndex = 2;
   let changedLineCount = 0;
   while (lineIndex < lines.length) {
+    const headerLine = lineIndex + 1;
     const header = lines[lineIndex]!;
     const match = hunkHeaderPattern.exec(header);
     if (!match) {
-      throw new GraphBuilderUnifiedDiffError(`Unified diff has an invalid hunk header at line ${lineIndex + 1}.`, {
-        path: oldPath,
-      });
+      throw new GraphBuilderUnifiedDiffError(
+        `Expected a hunk header like @@ -10,2 +10,3 @@ at diff line ${headerLine}.`,
+        {
+          path: oldPath,
+        },
+      );
     }
     const oldStart = parseNonNegativeInteger(match[1], 'old hunk start', oldPath);
     const oldCount = parseNonNegativeInteger(match[2] ?? '1', 'old hunk count', oldPath);
@@ -131,7 +140,9 @@ export function parseGraphBuilderUnifiedDiff(unifiedDiff: string): ParsedGraphBu
     let observedOld = 0;
     let observedNew = 0;
 
-    while (lineIndex < lines.length && (observedOld < oldCount || observedNew < newCount)) {
+    // Read to the next hunk, even when a declared count is wrong. Otherwise
+    // excess lines look like bad headers and short hunks swallow the next one.
+    while (lineIndex < lines.length && !lines[lineIndex]!.startsWith('@@')) {
       const line = lines[lineIndex]!;
       if (line === '\\ No newline at end of file') {
         const previous = hunkLines.at(-1);
@@ -160,34 +171,27 @@ export function parseGraphBuilderUnifiedDiff(unifiedDiff: string): ParsedGraphBu
         changedLineCount += 1;
         hunkLines.push({ kind: 'add', text, noNewline: false });
       } else {
-        throw new GraphBuilderUnifiedDiffError(`Unified diff has an invalid body line at line ${lineIndex + 1}.`, {
-          path: oldPath,
-        });
-      }
-      if (observedOld > oldCount || observedNew > newCount) {
-        throw new GraphBuilderUnifiedDiffError(`Unified diff hunk counts overflow at line ${lineIndex + 1}.`, {
-          path: oldPath,
-        });
+        throw new GraphBuilderUnifiedDiffError(
+          `Invalid diff line ${lineIndex + 1}. Prefix each body line with a space, - or +, including blank lines.`,
+          {
+            path: oldPath,
+          },
+        );
       }
       lineIndex += 1;
     }
 
-    if (lineIndex < lines.length && lines[lineIndex] === '\\ No newline at end of file') {
-      const previous = hunkLines.at(-1);
-      if (!previous || previous.noNewline) {
-        throw new GraphBuilderUnifiedDiffError(
-          `Unified diff has a misplaced no-newline marker at line ${lineIndex + 1}.`,
-          { path: oldPath },
-        );
-      }
-      previous.noNewline = true;
-      lineIndex += 1;
-    }
     if (observedOld !== oldCount || observedNew !== newCount) {
       throw new GraphBuilderUnifiedDiffError(
-        `Unified diff hunk ending at line ${lineIndex} does not match its declared line counts.`,
-        { path: oldPath },
+        `Hunk ${hunks.length + 1} at diff line ${headerLine} declares ${oldCount} old and ${newCount} new lines, ` +
+          `but the body has ${observedOld} old and ${observedNew} new. Count context on both sides, deletions only on the old side and additions only on the new side.`,
+        { path: oldPath, ruleId: 'diff-hunk-count-mismatch' },
       );
+    }
+    if (hunkLines.length === 0) {
+      throw new GraphBuilderUnifiedDiffError(`Empty hunk at diff line ${headerLine}. Remove the empty hunk.`, {
+        path: oldPath,
+      });
     }
     hunks.push({
       oldStart,

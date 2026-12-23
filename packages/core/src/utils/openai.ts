@@ -31,6 +31,17 @@ export const defaultOpenaiSupported: NonNullable<OpenAIModel['supported']> = {
 };
 
 export const openaiModels = {
+  'gpt-6.1-terra': {
+    maxTokens: 1_050_000,
+    cost: {
+      prompt: 0.001,
+      completion: 0.005,
+    },
+    displayName: 'GPT-6.1 Terra',
+    supported: {
+      parallelFunctionCalls: true,
+    },
+  },
   'gpt-5.6': {
     maxTokens: 1_050_000,
     cost: {

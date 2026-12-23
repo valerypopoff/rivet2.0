@@ -1,0 +1,425 @@
+version: 4
+data:
+  graphs:
+    2xmKP3Qr0oQFyAXYMl00R:
+      metadata:
+        description: ""
+        id: 2xmKP3Qr0oQFyAXYMl00R
+        name: Voucher transition
+      nodes:
+        '[accepted_any]:compare "Any action accepted"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Accepted" accepted_out/value
+          visualData: 2820/-130/190/null//
+        '[accepted_first_pair]:compare "HOLD or RELEASE accepted"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Any action accepted" accepted_any/a
+          visualData: 1410/260/190/null//
+        '[accepted_out]:graphOutput "Accepted"':
+          data:
+            dataType: boolean
+            id: accepted
+          visualData: 3290/130/330/null/transparent/var(--node-color-3)
+        '[accepted_second_pair]:compare "REDEEM or CANCEL accepted"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Any action accepted" accepted_any/b
+          visualData: 2350/-130/190/null//
+        '[action]:graphInput "Action"':
+          data:
+            dataType: string
+            id: action
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"Action is CANCEL" is_cancel/a
+            - data->"Action is HOLD" is_hold/a
+            - data->"Action is REDEEM" is_redeem/a
+            - data->"Action is RELEASE" is_release/a
+          visualData: 0/-1040/330/null/transparent/var(--node-color-3)
+        '[cancel_approved]:compare "CANCEL with staff approval"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"CANCEL allowed" cancel_ok/a
+          visualData: 940/520/190/null//
+        '[cancel_ok]:compare "CANCEL allowed"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"CANCEL to VOID or unchanged" cancel_state/if
+            - output->"REDEEM or CANCEL accepted" accepted_second_pair/b
+          visualData: 1410/0/190/null//
+        '[cancel_source]:compare "OPEN or HELD"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"CANCEL allowed" cancel_ok/b
+          visualData: 940/260/190/null//
+        '[cancel_state]:ifElse "CANCEL to VOID or unchanged"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"REDEEM to USED" redeem_state/false
+          visualData: 1880/130/205/null//
+        '[cancel_text]:text "CANCEL action"':
+          data:
+            normalizeLineEndings: false
+            text: CANCEL
+          outgoingConnections:
+            - output->"Action is CANCEL" is_cancel/b
+          visualData: 0/1300/330/null/transparent/var(--node-color-4)
+        '[held_text]:text "HELD"':
+          data:
+            normalizeLineEndings: false
+            text: HELD
+          outgoingConnections:
+            - output->"HOLD to HELD" hold_state/true
+            - output->"State is HELD" is_held/b
+          visualData: 0/-260/330/null/transparent/var(--node-color-4)
+        '[hold_ok]:compare "HOLD from OPEN"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"HOLD or RELEASE accepted" accepted_first_pair/a
+            - output->"HOLD to HELD" hold_state/if
+          visualData: 940/-520/190/null//
+        '[hold_state]:ifElse "HOLD to HELD"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"Next state" state_out/value
+          visualData: 3290/-130/205/null//
+        '[hold_text]:text "HOLD action"':
+          data:
+            normalizeLineEndings: false
+            text: HOLD
+          outgoingConnections:
+            - output->"Action is HOLD" is_hold/b
+          visualData: 0/520/330/null/transparent/var(--node-color-4)
+        '[is_cancel]:compare "Action is CANCEL"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"CANCEL with staff approval" cancel_approved/a
+          visualData: 470/650/190/null//
+        '[is_held]:compare "State is HELD"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"HELD or approved OPEN" redeem_source/a
+            - output->"OPEN or HELD" cancel_source/b
+            - output->"RELEASE from HELD" release_ok/b
+          visualData: 470/-390/190/null//
+        '[is_hold]:compare "Action is HOLD"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"HOLD from OPEN" hold_ok/a
+          visualData: 470/-130/190/null//
+        '[is_open]:compare "State is OPEN"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"HOLD from OPEN" hold_ok/b
+            - output->"OPEN or HELD" cancel_source/a
+            - output->"OPEN with staff approval" open_staff/a
+          visualData: 470/-650/190/null//
+        '[is_redeem]:compare "Action is REDEEM"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"REDEEM allowed" redeem_ok/a
+          visualData: 470/390/190/null//
+        '[is_release]:compare "Action is RELEASE"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"RELEASE from HELD" release_ok/a
+          visualData: 470/130/190/null//
+        '[open_staff]:compare "OPEN with staff approval"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"HELD or approved OPEN" redeem_source/b
+          visualData: 940/0/190/null//
+        '[open_text]:text "OPEN"':
+          data:
+            normalizeLineEndings: false
+            text: OPEN
+          outgoingConnections:
+            - output->"RELEASE to OPEN" release_state/true
+            - output->"State is OPEN" is_open/b
+          visualData: 0/-520/330/null/transparent/var(--node-color-4)
+        '[redeem_ok]:compare "REDEEM allowed"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"REDEEM or CANCEL accepted" accepted_second_pair/a
+            - output->"REDEEM to USED" redeem_state/if
+          visualData: 1880/-130/190/null//
+        '[redeem_source]:compare "HELD or approved OPEN"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"REDEEM allowed" redeem_ok/b
+          visualData: 1410/-260/190/null//
+        '[redeem_state]:ifElse "REDEEM to USED"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"RELEASE to OPEN" release_state/false
+          visualData: 2350/130/205/null//
+        '[redeem_text]:text "REDEEM action"':
+          data:
+            normalizeLineEndings: false
+            text: REDEEM
+          outgoingConnections:
+            - output->"Action is REDEEM" is_redeem/b
+          visualData: 0/1040/330/null/transparent/var(--node-color-4)
+        '[release_ok]:compare "RELEASE from HELD"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"HOLD or RELEASE accepted" accepted_first_pair/b
+            - output->"RELEASE to OPEN" release_state/if
+          visualData: 940/-260/190/null//
+        '[release_state]:ifElse "RELEASE to OPEN"':
+          data:
+            unconnectedControlFlowExcluded: true
+          outgoingConnections:
+            - output->"HOLD to HELD" hold_state/false
+          visualData: 2820/130/205/null//
+        '[release_text]:text "RELEASE action"':
+          data:
+            normalizeLineEndings: false
+            text: RELEASE
+          outgoingConnections:
+            - output->"Action is RELEASE" is_release/b
+          visualData: 0/780/330/null/transparent/var(--node-color-4)
+        '[staff]:graphInput "Staff approval"':
+          data:
+            dataType: boolean
+            id: staff
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"CANCEL with staff approval" cancel_approved/b
+            - data->"OPEN with staff approval" open_staff/b
+          visualData: 0/-780/330/null/transparent/var(--node-color-3)
+        '[state]:graphInput "Current state"':
+          data:
+            dataType: string
+            id: state
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"CANCEL to VOID or unchanged" cancel_state/false
+            - data->"State is HELD" is_held/a
+            - data->"State is OPEN" is_open/a
+          visualData: 0/-1300/330/null/transparent/var(--node-color-3)
+        '[state_out]:graphOutput "Next state"':
+          data:
+            dataType: string
+            id: nextState
+          visualData: 3760/0/330/null/transparent/var(--node-color-3)
+        '[used_text]:text "USED"':
+          data:
+            normalizeLineEndings: false
+            text: USED
+          outgoingConnections:
+            - output->"REDEEM to USED" redeem_state/true
+          visualData: 0/0/330/null/transparent/var(--node-color-4)
+        '[void_text]:text "VOID"':
+          data:
+            normalizeLineEndings: false
+            text: VOID
+          outgoingConnections:
+            - output->"CANCEL to VOID or unchanged" cancel_state/true
+          visualData: 0/260/330/null/transparent/var(--node-color-4)
+    main:
+      metadata:
+        description: ""
+        id: main
+        name: Main
+      nodes:
+        '[accepted1_out]:graphOutput "Action 1 accepted"':
+          data:
+            dataType: boolean
+            id: accepted1
+          visualData: 940/390/330/null/transparent/var(--node-color-3)
+        '[accepted2_out]:graphOutput "Action 2 accepted"':
+          data:
+            dataType: boolean
+            id: accepted2
+          visualData: 1410/520/330/null/transparent/var(--node-color-3)
+        '[accepted3_out]:graphOutput "Action 3 accepted"':
+          data:
+            dataType: boolean
+            id: accepted3
+          visualData: 1880/260/330/null/transparent/var(--node-color-3)
+        '[action1]:graphInput "Action 1"':
+          data:
+            dataType: string
+            id: action1
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"1. Apply voucher action" step1/action
+          visualData: 0/-650/330/null/transparent/var(--node-color-3)
+        '[action2]:graphInput "Action 2"':
+          data:
+            dataType: string
+            id: action2
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"2. Apply voucher action" step2/action
+          visualData: 0/-130/330/null/transparent/var(--node-color-3)
+        '[action3]:graphInput "Action 3"':
+          data:
+            dataType: string
+            id: action3
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"3. Apply voucher action" step3/action
+          visualData: 0/390/330/null/transparent/var(--node-color-3)
+        '[false_value]:boolean "Rejected means false"':
+          data:
+            value: false
+          outgoingConnections:
+            - value->"Attempt 1 rejected" rejected1/b
+            - value->"Attempt 2 rejected" rejected2/b
+          visualData: 0/910/160/null//
+        '[initial]:graphInput "Initial state"':
+          data:
+            dataType: string
+            id: initial
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"1. Apply voucher action" step1/state
+          visualData: 0/-910/330/null/transparent/var(--node-color-3)
+        '[recovered2]:compare "Attempt 2 accepted after rejection"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Recovered in this batch" recovered_any/a
+          visualData: 1410/0/190/null//
+        '[recovered3]:compare "Attempt 3 accepted after rejection"':
+          data:
+            comparisonFunction: and
+          outgoingConnections:
+            - output->"Recovered in this batch" recovered_any/b
+          visualData: 2350/0/190/null//
+        '[recovered_any]:compare "Recovered in this batch"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Recovered after a rejection" recovered_out/value
+          visualData: 2820/0/190/null//
+        '[recovered_out]:graphOutput "Recovered after a rejection"':
+          data:
+            dataType: boolean
+            id: recovered
+          visualData: 3290/0/330/null/transparent/var(--node-color-3)
+        '[rejected1]:compare "Attempt 1 rejected"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Attempt 1 or 2 rejected" rejected_earlier/a
+            - output->"Attempt 2 accepted after rejection" recovered2/a
+          visualData: 940/-130/190/null//
+        '[rejected2]:compare "Attempt 2 rejected"':
+          data:
+            comparisonFunction: ==
+          outgoingConnections:
+            - output->"Attempt 1 or 2 rejected" rejected_earlier/b
+          visualData: 1410/-260/190/null//
+        '[rejected_earlier]:compare "Attempt 1 or 2 rejected"':
+          data:
+            comparisonFunction: or
+          outgoingConnections:
+            - output->"Attempt 3 accepted after rejection" recovered3/a
+          visualData: 1880/-260/190/null//
+        '[staff1]:graphInput "Staff approval 1"':
+          data:
+            dataType: boolean
+            id: staff1
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"1. Apply voucher action" step1/staff
+          visualData: 0/-390/330/null/transparent/var(--node-color-3)
+        '[staff2]:graphInput "Staff approval 2"':
+          data:
+            dataType: boolean
+            id: staff2
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"2. Apply voucher action" step2/staff
+          visualData: 0/130/330/null/transparent/var(--node-color-3)
+        '[staff3]:graphInput "Staff approval 3"':
+          data:
+            dataType: boolean
+            id: staff3
+            useDefaultValueInput: false
+          outgoingConnections:
+            - data->"3. Apply voucher action" step3/staff
+          visualData: 0/650/330/null/transparent/var(--node-color-3)
+        '[state1_out]:graphOutput "State after action 1"':
+          data:
+            dataType: string
+            id: state1
+          visualData: 940/130/330/null/transparent/var(--node-color-3)
+        '[state2_out]:graphOutput "State after action 2"':
+          data:
+            dataType: string
+            id: state2
+          visualData: 1410/260/330/null/transparent/var(--node-color-3)
+        '[state3_out]:graphOutput "State after action 3"':
+          data:
+            dataType: string
+            id: state3
+          visualData: 1880/0/330/null/transparent/var(--node-color-3)
+        '[step1]:subGraph "1. Apply voucher action"':
+          data:
+            graphId: 2xmKP3Qr0oQFyAXYMl00R
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - accepted->"Action 1 accepted" accepted1_out/value
+            - accepted->"Attempt 1 rejected" rejected1/a
+            - nextState->"2. Apply voucher action" step2/state
+            - nextState->"State after action 1" state1_out/value
+          visualData: 470/0/330/null/transparent/var(--node-color-2)
+        '[step2]:subGraph "2. Apply voucher action"':
+          data:
+            graphId: 2xmKP3Qr0oQFyAXYMl00R
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - accepted->"Action 2 accepted" accepted2_out/value
+            - accepted->"Attempt 2 accepted after rejection" recovered2/b
+            - accepted->"Attempt 2 rejected" rejected2/a
+            - nextState->"3. Apply voucher action" step3/state
+            - nextState->"State after action 2" state2_out/value
+          visualData: 940/-390/330/null/transparent/var(--node-color-2)
+        '[step3]:subGraph "3. Apply voucher action"':
+          data:
+            graphId: 2xmKP3Qr0oQFyAXYMl00R
+            skipUnusedOutputs: false
+            useAsGraphPartialOutput: false
+            useErrorOutput: false
+          outgoingConnections:
+            - accepted->"Action 3 accepted" accepted3_out/value
+            - accepted->"Attempt 3 accepted after rejection" recovered3/b
+            - nextState->"State after action 3" state3_out/value
+          visualData: 1410/-520/330/null/transparent/var(--node-color-2)
+  metadata:
+    description: Synthetic workflow tree evaluation
+    id: synthetic-voucher
+    mainGraphId: main
+    title: Workflow voucher
+  plugins: []
+  references: []

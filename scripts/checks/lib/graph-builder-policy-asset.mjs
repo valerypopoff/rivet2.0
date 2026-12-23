@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   GraphInputNodeImpl,
   GraphOutputNodeImpl,
@@ -10,6 +11,7 @@ import {
   normalizeGraphBuilderPolicyPrompt,
 } from '../../../packages/app/src/features/graphBuilder/policyPrompt.ts';
 import {
+  GRAPH_BUILDER_POLICY_ALLOWED_NODE_TYPES,
   GRAPH_BUILDER_POLICY_ASSET_PATH,
   GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS,
   GRAPH_BUILDER_POLICY_IDS,
@@ -19,15 +21,8 @@ import {
   GRAPH_BUILDER_POLICY_VERSION,
 } from '../../../packages/app/src/features/graphBuilder/policyAssetContract.ts';
 
-export { GRAPH_BUILDER_POLICY_ASSET_PATH, GRAPH_BUILDER_POLICY_IDS };
+export { GRAPH_BUILDER_POLICY_ASSET_PATH };
 export const GRAPH_BUILDER_POLICY_MANIFEST_PATH = 'packages/app/graphs/graph-builder-policy.manifest.json';
-
-export { GRAPH_BUILDER_POLICY_SYSTEM_PROMPT, normalizeGraphBuilderPolicyPrompt };
-
-const EXPECTED_NODE_TYPES = Object.freeze({
-  schema: ['graphInput', 'graphInput', 'text', 'llmChatV2', 'graphOutput'],
-  text: ['graphInput', 'text', 'llmChatV2', 'graphOutput'],
-});
 
 function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -56,16 +51,6 @@ function createPolicyTurnInput(id, x, y) {
   return node;
 }
 
-function createResponseSchemaInput(id, x, y) {
-  const node = withIdentity(GraphInputNodeImpl.create(), id, 'Response Schema', x, y);
-  node.data = {
-    id: 'responseSchema',
-    dataType: 'object',
-    useDefaultValueInput: false,
-  };
-  return node;
-}
-
 function createSystemPromptNode(id, x, y) {
   const node = withIdentity(TextNodeImpl.create(), id, 'Graph Builder Policy', x, y);
   node.data = {
@@ -75,7 +60,7 @@ function createSystemPromptNode(id, x, y) {
   return node;
 }
 
-function createPolicyLlmNode(id, responseFormat, x, y) {
+function createPolicyLlmNode(id, x, y) {
   const node = withIdentity(LLMChatV2NodeImpl.create(), id, 'Policy Decision', x, y);
   node.data = {
     ...node.data,
@@ -84,12 +69,10 @@ function createPolicyLlmNode(id, responseFormat, x, y) {
     model: 'gpt-5',
     apiKeySource: 'environment',
     customProviderApiKeyEnvVarName: '',
-    temperature: 0,
+    // Clear the Chat node default. Some models reject any explicit temperature.
+    temperature: undefined,
     maxTokens: 32_768,
-    responseFormat,
-    responseSchemaName: responseFormat === 'json_schema' ? 'graph_builder_decision' : '',
-    responseSchemaDescription:
-      responseFormat === 'json_schema' ? 'One GraphBuilderDecision for the current policy turn.' : '',
+    responseFormat: '',
     useAsGraphPartialOutput: false,
     retryOnNon200: false,
     retryOnNon200RepeatTimes: 0,
@@ -99,43 +82,18 @@ function createPolicyLlmNode(id, responseFormat, x, y) {
   return node;
 }
 
-function createDecisionOutput(id, dataType, x, y) {
+function createDecisionOutput(id, x, y) {
   const node = withIdentity(GraphOutputNodeImpl.create(), id, 'Decision', x, y);
   node.data = {
     id: 'decision',
-    dataType,
+    dataType: 'string',
   };
   return node;
 }
 
-function connection(outputNodeId, outputId, inputNodeId, inputId) {
-  return { outputNodeId, outputId, inputNodeId, inputId };
-}
-
-function createSchemaGraph() {
-  const ids = GRAPH_BUILDER_POLICY_IDS.schema;
-  return {
-    metadata: {
-      id: ids.graph,
-      name: 'Policy Decision (Schema)',
-      description: 'Graph Builder policy decision with a host-supplied JSON Schema.',
-    },
-    nodes: [
-      createPolicyTurnInput(ids.policyTurnInput, 0, 140),
-      createResponseSchemaInput(ids.responseSchemaInput, 0, 340),
-      createSystemPromptNode(ids.systemPrompt, 420, 0),
-      createPolicyLlmNode(ids.llm, 'json_schema', 850, 180),
-      createDecisionOutput(ids.decisionOutput, 'any', 1280, 180),
-    ],
-    connections: GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS.schema.map(
-      ([outputNodeId, outputId, inputNodeId, inputId]) => connection(outputNodeId, outputId, inputNodeId, inputId),
-    ),
-  };
-}
-
-function createTextGraph() {
-  const ids = GRAPH_BUILDER_POLICY_IDS.text;
-  return {
+export function buildGraphBuilderPolicyProject() {
+  const ids = GRAPH_BUILDER_POLICY_IDS;
+  const graph = {
     metadata: {
       id: ids.graph,
       name: 'Policy Decision (Text)',
@@ -144,27 +102,24 @@ function createTextGraph() {
     nodes: [
       createPolicyTurnInput(ids.policyTurnInput, 0, 240),
       createSystemPromptNode(ids.systemPrompt, 420, 0),
-      createPolicyLlmNode(ids.llm, '', 850, 180),
-      createDecisionOutput(ids.decisionOutput, 'string', 1280, 180),
+      createPolicyLlmNode(ids.llm, 850, 180),
+      createDecisionOutput(ids.decisionOutput, 1280, 180),
     ],
-    connections: GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS.text.map(([outputNodeId, outputId, inputNodeId, inputId]) =>
-      connection(outputNodeId, outputId, inputNodeId, inputId),
-    ),
+    connections: GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS.map(([outputNodeId, outputId, inputNodeId, inputId]) => ({
+      outputNodeId,
+      outputId,
+      inputNodeId,
+      inputId,
+    })),
   };
-}
-
-export function buildGraphBuilderPolicyProject() {
-  const schemaGraph = createSchemaGraph();
-  const textGraph = createTextGraph();
   return {
     metadata: {
-      id: GRAPH_BUILDER_POLICY_IDS.project,
+      id: ids.project,
       title: 'Graph Builder Policy',
-      description: 'Checked model-policy workflows for Graph Builder Plan B.',
+      description: 'Checked model-policy workflow for Graph Builder.',
     },
     graphs: {
-      [schemaGraph.metadata.id]: schemaGraph,
-      [textGraph.metadata.id]: textGraph,
+      [ids.graph]: graph,
     },
     plugins: [],
     references: [],
@@ -173,62 +128,23 @@ export function buildGraphBuilderPolicyProject() {
 
 export function buildGraphBuilderPolicyManifest() {
   return {
-    version: 1,
+    version: 2,
     policyVersion: GRAPH_BUILDER_POLICY_VERSION,
     assetPath: GRAPH_BUILDER_POLICY_ASSET_PATH,
     projectId: GRAPH_BUILDER_POLICY_IDS.project,
     normalizedPromptSha256: sha256(normalizeGraphBuilderPolicyPrompt(GRAPH_BUILDER_POLICY_SYSTEM_PROMPT)),
     allowedInjectedLlmDataKeys: [...GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEYS],
-    variants: {
-      schema: {
-        graphId: GRAPH_BUILDER_POLICY_IDS.schema.graph,
-        llmNodeId: GRAPH_BUILDER_POLICY_IDS.schema.llm,
-        policyTurnInputNodeId: GRAPH_BUILDER_POLICY_IDS.schema.policyTurnInput,
-        responseSchemaInputNodeId: GRAPH_BUILDER_POLICY_IDS.schema.responseSchemaInput,
-        decisionOutputNodeId: GRAPH_BUILDER_POLICY_IDS.schema.decisionOutput,
-        responseFormat: 'json_schema',
-      },
-      text: {
-        graphId: GRAPH_BUILDER_POLICY_IDS.text.graph,
-        llmNodeId: GRAPH_BUILDER_POLICY_IDS.text.llm,
-        policyTurnInputNodeId: GRAPH_BUILDER_POLICY_IDS.text.policyTurnInput,
-        decisionOutputNodeId: GRAPH_BUILDER_POLICY_IDS.text.decisionOutput,
-        responseFormat: '',
-      },
+    graph: {
+      graphId: GRAPH_BUILDER_POLICY_IDS.graph,
+      llmNodeId: GRAPH_BUILDER_POLICY_IDS.llm,
+      policyTurnInputNodeId: GRAPH_BUILDER_POLICY_IDS.policyTurnInput,
+      decisionOutputNodeId: GRAPH_BUILDER_POLICY_IDS.decisionOutput,
     },
   };
 }
 
-function canonicalConnection(value) {
-  return [value.outputNodeId, value.outputId, value.inputNodeId, value.inputId];
-}
-
-function compareCanonicalValues(left, right) {
-  return stableJson(left).localeCompare(stableJson(right));
-}
-
-function stableJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function validateManifest(manifest, errors) {
-  const expected = buildGraphBuilderPolicyManifest();
-  if (stableJson(manifest) !== stableJson(expected)) {
-    errors.push('Manifest does not match the checked Graph Builder policy contract.');
-  }
-}
-
 function findNode(graph, id, type, errors) {
-  const node = graph?.nodes?.find((candidate) => candidate.id === id);
+  const node = graph.nodes.find((candidate) => candidate.id === id);
   if (!node) {
     errors.push(`Missing node ${id}.`);
     return undefined;
@@ -239,11 +155,10 @@ function findNode(graph, id, type, errors) {
   return node;
 }
 
-function validateGraphEnvelope(graph, variant, errors) {
-  if (!graph) return;
-  const expectedTypes = EXPECTED_NODE_TYPES[variant];
-  if (stableJson(graph.nodes.map((node) => node.type).sort()) !== stableJson([...expectedTypes].sort())) {
-    errors.push(`${variant} variant contains an unexpected node set.`);
+function validateGraphEnvelope(graph, errors) {
+  const types = graph.nodes.map((node) => node.type).sort();
+  if (!isDeepStrictEqual(types, [...GRAPH_BUILDER_POLICY_ALLOWED_NODE_TYPES].sort())) {
+    errors.push('Policy graph contains an unexpected node set.');
   }
   for (const node of graph.nodes) {
     if (
@@ -254,36 +169,20 @@ function validateGraphEnvelope(graph, variant, errors) {
       node.splitRunConcurrency != null ||
       (node.variants?.length ?? 0) > 0
     ) {
-      errors.push(`${variant} node ${node.id} enables unsupported execution or variant behavior.`);
+      errors.push(`node ${node.id} enables unsupported execution or variant behavior.`);
     }
   }
-  const actualConnections = graph.connections.map(canonicalConnection).sort(compareCanonicalValues);
-  const expectedConnections = [...GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS[variant]].sort(compareCanonicalValues);
-  if (stableJson(actualConnections) !== stableJson(expectedConnections)) {
-    errors.push(`${variant} variant connections do not match the checked topology.`);
-  }
-}
-
-function validateGraphInput(node, expectedId, expectedType, errors) {
-  if (!node) return;
+  const expected = GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS;
+  const actual = graph.connections.map((wire) => [wire.outputNodeId, wire.outputId, wire.inputNodeId, wire.inputId]);
   if (
-    node.data?.id !== expectedId ||
-    node.data?.dataType !== expectedType ||
-    node.data?.useDefaultValueInput !== false ||
-    node.data?.defaultValue !== undefined
+    actual.length !== expected.length ||
+    expected.some((edge) => !actual.some((wire) => isDeepStrictEqual(wire, edge)))
   ) {
-    errors.push(`Graph input ${node.id} does not match ${expectedId}:${expectedType}.`);
+    errors.push('Policy graph connections do not match the checked topology.');
   }
 }
 
-function validateDecisionOutput(node, expectedType, errors) {
-  if (!node) return;
-  if (node.data?.id !== 'decision' || node.data?.dataType !== expectedType) {
-    errors.push(`Graph output ${node.id} must be the sole decision:${expectedType} output.`);
-  }
-}
-
-function validateLlmNode(node, responseFormat, errors) {
+function validateLlmNode(node, errors) {
   if (!node) return;
   const data = node.data ?? {};
   if (data.configurationMode !== 'inline') {
@@ -305,7 +204,7 @@ function validateLlmNode(node, responseFormat, errors) {
   if (!Array.isArray(data.headers) || data.headers.length !== 0) {
     errors.push(`LLM node ${node.id} must not serialize headers.`);
   }
-  if (data.responseFormat !== responseFormat) {
+  if (data.responseFormat !== '') {
     errors.push(`LLM node ${node.id} has the wrong response format.`);
   }
   if (data.retryOnNon200RepeatTimes !== 0 || data.retryOnNon200CooldownMs !== 0) {
@@ -316,59 +215,63 @@ function validateLlmNode(node, responseFormat, errors) {
   }
 }
 
-function validateVariant(project, manifest, variant, errors) {
-  const config = manifest.variants?.[variant];
-  if (!config || typeof config !== 'object') {
-    errors.push(`Manifest is missing the ${variant} variant.`);
+function validateGraph(project, manifest, errors) {
+  const config = manifest?.graph;
+  if (typeof config?.graphId !== 'string') {
+    errors.push('Manifest is missing the policy graph.');
     return;
   }
-  const graph = project.graphs?.[config?.graphId];
-  if (!graph) {
-    errors.push(`Missing ${variant} policy graph ${config?.graphId ?? '(unknown)'}.`);
+  const graph = project.graphs?.[config.graphId];
+  if (!graph || graph.metadata?.id !== config.graphId) {
+    errors.push(`Missing or mismatched policy graph ${config.graphId}.`);
     return;
   }
 
-  validateGraphEnvelope(graph, variant, errors);
+  validateGraphEnvelope(graph, errors);
   const turnInput = findNode(graph, config.policyTurnInputNodeId, 'graphInput', errors);
-  const systemPrompt = findNode(
-    graph,
-    variant === 'schema' ? GRAPH_BUILDER_POLICY_IDS.schema.systemPrompt : GRAPH_BUILDER_POLICY_IDS.text.systemPrompt,
-    'text',
-    errors,
-  );
+  const systemPrompt = findNode(graph, GRAPH_BUILDER_POLICY_IDS.systemPrompt, 'text', errors);
   const llm = findNode(graph, config.llmNodeId, 'llmChatV2', errors);
   const output = findNode(graph, config.decisionOutputNodeId, 'graphOutput', errors);
 
-  validateGraphInput(turnInput, 'policyTurn', 'string', errors);
-  validateDecisionOutput(output, variant === 'text' ? 'string' : 'any', errors);
-  validateLlmNode(llm, config.responseFormat, errors);
+  if (
+    turnInput &&
+    (turnInput.data?.id !== 'policyTurn' ||
+      turnInput.data.dataType !== 'string' ||
+      turnInput.data.useDefaultValueInput !== false ||
+      turnInput.data.defaultValue !== undefined)
+  ) {
+    errors.push(`Graph input ${turnInput.id} does not match policyTurn:string.`);
+  }
+  if (output && (output.data?.id !== 'decision' || output.data.dataType !== 'string')) {
+    errors.push(`Graph output ${output.id} must be the sole decision:string output.`);
+  }
+  validateLlmNode(llm, errors);
 
   if (systemPrompt) {
     const normalizedPrompt = normalizeGraphBuilderPolicyPrompt(String(systemPrompt.data?.text ?? ''));
     if (sha256(normalizedPrompt) !== manifest.normalizedPromptSha256) {
-      errors.push(`${variant} variant prompt does not match the checked prompt hash.`);
+      errors.push('Policy graph prompt does not match the checked prompt hash.');
     }
     if (systemPrompt.data?.normalizeLineEndings !== true) {
-      errors.push(`${variant} variant prompt must normalize line endings.`);
+      errors.push('Policy graph prompt must normalize line endings.');
     }
   }
 
-  if (variant === 'schema') {
-    const schemaInput = findNode(graph, config.responseSchemaInputNodeId, 'graphInput', errors);
-    validateGraphInput(schemaInput, 'responseSchema', 'object', errors);
-  } else if (
+  if (
     graph.nodes.some((node) => node.type === 'graphInput' && node.data?.id === 'responseSchema') ||
     graph.connections.some((item) => item.inputNodeId === config.llmNodeId && item.inputId === 'responseSchema')
   ) {
-    errors.push('Text variant must not contain a responseSchema input or edge.');
+    errors.push('Policy graph must not contain a responseSchema input or edge.');
   }
 }
 
 export function validateGraphBuilderPolicyAsset(project, manifest) {
   const errors = [];
-  validateManifest(manifest, errors);
+  if (!isDeepStrictEqual(manifest, buildGraphBuilderPolicyManifest())) {
+    errors.push('Manifest does not match the checked Graph Builder policy contract.');
+  }
 
-  if (project.metadata?.id !== manifest.projectId) {
+  if (project.metadata?.id !== manifest?.projectId) {
     errors.push('Project ID does not match the policy manifest.');
   }
   if (
@@ -382,24 +285,11 @@ export function validateGraphBuilderPolicyAsset(project, manifest) {
     errors.push('Policy project must not contain data, prefabs, UI graphs, knowledge stores, plugins, or references.');
   }
 
-  const graphIds = Object.keys(project.graphs ?? {}).sort();
-  const expectedGraphIds = [manifest.variants?.schema?.graphId, manifest.variants?.text?.graphId]
-    .filter((graphId) => typeof graphId === 'string')
-    .sort();
-  if (stableJson(graphIds) !== stableJson(expectedGraphIds)) {
-    errors.push('Policy project must contain exactly the two manifested entry graphs.');
+  const graphIds = Object.keys(project.graphs ?? {});
+  if (graphIds.length !== 1 || graphIds[0] !== manifest?.graph?.graphId) {
+    errors.push('Policy project must contain exactly the manifested entry graph.');
   }
-
-  validateVariant(project, manifest, 'schema', errors);
-  validateVariant(project, manifest, 'text', errors);
-
-  const prompts = ['schema', 'text'].map((variant) => {
-    const graph = project.graphs?.[manifest.variants?.[variant]?.graphId];
-    return graph?.nodes?.find((node) => node.type === 'text')?.data?.text ?? '';
-  });
-  if (normalizeGraphBuilderPolicyPrompt(prompts[0]) !== normalizeGraphBuilderPolicyPrompt(prompts[1])) {
-    errors.push('Schema and text variants must have equivalent normalized prompts.');
-  }
+  validateGraph(project, manifest, errors);
 
   return errors;
 }

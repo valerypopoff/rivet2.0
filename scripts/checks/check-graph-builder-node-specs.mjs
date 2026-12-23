@@ -1,7 +1,13 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NodeRegistration, registerBuiltInNodes } from '@valerypopoff/rivet2-core';
+import { NodeRegistration, dataTypes, registerBuiltInNodes } from '@valerypopoff/rivet2-core';
+import { isGraphBuilderSecretFieldName } from '../../packages/app/src/features/graphBuilder/secretFields.ts';
+import {
+  BUILT_IN_NODE_DOCUMENTATION_SLUGS,
+  getNodeReferenceFileName,
+  INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE,
+} from '../../packages/app/src/utils/nodeDocumentation.ts';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const assetRelativePath = 'packages/app/graphs/graph-builder-node-specs.generated.json';
@@ -11,29 +17,16 @@ const helpPath = join(repoRoot, helpRelativePath);
 const nodeDocsPath = join(repoRoot, 'packages/docs/docs/node-reference');
 const shouldWrite = process.argv.includes('--write');
 
-function readFrontmatterValue(content, key) {
-  return content
-    .match(new RegExp(`^${key}:\\s*(.+)$`, 'm'))?.[1]
-    ?.replace(/^["']|["']$/g, '')
-    .trim();
-}
-
-function normalizeHelpLookup(value) {
-  return value
-    .replace(/\(Legacy\)/gi, '')
-    .replace(/\bNode\b/gi, '')
-    .replace(/[^a-z0-9]+/gi, '')
-    .toLowerCase();
-}
-
 function compactMarkdown(content) {
   return content
     .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
     .replace(/import .*?;\r?\n/g, '')
-    .replace(/<[^>]+>/g, ' ')
+    .replace(/<\/?[A-Za-z][^>\n]*>/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[[^\]]+\]\([^)]*\)/g, (match) => match.match(/^\[([^\]]+)\]/)?.[1] ?? match)
-    .replace(/[`*_#>|-]/g, ' ')
+    .replace(/:::([a-z]+)?/g, ' ')
+    .replace(/[`*#]/g, '')
+    .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -41,56 +34,126 @@ function compactMarkdown(content) {
 function extractHelpDescription(content) {
   const withoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
   const overview = withoutFrontmatter.match(/## Overview\s+([\s\S]*?)(?:\r?\n## |\r?\n<Tabs|\r?\n### |$)/)?.[1];
-  return compactMarkdown(overview ?? withoutFrontmatter).slice(0, 900);
+  const text = compactMarkdown(overview ?? withoutFrontmatter);
+  if (text.length <= 900) return text;
+  const end = text.lastIndexOf('. ', 900);
+  return end > 0 ? text.slice(0, end + 1) : text.slice(0, 899) + '…';
 }
 
-function buildHelpAsset(registry) {
-  const docs = readdirSync(nodeDocsPath)
-    .filter((file) => file.endsWith('.mdx') && !file.startsWith('_') && file !== 'all-nodes.mdx')
-    .sort()
-    .map((file) => {
-      const content = readFileSync(join(nodeDocsPath, file), 'utf8');
-      const title = readFrontmatterValue(content, 'title') ?? file.replace(/\.mdx$/, '');
-      const sidebarLabel = readFrontmatterValue(content, 'sidebar_label') ?? title;
-      const slug = normalizeHelpLookup(file.replace(/\.mdx$/, ''));
-      return {
-        description: extractHelpDescription(content),
-        file,
-        keys: [slug, normalizeHelpLookup(title), normalizeHelpLookup(sidebarLabel)],
-        slug,
-      };
-    });
-  const descriptions = Object.fromEntries(
-    [...registry.getNodeTypes()].sort().map((nodeType) => {
-      const displayName = registry.getDynamicDisplayName(nodeType);
-      const nodeTypeKey = normalizeHelpLookup(nodeType);
-      const fallbackAliases = [
-        normalizeHelpLookup(displayName),
-        ...(nodeType === 'boolean' ? ['bool'] : []),
-        ...(nodeType === 'datasetNearestNeighbors' ? ['knndataset'] : []),
-        ...(nodeType === 'extractRegex' ? ['extractwithregex'] : []),
-        ...(nodeType === 'split' ? ['splittext'] : []),
-      ];
-      const slugMatches = docs.filter((candidate) => candidate.slug === nodeTypeKey);
-      const directMatches =
-        slugMatches.length > 0 ? slugMatches : docs.filter((candidate) => candidate.keys.includes(nodeTypeKey));
-      const matches =
-        directMatches.length > 0
-          ? directMatches
-          : docs.filter((candidate) => candidate.keys.some((key) => fallbackAliases.includes(key)));
-      if (matches.length > 1) {
-        throw new Error(
-          `Ambiguous node-reference help match for built-in "${nodeType}": ${matches.map((match) => match.file).join(', ')}.`,
-        );
+// These are snapshots of built-in controls on a fresh node. No session settings,
+// plugins, provider lookups or user projects participate in generation.
+function editorSettings(node, editors) {
+  const settings = new Map();
+  const bindings = [];
+  function add(key, valueKind, description, extra = {}) {
+    if (!key || isGraphBuilderSecretFieldName(key)) return;
+    if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key)) throw new Error(`Unsupported editor key: ${key}`);
+    settings.set(key, { key, valueKind, description: description || key, ...extra });
+  }
+  function visit(editor) {
+    if (editor.type === 'group') {
+      editor.editors.forEach(visit);
+      return;
+    }
+    const { dataKey, label, useInputToggleDataKey } = editor;
+    if (useInputToggleDataKey) add(useInputToggleDataKey, 'boolean', `Read ${label || dataKey} from an input.`);
+    switch (editor.type) {
+      case 'string':
+      case 'code':
+      case 'datasetSelector':
+      case 'directoryBrowser':
+      case 'filePathBrowser':
+        add(dataKey, 'string', label);
+        break;
+      case 'toggle':
+        add(dataKey, 'boolean', label);
+        break;
+      case 'number': {
+        add(dataKey, 'number', label, {
+          ...(Number.isFinite(editor.min) ? { min: editor.min } : {}),
+          ...(Number.isFinite(editor.max) ? { max: editor.max } : {}),
+        });
+        break;
       }
-      const doc = matches[0];
-      return [nodeType, doc?.description || `Adds a ${displayName} node to the graph.`];
-    }),
-  );
-  return {
-    formatVersion: 1,
-    descriptions,
-  };
+      case 'stringList':
+        add(dataKey, 'string-array', label);
+        if (editor.portBinding) bindings.push({ dataKey, portBinding: editor.portBinding });
+        break;
+      case 'custom':
+        if (
+          ['GetGlobalVariableSelector', 'GetStoredValueSelector', 'KnowledgeStoreSelector'].includes(
+            editor.customEditorId,
+          )
+        ) {
+          add(dataKey, 'string', label);
+        }
+        // Custom model pickers have no dataKey. Do not snapshot live model lists.
+        if (editor.customEditorId === 'LLMChatV2ModelCatalog' || editor.customEditorId === 'ClassifierModel') {
+          add('model', 'string', 'Model ID for the selected provider.');
+          add('useModelInput', 'boolean', 'Read the model from an input.');
+        }
+        if (editor.customEditorId === 'LLMChatV2Configuration' || editor.customEditorId === 'ClassifierConfiguration') {
+          add('configurationMode', 'string-enum', 'Configuration source', { allowedValues: ['inline', 'profile'] });
+        }
+        break;
+      case 'dataTypeSelector':
+        add(dataKey, 'string-enum', label, { allowedValues: editor.allowedDataTypes ?? dataTypes });
+        break;
+      case 'dropdown':
+      case 'segmented': {
+        const values = editor.options.map((option) => option.value);
+        if (!values.length) {
+          if (dataKey === 'serverId') add(dataKey, 'string', 'Existing MCP server ID.');
+          break;
+        }
+        if (values.every((value) => typeof value === 'boolean')) add(dataKey, 'boolean', label);
+        else if (values.every((value) => typeof value === 'string')) {
+          add(dataKey, 'string-enum', label, { allowedValues: values });
+        }
+        break;
+      }
+    }
+  }
+  editors.forEach(visit);
+  // These two built-ins have configurable data without editor definitions.
+  if (node.type === 'callGraph') add('useErrorOutput', 'boolean', 'Expose an error output.');
+  if (node.type === 'readDirectory') {
+    for (const key of ['path', 'recursive', 'includeDirectories', 'filterGlobs', 'relative', 'ignores']) {
+      const value = node.data[key];
+      add(key, Array.isArray(value) ? 'string-array' : typeof value, key);
+      if (key !== 'ignores')
+        add(`use${key[0].toUpperCase()}${key.slice(1)}Input`, 'boolean', `Read ${key} from an input.`);
+    }
+  }
+  return { descriptors: [...settings.values()], bindings };
+}
+
+async function buildHelpAsset(registry) {
+  const descriptions = {};
+  const settings = {};
+  const portBindings = {};
+  const project = { metadata: { id: 'node-help', title: 'Node help' }, graphs: {} };
+  for (const type of [...registry.getNodeTypes()].sort()) {
+    if (INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE.has(type)) continue;
+    const slug = BUILT_IN_NODE_DOCUMENTATION_SLUGS[type];
+    if (!slug) throw new Error(`Missing node-reference mapping for "${type}".`);
+    const content = readFileSync(join(nodeDocsPath, getNodeReferenceFileName(slug)), 'utf8');
+    descriptions[type] = extractHelpDescription(content);
+    const node = registry.createDynamic(type);
+    const editors = await registry.createDynamicImpl(node).getEditors({
+      node,
+      project,
+      referencedProjects: {},
+      settings: {},
+      executor: 'nodejs',
+      getChatModelOptions: async () => [],
+      getPluginConfig: () => undefined,
+    });
+    const { descriptors, bindings } = editorSettings(node, editors);
+    if (descriptors.length) settings[type] = descriptors;
+    if (bindings.length) portBindings[type] = bindings;
+  }
+  return { formatVersion: 2, descriptions, settings, portBindings };
 }
 
 function buildAsset(createGraphBuilderAuthoringCatalog, registry) {
@@ -133,21 +196,22 @@ function buildAsset(createGraphBuilderAuthoringCatalog, registry) {
         key: setting.key,
         valueKind: setting.valueKind,
         description: setting.description,
+        ...(setting.min !== undefined ? { min: setting.min } : {}),
+        ...(setting.max !== undefined ? { max: setting.max } : {}),
         ...(setting.allowedValues ? { allowedValues: [...setting.allowedValues] } : {}),
-        ...(setting.projection ? { projection: setting.projection } : {}),
       })),
       ...(entry.safeDefaults ? { safeDefaults: entry.safeDefaults } : {}),
     }));
 
   return {
-    formatVersion: 1,
+    formatVersion: 2,
     catalogFingerprint: catalog.fingerprint,
     entries,
   };
 }
 
 const registry = registerBuiltInNodes(new NodeRegistration());
-const expectedHelp = `${JSON.stringify(buildHelpAsset(registry), null, 2)}\n`;
+const expectedHelp = `${JSON.stringify(await buildHelpAsset(registry), null, 2)}\n`;
 
 if (
   !shouldWrite &&

@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type GraphId, type NodeId, type ProjectId } from '@valerypopoff/rivet2-core';
-import { type GraphBuilderAuthoringProject, type GraphDiagnostic } from '../../domain/graphBuilder/index.js';
+import * as YAML from 'yaml';
+import {
+  createBuiltInRegistry,
+  type GraphId,
+  type NodeId,
+  type PortId,
+  type ProjectId,
+} from '@valerypopoff/rivet2-core';
+import { createGraphBuilderAuthoringCatalog } from './authoringCatalog.js';
+import { createAppGraphBuilderAuthoringSemantics } from './authoringSemantics.js';
+import { captureGraphBuilderEditScope } from './editScope.js';
+import {
+  type ComposeDecision,
+  type GraphBuilderAuthoringProject,
+  type GraphDiagnostic,
+} from '../../domain/graphBuilder/index.js';
 import {
   createVirtualGraphWorkspace,
   getVirtualGraphDocumentPath,
@@ -109,6 +123,74 @@ function titleDiff(
   });
 }
 
+test('selection protects the whole normalized candidate including crossing wires and changes beyond the delta sample', () => {
+  const base = project();
+  const graph = base.graphs[activeGraphId]!;
+  for (let i = 0; i < 65; i++) {
+    graph.nodes.push({
+      ...structuredClone(graph.nodes[0]!),
+      id: `node-${i + 2}` as NodeId,
+      title: `Neighbor ${i}`,
+      data: { text: '' },
+    });
+  }
+  const selected = graph.nodes.slice(0, -1).map((node) => node.id);
+  const wire = {
+    outputNodeId: selected[0]!,
+    outputId: 'output' as PortId,
+    inputNodeId: graph.nodes.at(-1)!.id,
+    inputId: 'text' as PortId,
+  };
+  graph.connections.push(wire);
+  const scope = captureGraphBuilderEditScope(base, activeGraphId, { kind: 'selected-nodes', nodeIds: selected });
+  selected.push(wire.inputNodeId); // later selection changes cannot expand the grant
+  const workspace = createVirtualGraphWorkspace({ project: base, scope });
+  const context = workspace.getPolicyWorkspaceContext(activeGraphId);
+  assert.equal(context.documents[0]!.access, 'selected-nodes');
+  assert.equal(context.overview.selectedNodeCount, 65);
+  const path = context.activeDocumentPath;
+  const source = workspace.readDocument(path).contents;
+  const forged = structuredClone(base);
+  for (const node of forged.graphs[activeGraphId]!.nodes) node.title = 'Changed';
+  assert.equal(scope.permits(forged), false);
+  forged.graphs[activeGraphId]!.nodes.at(-1)!.title = 'Neighbor 64';
+  assert.equal(scope.permits(forged), true);
+  const nodes = forged.graphs[activeGraphId]!.nodes;
+  const original = nodes[1]!;
+  nodes[1] = { ...original, type: 'number' };
+  assert.equal(scope.permits(forged), false);
+  nodes.splice(1, 1);
+  assert.equal(scope.permits(forged), false);
+  nodes.splice(1, 0, original);
+  forged.graphs[activeGraphId]!.connections.length = 0;
+  assert.equal(scope.permits(forged), false);
+
+  assert.throws(
+    () => captureGraphBuilderEditScope(base, activeGraphId, { kind: 'selected-nodes', nodeIds: [] }),
+    /selected nodes/u,
+  );
+  assert.throws(
+    () => captureGraphBuilderEditScope(base, activeGraphId, { kind: 'additional-graphs', graphIds: [activeGraphId] }),
+    /additional graph/u,
+  );
+  const rejected = createVirtualGraphWorkspace({
+    project: base,
+    scope,
+    normalizeCandidate: ({ candidate }) => {
+      candidate.graphs[activeGraphId]!.nodes.at(-1)!.visualData.x++;
+      return candidate;
+    },
+  });
+  const patch = { patchId: 'change-selected', expectedDraftRevision: 0, unifiedDiff: titleDiff(workspace, 'Allowed') };
+  const result = rejected.applyUnifiedDiff(patch);
+  assert.equal(result.disposition, 'rejected');
+  assert.equal(result.diagnostics[0]!.ruleId, 'outside-edit-scope');
+  assert.deepEqual(rejected.getDraft(), base);
+  assert.equal(workspace.applyUnifiedDiff(patch).disposition, 'applied');
+  assert.equal(workspace.getDraft().graphs[activeGraphId]!.nodes[0]!.title, 'Allowed');
+  assert.notEqual(workspace.readDocument(path).contents, source);
+});
+
 test('virtual graph documents are deterministic, full-fidelity, and reveal only inert secret-like configuration', () => {
   const first = createVirtualGraphWorkspace({ project: project() });
   const second = createVirtualGraphWorkspace({ project: project() });
@@ -142,6 +224,7 @@ test('virtual graph documents are deterministic, full-fidelity, and reveal only 
     'activeDocumentPath',
     'delta',
     'documents',
+    'overview',
     'version',
   ]);
   assert.deepEqual(context.delta, { graphDeltas: [] });
@@ -172,6 +255,8 @@ test('secret protection is value-aware for safe LLM lookup policy fields and ine
   assert.equal(shouldProtectVirtualGraphSecretField('apiKey', 'actual-key', secretName), true);
   assert.equal(shouldProtectVirtualGraphSecretField('headers', [{ Authorization: 'secret' }], secretName), true);
   assert.equal(shouldProtectVirtualGraphSecretField('headers', [], secretName), false);
+  assert.equal(shouldProtectVirtualGraphSecretField('includeHeaders', true), false);
+  assert.equal(shouldProtectVirtualGraphSecretField('includeHeaders', 'secret'), true);
   assert.equal(shouldProtectVirtualGraphSecretField('password', '', secretName), false);
   assert.equal(shouldProtectVirtualGraphSecretField('token', null, secretName), false);
   assert.equal(shouldProtectVirtualGraphSecretField('apiKeySource', 'environment', secretName), false);
@@ -250,7 +335,7 @@ test('exact unified diffs apply atomically, preserve raw fields and secrets, and
   assert.equal(applied.delta.graphDeltas[0]?.updatedNodes[0]?.nodeId, 'node-1');
   assert.equal(workspace.getDraftRevision(), 1);
   assert.equal(workspace.hasDraftChanges(), true);
-  assert.deepEqual(workspace.getProjectDelta(), workspace.getProjectDraftDelta());
+  assert.deepEqual(workspace.getProjectDraftDelta(), applied.delta);
   assert.equal(normalizationCalls, 1);
   assert.equal(validationCalls, 1);
 
@@ -328,6 +413,45 @@ test('full-document replacement uses the same atomic transaction and patch ident
   );
 });
 
+test('a replacement can omit protected fields but cannot change them or omit an editable list', () => {
+  const base = project();
+  const graph = base.graphs[activeGraphId]!;
+  Object.assign(graph.metadata!, { apiKey: 'private-header-secret' });
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const workspace = createVirtualGraphWorkspace({
+    project: base,
+    scope: captureGraphBuilderEditScope(base, activeGraphId),
+  });
+  const {
+    version,
+    graph: { nodes, connections },
+  } = YAML.parse(workspace.readDocument(path).contents);
+  nodes[0].title = 'Replaced';
+  const edit = (patchId: string, fields: object) =>
+    workspace.replaceDocument({
+      path,
+      patchId,
+      expectedDraftRevision: workspace.getDraftRevision(),
+      contents: YAML.stringify({ version, graph: { nodes, connections, ...fields } }),
+    });
+  for (const [key, value] of Object.entries({ id: 'other', name: 'Renamed', description: 'private-edit' })) {
+    const blocked = edit(key, { metadata: { [key]: value } });
+    assert.equal(blocked.disposition, 'rejected');
+    assert.ok(blocked.diagnostics[0]!.message.includes('graph.metadata.' + key));
+    assert.doesNotMatch(JSON.stringify(blocked), /private-edit|private-header-secret/);
+  }
+  assert.equal(edit('custom', { customGraphField: { retained: false } }).disposition, 'rejected');
+  for (const key of ['nodes', 'connections']) assert.equal(edit(key, { [key]: undefined }).disposition, 'rejected');
+  assert.deepEqual(workspace.getDraft(), base);
+  for (const header of [{ metadata: { id: activeGraphId } }, {}]) {
+    nodes[0].title += '!';
+    assert.equal(edit(nodes[0].title, header).disposition, 'applied');
+    const expected = structuredClone(base);
+    expected.graphs[activeGraphId]!.nodes[0]!.title = nodes[0].title;
+    assert.deepEqual(workspace.getDraft(), expected);
+  }
+});
+
 test('full-document parsing accepts the complete valid ChartNode envelope', () => {
   const inputProject = project();
   Object.assign(inputProject.graphs[activeGraphId]!.nodes[0]!, {
@@ -356,12 +480,21 @@ test('full-document parsing accepts the complete valid ChartNode envelope', () =
   assert.equal(node.visualData.zIndex, 3);
 });
 
-test('full-document parsing rejects malformed ChartNode envelope fields atomically', () => {
+test('full-document parsing rejects malformed nodes and connections atomically', () => {
   const cases: ReadonlyArray<{
     name: string;
     replace: (contents: string) => string;
     expected: RegExp;
   }> = [
+    {
+      name: 'unquoted If Else port',
+      replace: (contents) =>
+        contents.replace(
+          'connections: []',
+          'connections: [{outputNodeId: source, outputId: output, inputNodeId: switch, inputId: true}]',
+        ),
+      expected: /invalid connection at index 0.*Quote IDs/u,
+    },
     {
       name: 'description',
       replace: (contents) => contents.replace('description: Preserved node envelope', 'description: 42'),
@@ -455,6 +588,17 @@ test('syntax, revision, path, and exact-context failures reject without mutating
   });
   assert.equal(staleContext.disposition, 'rejected');
   assert.match(staleContext.diagnostics[0]!.message, /does not exactly match/u);
+
+  const shifted = workspace.applyUnifiedDiff({
+    patchId: 'shifted',
+    expectedDraftRevision: 0,
+    unifiedDiff: [`--- a/${path}`, `+++ b/${path}`, '@@ -0,0 +1,1 @@', '+inserted', '@@ -2,1 +1,0 @@', '-removed'].join(
+      '\n',
+    ),
+  });
+  assert.equal(shifted.disposition, 'rejected');
+  assert.equal(shifted.diagnostics[0]!.ruleId, 'diff-context-mismatch');
+  assert.match(shifted.diagnostics[0]!.message, /Hunk 2.*require new start 2/);
 
   const unknown = workspace.applyUnifiedDiff({
     patchId: 'unknown',
@@ -627,7 +771,8 @@ test('internal documents may exceed the provider envelope while cursor reads rem
   assert.ok(read.totalLineCount > 0);
   assert.ok(Buffer.byteLength(read.contents, 'utf8') <= 12 * 1024);
   assert.equal(read.truncated, true);
-  assert.ok(Buffer.byteLength(context.activeDocument.content, 'utf8') <= 64 * 1024);
+  assert.equal(context.activeDocument.content, '');
+  assert.equal(context.activeDocument.nextOffset, 0);
   assert.equal(context.activeDocument.truncated, true);
   assert.ok(context.activeDocument.totalLines >= context.activeDocument.endLine);
 
@@ -667,9 +812,7 @@ test('full replacement accepts documents above the provider envelope and rejects
   assert.equal((workspace.getDraft().graphs[activeGraphId]!.nodes[0]!.data as Record<string, unknown>).text, largeText);
   assert.equal(workspace.getPolicyWorkspaceContext(activeGraphId).activeDocument.truncated, true);
 
-  const oversizedContents = workspace
-    .getPolicyWorkspaceContext(activeGraphId)
-    .activeDocument.content.replace(/text: [x]*/u, `text: ${'y'.repeat(4 * 1024 * 1024)}`);
+  const oversizedContents = largeContents.replace(/text: [x]*/u, `text: ${'y'.repeat(4 * 1024 * 1024)}`);
   assert.ok(Buffer.byteLength(oversizedContents, 'utf8') > 4 * 1024 * 1024);
   const oversized = workspace.replaceDocument({
     patchId: 'oversized-replacement',
@@ -702,4 +845,553 @@ test('semantic-equivalent YAML edits are reported as no-ops without advancing re
   assert.deepEqual(result.delta, { graphDeltas: [] });
   assert.equal(workspace.getDraftRevision(), 0);
   assert.equal(workspace.hasDraftChanges(), false);
+});
+
+test('helper batches are authorized, replayable, atomic and confined to host-created documents', () => {
+  const base = project();
+  base.graphs[activeGraphId]!.metadata!.name = 'Reports/Main';
+  const create = { type: 'create-graphs', baseRevision: 0, names: ['Totals', '顧客'] } as const;
+  const change = { ...create, names: [...create.names] };
+  const workspace = (scope: Parameters<typeof captureGraphBuilderEditScope>[2]) =>
+    createVirtualGraphWorkspace({
+      project: base,
+      scope: captureGraphBuilderEditScope(base, activeGraphId, scope),
+    });
+  for (const locked of [workspace(undefined), workspace({ kind: 'selected-nodes', nodeIds: ['node-1' as NodeId] })]) {
+    assert.equal(locked.editHelpers('denied', change).disposition, 'rejected');
+    assert.deepEqual(locked.getDraft(), base);
+  }
+  const existing = Array.from({ length: 30 }, (_, i) => ('existing-' + i) as GraphId);
+  for (const id of existing) base.graphs[id] = { metadata: { id, name: id }, nodes: [], connections: [] };
+  const limited = workspace({ kind: 'additional-graphs', graphIds: existing, allowCreateGraphs: true });
+  assert.equal(limited.getPolicyWorkspaceContext(activeGraphId).helperSlots, 1);
+  assert.equal(limited.editHelpers('overflow', change).disposition, 'rejected');
+  assert.equal(limited.editHelpers('fits', { ...change, names: ['Totals'] }).disposition, 'applied');
+  assert.equal(limited.getPolicyWorkspaceContext(activeGraphId).helperSlots, 0);
+  const ws = workspace({ kind: 'current-graph', allowCreateGraphs: true });
+  for (const name of ['main', ' TOTALS ', '../parent', 'folder/child']) {
+    assert.equal(
+      ws.editHelpers('invalid-' + name.trim(), { ...change, names: ['Totals', name] }).disposition,
+      'rejected',
+    );
+    assert.equal(ws.getDraftRevision(), 0);
+    assert.deepEqual(ws.getDraft(), base);
+  }
+  assert.equal(ws.editHelpers('create', change).disposition, 'applied');
+  const draft = ws.getDraft();
+  const [one, two] = ws.helperIds();
+  assert.ok(one && two && one !== two);
+  assert.equal(draft.graphs[two]!.metadata?.name, 'Reports/顧客');
+  assert.equal(ws.getProjectDraftDelta().graphDeltas.length, 2);
+  assert.equal(ws.editHelpers('create', change).disposition, 'replayed');
+  assert.deepEqual(ws.getDraft(), draft);
+  assert.throws(() => ws.editHelpers('create', { ...change, names: ['different'] }), /different content/);
+  assert.equal(ws.editHelpers('stale', { ...change, names: ['extra'] }).disposition, 'rejected');
+  const discard = { type: 'discard-created-graphs', baseRevision: 1, graphIds: [one, two] } as const;
+  assert.equal(ws.editHelpers('protected', { ...discard, graphIds: [one, activeGraphId] }).disposition, 'rejected');
+  const path = getVirtualGraphDocumentPath(one);
+  assert.equal(ws.readDocument(path).graphId, one);
+  draft.graphs[one]!.metadata!.name = 'Unauthorized rename';
+  assert.equal(ws.permits(draft), false);
+  assert.equal(ws.editHelpers('discard', { ...discard, graphIds: [one, two] }).disposition, 'applied');
+  assert.throws(() => ws.readDocument(path), /Unknown virtual/);
+  assert.deepEqual(ws.getDraft(), base);
+  assert.deepEqual(ws.getProjectDraftDelta().graphDeltas, []);
+  assert.equal(ws.getDraftRevision(), 2);
+});
+
+function editingWorkspace(
+  base: GraphBuilderAuthoringProject,
+  grant?: Parameters<typeof captureGraphBuilderEditScope>[2],
+) {
+  const registry = createBuiltInRegistry();
+  const catalog = createGraphBuilderAuthoringCatalog({ registry, project: base, referencedProjects: {} });
+  const semantics = createAppGraphBuilderAuthoringSemantics({ registry, catalog, referencedProjects: {} });
+  return createVirtualGraphWorkspace({
+    project: base,
+    scope: captureGraphBuilderEditScope(base, activeGraphId, grant),
+    normalizeCandidate: ({ current, base: layoutBase, candidate, changedGraphIds, composition }) =>
+      semantics.normalizeCandidate({
+        base: current,
+        original: base,
+        layoutBase,
+        project: candidate,
+        changedGraphIds,
+        composition,
+      }),
+    validateCandidate: (input) => semantics.validateCandidate({ ...input, allowExistingIssues: true }),
+  });
+}
+
+test('renaming uses the same final title bounds for composition and YAML, and describes cosmetic edits', () => {
+  const ws = editingWorkspace(project());
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const contents = ws.readDocument(path).contents;
+  for (const [i, title] of ['', '    ', 'x'.repeat(257)].entries()) {
+    const update = ws.compose('title-' + i, {
+      type: 'compose',
+      baseRevision: 0,
+      graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'node-1', title }] }],
+    });
+    const yaml = ws.replaceDocument({
+      patchId: 'yaml-' + i,
+      path,
+      expectedDraftRevision: 0,
+      contents: contents.replace('title: Before', 'title: ' + JSON.stringify(title)),
+    });
+    for (const result of [update, yaml]) {
+      assert.equal(result.disposition, 'rejected');
+      assert.match(result.diagnostics[0]!.message, /title.*256/);
+    }
+  }
+  assert.equal(ws.getDraftRevision(), 0);
+  const rename = ws.compose('rename', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'node-1', title: 'User specified' }] }],
+  });
+  assert.equal(rename.disposition, 'applied');
+  assert.equal(ws.getDraft().graphs[activeGraphId]!.nodes[0]!.title, 'User specified');
+  assert.match(ws.getEditNotice([activeGraphId]), /Only node titles/);
+});
+
+test('a targeted correction retains other edits without echoing the submitted value', () => {
+  const ws = editingWorkspace(project());
+  const result = ws.compose('wrong-setting', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [
+      {
+        target: 'active',
+        nodes: [],
+        connections: [],
+        updates: [{ id: 'node-1', title: 'Custom name', settings: { text: ['do-not-repeat'] } }],
+      },
+    ],
+  });
+  assert.equal(result.disposition, 'rejected');
+  assert.match(result.diagnostics[0]!.message, /node node-1.*text.*string.*settingIndex 0/);
+  assert.doesNotMatch(JSON.stringify(result), /do-not-repeat/);
+  const corrected = ws.compose('fix', {
+    type: 'repair-compose',
+    patchId: 'wrong-setting',
+    baseRevision: 0,
+    target: 'active',
+    replacement: { nodeId: 'node-1', settingIndex: 0, value: 'Hello' },
+  });
+  assert.equal(corrected.disposition, 'applied');
+  const node = ws.getDraft().graphs[activeGraphId]!.nodes[0]!;
+  assert.equal(node.title, 'Custom name');
+  assert.equal((node.data as { text: string }).text, 'Hello');
+  assert.match(ws.getEditNotice([activeGraphId]), /1 existing node was renamed/);
+});
+
+test('dropping the only invalid setting keeps sibling edits and allows another targeted repair', () => {
+  const ws = editingWorkspace(project());
+  const rejected = ws.compose('batch', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [
+      {
+        target: 'active',
+        updates: [{ id: 'node-1', settings: { unknownSetting: true } }],
+        nodes: [
+          {
+            id: 'note',
+            type: 'text',
+            title: 'Text - text - greeting',
+            settings: { text: 'Hello', normalizeLineEndings: 5 },
+          },
+        ],
+        connections: [],
+      },
+    ],
+  });
+  assert.equal(rejected.disposition, 'rejected');
+  assert.match(rejected.diagnostics[0]!.message, /node-1.*unknownSetting.*settingIndex 0/);
+  const repair = { type: 'repair-compose', baseRevision: 0, target: 'active' } as const;
+  const second = ws.compose('drop', {
+    ...repair,
+    patchId: 'batch',
+    replacement: { nodeId: 'node-1', settingIndex: 0 },
+  });
+  assert.equal(second.disposition, 'rejected');
+  assert.match(second.diagnostics[0]!.message, /note.*boolean.*settingIndex 1/);
+  assert.equal(ws.getDraftRevision(), 0);
+  const missed = ws.compose('miss', {
+    ...repair,
+    patchId: 'drop',
+    replacement: { nodeId: 'note', settingIndex: 2, value: false },
+  });
+  assert.equal(missed.disposition, 'rejected');
+  assert.match(missed.diagnostics[0]!.message, /settingIndex/);
+  assert.deepEqual(ws.getDraft(), project());
+  const fixed = ws.compose('fix', {
+    ...repair,
+    patchId: 'miss',
+    replacement: { nodeId: 'note', settingIndex: 1, value: false },
+  });
+  assert.equal(fixed.disposition, 'applied');
+  const [original, note] = ws.getDraft().graphs[activeGraphId]!.nodes;
+  assert.deepEqual(original, project().graphs[activeGraphId]!.nodes[0]);
+  assert.equal(note!.title, 'Text - greeting');
+  assert.equal((note!.data as { text: string }).text, 'Hello');
+});
+
+test('composition retries preserve host identities, scope, secrets and untouched records', () => {
+  const base = project();
+  const graph = {
+    target: 'active',
+    nodes: [{ id: 'added', type: 'text', settings: { text: 'hello' } }],
+    connections: [],
+  };
+  const proposal = {
+    type: 'compose' as const,
+    baseRevision: 0,
+    graphs: [graph, { ...graph, target: 'new:a', name: 'Helper' }],
+  };
+  const selected = editingWorkspace(base, { kind: 'selected-nodes', nodeIds: ['node-1' as NodeId] });
+  assert.equal(selected.compose('only-selected', { ...proposal, graphs: [graph] }).disposition, 'rejected');
+  assert.equal(editingWorkspace(base).compose('unauthorized', proposal).disposition, 'rejected');
+  const ws = editingWorkspace(base, { kind: 'current-graph', allowCreateGraphs: true });
+  const protectedField = ws.compose('secret', {
+    ...proposal,
+    graphs: [{ ...graph, nodes: [{ id: 'token', type: 'text', settings: { password: 'never-export' } }] }],
+  });
+  assert.equal(protectedField.disposition, 'rejected');
+  assert.doesNotMatch(JSON.stringify(protectedField), /never-export/);
+  assert.deepEqual(ws.getDraft(), base);
+  const applied = ws.compose('create', proposal);
+  assert.equal(applied.disposition, 'applied');
+  const draft = ws.getDraft();
+  assert.deepEqual(draft.graphs[activeGraphId]!.nodes[0], base.graphs[activeGraphId]!.nodes[0]);
+  assert.equal(ws.helperIds().length, 1);
+  assert.equal(ws.compose('create', proposal).disposition, 'replayed');
+  assert.equal(ws.compose('stale', proposal).disposition, 'rejected');
+  assert.equal(
+    ws.compose('expired', {
+      type: 'repair-compose',
+      baseRevision: 1,
+      patchId: 'create',
+      target: 'active',
+      replacement: { id: 'added', type: 'text' },
+    }).disposition,
+    'rejected',
+  );
+  const helper = ws.helperIds()[0]!;
+  const path = getVirtualGraphDocumentPath(helper);
+  ws.checkpoint();
+  const moved = ws.replaceDocument({
+    patchId: 'move-reviewed-card',
+    path,
+    expectedDraftRevision: 1,
+    contents: ws.readDocument(path).contents.replace(/\bx: -?\d+/, 'x: 12345'),
+  });
+  assert.equal(moved.disposition, 'rejected');
+  assert.match(moved.diagnostics[0]!.message, /repositioning/);
+  assert.equal(ws.getDraftRevision(), 1);
+  assert.deepEqual(ws.getDraft(), draft);
+});
+
+test('one invalid record rejects the whole edit, including reserved helpers and earlier valid changes', () => {
+  const base = project();
+  const g = base.graphs[activeGraphId]!;
+  g.nodes.push({
+    id: 'next' as NodeId,
+    title: 'Next',
+    type: 'text',
+    data: { text: '{{name}}' },
+    visualData: { x: 600, y: 0 },
+  });
+  g.connections.push({
+    outputNodeId: g.nodes[0]!.id,
+    outputId: 'output' as PortId,
+    inputNodeId: 'next' as NodeId,
+    inputId: 'name' as PortId,
+  });
+  const ws = editingWorkspace(base, { kind: 'current-graph', allowCreateGraphs: true });
+  const wire: [string, string, string, string] = ['node-1', 'output', 'next', 'name'];
+  const update = { id: 'node-1', settings: { text: 'Changed' } };
+  const invalid: Partial<ComposeDecision['graphs'][number]>[] = [
+    { updates: [update, update] },
+    { updates: [update, { id: 'next', settings: { txet: 'typo' } }] },
+    { updates: [update, { id: 'next', settings: { text: null } }] },
+    { removeNodes: ['missing'] },
+    { removeNodes: ['next'] },
+    { removeNodes: ['next', 'next'], removeConnections: [wire] },
+    { removeNodes: ['node-1'], removeConnections: [wire] },
+    { removeNodes: ['next'], removeConnections: [wire], nodes: [{ id: 'next', type: 'number' }] },
+    { removeConnections: [wire, wire] },
+    { removeConnections: [['node-1', 'stale', 'next', 'name']] },
+    { removeConnections: [wire], connections: [wire] },
+    { nodes: [{ id: 'other', type: 'text' }], connections: [['other', 'output', 'next', 'name']] },
+    { removeConnections: [wire], connections: [['node-1', 0, 'next', 'name']] },
+  ];
+  for (const [i, change] of invalid.entries()) {
+    const result = ws.compose('invalid-' + i, {
+      type: 'compose',
+      baseRevision: 0,
+      graphs: [
+        { target: 'new:valid', name: 'Helper', nodes: [{ id: 'one', type: 'number' }], connections: [] },
+        { target: 'active', nodes: [], connections: [], updates: [update], ...change },
+      ],
+    });
+    assert.equal(result.disposition, 'rejected', JSON.stringify(change));
+    assert.equal(ws.getDraftRevision(), 0);
+    assert.deepEqual(ws.helperIds(), []);
+  }
+  assert.deepEqual(ws.getDraft(), base);
+  const selected = editingWorkspace(base, { kind: 'selected-nodes', nodeIds: [g.nodes[0]!.id] });
+  const edit = { target: 'active', nodes: [], connections: [], updates: [update] };
+  const crossing = selected.compose('crossing', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [{ ...edit, removeConnections: [wire] }],
+  });
+  assert.equal(crossing.diagnostics[0]?.ruleId, 'outside-edit-scope');
+  const applied = selected.compose('one-setting', { type: 'compose', baseRevision: 0, graphs: [edit] });
+  assert.equal(applied.disposition, 'applied');
+  const expected = structuredClone(base);
+  Object.assign(expected.graphs[activeGraphId]!.nodes[0]!.data as object, update.settings);
+  assert.deepEqual(selected.getDraft(), expected);
+});
+
+test('restructuring preserves outside ports across composition, YAML, refinements and Apply', () => {
+  const base = project();
+  const g = base.graphs[activeGraphId]!;
+  const text = (id: string) => ({
+    id: id as NodeId,
+    title: id,
+    type: 'text',
+    data: { text: '{{name}} {{other}}' },
+    visualData: { x: 500, y: 0 },
+  });
+  g.nodes.push(text('format'), text('sink'), text('outside'));
+  const wire = (from: string, to: string, input = 'name') => ({
+    outputNodeId: from as NodeId,
+    outputId: 'output' as PortId,
+    inputNodeId: to as NodeId,
+    inputId: input as PortId,
+  });
+  g.connections.push(wire('node-1', 'format'), wire('format', 'sink'));
+  const grant = { kind: 'selected-nodes', nodeIds: ['format' as NodeId], allowRestructuring: true } as const;
+  const ws = editingWorkspace(base, grant);
+  const context = () => ws.getPolicyWorkspaceContext(activeGraphId);
+  assert.equal(context().allowRestructuring, true);
+  assert.equal(context().helperSlots, undefined);
+  type Spec = ComposeDecision['graphs'][number];
+  const apply = (id: string, spec: Partial<Spec>) =>
+    ws.compose(id, {
+      type: 'compose',
+      baseRevision: ws.getDraftRevision(),
+      graphs: [{ target: 'active', nodes: [], connections: [], ...spec }],
+    });
+  const addition = { id: 'extra', type: 'text', settings: { text: 'Hello {{name}}' } };
+  const insert: Partial<Spec> = {
+    nodes: [addition],
+    removeConnections: [['format', 'output', 'sink', 'name']],
+    connections: [
+      ['format', 'output', 'extra', 'name'],
+      ['extra', 'output', 'sink', 'name'],
+    ],
+  };
+  const invalid: Partial<Spec>[] = [
+    { nodes: [addition] },
+    {
+      ...insert,
+      connections: [
+        ['format', 'output', 'extra', 'name'],
+        ['extra', 'output', 'sink', 'other'],
+      ],
+    },
+    {
+      ...insert,
+      connections: [
+        ['format', 'output', 'extra', 'name'],
+        ['extra', 'output', 'outside', 'name'],
+      ],
+    },
+    { connections: [['format', 'output', 'sink', 'other']] },
+    { removeConnections: insert.removeConnections },
+    {
+      nodes: [{ id: 'public', type: 'graphOutput', settings: { id: 'new', dataType: 'string' } }],
+      connections: [['format', 'output', 'public', 'value']],
+    },
+    { updates: [{ id: 'outside', title: 'forbidden' }] },
+  ];
+  for (const [index, spec] of invalid.entries()) {
+    const result = apply('invalid-' + index, { updates: [{ id: 'format', title: 'also rolled back' }], ...spec });
+    assert.equal(result.diagnostics[0]?.ruleId, 'outside-edit-scope', JSON.stringify(result));
+    assert.equal(ws.getDraftRevision(), 0);
+    assert.deepEqual(ws.getDraft(), base);
+  }
+  assert.equal(apply('insert', insert).disposition, 'applied');
+  assert.equal(context().overview.selectedNodeCount, 2);
+  const draft = ws.getDraft();
+  assert.equal(ws.permits(draft), true);
+  assert.equal(apply('detach', { removeConnections: [['format', 'output', 'extra', 'name']] }).disposition, 'rejected');
+  const path = context().activeDocumentPath;
+  const doc = YAML.parse(ws.readDocument(path).contents);
+  doc.graph.connections = [wire('node-1', 'extra'), wire('extra', 'outside')];
+  doc.graph.nodes = doc.graph.nodes.filter((n: { id: string }) => n.id !== 'format');
+  const replace = (patchId: string) =>
+    ws.replaceDocument({ path, patchId, expectedDraftRevision: 1, contents: YAML.stringify(doc) });
+  assert.equal(replace('redirect').diagnostics[0]?.ruleId, 'outside-edit-scope');
+  assert.deepEqual(ws.getDraft(), draft);
+  doc.graph.connections[1] = wire('extra', 'sink');
+  assert.equal(replace('replacement').disposition, 'applied');
+  assert.equal(context().overview.selectedNodeCount, 1);
+  assert.equal(apply('refine', { updates: [{ id: 'extra', title: 'New format' }] }).disposition, 'applied');
+  const final = ws.getDraft();
+  assert.equal(ws.permits(final), true);
+  final.graphs[activeGraphId]!.connections[1]!.inputId = 'other' as PortId;
+  assert.equal(ws.permits(final), false);
+});
+
+test('fan-out requires a unique one-for-one crossing and explicit inside port changes', () => {
+  const base = project();
+  const g = base.graphs[activeGraphId]!;
+  const inside = 'inside' as NodeId;
+  g.nodes.push({
+    id: inside,
+    type: 'text',
+    title: 'Inside',
+    data: { text: '{{a}}{{b}}{{c}}{{d}}' },
+    visualData: { x: 0, y: 0 },
+  });
+  const inbound = (input: string) => ({
+    outputNodeId: g.nodes[0]!.id,
+    outputId: 'output' as PortId,
+    inputNodeId: inside,
+    inputId: input as PortId,
+  });
+  g.connections = [inbound('a'), inbound('b')];
+  const scope = captureGraphBuilderEditScope(base, activeGraphId, {
+    kind: 'selected-nodes',
+    nodeIds: [inside],
+    allowRestructuring: true,
+  });
+  const draft = structuredClone(base);
+  const next = draft.graphs[activeGraphId]!;
+  next.connections = [inbound('a'), inbound('c')];
+  assert.equal(scope.permits(draft), true);
+  assert.equal(scope.permits(draft, undefined, { current: g, submitted: g }), false);
+  assert.equal(scope.permits(draft, undefined, { current: g, submitted: next }), true);
+  next.connections = [inbound('d'), inbound('c')];
+  assert.equal(scope.permits(draft), false);
+});
+
+test('retiring a protected owner is visible in review and reserves its ID across edit formats until rollback', () => {
+  const base = project();
+  const ws = editingWorkspace(base);
+  const { restore } = ws.checkpoint();
+  const graph = { target: 'active', nodes: [], connections: [] };
+  const added = { id: 'fresh', type: 'text', settings: { text: 'Hello' } };
+  const remove = ws.compose('replace', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [{ ...graph, nodes: [added], removeNodes: ['node-1'] }],
+  });
+  assert.equal(remove.disposition, 'applied');
+  const review = ws.getReviewGraph(activeGraphId, 1)!;
+  assert.equal(review.changes.find((c) => c.kind === 'removed')!.removesProtectedSettings, true);
+  assert.doesNotMatch(JSON.stringify(review), /secret-value/);
+  const reuse = ws.compose('reuse', {
+    type: 'compose',
+    baseRevision: 1,
+    graphs: [{ ...graph, nodes: [{ ...added, id: 'node-1' }] }],
+  });
+  assert.equal(reuse.disposition, 'rejected');
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const doc = ws.readDocument(path).contents;
+  const yaml = ws.replaceDocument({
+    patchId: 'yaml',
+    path,
+    expectedDraftRevision: 1,
+    contents: doc.replace('id: fresh', 'id: node-1'),
+  });
+  assert.equal(yaml.disposition, 'rejected');
+  assert.match(yaml.diagnostics[0]!.message, /fresh node ID/);
+  restore();
+  assert.deepEqual(ws.getDraft(), base);
+  const changed = ws.compose('retry', {
+    type: 'compose',
+    baseRevision: 0,
+    graphs: [{ ...graph, updates: [{ id: 'node-1', disabled: true, title: 'Paused' }] }],
+  });
+  assert.equal(changed.disposition, 'applied');
+  assert.equal(ws.getDraft().graphs[activeGraphId]!.nodes[0]!.disabled, true);
+});
+
+test('adapter and normalizer changes cannot introduce, remove, move or replace protected values', () => {
+  const base = project();
+  for (const [i, change] of [
+    { password: 'introduced-secret' },
+    { apiKey: '' },
+    { apiKey: '', password: 'super-secret-value' },
+    { apiKey: 'changed-secret' },
+  ].entries()) {
+    const ws = createVirtualGraphWorkspace({
+      project: base,
+      scope: captureGraphBuilderEditScope(base, activeGraphId),
+      normalizeCandidate: ({ candidate }) => {
+        Object.assign(candidate.graphs[activeGraphId]!.nodes[0]!.data as object, change);
+        return candidate;
+      },
+    });
+    const proposal = ws.compose('compose-' + i, {
+      type: 'compose',
+      baseRevision: 0,
+      graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'node-1', title: 'Changed' }] }],
+    });
+    const patch = ws.applyUnifiedDiff({
+      patchId: 'diff-' + i,
+      expectedDraftRevision: 0,
+      unifiedDiff: titleDiff(ws, 'Changed'),
+    });
+    for (const result of [proposal, patch]) {
+      assert.equal(result.diagnostics[0]!.ruleId, 'secret-placeholder-mismatch');
+      assert.doesNotMatch(JSON.stringify(result), /introduced-secret|changed-secret|secret-value/);
+    }
+    assert.deepEqual(ws.getDraft(), base);
+  }
+});
+
+test('YAML edits validate changed settings in variants and regular nodes without discarding older data', () => {
+  const base = project();
+  const ws = editingWorkspace(base);
+  const path = getVirtualGraphDocumentPath(activeGraphId);
+  const source = ws.readDocument(path).contents;
+  function replace(
+    patchId: string,
+    change: (node: {
+      type: string;
+      data: Record<string, unknown>;
+      variants: [{ data: Record<string, unknown> }];
+    }) => void,
+  ) {
+    const doc = YAML.parse(source);
+    change(doc.graph.nodes[0]);
+    return ws.replaceDocument({ patchId, expectedDraftRevision: 0, path, contents: YAML.stringify(doc) });
+  }
+  const typo = ws.applyUnifiedDiff({
+    patchId: 'typo',
+    expectedDraftRevision: 0,
+    unifiedDiff: oneLineReplacementDiff({
+      path,
+      contents: source,
+      select: (line) => line.includes('text: keep'),
+      replace: (line) => line.replace('text: keep', 'txet: keep'),
+    }),
+  });
+  assert.equal(typo.disposition, 'rejected');
+  assert.equal(replace('envelope', (n) => Object.assign(n, { txet: 'ignored' })).disposition, 'rejected');
+  assert.equal(replace('variant-key', (n) => (n.variants[0].data.txet = 'ignored')).disposition, 'rejected');
+  assert.equal(replace('variant-type', (n) => (n.variants[0].data.text = 42)).disposition, 'rejected');
+  assert.equal(replace('remove-opaque', (n) => delete n.data.programmaticName).disposition, 'rejected');
+  assert.equal(replace('substitution', (n) => (n.type = 'comment')).disposition, 'rejected');
+  assert.equal(replace('valid', (n) => (n.data.text = 'Changed')).disposition, 'applied');
+  const expected = structuredClone(base);
+  Object.assign(expected.graphs[activeGraphId]!.nodes[0]!.data as object, { text: 'Changed' });
+  assert.deepEqual(ws.getDraft(), expected);
 });

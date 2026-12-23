@@ -7,6 +7,12 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { compileEventQuery } from '../workflow-events/query.js';
 import { nodeQuery, parseEventQueryDefinition } from '../workflow-events/query-definition.js';
+import {
+  bindEventVariables,
+  eventVariablesRepository,
+  parseEventVariables,
+  savedVariableDependencies,
+} from '../workflow-events/variables.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView } from '../workflow-events/outcome-view.js';
 import { legacyWorkflowEventRetentionDays } from '../workflow-events/config.js';
 import type { WorkflowEventQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-types.js';
@@ -605,6 +611,87 @@ const combination: CombineQuery = {
   })),
   columns: [{ alias: 'a', label: 'Time', field: { kind: 'time' } }],
 };
+test('variable references bind typed values across nested filters, reports and Combine without copying them into saved queries', async () => {
+  await withMemoryAppSettings(async () => {
+    const ids = { variableId: 'ea585096-eb83-4524-8562-415fef2ec1de', type: 'string' };
+    const flag = { variableId: '4bd1abd7-21ce-428f-b303-13792eb200ed', type: 'boolean' };
+    const min = { variableId: '1991970e-a81f-4163-8722-079a4febf77f', type: 'number' };
+    const values = ['001', 'a,b'];
+    const library = parseEventVariables({
+      variables: [
+        { id: ids.variableId, name: 'Players', value: values },
+        { id: flag.variableId, name: 'Test', value: false },
+        { id: min.variableId, name: 'Minimum', value: 0 },
+      ],
+    });
+    await eventVariablesRepository.update(() => library, eventVariablesRepository.readSync().revision);
+    const field = { kind: 'data', path: ['id'] };
+    const filter = { field: { kind: 'data', path: ['test'] }, operator: 'eq', value: flag };
+    const distinctHistory = { combinator: 'or', rules: [{ kind: 'first' }, { operator: 'in', value: ids }] };
+    const summary = parseEventQueryDefinition({
+      ...base,
+      mode: 'summary',
+      metric: 'distinct',
+      distinctField: field,
+      distinctHistory,
+      filter,
+    });
+    const report = parseAnalysis({
+      mode: 'analytics',
+      source: { from: base.from, to: base.to, filter },
+      property: 'events',
+      statistic: 'count',
+    });
+    const combined = parseCombine({
+      ...combination,
+      sources: combination.sources.map((s) => ({ ...s, filter: { field, operator: 'in', value: ids } })),
+      filter: { field: { alias: 'a', field: { kind: 'matchCount' } }, operator: 'gt', value: min },
+    });
+    const queries = [summary, report, combined];
+    const original = structuredClone(queries);
+    await savedVariableDependencies(queries);
+    assert.deepEqual(queries, original);
+    for (const query of queries) await bindEventVariables(query);
+    assert.deepEqual(summary.distinctHistory, {
+      combinator: 'or',
+      rules: [{ kind: 'first' }, { operator: 'in', value: values }],
+    });
+    for (const source of [summary, report.source]) assert.deepEqual(source.filter, { ...filter, value: false });
+    for (const source of combined.sources) assert.deepEqual(source.filter, { field, operator: 'in', value: values });
+    assert.deepEqual(combined.filter, {
+      field: { alias: 'a', field: { kind: 'matchCount' } },
+      operator: 'gt',
+      value: 0,
+    });
+    assert.deepEqual(filter.value, flag);
+  });
+});
+
+test('invalid, incompatible and unavailable variables fail before dispatch and never become node filters', async () => {
+  const id = '649d8ec1-4319-401d-b5b0-16754cfc3a46';
+  const item = { name: 'Players', id, value: ['007'] };
+  for (const value of [[], [1, '1'], Array(101).fill('1'), Number.MAX_SAFE_INTEGER + 1, { variableId: id }])
+    assert.throws(() => parseEventVariables({ variables: [{ ...item, value }] }), { status: 400 });
+  const ref = { type: 'string', variableId: id };
+  const filter = { field: { kind: 'data', path: ['id'] }, operator: 'in', value: ref };
+  const project = { field: { kind: 'metadata', name: 'projectId' }, operator: 'eq', value: { ...ref, type: 'number' } };
+  assert.throws(() => parseEventQueryDefinition({ ...base, filter: project }), /field type/);
+  assert.throws(() => nodeQuery({ ...base, filter }), /literal/);
+  assert.throws(() => compileEventQuery(parseEventQueryDefinition({ ...base, filter })), /Unresolved/);
+  const store = testEventStore(async () => assert.fail('No SQL should run'));
+  await withMemoryAppSettings(async () => {
+    await assert.rejects(store.query({ ...base, filter }), /missing or incompatible/);
+    await eventVariablesRepository.update(() => ({ variables: [item] }), eventVariablesRepository.readSync().revision);
+    for (const patch of [
+      { operator: 'eq' },
+      { value: { ...ref, type: 'number' } },
+      { operator: 'exists' },
+      { operator: 'gt' },
+    ])
+      await assert.rejects(store.query({ ...base, filter: { ...filter, ...patch } }), { status: 400 });
+  });
+});
+
 test('event and Combine ranges compare fractional seconds and offsets without millisecond truncation', () => {
   for (const [from, to, valid] of [
     ['2026-12-01T00:00:00.123456Z', '2026-12-01T00:00:00.123457Z', true],

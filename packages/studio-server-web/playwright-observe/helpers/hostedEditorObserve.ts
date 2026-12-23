@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type Request, type TestInfo } from '@playwright/test';
-import { seedHostedEditorProject } from './hostedEditorStorage';
+import type { EvaluationLibrary } from '@valerypopoff/rivet2-evaluations';
+import { seedHostedEditorProject, type SeedHostedEditorProjectOptions } from './hostedEditorStorage';
 
 type ActiveElementDescriptor = {
   tag: string | null;
@@ -60,7 +61,7 @@ export async function authenticateIfNeeded(page: Page) {
  */
 export async function mockHostedEditorBootstrap(
   page: Pick<Page, 'route'>,
-  options: { workflowEvents?: boolean } = {},
+  options: { workflowEvents?: boolean; evaluationLibrary?: EvaluationLibrary } = {},
 ): Promise<void> {
   // Isolated editor fixtures have no ambient server credentials. Avoid sending
   // optional provider lookups to a local API (or flooding CI's proxy logs).
@@ -95,8 +96,11 @@ export async function mockHostedEditorBootstrap(
     await route.fulfill({
       json: {
         revision: 0,
-        resourceVersions: { suites: {}, datasets: {} },
-        library: {
+        resourceVersions: {
+          suites: Object.fromEntries((options.evaluationLibrary?.data.suites ?? []).map(({ id }) => [id, 'v1'])),
+          datasets: Object.fromEntries((options.evaluationLibrary?.datasets ?? []).map(({ id }) => [id, 'v1'])),
+        },
+        library: options.evaluationLibrary ?? {
           version: 1,
           data: { version: 1, suites: [], baselines: [] },
           datasets: [],
@@ -204,7 +208,12 @@ export async function openNodeTestProject(
   page: Page,
   name: string,
   nodes: unknown[] = [],
-  options: { workflowEvents?: boolean } = {},
+  options: {
+    workflowEvents?: boolean;
+    evaluationLibrary?: EvaluationLibrary;
+    connections?: unknown[];
+    extraGraphs?: SeedHostedEditorProjectOptions['extraGraphs'];
+  } = {},
 ) {
   const projectId = name + '-project';
   const fileName = name + '.rivet-project';
@@ -236,7 +245,8 @@ export async function openNodeTestProject(
     }),
   );
   await seedHostedEditorProject(page, {
-    graph: { nodes },
+    graph: { nodes, connections: options.connections },
+    extraGraphs: options.extraGraphs,
     graphId: name + '-graph',
     loaded: true,
     projectId,

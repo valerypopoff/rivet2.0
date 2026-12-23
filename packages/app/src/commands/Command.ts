@@ -20,6 +20,8 @@ import { isDetachedInspectionProject } from '../utils/projectComparisonDocument.
 import { NodeLibraryRestorationError } from '../domain/nodeLibrary/nodeLibraryHistory.js';
 import { toast } from 'react-toastify';
 
+export class GraphHistoryConflictError extends Error {}
+
 export interface Command<T, U> {
   type: string;
 
@@ -114,7 +116,7 @@ export function useCommand<T, U>(command: Command<T, U>) {
     try {
       appliedData = command.apply(data, undefined, currentState);
     } catch (error) {
-      if (!(error instanceof NodeLibraryRestorationError)) throw error;
+      if (!(error instanceof NodeLibraryRestorationError || error instanceof GraphHistoryConflictError)) throw error;
       toast.error(error.message);
       return undefined;
     }
@@ -180,95 +182,39 @@ export function useClearCurrentGraphHistory() {
   });
 }
 
-export function useUndo() {
-  const setCommandHistoryStacks = useSetAtom(commandHistoryStackStatePerGraph);
-  const setRedoStacks = useSetAtom(redoStackStatePerGraph);
-
-  const readCurrentState = useGraphCommandState();
+function useGraphHistoryStep(direction: 'undo' | 'redo') {
+  const store = useStore();
+  const source = direction === 'undo' ? commandHistoryStackStatePerGraph : redoStackStatePerGraph;
+  const destination = direction === 'undo' ? redoStackStatePerGraph : commandHistoryStackStatePerGraph;
 
   return () => {
-    if (readCurrentState().readOnly) return;
-    const graphId = readCurrentState().graphId;
-    setCommandHistoryStacks((stacks) => {
-      if (!graphId) {
-        return stacks;
-      }
-
+    const current = readGraphCommandState(store);
+    const { graphId } = current;
+    if (current.readOnly || !graphId) return;
+    store.set(source, (stacks) => {
       const stack = stacks[graphId] ?? [];
-
-      const lastCommand = stack.at(-1);
-
-      if (!lastCommand) {
-        return stacks;
-      }
-
+      const entry = stack.at(-1);
+      if (!entry) return stacks;
       try {
-        lastCommand.command.undo(lastCommand.data, lastCommand.appliedData, readCurrentState());
+        const { command, data, appliedData } = entry;
+        if (direction === 'undo') command.undo(data, appliedData, current);
+        else command.apply(data, appliedData, current);
       } catch (error) {
-        if (!(error instanceof NodeLibraryRestorationError)) throw error;
+        if (!(error instanceof NodeLibraryRestorationError || error instanceof GraphHistoryConflictError)) throw error;
         toast.error(error.message);
         return stacks;
       }
-
-      setRedoStacks((redoStacks) => {
-        const redoStack = redoStacks[graphId] ?? [];
-
-        return {
-          ...redoStacks,
-          [graphId]: [...redoStack, lastCommand],
-        };
-      });
-
-      return {
-        ...stacks,
-        [graphId]: stack.slice(0, -1),
-      };
+      store.set(destination, (other) => ({ ...other, [graphId]: [...(other[graphId] ?? []), entry] }));
+      // A multi-graph action may have removed other graphs' history in this same write.
+      return { ...store.get(source), [graphId]: stack.slice(0, -1) };
     });
   };
 }
 
+export function useUndo() {
+  return useGraphHistoryStep('undo');
+}
+
 export function useRedo() {
-  const setCommandHistoryStacks = useSetAtom(commandHistoryStackStatePerGraph);
-  const setRedoStacks = useSetAtom(redoStackStatePerGraph);
-
-  const readCurrentState = useGraphCommandState();
-
-  return () => {
-    if (readCurrentState().readOnly) return;
-    const graphId = readCurrentState().graphId;
-    setRedoStacks((stacks) => {
-      if (!graphId) {
-        return stacks;
-      }
-
-      const stack = stacks[graphId] ?? [];
-
-      const lastCommand = stack.at(-1);
-      if (!lastCommand) {
-        return stacks;
-      }
-
-      try {
-        lastCommand.command.apply(lastCommand.data, lastCommand.appliedData, readCurrentState());
-      } catch (error) {
-        if (!(error instanceof NodeLibraryRestorationError)) throw error;
-        toast.error(error.message);
-        return stacks;
-      }
-
-      setCommandHistoryStacks((commandHistoryStacks) => {
-        const commandHistoryStack = commandHistoryStacks[graphId] ?? [];
-
-        return {
-          ...commandHistoryStacks,
-          [graphId]: [...commandHistoryStack, lastCommand],
-        };
-      });
-
-      return {
-        ...stacks,
-        [graphId]: stack.slice(0, -1),
-      };
-    });
-  };
+  return useGraphHistoryStep('redo');
 }

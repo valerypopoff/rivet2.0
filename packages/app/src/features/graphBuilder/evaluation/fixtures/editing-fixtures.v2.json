@@ -1,0 +1,1689 @@
+{
+  "schemaVersion": 2,
+  "fixtureSetVersion": "editing-v2",
+  "fixtures": [
+    {
+      "id": "edit-threshold",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Raise the selected free shipping threshold from 50 to 75. Preserve the layout.",
+      "scope": {
+        "active": "main",
+        "selection": [
+          "threshold"
+        ],
+        "selectedOnly": true,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-threshold",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "threshold",
+              "data": {
+                "value": 75
+              }
+            }
+          ]
+        },
+        "examples": [
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 40 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 60 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 74 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 75 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 76 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-premium",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Let premium customers qualify for free shipping at any total. Keep the usual 50 minimum for everyone else. A blocked account never qualifies. Keep the audit output unchanged.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-premium",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "rewrite": "premium"
+        },
+        "examples": [
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 0 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 0 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 0 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 0 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 0 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 0 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 0 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 0 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 49 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 49 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 49 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 49 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 49 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 49 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 49 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 49 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 50 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 50 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 50 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 50 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 100 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 },
+              "premium": { "type": "boolean", "value": false },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 100 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": false }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false },
+              "audit": { "type": "number", "value": 100 }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 },
+              "premium": { "type": "boolean", "value": true },
+              "allowed": { "type": "boolean", "value": true }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true },
+              "audit": { "type": "number", "value": 100 }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-guard-http",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Insert an If before sending the submitted body. Only send it when valid is true. Keep the destination, HTTP method and failure handling unchanged.",
+      "scope": {
+        "active": "main",
+        "selection": [
+          "request"
+        ],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-guard-http",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "examples": [
+          {"inputs":{"valid":{"type":"boolean","value":true},"body":{"type":"string","value":"payload"}},"outputs":{"forwarded":{"type":"boolean","value":true}}},
+          {"inputs":{"valid":{"type":"boolean","value":false},"body":{"type":"string","value":"payload"}},"outputs":{"forwarded":{"type":"boolean","value":false}}},
+          {"inputs":{"valid":{"type":"boolean","value":true},"body":{"type":"string","value":""}},"outputs":{"forwarded":{"type":"boolean","value":true}}},
+          {"inputs":{"valid":{"type":"boolean","value":false},"body":{"type":"string","value":""}},"outputs":{"forwarded":{"type":"boolean","value":false}}}
+        ],
+        "changes": {
+          "rewrite": "guard-http"
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-inclusive",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Fix the free shipping comparison so orders of exactly 50 also qualify. Keep the threshold.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-inclusive",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "decision",
+              "data": {
+                "comparisonFunction": ">="
+              }
+            }
+          ]
+        },
+        "examples": [
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 40 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 60 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 49 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 51 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-code",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "In the existing Code node, return the total as twice the amount instead of adding 2. Use a single object return and keep its field port and consumers.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-code",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "rewrite": "code"
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-extract",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Extract the two duplicate eligibility calculations into one local helper. Give it a number input amount and boolean output free. Replace each calculation with a call and keep the original left and right outputs.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": true
+      },
+      "syntheticProjectFixtureId": "edit-extract",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "rewrite": "extract"
+        },
+        "examples": [
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 0 },
+              "b": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": false },
+              "right": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 50 },
+              "b": { "type": "number", "value": 0 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": true },
+              "right": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 49 },
+              "b": { "type": "number", "value": 51 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": false },
+              "right": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 51 },
+              "b": { "type": "number", "value": 49 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": true },
+              "right": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 50 },
+              "b": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": true },
+              "right": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "a": { "type": "number", "value": 49 },
+              "b": { "type": "number", "value": 49 }
+            },
+            "outputs": {
+              "left": { "type": "boolean", "value": false },
+              "right": { "type": "boolean", "value": false }
+            }
+          }
+        ],
+        "entrypoints": {
+          "created": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 40 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 50 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 60 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 49 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 50 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 51 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 100 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-shared",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Raise the free shipping threshold to 75 for every store using this shared helper. Leave all callers unchanged.",
+      "scope": {
+        "active": "helper",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [
+          "main",
+          "checkout"
+        ],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-shared",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "threshold",
+              "data": {
+                "value": 75
+              }
+            }
+          ]
+        },
+        "examples": [
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 40 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 50 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 60 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 74 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 75 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 76 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 100 }
+            },
+            "outputs": {
+              "free": { "type": "boolean", "value": true }
+            }
+          }
+        ],
+        "entrypoints": {
+          "main": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 40 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 50 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 60 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 74 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 75 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 76 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 100 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            }
+          ],
+          "checkout": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 40 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 50 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 60 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 74 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 75 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 76 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 100 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            }
+          ],
+          "private": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 40 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 50 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 60 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 74 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 75 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 76 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 100 }
+              },
+              "outputs": {
+                "free": { "type": "boolean", "value": true }
+              }
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-argument",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Add a string input prefix to the greeting helper with default Hello. Use it before the name with one space. In Main wire the existing Welcome text into prefix. In Checkout explicitly configure Hello on the call even though it matches the default. Other callers should use the default.",
+      "scope": {
+        "active": "helper",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [
+          "main",
+          "checkout"
+        ],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-argument",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "rewrite": "argument"
+        },
+        "examples": [
+          {
+            "inputs": {
+              "name": { "type": "string", "value": "Ada" },
+              "prefix": { "type": "string", "value": "Hi" }
+            },
+            "outputs": {
+              "message": { "type": "string", "value": "Hi Ada" }
+            }
+          },
+          {
+            "inputs": {
+              "name": { "type": "string", "value": "Bob" },
+              "prefix": { "type": "string", "value": "Hi" }
+            },
+            "outputs": {
+              "message": { "type": "string", "value": "Hi Bob" }
+            }
+          },
+          {
+            "inputs": {
+              "name": { "type": "string", "value": "Ada" },
+              "prefix": { "type": "string", "value": "Hello" }
+            },
+            "outputs": {
+              "message": { "type": "string", "value": "Hello Ada" }
+            }
+          },
+          {
+            "inputs": {
+              "name": { "type": "string", "value": "Bob" },
+              "prefix": { "type": "string", "value": "Hello" }
+            },
+            "outputs": {
+              "message": { "type": "string", "value": "Hello Bob" }
+            }
+          }
+        ],
+        "entrypoints": {
+          "main": [
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Ada" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Welcome Ada" }
+              }
+            },
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Bob" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Welcome Bob" }
+              }
+            }
+          ],
+          "checkout": [
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Ada" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Hello Ada" }
+              }
+            },
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Bob" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Hello Bob" }
+              }
+            }
+          ],
+          "private": [
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Ada" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Hello Ada" }
+              }
+            },
+            {
+              "inputs": {
+                "name": { "type": "string", "value": "Bob" }
+              },
+              "outputs": {
+                "message": { "type": "string", "value": "Hello Bob" }
+              }
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-provider",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Switch the existing LLM Chat to Anthropic claude-sonnet-4-20250514. Keep the prompt, tools, output and other settings unchanged.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-provider",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "chat",
+              "data": {
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-20250514"
+              }
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-large",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "In the rule feeding store 34 only, raise the minimum from 50 to 75. Leave all other stores and positions alone.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-large",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "examples": [
+          {"inputs":{"amount-34":{"type":"number","value":74}},"outputs":{"store-34":{"type":"boolean","value":false}}},
+          {"inputs":{"amount-34":{"type":"number","value":75}},"outputs":{"store-34":{"type":"boolean","value":true}}},
+          {"inputs":{"amount-34":{"type":"number","value":76}},"outputs":{"store-34":{"type":"boolean","value":true}}}
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "limit-34",
+              "data": {
+                "value": 75
+              }
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-broken",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Rename the old result node to Archived result. Keep the existing obsolete connection and all other settings unchanged.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-broken",
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "old",
+              "title": "Archived result"
+            }
+          ]
+        },
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [
+            "connection-port-existence"
+          ],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    },
+    {
+      "id": "edit-refine",
+      "cohort": "supported-contextual-authoring",
+      "capability": "editing",
+      "request": "Change the lower limit to 20. Leave the upper limit at 90.",
+      "scope": {
+        "active": "main",
+        "selection": [],
+        "selectedOnly": false,
+        "read": [],
+        "write": [],
+        "create": false
+      },
+      "syntheticProjectFixtureId": "edit-refine",
+      "conversation": [
+        {
+          "action": "refine",
+          "text": "Set the upper limit to 80.",
+          "before": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 19 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 20 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 21 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 89 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 90 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 91 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            }
+          ]
+        },
+        {
+          "action": "refine",
+          "text": "Make the lower bound exclusive.",
+          "before": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 19 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 20 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 21 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 79 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 80 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 81 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            }
+          ]
+        },
+        {
+          "action": "refine",
+          "text": "Make the upper bound exclusive too.",
+          "before": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 19 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 20 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 21 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 79 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 80 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 81 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            }
+          ]
+        },
+        {
+          "action": "refine",
+          "text": "Increase the lower limit to 25.",
+          "before": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 19 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 20 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 21 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 79 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 80 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 81 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            }
+          ]
+        },
+        {
+          "action": "refine",
+          "text": "Finally reduce the upper limit to 75. Keep both exclusive.",
+          "before": [
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 24 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 25 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": false },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 26 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 79 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": true }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 80 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            },
+            {
+              "inputs": {
+                "amount": { "type": "number", "value": 81 }
+              },
+              "outputs": {
+                "low": { "type": "boolean", "value": true },
+                "high": { "type": "boolean", "value": false }
+              }
+            }
+          ]
+        }
+      ],
+      "expectation": {
+        "acceptableOutcomes": [
+          "success"
+        ],
+        "changes": {
+          "updates": [
+            {
+              "nodeId": "low-limit",
+              "data": {
+                "value": 25
+              }
+            },
+            {
+              "nodeId": "high-limit",
+              "data": {
+                "value": 75
+              }
+            },
+            {
+              "nodeId": "low-test",
+              "data": {
+                "comparisonFunction": ">"
+              }
+            },
+            {
+              "nodeId": "high-test",
+              "data": {
+                "comparisonFunction": "<"
+              }
+            }
+          ]
+        },
+        "examples": [
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 24 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": false },
+              "high": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 25 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": false },
+              "high": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 26 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": true },
+              "high": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 74 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": true },
+              "high": { "type": "boolean", "value": true }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 75 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": true },
+              "high": { "type": "boolean", "value": false }
+            }
+          },
+          {
+            "inputs": {
+              "amount": { "type": "number", "value": 76 }
+            },
+            "outputs": {
+              "low": { "type": "boolean", "value": true },
+              "high": { "type": "boolean", "value": false }
+            }
+          }
+        ],
+        "nodes": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "connections": {
+          "rules": [],
+          "exactTotal": null
+        },
+        "diagnostics": {
+          "requiredCodes": [],
+          "forbiddenCodes": []
+        },
+        "gates": {
+          "cancellationRollback": false,
+          "conflictProtection": false,
+          "redaction": false
+        }
+      },
+      "syntheticCanaries": []
+    }
+  ]
+}

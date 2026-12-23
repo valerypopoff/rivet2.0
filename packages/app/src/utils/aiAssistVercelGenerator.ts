@@ -10,25 +10,25 @@ import {
   type InternalProcessContext,
   NodeImpl,
   nodeDefinition,
-  type NodeConnection,
   type NodeDefinition,
-  type NodeDefinitionContext,
   type NodeId,
-  type NodeInputDefinition,
-  type NodeOutputDefinition,
   type Outputs,
   type PortId,
-  type Project,
-  type ProjectId,
   resolveChatV2Credential,
   runChatV2Pipeline,
 } from '@valerypopoff/rivet2-core';
 import type { ResolvedAiAssistModelSettings } from './aiAssistModelSettings.js';
+import {
+  AI_ASSIST_GENERATOR_CHAT_NODE_TYPE,
+  type AiAssistGeneratorChatBranch,
+  generatorChatInputs,
+  generatorChatOutputs,
+  RESPONSE_PORT_ID,
+  FUNCTION_CALLS_PORT_ID,
+  ALL_MESSAGES_PORT_ID,
+} from './aiAssistGeneratorPorts.js';
 
-const AI_ASSIST_GENERATOR_CHAT_NODE_TYPE = 'aiAssistGeneratorChatV2';
 const TAGGED_GENERATOR_RESPONSE_TAGS = ['answer', 'Instructions'] as const;
-
-type AiAssistGeneratorChatBranch = 'openaiCompatible' | 'anthropic';
 
 type AiAssistGeneratorChatNodeData = Record<string, unknown> & {
   aiAssistGeneratorChatBranch: AiAssistGeneratorChatBranch;
@@ -45,10 +45,6 @@ function createFallbackNodeId(): NodeId {
 function createPortId(id: string): PortId {
   return id as PortId;
 }
-
-const RESPONSE_PORT_ID = createPortId('response');
-const FUNCTION_CALLS_PORT_ID = createPortId('function-calls');
-const ALL_MESSAGES_PORT_ID = createPortId('all-messages');
 
 function getDataNumber(data: Record<string, unknown>, key: string): number | undefined {
   const value = data[key];
@@ -133,7 +129,7 @@ function getGeneratorProviderOptions(
     : undefined;
 }
 
-export function constrainAiAssistGeneratorToolCallsToOneForLegacyLoop(outputs: Outputs): void {
+export function keepFirstCodeGeneratorToolCall(outputs: Outputs): void {
   const functionCallsOutput = outputs[FUNCTION_CALLS_PORT_ID];
   if (functionCallsOutput?.type !== 'object[]' || functionCallsOutput.value.length <= 1) {
     return;
@@ -165,38 +161,6 @@ export function constrainAiAssistGeneratorToolCallsToOneForLegacyLoop(outputs: O
     }),
   };
 }
-
-const inputDefinitions: NodeInputDefinition[] = [
-  { id: createPortId('systemPrompt'), title: 'System Prompt', dataType: 'string', required: false, coerced: true },
-  { id: createPortId('system'), title: 'System Prompt', dataType: 'string', required: false, coerced: true },
-  { id: createPortId('model'), title: 'Model', dataType: 'string', required: false },
-  { id: createPortId('maxTokens'), title: 'Max Tokens', dataType: 'number', required: false },
-  { id: createPortId('stop'), title: 'Stop', dataType: 'string', required: false },
-  {
-    id: createPortId('prompt'),
-    title: 'Prompt',
-    dataType: ['chat-message', 'chat-message[]'],
-    coerced: true,
-  },
-  {
-    id: createPortId('functions'),
-    title: 'Functions',
-    dataType: ['gpt-function', 'gpt-function[]'],
-    coerced: false,
-  },
-  {
-    id: createPortId('tools'),
-    title: 'Tools',
-    dataType: ['gpt-function', 'gpt-function[]'],
-    coerced: false,
-  },
-];
-
-const outputDefinitions: NodeOutputDefinition[] = [
-  { id: RESPONSE_PORT_ID, title: 'Response', dataType: 'string' },
-  { id: createPortId('function-calls'), title: 'Function Calls', dataType: 'object[]' },
-  { id: createPortId('all-messages'), title: 'All Messages', dataType: 'chat-message[]' },
-];
 
 function getMessagePartText(part: ChatMessageMessagePart): string {
   if (typeof part === 'string') {
@@ -282,24 +246,12 @@ export function createAiAssistVercelGeneratorChatNodeDefinition(
       };
     }
 
-    getInputDefinitions(
-      _connections: NodeConnection[],
-      _nodes: Record<NodeId, ChartNode>,
-      _project: Project,
-      _referencedProjects: Record<ProjectId, Project>,
-      _definitionContext?: NodeDefinitionContext,
-    ): NodeInputDefinition[] {
-      return inputDefinitions;
+    getInputDefinitions() {
+      return generatorChatInputs();
     }
 
-    getOutputDefinitions(
-      _connections: NodeConnection[],
-      _nodes: Record<NodeId, ChartNode>,
-      _project: Project,
-      _referencedProjects: Record<ProjectId, Project>,
-      _definitionContext?: NodeDefinitionContext,
-    ): NodeOutputDefinition[] {
-      return outputDefinitions;
+    getOutputDefinitions() {
+      return generatorChatOutputs();
     }
 
     async process(inputs: Inputs, context: InternalProcessContext): Promise<Outputs> {
@@ -327,7 +279,7 @@ export function createAiAssistVercelGeneratorChatNodeDefinition(
         emitPartialOutputs: false,
         context,
       });
-      constrainAiAssistGeneratorToolCallsToOneForLegacyLoop(result.commonOutputs);
+      keepFirstCodeGeneratorToolCall(result.commonOutputs);
       const response = result.commonOutputs[RESPONSE_PORT_ID];
 
       if (response?.type === 'string') {

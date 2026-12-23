@@ -1,5 +1,5 @@
 import { nanoid } from 'nanoid/non-secure';
-import { parse, type FunctionDeclaration, type Node, type ReturnStatement } from 'acorn';
+import { parse, type Node, type ReturnStatement } from 'acorn';
 import { buildJsValueInterpolatedSource, getJsValueInterpolationRuntimeContext } from './jsValueInterpolation.js';
 
 export type CodeOutputAnalysis = { readonly valid: true; readonly keys: readonly string[] } | { readonly valid: false };
@@ -128,8 +128,12 @@ function analyzeCodeOutputSyntax(code: string): CodeOutputSyntaxAnalysis {
       }
     };
 
-    // Enter only the wrapper body; nested functions remain traversal boundaries.
-    visit((tree.body[0] as FunctionDeclaration).body);
+    // Authored code must fit entirely inside the generated function body.
+    const wrapper = tree.body[0];
+    if (tree.body.length !== 1 || wrapper?.type !== 'FunctionDeclaration') {
+      throw new SyntaxError('Expected a single Code node body.');
+    }
+    visit(wrapper.body);
     result = Object.freeze({
       valid: true,
       keys: Object.freeze([...keys]),

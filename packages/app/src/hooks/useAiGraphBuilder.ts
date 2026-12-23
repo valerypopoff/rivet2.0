@@ -1,66 +1,60 @@
-import { newId } from '@valerypopoff/rivet2-core';
-import { useAtomValue, useStore } from 'jotai';
+import { newId, type RuntimeSettings } from '@valerypopoff/rivet2-core';
+import { useStore } from 'jotai';
 import { cloneDeep } from 'lodash-es';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { toast } from 'react-toastify';
-import type { GraphBuilderAuthoringProject, GraphDraftDelta } from '../domain/graphBuilder/index.js';
-import { createGraphBuilderAuthoringCatalog } from '../features/graphBuilder/authoringCatalog.js';
 import {
-  captureGraphBuilderEditorContext,
+  createGraphBuilderSessionCapture,
+  type GraphBuilderEditorContext,
   prepareGraphBuilderCommit,
-  publishGraphBuilderHistorySnapshotState,
   tryCommitGraphBuilderDraftState,
-  type GraphBuilderCommitOutcome,
 } from '../features/graphBuilder/editorGateway.js';
-import { graphBuilderBaseIdentityMatches, type GraphBuilderBaseIdentity } from '../features/graphBuilder/identity.js';
-import { runLegacyGraphBuilderDraft } from '../features/graphBuilder/legacyDraftRunner.js';
-import { createBundledLegacyGraphBuilderAgentExecutor } from '../features/graphBuilder/legacyGraphCreatorAgentExecutor.js';
-import { revalidateLegacyGraphBuilderStartup } from '../features/graphBuilder/legacySessionStartup.js';
-import type { GraphBuilderPreview, GraphBuilderSessionViewState } from '../features/graphBuilder/sessionController.js';
-import { waitForGraphBuilderStartupTask } from '../features/graphBuilder/startupTask.js';
+import { captureEvaluationCases, type GraphBuilderCase } from '../features/graphBuilder/evaluationCases.js';
+import type { GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
+import { graphBuilderBaseIdentityMatches, toPortableBaseIdentity } from '../features/graphBuilder/identity.js';
+import {
+  createGraphBuilderSessionRuntime,
+  type GraphBuilderSessionRuntime,
+} from '../features/graphBuilder/sessionRuntime.js';
+import { createGraphBuilderPolicyRunner } from '../features/graphBuilder/policyRunner.js';
+import {
+  isGraphBuilderTerminalViewState,
+  type GraphBuilderMessage,
+  type GraphBuilderSessionController,
+  type GraphBuilderSessionViewState,
+} from '../features/graphBuilder/sessionController.js';
+import { waitForGraphBuilderTask } from '../features/graphBuilder/sessionTask.js';
 import { useEnvironmentProvider } from '../providers/ProvidersContext.js';
+import { frozenNodeOutputsState } from '../state/dataFlow.js';
+import { evaluationLibraryLoadState, evaluationLibraryState } from '../state/evaluations.js';
+import { selectedNodesState } from '../state/graphBuilder.js';
 import { activeGraphBuilderSessionOwnerState } from '../state/graphBuilderAi.js';
 import { settingsState } from '../state/settings.js';
-import { handleError } from '../utils/errorHandling.js';
-import type { ResolvedAiAssistModelSettings } from '../utils/aiAssistModelSettings.js';
 import { fillMissingSettingsFromEnvironmentVariables } from '../utils/tauri.js';
-import { formatLegacyGraphBuilderAccounting, LegacyGraphBuilderAccounting } from './legacyGraphBuilderLogging.js';
-import { useCenterViewOnGraph } from './useCenterViewOnGraph.js';
-import { useDependsOnPlugins } from './useDependsOnPlugins.js';
 
-type PendingLegacyDraft = {
-  base: GraphBuilderBaseIdentity;
-  draft: GraphBuilderAuthoringProject;
-  draftRevision: number;
-  preview: GraphBuilderPreview;
-  sessionId: string;
-};
-
-type ActiveLegacySession = {
-  abortController?: AbortController;
-  sessionId: string;
-};
-
-type LegacyGraphBuilderSession = {
+type GraphBuilderSession = {
+  conversation?: GraphBuilderMessage[];
+  trace?: ReturnType<GraphBuilderSessionController['getTrace']> &
+    Pick<GraphBuilderEditorContext['assistModel'], 'model' | 'provider' | 'reasoning'>;
+  getReviewGraph?: GraphBuilderSessionRuntime['getReviewGraph'];
   capturedModelDisplayName?: string;
   sessionId?: string;
   state?: GraphBuilderSessionViewState;
 };
 
 /**
- * Temporary rollback adapter for the legacy Graph Creator policy. The policy
- * now runs entirely against the same private-draft/atomic-commit boundary as
- * Plan B; only its model orchestration remains legacy.
+ * React ownership adapter for the host-owned Graph Builder session. It deliberately
+ * keeps the controller, credential-bearing runtime settings, and private draft
+ * out of Jotai and out of the authoritative editor graph until Apply.
  */
-export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback: string) => void }) {
+export function useAiGraphBuilder() {
   const store = useStore();
-  const settings = useAtomValue(settingsState);
-  const plugins = useDependsOnPlugins();
   const environmentProvider = useEnvironmentProvider();
-  const centerView = useCenterViewOnGraph();
-  const [session, setSession] = useState<LegacyGraphBuilderSession>({});
-  const activeRef = useRef<ActiveLegacySession>();
-  const pendingRef = useRef<PendingLegacyDraft>();
+  const [session, setSession] = useState<GraphBuilderSession>({});
+  const [selectedCases, setSelectedCases] = useState<GraphBuilderCase[]>([]);
+  const controllerRef = useRef<GraphBuilderSessionController>();
+  const startupAbortRef = useRef<AbortController>();
+  const unsubscribeRef = useRef<() => void>();
+  const sessionIdRef = useRef<string>();
   const mountedRef = useRef(true);
 
   const releaseOwnership = useCallback(
@@ -73,36 +67,46 @@ export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback:
     [store],
   );
 
+  const disposeController = useCallback(() => {
+    const controller = controllerRef.current;
+    const startupAbort = startupAbortRef.current;
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = undefined;
+    controllerRef.current = undefined;
+    startupAbortRef.current = undefined;
+    startupAbort?.abort('Graph Builder session disposed');
+    void controller?.discard();
+    const sessionId = controller?.sessionId ?? sessionIdRef.current;
+    if (sessionId) {
+      releaseOwnership(sessionId);
+    }
+  }, [releaseOwnership]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      const active = activeRef.current;
-      active?.abortController?.abort('Legacy Graph Builder disposed');
-      if (active) {
-        releaseOwnership(active.sessionId);
-      }
-      activeRef.current = undefined;
-      pendingRef.current = undefined;
+      disposeController();
     };
-  }, [releaseOwnership]);
+  }, [disposeController]);
 
   const start = useCallback(
-    async (request: string, requestedModel: ResolvedAiAssistModelSettings): Promise<void> => {
-      if (activeRef.current || !request.trim()) {
+    async (request: string, editScope: GraphBuilderEditScope): Promise<void> => {
+      if (controllerRef.current || startupAbortRef.current || !request.trim()) {
         return;
       }
 
-      let initialContext: ReturnType<typeof captureGraphBuilderEditorContext>;
+      const selectedNodeIds = [...store.get(selectedNodesState)];
+      const captureContext = createGraphBuilderSessionCapture(store);
+      let initialContext: GraphBuilderEditorContext;
       try {
-        initialContext = captureGraphBuilderEditorContext(store);
+        initialContext = captureContext();
       } catch {
-        const sessionId = newId();
+        const failedSessionId = newId();
         setSession({
-          capturedModelDisplayName: requestedModel.displayName,
-          sessionId,
-          state: failedState(
-            sessionId,
+          sessionId: failedSessionId,
+          state: failedSessionState(
+            failedSessionId,
             'editor-context-capture-failed',
             'Rivet could not safely capture the current project for Graph Builder.',
           ),
@@ -110,27 +114,48 @@ export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback:
         return;
       }
       if (!initialContext.eligibility.eligible) {
-        const sessionId = newId();
         setSession({
           capturedModelDisplayName: initialContext.assistModel.displayName,
-          sessionId,
-          state: failedState(sessionId, 'ineligible', initialContext.eligibility.reason),
+          state: failedSessionState(newId(), 'ineligible', initialContext.eligibility.reason),
         });
         return;
       }
       if (initialContext.assistModel.missingConfiguration) {
-        const sessionId = newId();
         setSession({
           capturedModelDisplayName: initialContext.assistModel.displayName,
-          sessionId,
-          state: failedState(sessionId, 'invalid-model-configuration', initialContext.assistModel.missingConfiguration),
+          state: failedSessionState(
+            newId(),
+            'invalid-model-configuration',
+            initialContext.assistModel.missingConfiguration,
+          ),
+        });
+        return;
+      }
+
+      const examples =
+        selectedCases.length && !store.get(evaluationLibraryLoadState)
+          ? captureEvaluationCases(
+              initialContext.snapshot.authoringProject,
+              initialContext.base.activeGraphId,
+              store.get(evaluationLibraryState),
+              selectedCases,
+            )
+          : undefined;
+      if (selectedCases.length && !examples) {
+        setSession({
+          state: failedSessionState(
+            newId(),
+            'invalid-cases',
+            'The selected cases changed or are unavailable. Start over and reselect them in Checks.',
+          ),
         });
         return;
       }
 
       const sessionId = newId();
-      const abortController = new AbortController();
-      activeRef.current = { abortController, sessionId };
+      sessionIdRef.current = sessionId;
+      const startupAbort = new AbortController();
+      startupAbortRef.current = startupAbort;
       store.set(activeGraphBuilderSessionOwnerState, {
         projectId: initialContext.base.projectId,
         sessionId,
@@ -142,433 +167,241 @@ export function useLegacyAiGraphBuilder({ onFeedback }: { onFeedback: (feedback:
           status: 'gathering-context',
           sessionId,
           policyAttempts: 0,
-          progress: 'Preparing the private legacy Graph Builder draft…',
+          progress: 'Preparing the private Graph Builder session…',
         },
       });
 
-      let retainDraft = false;
-      let workingToastId: ReturnType<typeof toast.info> | undefined;
-      const accounting = new LegacyGraphBuilderAccounting();
-      const isCurrent = () => activeRef.current?.sessionId === sessionId;
-      const logWithTime = (message: string) => {
-        if (isCurrent()) {
-          onFeedback(`[${new Date().toLocaleTimeString()}] ${message}`);
-        }
-      };
-
       try {
-        const context = captureGraphBuilderEditorContext(store, sessionId);
+        const runtimeSettingsResult = await waitForGraphBuilderTask(
+          fillMissingSettingsFromEnvironmentVariables(store.get(settingsState), [], {
+            environmentProvider,
+          }),
+          startupAbort.signal,
+        );
+        if (startupAbort.signal.aborted || !mountedRef.current) {
+          releaseOwnership(sessionId);
+          return;
+        }
+
+        const runtimeSettings = Object.freeze(cloneDeep(runtimeSettingsResult)) as Readonly<RuntimeSettings>;
+        const currentOwner = store.get(activeGraphBuilderSessionOwnerState);
+        if (currentOwner?.sessionId !== sessionId || currentOwner.projectId !== initialContext.base.projectId) {
+          setSession({
+            capturedModelDisplayName: initialContext.assistModel.displayName,
+            sessionId,
+            state: conflictedSessionState(sessionId, initialContext.base, initialContext.base.projectFingerprint),
+          });
+          return;
+        }
+
+        const context = captureContext(sessionId);
         if (!context.eligibility.eligible || !graphBuilderBaseIdentityMatches(initialContext.base, context.base)) {
           setSession({
             capturedModelDisplayName: initialContext.assistModel.displayName,
             sessionId,
-            state: conflictedState(sessionId, initialContext.base, context.base.projectFingerprint),
+            state: conflictedSessionState(sessionId, initialContext.base, context.base.projectFingerprint),
           });
+          releaseOwnership(sessionId);
           return;
         }
 
-        workingToastId = toast.info('Working…');
-        logWithTime(`Starting AI graph builder with ${context.assistModel.displayName}.`);
-        logWithTime(`Request received (${request.length} chars).`);
-        setSession({
-          capturedModelDisplayName: context.assistModel.displayName,
+        const policyRunner = createGraphBuilderPolicyRunner();
+        const { controller, getReviewGraph } = createGraphBuilderSessionRuntime({
           sessionId,
-          state: {
-            status: 'editing',
-            sessionId,
-            policyAttempts: 0,
-            progress: 'The legacy policy is preparing a private graph draft…',
-          },
-        });
-
-        const runtimeSettingsResult = await waitForGraphBuilderStartupTask(
-          fillMissingSettingsFromEnvironmentVariables(settings, plugins, {
-            environmentProvider,
-          }),
-          abortController.signal,
-        );
-        if (runtimeSettingsResult.status === 'aborted') {
-          return;
-        }
-        const runtimeSettings = runtimeSettingsResult.value;
-        const startupRevalidation = revalidateLegacyGraphBuilderStartup({
-          abortSignal: abortController.signal,
+          request: request.trim(),
           base: context.base,
-          captureContext: () => captureGraphBuilderEditorContext(store, sessionId),
-          isCurrent: isCurrent(),
-          isMounted: mountedRef.current,
-        });
-        if (startupRevalidation.status === 'abandoned') {
-          return;
-        }
-        if (startupRevalidation.status === 'conflicted') {
-          setSession({
-            capturedModelDisplayName: context.assistModel.displayName,
-            sessionId,
-            state: conflictedState(sessionId, context.base, startupRevalidation.currentFingerprint),
-          });
-          return;
-        }
-
-        const executeAgent = createBundledLegacyGraphBuilderAgentExecutor({
-          assistModel: context.assistModel,
-          runtimeSettings,
-          onChatV2CallFinished: (event) => {
-            accounting.record(event);
-          },
-        });
-
-        const result = await runLegacyGraphBuilderDraft({
-          abortSignal: abortController.signal,
-          activeGraphId: context.base.activeGraphId,
-          baseProject: context.snapshot.authoringProject,
-          catalog: createGraphBuilderAuthoringCatalog({
-            registry: context.registry,
-            project: context.snapshot.authoringProject,
-            referencedProjects: context.referencedProjects,
-            authoringPreferences: {
-              applyDefaultNodeColors: context.authoringPreferences.applyDefaultNodeColors,
-            },
-          }),
-          executeAgent,
-          onFeedback: logWithTime,
-          onProgress: (progress) => {
-            if (!isCurrent() || !mountedRef.current) {
-              return;
-            }
-            if (progress.type === 'draft-changed') {
-              setSession({
-                capturedModelDisplayName: context.assistModel.displayName,
-                sessionId,
-                state: {
-                  status: 'editing',
-                  sessionId,
-                  policyAttempts: 0,
-                  progress: draftProgressMessage(progress.delta, progress.draftRevision),
-                },
-              });
-            } else if (progress.type === 'model-update') {
-              setSession({
-                capturedModelDisplayName: context.assistModel.displayName,
-                sessionId,
-                state: {
-                  status: 'editing',
-                  sessionId,
-                  policyAttempts: 0,
-                  progress: progress.message,
-                },
-              });
-            }
-          },
+          editScope,
+          examples,
+          compareOriginal: true,
+          isFrozen: (graphId, nodeId) => !!store.get(frozenNodeOutputsState)[graphId]?.[nodeId],
+          selectedNodeIds,
+          authoringProject: context.snapshot.authoringProject,
           referencedProjects: context.referencedProjects,
           registry: context.registry,
-          request: request.trim(),
-        });
-
-        if (!isCurrent() || !mountedRef.current) {
-          return;
-        }
-        if (result.status === 'canceled') {
-          setSession({
-            capturedModelDisplayName: context.assistModel.displayName,
-            sessionId,
-            state: canceledState(sessionId),
-          });
-          return;
-        }
-
-        const live = captureGraphBuilderEditorContext(store, sessionId);
-        if (!live.eligibility.eligible || !graphBuilderBaseIdentityMatches(context.base, live.base)) {
-          setSession({
-            capturedModelDisplayName: context.assistModel.displayName,
-            sessionId,
-            state:
-              result.status === 'ready-for-preview'
-                ? {
-                    ...conflictedState(sessionId, context.base, live.base.projectFingerprint),
-                    retainedPreview: result.preview,
-                  }
-                : conflictedState(sessionId, context.base, live.base.projectFingerprint),
-          });
-          return;
-        }
-
-        if (result.status === 'no-change') {
-          setSession({
-            capturedModelDisplayName: context.assistModel.displayName,
-            sessionId,
-            state: {
-              status: 'no-change',
-              sessionId,
-              result: {
-                status: 'no-change',
-                base: publicBase(context.base),
-                summary: result.summary,
-              },
-            },
-          });
-          return;
-        }
-
-        pendingRef.current = {
-          base: context.base,
-          draft: result.draft,
-          draftRevision: result.draftRevision,
-          preview: result.preview,
-          sessionId,
-        };
-        retainDraft = true;
-        activeRef.current = { sessionId };
-        setSession({
-          capturedModelDisplayName: context.assistModel.displayName,
-          sessionId,
-          state: {
-            status: 'ready-for-preview',
-            sessionId,
-            preview: result.preview,
+          projectDataManifest: context.snapshot.projectDataManifest,
+          authoringPreferences: {
+            applyDefaultNodeColors: context.authoringPreferences.applyDefaultNodeColors,
+          },
+          mutableBoundaryGraphIds: context.snapshot.transientGraph ? [context.base.activeGraphId] : [],
+          executePolicy: (turn, abortSignal, reportActivity, onDispatch) =>
+            policyRunner.execute(turn, {
+              assistModel: context.assistModel,
+              runtimeSettings,
+              abortSignal,
+              onActivity: reportActivity,
+              onDispatch,
+            }),
+          verifyIdentity: () => {
+            const live = captureContext(sessionId);
+            return {
+              matches: live.eligibility.eligible && graphBuilderBaseIdentityMatches(context.base, live.base),
+              currentFingerprint: live.base.projectFingerprint,
+            };
+          },
+          commit: ({ draft, draftRevision, summary }) => {
+            const prepared = prepareGraphBuilderCommit({
+              base: context.base,
+              commitId: `${sessionId}:commit`,
+              ownerSessionId: sessionId,
+              draft,
+              draftRevision,
+              summary,
+            });
+            return store.set(tryCommitGraphBuilderDraftState, {
+              prepared,
+            });
           },
         });
-        logWithTime('Private draft is ready for preview. The editor graph is unchanged until Apply.');
-      } catch (error) {
-        if (!isCurrent() || !mountedRef.current) {
+
+        if (startupAbortRef.current !== startupAbort || startupAbort.signal.aborted) {
+          releaseOwnership(sessionId);
           return;
         }
-        if (abortController.signal.aborted) {
+        startupAbortRef.current = undefined;
+        controllerRef.current = controller;
+        unsubscribeRef.current = controller.subscribe((nextState) => {
+          if (!mountedRef.current || controllerRef.current?.sessionId !== nextState.sessionId) {
+            return;
+          }
           setSession({
-            capturedModelDisplayName: initialContext.assistModel.displayName,
+            capturedModelDisplayName: context.assistModel.displayName,
             sessionId,
-            state: canceledState(sessionId),
-          });
-        } else {
-          logWithTime('FAILED Graph Builder request failed. See the error notification for details.');
-          handleError(error, 'AI graph builder failed', {
-            metadata: {
-              model: initialContext.assistModel.displayName,
-              promptLength: request.length,
+            state: nextState,
+            conversation: controller.getConversation(),
+            trace: {
+              ...controller.getTrace(),
+              provider: context.assistModel.provider,
+              model: context.assistModel.model,
+              reasoning: context.assistModel.reasoning,
             },
+            ...('preview' in nextState || ('retainedPreview' in nextState && nextState.retainedPreview)
+              ? { getReviewGraph }
+              : {}),
           });
+          if (isGraphBuilderTerminalViewState(nextState)) {
+            releaseOwnership(sessionId);
+          }
+        });
+        await controller.start();
+      } catch {
+        if (!startupAbort.signal.aborted && mountedRef.current) {
           setSession({
             capturedModelDisplayName: initialContext.assistModel.displayName,
             sessionId,
-            state: failedState(
+            state: failedSessionState(
               sessionId,
-              'legacy-policy-failed',
-              'The legacy Graph Builder could not prepare a safe draft.',
+              'session-start-failed',
+              'Rivet could not start a safe Graph Builder session.',
             ),
           });
         }
+        releaseOwnership(sessionId);
       } finally {
-        logWithTime(`ACCOUNTING ${formatLegacyGraphBuilderAccounting(accounting.snapshot())}`);
-        if (workingToastId != null) {
-          toast.dismiss(workingToastId);
-        }
-        if (!retainDraft && activeRef.current?.sessionId === sessionId) {
-          activeRef.current = undefined;
-          pendingRef.current = undefined;
-          releaseOwnership(sessionId);
+        if (startupAbortRef.current === startupAbort) {
+          startupAbortRef.current = undefined;
         }
       }
     },
-    [environmentProvider, onFeedback, plugins, releaseOwnership, settings, store],
+    [environmentProvider, releaseOwnership, selectedCases, store],
   );
 
-  const apply = useCallback(async () => {
-    const pending = pendingRef.current;
-    if (!pending || session.state?.status !== 'ready-for-preview') {
-      return;
+  const resume = useCallback(async (answer: string) => {
+    const controller = controllerRef.current;
+    const state = controller?.getState();
+    if (controller && state?.status === 'awaiting-user') {
+      await controller.resume(state.resumeToken, answer);
     }
-    setSession((current) => ({
-      ...current,
-      state: {
-        status: 'committing',
-        sessionId: pending.sessionId,
-        preview: pending.preview,
-      },
-    }));
+  }, []);
 
-    let outcome: GraphBuilderCommitOutcome;
-    try {
-      const prepared = prepareGraphBuilderCommit({
-        base: pending.base,
-        commitId: `${pending.sessionId}:commit`,
-        draft: pending.draft,
-        draftRevision: pending.draftRevision,
-        ownerSessionId: pending.sessionId,
-        summary: pending.preview.summary,
-      });
-      outcome = store.set(tryCommitGraphBuilderDraftState, {
-        prepared,
-        publishHistorySnapshot: (activeGraphId, snapshot) =>
-          store.set(publishGraphBuilderHistorySnapshotState, {
-            activeGraphId,
-            snapshot,
-          }),
-      });
-    } catch {
-      outcome = {
-        status: 'protocol-error',
-        commitId: `${pending.sessionId}:commit`,
-        reason: 'The prepared legacy draft could not be committed safely.',
-      };
-    }
+  const previewId = session.state?.status === 'ready-for-preview' ? session.state.preview.previewId : undefined;
+  const refine = useCallback(
+    async (request: string) => {
+      if (previewId) await controllerRef.current?.refine(request, previewId);
+    },
+    [previewId],
+  );
 
-    pendingRef.current = undefined;
-    activeRef.current = undefined;
-    releaseOwnership(pending.sessionId);
-    if (outcome.status === 'committed') {
-      const committedGraph = pending.draft.graphs[pending.base.activeGraphId];
-      if (committedGraph) {
-        centerView(cloneDeep(committedGraph));
-      }
-      setSession((current) => ({
-        ...current,
-        state: {
-          status: 'committed',
-          sessionId: pending.sessionId,
-          result: {
-            status: 'committed',
-            base: publicBase(pending.base),
-            draftRevision: pending.draftRevision,
-            summary: pending.preview.summary,
-          },
-        },
-      }));
-      return;
-    }
-    if (outcome.status === 'conflicted') {
-      setSession((current) => ({
-        ...current,
-        state: {
-          ...conflictedState(pending.sessionId, pending.base, outcome.currentFingerprint),
-          retainedPreview: pending.preview,
-        },
-      }));
-      return;
-    }
-    setSession((current) => ({
-      ...current,
-      state: {
-        ...failedState(
-          pending.sessionId,
-          outcome.status === 'ineligible' ? 'commit-ineligible' : 'commit-protocol-error',
-          outcome.reason,
-        ),
-        retainedPreview: pending.preview,
-      },
-    }));
-  }, [centerView, releaseOwnership, session.state?.status, store]);
+  const undoLastEdit = useCallback(async () => {
+    if (previewId) await controllerRef.current?.undoLastEdit(previewId);
+  }, [previewId]);
+
+  const apply = useCallback(
+    async (approval?: { acceptUnverifiedRevision: number }) => {
+      if (previewId) await controllerRef.current?.apply({ previewId, ...approval });
+    },
+    [previewId],
+  );
+
+  const discard = useCallback(async () => {
+    await controllerRef.current?.discard();
+  }, []);
 
   const cancel = useCallback(async () => {
-    const active = activeRef.current;
-    if (!active) {
-      return;
-    }
-    active.abortController?.abort('Legacy Graph Builder canceled');
-    pendingRef.current = undefined;
-    activeRef.current = undefined;
-    releaseOwnership(active.sessionId);
+    // The controller releases ownership on terminal states only. Canceling a
+    // refinement can return to an applicable preview in the same session.
+    if (controllerRef.current) return controllerRef.current.cancel();
+    const startupAbort = startupAbortRef.current;
+    const sessionId = sessionIdRef.current;
+    if (!startupAbort || !sessionId) return;
+    startupAbort.abort('Graph Builder canceled');
+    releaseOwnership(sessionId);
     if (mountedRef.current) {
       setSession((current) => ({
         ...current,
-        state: canceledState(active.sessionId),
+        state: { status: 'canceled', sessionId, result: { status: 'canceled' } },
       }));
     }
   }, [releaseOwnership]);
 
-  const discard = useCallback(async () => {
-    const active = activeRef.current;
-    if (!active) {
+  const reset = useCallback(async () => {
+    const state = controllerRef.current?.getState();
+    if (state?.status === 'committing') {
       return;
     }
-    active.abortController?.abort('Legacy Graph Builder draft discarded');
-    pendingRef.current = undefined;
-    activeRef.current = undefined;
-    releaseOwnership(active.sessionId);
-    setSession((current) => ({
-      ...current,
-      state: {
-        status: 'discarded',
-        sessionId: active.sessionId,
-        result: {
-          status: 'discarded',
-          summary: 'The private legacy draft was discarded without changing the project.',
-        },
-      },
-    }));
-  }, [releaseOwnership]);
-
-  const reset = useCallback(async () => {
-    const active = activeRef.current;
-    active?.abortController?.abort('Legacy Graph Builder session reset');
-    if (active) {
-      releaseOwnership(active.sessionId);
-    }
-    activeRef.current = undefined;
-    pendingRef.current = undefined;
+    disposeController();
+    sessionIdRef.current = undefined;
+    setSelectedCases([]);
     setSession({});
-  }, [releaseOwnership]);
+  }, [disposeController]);
 
   return {
     ...session,
+    selectedCases,
+    setSelectedCases,
     apply,
     cancel,
     discard,
     reset,
+    refine,
+    undoLastEdit,
+    resume,
     start,
   };
 }
 
-function draftProgressMessage(delta: GraphDraftDelta, draftRevision: number): string {
-  const changeCount =
-    (delta.addedNodeCount ?? delta.addedNodes.length) +
-    (delta.updatedNodeCount ?? delta.updatedNodes.length) +
-    (delta.removedNodeCount ?? delta.removedNodes.length) +
-    (delta.addedConnectionCount ?? delta.addedConnections.length) +
-    (delta.removedConnectionCount ?? delta.removedConnections.length);
-  return `Prepared private draft revision ${draftRevision} (${changeCount} change${changeCount === 1 ? '' : 's'}).`;
-}
-
-function publicBase(base: GraphBuilderBaseIdentity) {
+function failedSessionState(sessionId: string, code: string, userMessage: string): GraphBuilderSessionViewState {
   return {
-    projectId: base.projectId,
-    activeGraphId: base.activeGraphId,
-    editorRevision: base.editorRevision,
-    projectFingerprint: base.projectFingerprint,
-    registryContractFingerprint: base.registryContractFingerprint,
-    referencedProjectsFingerprint: base.referencedProjectsFingerprint,
-    policyConfigFingerprint: base.policyConfigFingerprint,
-    validationRulesVersion: base.validationRulesVersion,
-    protocolVersion: base.protocolVersion,
-  };
-}
-
-function canceledState(sessionId: string): GraphBuilderSessionViewState {
-  return {
-    status: 'canceled',
-    sessionId,
-    result: { status: 'canceled' },
-  };
-}
-
-function failedState(sessionId: string, code: string, userMessage: string) {
-  return {
-    status: 'failed' as const,
+    status: 'failed',
     sessionId,
     result: {
-      status: 'failed' as const,
+      status: 'failed',
       failure: { code, userMessage },
       diagnostics: [],
     },
   };
 }
 
-function conflictedState(sessionId: string, base: GraphBuilderBaseIdentity, currentFingerprint: string) {
+function conflictedSessionState(
+  sessionId: string,
+  base: Parameters<typeof prepareGraphBuilderCommit>[0]['base'],
+  currentFingerprint: string,
+): GraphBuilderSessionViewState {
   return {
-    status: 'conflicted' as const,
+    status: 'conflicted',
     sessionId,
     result: {
-      status: 'conflicted' as const,
-      base: publicBase(base),
+      status: 'conflicted',
+      base: toPortableBaseIdentity(base),
       currentFingerprint,
     },
   };

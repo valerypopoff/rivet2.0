@@ -1,10 +1,10 @@
 import type { NodeGraph } from '@valerypopoff/rivet2-core';
 import {
+  canonicalGraphBuilderAuthoringStringify,
   canonicalGraphBuilderStringify,
   compareGraphBuilderStrings,
   parsePortableJson,
   type PortableJsonObject,
-  type PortableJsonValue,
 } from '../graphBuilderDomain.js';
 
 export type NormalizedGraphBuilderEvaluationNode = Readonly<{
@@ -264,27 +264,27 @@ function canonicalCandidate(
   const normalizedIds = new Map(
     order.map((nodeId, index) => [nodeId, `node:${String(index + 1).padStart(4, '0')}`] as const),
   );
-  return canonicalGraphBuilderStringify(
-    parsePortableJson({
-      nodes: order.map((nodeId) => {
-        const node = nodesById.get(nodeId)!;
-        return {
-          id: normalizedIds.get(nodeId)!,
-          type: node.type,
-          title: node.title,
-          semantic: node.semantic,
-        };
-      }),
-      connections: connections
-        .map((connection) => ({
-          outputNodeId: normalizedIds.get(connection.outputNodeId)!,
-          outputId: connection.outputId,
-          inputNodeId: normalizedIds.get(connection.inputNodeId)!,
-          inputId: connection.inputId,
-        }))
-        .sort(compareCanonical),
+  // Individual settings are already portable. A saved graph may contain
+  // more records than a single model message permits.
+  return canonicalGraphBuilderAuthoringStringify({
+    nodes: order.map((nodeId) => {
+      const node = nodesById.get(nodeId)!;
+      return {
+        id: normalizedIds.get(nodeId)!,
+        type: node.type,
+        title: node.title,
+        semantic: node.semantic,
+      };
     }),
-  );
+    connections: connections
+      .map((connection) => ({
+        outputNodeId: normalizedIds.get(connection.outputNodeId)!,
+        outputId: connection.outputId,
+        inputNodeId: normalizedIds.get(connection.inputNodeId)!,
+        inputId: connection.inputId,
+      }))
+      .sort(compareCanonical),
+  });
 }
 
 function groupConnectionsByNode(
@@ -304,7 +304,7 @@ function groupConnectionsByNode(
 export function canonicalizeNormalizedGraphBuilderEvaluationGraph(
   graph: NormalizedGraphBuilderEvaluationGraph,
 ): string {
-  return canonicalGraphBuilderStringify(graph as unknown as PortableJsonValue);
+  return canonicalGraphBuilderAuthoringStringify(graph);
 }
 
 function parseSourceNode(node: unknown, index: number): SourceNode & { semantic: PortableJsonObject } {

@@ -198,7 +198,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
       });
     });
   const resultOpts = resultFields(d);
-  const columns = useMemo(() => (shown ? combineColumns(shown.q) : []), [shown]);
+  const columns = useMemo(() => (shown ? combineColumns(shown.q, timeZone) : []), [shown, timeZone]);
   const bucket = timeBucketColumn(shown?.q.timeBucket);
   const rowCount = shown?.result.rows.length ?? 0;
   const recentSources = useMemo(() => recentCombineSources(recent), [recent]);
@@ -345,14 +345,7 @@ export function CombineEventsPanel({ draft: d, setDraft: set, recent, access, vi
               ),
           )}
           <WorkflowEventTable
-            headers={[
-              ...(bucket ? [bucket.label] : []),
-              ...columns.map(({ source, field, label }) => {
-                if (field.kind !== 'time' || !timeZone || timeZone === 'UTC') return label;
-                const name = shown.q.sources[source]?.label;
-                return name && label === name + ' · Time (UTC)' ? name + ' · Time' : label;
-              }),
-            ]}
+            headers={[...(bucket ? [bucket.label] : []), ...columns.map(({ label }) => label)]}
             leadingHeader={<th>Matches</th>}
             rows={shown.result.rows}
             order={combineTableOrder(shown.q)}

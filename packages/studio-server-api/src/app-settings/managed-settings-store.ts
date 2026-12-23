@@ -26,9 +26,12 @@ export type ManagedSettingsRecord = {
   sourceHash: string | null;
 };
 
+export type SettingsDependency = Pick<ManagedSettingsRecord, 'key' | 'revision'>;
+
 export type ManagedSettingsWrite = {
   key: string;
   expectedRevision: bigint | null;
+  dependencies?: readonly SettingsDependency[];
   schemaVersion: number;
   value: Record<string, unknown>;
   sourceHash?: string | null;
@@ -305,6 +308,26 @@ export class PostgresAppSettingsBackend implements AppSettingsBackend {
       input.sourceHash ?? null,
     ];
 
+    // Guard cross-setting validation in the same statement as the write. Lock
+    // the target and its dependencies in key order, even for reciprocal edits.
+    const guardParams: string[][] = [];
+    if (input.dependencies?.length) {
+      if (input.expectedRevision === null) throw new Error('A dependent settings update requires an existing row.');
+      const guards = [{ key: input.key, revision: input.expectedRevision }, ...input.dependencies];
+      guardParams.push(
+        guards.map(({ key }) => key),
+        guards.map(({ revision }) => revision.toString()),
+      );
+    }
+    const guard = guardParams.length
+      ? `AND (
+      SELECT count(*) FROM (
+        SELECT s.setting_key FROM app_settings s
+        JOIN unnest($9::text[], $10::bigint[]) AS expected(setting_key, revision) USING (setting_key, revision)
+        ORDER BY s.setting_key FOR UPDATE OF s
+      ) locked
+    ) = cardinality($9::text[])`
+      : '';
     const result =
       input.expectedRevision == null
         ? await this.#pool.query<AppSettingsRow>(
@@ -328,10 +351,10 @@ export class PostgresAppSettingsBackend implements AppSettingsBackend {
               key_id = $6,
               source_hash = $7,
               updated_at = NOW()
-          WHERE setting_key = $1 AND revision = $8
+          WHERE setting_key = $1 AND revision = $8 ${guard}
           RETURNING setting_key, revision, schema_version, ciphertext, iv, auth_tag, key_id, source_hash
         `,
-            [...params, input.expectedRevision.toString()],
+            [...params, input.expectedRevision.toString(), ...guardParams],
           );
 
     const row = result.rows[0];

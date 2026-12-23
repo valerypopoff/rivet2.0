@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type GraphId, type Project, type ProjectId, resolveProcessSettings } from '@valerypopoff/rivet2-core';
-import { GRAPH_BUILDER_PROTOCOL_VERSION, type GraphBuilderDecision } from '../../domain/graphBuilder/index.js';
-import {
-  createGraphBuilderPolicyRunner,
-  GRAPH_BUILDER_POLICY_VERSION,
-  type GraphBuilderPolicyAssistModel,
-} from './policyRunner.js';
-import { createGraphBuilderPolicyTestProject } from './policyRunnerTestFixture.js';
-import type { GraphBuilderPolicyTurn } from './sessionController.js';
+import { resolveProcessSettings } from '@valerypopoff/rivet2-core';
+import { graphBuilderReasoningOptions } from './modelSelection.js';
+import { createGraphBuilderPolicyRunner, type GraphBuilderPolicyAssistModel } from './policyRunner.js';
+import { loadPolicyProject, policyTurn } from './policyRunnerTestFixture.js';
 
 const inputTokens = 12;
 const outputTokens = 5;
@@ -18,99 +13,34 @@ const forbiddenHeaderValue = 'RIVET_SYNTHETIC_HIDDEN_POLICY_HEADER';
 type ProviderFixture = {
   provider: GraphBuilderPolicyAssistModel['provider'];
   model: string;
-  secret: string;
-  runtimeSettings: ReturnType<typeof resolveProcessSettings>;
+  reasoning?: string;
+  credential: 'openAiApiKey' | 'anthropicApiKey' | 'googleApiKey' | 'customAiApiKey';
+  authHeader: 'authorization' | 'x-api-key' | 'x-goog-api-key';
   expectedUrl: string;
-  assertAuthentication(headers: Headers, secret: string): void;
   assertRequestBody(body: Record<string, unknown>): void;
   response(decisionText: string): unknown;
 };
-
-function loadPolicyProject(): Promise<Project> {
-  return Promise.resolve(createGraphBuilderPolicyTestProject());
-}
-
-function policyTurn(provider: string): GraphBuilderPolicyTurn {
-  return {
-    protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-    policyVersion: GRAPH_BUILDER_POLICY_VERSION,
-    sessionId: `session-${provider}`,
-    turnId: `turn-${provider}`,
-    attemptId: `attempt-${provider}`,
-    phase: 'editing',
-    userRequest: `Return a ready decision through the ${provider} wire protocol.`,
-    draftRevision: 0,
-    projection: {
-      protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-      projectId: 'provider-contract-project' as ProjectId,
-      graphId: 'provider-contract-graph' as GraphId,
-      draftRevision: 0,
-      nodes: [],
-      connections: [],
-      diagnostics: [],
-    },
-    workspace: {
-      version: 1,
-      activeDocumentPath: 'graphs/provider-contract-graph.yaml',
-      delta: { graphDeltas: [] },
-      documents: [],
-      activeDocument: {
-        path: 'graphs/provider-contract-graph.yaml',
-        digest: 'digest',
-        startOffset: 0,
-        endOffset: 11,
-        totalLength: 11,
-        totalLines: 1,
-        startLine: 1,
-        endLine: 1,
-        content: 'version: 1\n',
-        truncated: false,
-      },
-    },
-    transcript: [],
-    contextResults: [],
-    diagnostics: [],
-    remainingBudget: {
-      policyAttempts: 4,
-      repairAttempts: 2,
-      milliseconds: 30_000,
-      inputTokens: 100_000,
-      outputTokens: 20_000,
-      costUsd: 10,
-    },
-    contextMode: 'full',
-  };
-}
-
-function readyDecision(provider: string): GraphBuilderDecision {
-  return {
-    type: 'ready',
-    summary: `${provider} provider contract completed`,
-  };
-}
 
 const fixtures: readonly ProviderFixture[] = [
   {
     provider: 'openai',
     model: 'graph-builder-openai-contract-model',
-    secret: 'RIVET_SYNTHETIC_OPENAI_POLICY_KEY',
-    runtimeSettings: resolveProcessSettings({
-      openAiApiKey: 'RIVET_SYNTHETIC_OPENAI_POLICY_KEY',
-    }),
+    credential: 'openAiApiKey',
     expectedUrl: 'https://api.openai.com/v1/responses',
-    assertAuthentication(headers, secret) {
-      assert.equal(headers.get('authorization'), `Bearer ${secret}`);
-    },
+    authHeader: 'authorization',
     assertRequestBody(body) {
+      // An unrecognized model ID keeps this independent of the SDK's reasoning-model defaults.
+      assert.equal('temperature' in body, false);
+      assert.equal('reasoning' in body, false);
+      assert.ok(JSON.stringify(body).includes('each {{name}} creates input port'));
       const text = body.text as { format?: { type?: unknown } } | undefined;
       assert.notEqual(text?.format?.type, 'json_schema');
-      assert.equal(JSON.stringify(body).includes('graph_builder_decision'), false);
     },
     response(decisionText) {
       return {
         id: 'resp_graph_builder_contract',
         created_at: 1_700_000_000,
-        model: 'graph-builder-openai-contract-model',
+        model: this.model,
         output: [
           {
             type: 'message',
@@ -134,25 +64,21 @@ const fixtures: readonly ProviderFixture[] = [
   },
   {
     provider: 'anthropic',
-    model: 'claude-sonnet-4-5',
-    secret: 'RIVET_SYNTHETIC_ANTHROPIC_POLICY_KEY',
-    runtimeSettings: resolveProcessSettings({
-      anthropicApiKey: 'RIVET_SYNTHETIC_ANTHROPIC_POLICY_KEY',
-    }),
+    model: 'claude-sonnet-4-contract-test',
+    reasoning: 'medium',
+    credential: 'anthropicApiKey',
     expectedUrl: 'https://api.anthropic.com/v1/messages',
-    assertAuthentication(headers, secret) {
-      assert.equal(headers.get('x-api-key'), secret);
-    },
+    authHeader: 'x-api-key',
     assertRequestBody(body) {
       const outputConfig = body.output_config as { format?: { type?: unknown } } | undefined;
       assert.notEqual(outputConfig?.format?.type, 'json_schema');
-      assert.equal(JSON.stringify(body).includes('graph_builder_decision'), false);
+      assert.deepEqual(body.thinking, { type: 'enabled', budget_tokens: 4096 });
     },
     response(decisionText) {
       return {
         type: 'message',
         id: 'msg_graph_builder_contract',
-        model: 'claude-sonnet-4-5',
+        model: this.model,
         content: [{ type: 'text', text: decisionText }],
         stop_reason: 'end_turn',
         stop_sequence: null,
@@ -165,23 +91,19 @@ const fixtures: readonly ProviderFixture[] = [
   },
   {
     provider: 'google',
-    model: 'graph-builder-google-contract-model',
-    secret: 'RIVET_SYNTHETIC_GOOGLE_POLICY_KEY',
-    runtimeSettings: resolveProcessSettings({
-      googleApiKey: 'RIVET_SYNTHETIC_GOOGLE_POLICY_KEY',
-    }),
+    model: 'gemini-2.5-flash-contract-test',
+    reasoning: 'low',
+    credential: 'googleApiKey',
     expectedUrl:
-      'https://generativelanguage.googleapis.com/v1beta/models/graph-builder-google-contract-model:generateContent',
-    assertAuthentication(headers, secret) {
-      assert.equal(headers.get('x-goog-api-key'), secret);
-    },
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-contract-test:generateContent',
+    authHeader: 'x-goog-api-key',
     assertRequestBody(body) {
       const generationConfig = body.generationConfig as
-        | { responseMimeType?: unknown; responseSchema?: unknown }
+        | { responseMimeType?: unknown; responseSchema?: unknown; thinkingConfig?: unknown }
         | undefined;
       assert.notEqual(generationConfig?.responseMimeType, 'application/json');
       assert.equal(generationConfig?.responseSchema, undefined);
-      assert.equal(JSON.stringify(body).includes('graph_builder_decision'), false);
+      assert.deepEqual(generationConfig?.thinkingConfig, { thinkingBudget: 1024 });
     },
     response(decisionText) {
       return {
@@ -205,22 +127,18 @@ const fixtures: readonly ProviderFixture[] = [
   {
     provider: 'custom',
     model: 'graph-builder-custom-contract-model',
-    secret: 'RIVET_SYNTHETIC_CUSTOM_POLICY_KEY',
-    runtimeSettings: resolveProcessSettings({
-      customAiApiKey: 'RIVET_SYNTHETIC_CUSTOM_POLICY_KEY',
-    }),
+    credential: 'customAiApiKey',
     expectedUrl: 'https://custom-policy.example.test/v1/chat/completions',
-    assertAuthentication(headers, secret) {
-      assert.equal(headers.get('authorization'), `Bearer ${secret}`);
-    },
+    authHeader: 'authorization',
     assertRequestBody(body) {
       assert.equal('response_format' in body, false);
+      assert.equal('reasoning_effort' in body, false);
     },
     response(decisionText) {
       return {
         id: 'chatcmpl_graph_builder_contract',
         created: 1_700_000_000,
-        model: 'graph-builder-custom-contract-model',
+        model: this.model,
         choices: [
           {
             message: {
@@ -240,67 +158,52 @@ const fixtures: readonly ProviderFixture[] = [
   },
 ];
 
-test('real policy execution round-trips every supported provider wire contract', async (t) => {
+test('each provider round-trips the text policy with isolated credentials and reported usage', async (t) => {
   for (const fixture of fixtures) {
-    await t.test(fixture.provider, async () => {
-      const originalFetch = globalThis.fetch;
-      let requestCount = 0;
-      let requestBody: Record<string, unknown> | undefined;
-      const expectedDecision = readyDecision(fixture.provider);
-      const decisionText = JSON.stringify(expectedDecision);
+    await t.test(fixture.provider, async (t) => {
+      const { provider, model, authHeader } = fixture;
+      const secret = 'RIVET_SYNTHETIC_' + provider + '_POLICY_KEY';
+      const decision = { type: 'ready', summary: provider + ' ready' };
+      const turn = policyTurn('Return a ready decision through the ' + provider + ' wire protocol.');
+      const send = t.mock.method(globalThis, 'fetch', async () =>
+        Response.json(fixture.response(JSON.stringify(decision))),
+      );
 
-      globalThis.fetch = async (input, init) => {
-        requestCount += 1;
-        const request = input instanceof Request ? input.clone() : new Request(input, init);
-        assert.equal(request.method, 'POST');
-        assert.equal(request.url, fixture.expectedUrl);
-        fixture.assertAuthentication(request.headers, fixture.secret);
-        assert.equal(request.headers.has(forbiddenHeaderName), false);
+      const result = await createGraphBuilderPolicyRunner({ loadPolicyProject }).execute(turn, {
+        assistModel: {
+          provider,
+          model,
+          displayName: provider,
+          reasoning: graphBuilderReasoningOptions({ provider, model }).find(
+            (option) => option.value === (fixture.reasoning ?? ''),
+          )!.settings,
+          customProviderBaseURL: provider === 'custom' ? 'https://custom-policy.example.test/v1' : undefined,
+        },
+        runtimeSettings: resolveProcessSettings({
+          [fixture.credential]: secret,
+          chatNodeHeaders: { [forbiddenHeaderName]: forbiddenHeaderValue },
+        }),
+        abortSignal: new AbortController().signal,
+      });
 
-        const parsedBody: unknown = JSON.parse(await request.text());
-        assert.ok(parsedBody != null && typeof parsedBody === 'object' && !Array.isArray(parsedBody));
-        requestBody = parsedBody as Record<string, unknown>;
-        fixture.assertRequestBody(requestBody);
-        assert.equal(JSON.stringify(requestBody).includes(fixture.secret), false);
-        assert.match(JSON.stringify(requestBody), new RegExp(`through the ${fixture.provider} wire protocol`));
-
-        return Response.json(fixture.response(decisionText));
-      };
-
-      try {
-        const runner = createGraphBuilderPolicyRunner({ loadPolicyProject });
-        const result = await runner.execute(policyTurn(fixture.provider), {
-          assistModel: {
-            displayName: `${fixture.provider} contract`,
-            provider: fixture.provider,
-            model: fixture.model,
-            ...(fixture.provider === 'custom'
-              ? {
-                  customProviderBaseURL: 'https://custom-policy.example.test/v1',
-                }
-              : {}),
-          },
-          runtimeSettings: {
-            ...fixture.runtimeSettings,
-            chatNodeHeaders: {
-              [forbiddenHeaderName]: forbiddenHeaderValue,
-            },
-          },
-          abortSignal: new AbortController().signal,
-        });
-
-        assert.equal(requestCount, 1);
-        assert.ok(requestBody);
-        assert.deepEqual(result.decision, expectedDecision);
-        assert.deepEqual(result.usage, {
-          inputTokens,
-          outputTokens,
-          completeness: 'partial',
-        });
-        assert.equal(JSON.stringify(result).includes(fixture.secret), false);
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
+      assert.equal(send.mock.callCount(), 1);
+      const [input, init] = send.mock.calls[0]!.arguments;
+      assert.ok(input);
+      const request = new Request(input, init);
+      assert.equal(request.method, 'POST');
+      assert.equal(request.url, fixture.expectedUrl);
+      assert.equal(request.headers.get(authHeader), authHeader === 'authorization' ? 'Bearer ' + secret : secret);
+      assert.equal(request.headers.has(forbiddenHeaderName), false);
+      const text = await request.text();
+      assert.ok(text.includes(turn.userRequest));
+      assert.ok(!text.includes(secret));
+      assert.doesNotMatch(text, /graph_builder_decision/);
+      const body = JSON.parse(text);
+      if (provider !== 'google') assert.equal(body.model, model);
+      fixture.assertRequestBody(body);
+      assert.deepEqual(result.decision, decision);
+      assert.deepEqual(result.usage, { inputTokens, outputTokens, completeness: 'partial' });
+      assert.ok(!JSON.stringify(result).includes(secret));
     });
   }
 });

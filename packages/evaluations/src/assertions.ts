@@ -97,6 +97,14 @@ export function getEvaluationTopLevelOutputId(path: string): string | undefined 
   return first?.kind === 'property' ? first.key : undefined;
 }
 
+/** Returns an ID only when the assertion compares an entire named Graph Output. */
+export function getEvaluationDirectOutputId(path: string): string | undefined {
+  const segments = parseEvaluationOutputPath(path);
+  if (segments?.length !== 1) return undefined;
+  const [part] = segments;
+  return part?.kind === 'property' ? part.key : undefined;
+}
+
 function getPath(value: PortableJson, path: string): PortableJson | undefined {
   const segments = parseEvaluationOutputPath(path);
   if (!segments) return undefined;

@@ -1,5 +1,4 @@
 export * from './assets.js';
-export * from './comparison.js';
 export * from './contracts.js';
 export * from './harness.js';
 export * from './normalization.js';

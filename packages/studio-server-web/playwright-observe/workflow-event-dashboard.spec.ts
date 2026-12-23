@@ -3,6 +3,8 @@ import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
 test('Workflow events offers independent graph and table components with live preview', async ({ page }) => {
+  const timeZone = 'America/New_York';
+  await page.addInitScript((zone) => localStorage.setItem('rivet.workflow-events.timeZone', zone), timeZone);
   await seedHostedEditorProject(page, {
     graphId: 'graph',
     projectId: 'dashboard',
@@ -31,21 +33,28 @@ test('Workflow events offers independent graph and table components with live pr
     }
     const body = route.request().postDataJSON();
     reads.push(body);
+    const dates = body.saved.id === otherReport.id;
     return route.fulfill({
       json: {
         range: { from: '2026-12-01T10:00:00Z', to: '2026-12-03T10:00:00Z' },
         ...(body.type === 'eventChart'
           ? {
-              name: body.saved.id === report.id ? 'Depth' : 'Reach',
+              name: dates ? 'Reach' : 'Depth',
               chart: {
-                metric: 'Average',
+                metric: dates ? 'First visit' : 'Average',
+                dates,
                 dimension: 'Story',
                 contributorLabel: 'Users',
-                points: [
-                  { key: '0', label: 'Red', value: 7.5, contributors: 4, detail: 'Users · 4' },
-                  { key: '1', label: 'Yellow', value: 2, contributors: 7, detail: 'Users · 7' },
-                  { key: '2', label: 'Blue', value: 1, contributors: 5, detail: 'Users · 5' },
-                ],
+                points: dates
+                  ? [
+                      { key: '0', label: 'Red', value: Date.parse('2026-12-02T01:30:00Z'), contributors: 4 },
+                      { key: '1', label: 'Blue', value: Date.parse('2026-12-02T16:00:00Z'), contributors: 5 },
+                    ]
+                  : [
+                      { key: '0', label: 'Red', value: 7.5, contributors: 4, detail: 'Users · 4' },
+                      { key: '1', label: 'Yellow', value: 2, contributors: 7, detail: 'Users · 7' },
+                      { key: '2', label: 'Blue', value: 1, contributors: 5, detail: 'Users · 5' },
+                    ],
               },
             }
           : { name: 'Visits', table: { headers: ['Visitors'], cells: [['112']] } }),
@@ -69,6 +78,9 @@ test('Workflow events offers independent graph and table components with live pr
   const chart = preview.getByRole('region', { name: 'Depth' });
   const first = chart.getByRole('listitem').first();
   await expect(first.locator('small')).toHaveText('Users · 4');
+  await expect(chart.getByText(/Average|by Story/)).toHaveCount(0);
+  await expect(chart.getByText(timeZone, { exact: true })).toBeVisible();
+  await expect(chart.getByLabel(`From (${timeZone})`)).toHaveValue('2026-12-01T05:00');
   await first.click({ button: 'right' });
   const download = chart.getByRole('menuitem', { name: 'Download PNG' });
   await expect(download).toBeFocused();
@@ -97,6 +109,10 @@ test('Workflow events offers independent graph and table components with live pr
   // Recreate the preview with a different source and return to the saved report.
   await selectSource(0, 'Entity analytics · Reach');
   const other = preview.getByRole('region', { name: 'Reach' });
+  await expect(other.getByRole('listitem').locator('strong')).toHaveText([
+    '2026-12-02 11:00 GMT-5',
+    '2026-12-01 20:30 GMT-5',
+  ]);
   await expect(other.getByRole('button', { name: 'Result', pressed: true })).toBeVisible();
   await expect(other.getByRole('button', { name: 'Sort by value ascending', pressed: true })).toBeVisible();
   await selectSource(0, 'Entity analytics · Depth');
@@ -106,10 +122,10 @@ test('Workflow events offers independent graph and table components with live pr
   await expect(first.locator('strong')).toHaveText('7');
   await expect(first.locator('small')).toHaveCount(0);
   expect(reads).toEqual([
-    { type: 'eventChart', saved: report },
-    { type: 'eventTable', saved: query },
-    { type: 'eventChart', saved: otherReport },
-    { type: 'eventChart', saved: report },
+    { type: 'eventChart', saved: report, timeZone },
+    { type: 'eventTable', saved: query, timeZone },
+    { type: 'eventChart', saved: otherReport, timeZone },
+    { type: 'eventChart', saved: report, timeZone },
   ]);
   expect(catalogs).toBe(1);
 });

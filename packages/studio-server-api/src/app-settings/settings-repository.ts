@@ -8,6 +8,7 @@ import {
   isPostgresAppSettingsBackendEnabled,
   type AppSettingsBackend,
   type ManagedSettingsRecord,
+  type SettingsDependency,
 } from './managed-settings-store.js';
 
 export type SettingsSnapshot<T> = {
@@ -223,11 +224,24 @@ export class VersionedSettingsRepository<T> {
       ?.set(this as VersionedSettingsRepository<unknown>, snapshot as SettingsSnapshot<unknown>);
   }
 
-  async update(updateValue: (current: Readonly<T>) => T, expectedRevision?: string): Promise<SettingsSnapshot<T>> {
+  /** Pair the validated value with its exact database revision for a dependent write. */
+  async readDependency(): Promise<{ value: Readonly<T>; dependency: SettingsDependency }> {
+    const settingsPath = this.descriptor.getPath();
+    return this.#enqueueOperation(settingsPath, async () => {
+      const { value } = await this.#refreshManagedNow(settingsPath);
+      return { value, dependency: { key: this.descriptor.key, revision: this.#sharedRevisions.get(settingsPath)! } };
+    });
+  }
+
+  async update(
+    updateValue: (current: Readonly<T>) => T,
+    expectedRevision?: string,
+    dependencies?: readonly SettingsDependency[],
+  ): Promise<SettingsSnapshot<T>> {
     const settingsPath = this.descriptor.getPath();
     return this.#enqueueOperation(settingsPath, async () => {
       if (!sharedBackend) throw new Error('PostgreSQL app settings must be initialized before writes.');
-      return this.#updateManaged(settingsPath, updateValue, expectedRevision);
+      return this.#updateManaged(settingsPath, updateValue, expectedRevision, dependencies);
     });
   }
 
@@ -313,6 +327,7 @@ export class VersionedSettingsRepository<T> {
     settingsPath: string,
     updateValue: (current: Readonly<T>) => T,
     expectedRevision?: string,
+    dependencies?: readonly SettingsDependency[],
   ): Promise<SettingsSnapshot<T>> {
     for (let attempt = 0; attempt < getManagedSettingsWriteRetryLimit(); attempt += 1) {
       const current = await this.#refreshManagedNow(settingsPath);
@@ -328,13 +343,14 @@ export class VersionedSettingsRepository<T> {
       const persisted = await sharedBackend!.write({
         key: this.descriptor.key,
         expectedRevision: this.#sharedRevisions.get(settingsPath) ?? null,
+        dependencies,
         schemaVersion: this.descriptor.currentVersion,
         value: serialized,
       });
       if (persisted) {
         return this.#rememberManaged(settingsPath, persisted);
       }
-      if (expectedRevision) {
+      if (expectedRevision || dependencies?.length) {
         throw new SettingsRevisionConflictError();
       }
     }

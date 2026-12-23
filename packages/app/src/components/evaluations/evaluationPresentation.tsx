@@ -15,7 +15,7 @@ import {
 import DeleteIcon from 'majesticons/line/delete-bin-line.svg?react';
 import EditIcon from 'majesticons/line/edit-pen-2-line.svg?react';
 import { useEffect, useRef, useState, type FC } from 'react';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 import {
   formatEvaluationDurationSeconds,
   formatEvaluationScore,

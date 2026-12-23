@@ -144,6 +144,7 @@ export async function installProjectSettingsRoutes(
   trackers: ProjectSettingsRouteTrackers,
   options: {
     routeConfig?: Partial<HostedRouteConfig>;
+    tree?: Pick<WorkflowTreeResponse, 'folders' | 'projects'>;
     loseAcknowledgement?: 'publish' | 'restore';
     incompleteAcknowledgement?: 'publish' | 'restore';
   } = {},
@@ -242,8 +243,7 @@ export async function installProjectSettingsRoutes(
     const tree: WorkflowTreeResponse = {
       root: '/managed/workflows',
       sync: { epoch: 'playwright-fixture', revision: 0 },
-      folders: [],
-      projects,
+      ...(options.tree ?? { folders: [], projects }),
     };
 
     await route.fulfill({

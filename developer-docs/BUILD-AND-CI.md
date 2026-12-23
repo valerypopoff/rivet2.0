@@ -331,7 +331,7 @@ continue through Vite's real asset pipeline.
 
 Runs repository checks for test style, documentation links, the checked Graph
 Builder policy project, compact generated Graph Builder node specifications,
-the legacy Graph Creator rollback boundary, rich-text sinks, AI
+rich-text sinks, AI
 runtime boundaries, desktop shell policy, low-level editor boundaries, tracked
 Yarn PnP install state, and generated web-app client freshness.
 The web-app freshness check runs through the Node workspace's
@@ -451,8 +451,8 @@ coverage. Run `test:style` before runtime suites because it rebuilds Core. Inspe
 failure artifacts rather than adding retries or increasing sleeps to hide failures.
 
 `check-ai-runtime-boundaries.mjs` prevents Generate using AI and the graph builder
-from regaining legacy Chat/Azure endpoint seams. It also keeps the selectable
-legacy Graph Builder on `runLegacyGraphBuilderDraft` plus the atomic editor
+from regaining legacy Chat/Azure endpoint seams. It also requires Graph Builder to use
+`createGraphBuilderSessionRuntime` and the atomic editor
 commit gateway and rejects direct `graphState` publication or history clearing
 from its host hook. `check-desktop-shell-contract.mjs`
 owns static Tauri minimum-size/macOS-menu invariants that previously lived in a
@@ -470,29 +470,20 @@ Use [Refactor Baseline And Verification](./REFACTOR-BASELINE.md) to assemble the
 complete pre/post-refactor checks. `build:all` and `test:all` are aliases for the
 shared Rivet package set, not exhaustive checks of every workspace and deployment.
 
-`check-legacy-graph-creator-rollback.mjs` owns the temporary legacy Graph
-Creator rollback boundary. The former 1 MB `graph-creator.rivet-data` bundle
-was not imported by either Graph Builder implementation and has been retired:
-the hardened legacy path uses the live safe authoring catalog, while the
-transactional path's compact checked knowledge is covered by
-`check-graph-builder-node-specs.mjs`. The check rejects restoring the retired
-bundle, regression of removed legacy repository-discovery, nested-research,
-dormant mutation, and per-operation publication nodes, and reintroducing a
-runtime dataset dependency.
+[`check-graph-builder-policy.mjs`](../scripts/checks/check-graph-builder-policy.mjs)
+checks the [policy project](../packages/app/graphs/graph-builder-policy.rivet-project)
+against its [manifest](../packages/app/graphs/graph-builder-policy.manifest.json)
+and the [host contract](../packages/app/src/features/graphBuilder/policyAssetContract.ts).
+The project contains one graph. Its input carries the policy turn, a Text
+node supplies the system prompt, and the Chat node returns a string through
+the decision output. A minimal registry resolves each connected port.
 
-`check-graph-builder-policy.mjs` owns the small transactional policy project's
-serialized topology and runtime manifest. It deserializes
-[`graph-builder-policy.rivet-project`](../packages/app/graphs/graph-builder-policy.rivet-project),
-checks its two stable graph/LLM/output seams against
-[`graph-builder-policy.manifest.json`](../packages/app/graphs/graph-builder-policy.manifest.json),
-instantiates every node through the four-node minimal registry, verifies every
-connected port, and rejects extra graphs, nodes, capabilities, outputs, stale
-schema edges, prompt drift, serialized secrets/headers, tools, retries, cache,
-partial output, reasoning, usage, request-status/body exposure, or alternate
-custom-provider programmatic/environment credential lookup names. It then
-compares both files with the output of the Core node factories and serializer,
-so a structurally safe but stale asset also fails. Run the focused unit and
-asset checks with:
+The checker verifies the graph ID in both the project map and graph metadata.
+It rejects unexpected nodes or wires, prompt drift, additional capabilities,
+serialized credentials or headers, alternate credential lookups, tools,
+retries, caching and extra outputs. It also regenerates both files in memory
+with Core's factories and serializer to detect stale assets. Run the focused
+checks with the following commands.
 
 ```powershell
 node .yarn/releases/yarn-4.17.1.cjs tsx --test scripts/checks/check-graph-builder-policy.test.mjs
@@ -500,26 +491,22 @@ node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy
 ```
 
 `yarn check:graph-builder-assets` is the release-facing aggregate gate. It
-runs the legacy Graph Creator rollback-boundary check plus the policy and
-generated node help/specification checks. The node-spec command first builds Core's ESM
-output because the app authoring catalog deliberately consumes Core through its
-public package export; this keeps the aggregate gate valid in fresh CI
-checkouts where `packages/core/dist` does not exist yet. The checker then uses
-that same compiled export for its built-in registry, avoiding a mixed
-source/compiled module graph. Keep release workflows on this aggregate command
-so adding a transactional asset does not silently leave packaging prerequisites
-behind.
+checks the policy, generated node help and node specifications. The authoring
+catalog imports the public ESM exports of Core and Evaluations. The node-spec
+command runs the Evaluations ESM build, which builds Core first through its
+[TypeScript project reference](../packages/evaluations/tsconfig.json).
+Keep release workflows on this aggregate command. When changing catalog
+imports, verify it in a clean checkout without prebuilt workspace outputs.
 
 Policy-runner unit and mocked-provider contract tests use
-`policyRunnerTestFixture.ts` to construct the same sealed two-variant shape in
-memory. They must not read the serialized repository asset directly: exact
+`policyRunnerTestFixture.ts` to construct the same single sealed policy graph in
+memory. Keep serialized repository assets out of these tests. Exact
 asset text, prompt hash, serialization, and freshness remain the checker's
 responsibility, while runtime tests own processor behavior and provider wire
-contracts. The current runtime selects the text variant for every provider, so
+contracts. The runtime expects one exact JSON object as text for every provider, so
 the wire tests must reject a Graph Builder `json_schema` request for OpenAI,
-Anthropic, Google, and Custom providers. The packaged schema variant stays
-freshness-checked but inactive until a separate provider-safe decision DTO and
-normalization adapter are implemented and tested.
+Anthropic, Google, and Custom providers. The local decision schema still
+validates every response, including settings with arbitrary keys.
 
 After an intentional checked prompt, topology, manifest, or Core-default
 change, regenerate both files together:
@@ -528,46 +515,48 @@ change, regenerate both files together:
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-policy --write
 ```
 
-`check-graph-builder-evaluation.mjs` validates the frozen public fixture,
-threshold, holdout-contract, and manifest assets. It also guards the concrete
-execution seams: production and evaluation must both invoke
-`runLegacyGraphBuilderDraft` for hardened legacy and
-`createPlanBGraphBuilderSessionRuntime` for Plan B. The focused runtime-adapter
-suite drives those real host runtimes with deterministic fake policy/agent
-executors, so it needs no credentials and must report provider accounting as
-unknown rather than inventing attempts:
+`check-graph-builder-evaluation.mjs` validates the versioned public fixtures,
+thresholds, holdout contract and manifest. It also checks that production and
+evaluation both use `createGraphBuilderSessionRuntime`. Run the
+[Graph Builder evaluation tests](GRAPH-BUILDER-EVALUATION.md) to exercise
+the shared runtime, typed Core examples and project preservation without credentials.
+Scripted tests supply no real provider accounting.
 
 ```powershell
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/features/graphBuilder/evaluation/runtimeAdapters.test.ts
+node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app run test:files "src/features/graphBuilder/evaluation/*.test.ts"
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-evaluation
 ```
 
-Credentialed development comparisons may supply the bundled legacy executor,
-the checked Plan B policy runner, and their real attempt/audit collectors to
-the same adapters. Collectors are created and consumed per fixture trial; reuse
-is rejected so accounting cannot accumulate across observations. The retired
-as-shipped legacy slot is artifact-only; the checker and adapters must never
-synthesize it from hardened behavior.
+Use `yarn evaluate:graph-builder` to preview the public suite offline.
+The [provider evaluation command](GRAPH-BUILDER-EVALUATION.md#provider-evaluation-command)
+runs the checked policy with a separate collector for every trial.
+Keep credentialed runs outside CI.
 
 `check-graph-builder-node-specs.mjs` constructs the built-in, project-aware
 authoring catalog through the same app adapter used by transactional Graph
 Builder sessions and compares its compact portable metadata with
 [`graph-builder-node-specs.generated.json`](../packages/app/graphs/graph-builder-node-specs.generated.json).
-Its package command builds `@valerypopoff/rivet2-core` ESM first; do not invoke
-the `.mjs` file directly unless that output is already present and current.
-The same checker derives bounded summaries from the checked node-reference
-pages into
+The checker also uses the editor's exact node-reference slug map and the
+built-in nodes' editor definitions to generate
 [`graph-builder-node-help.generated.json`](../packages/app/graphs/graph-builder-node-help.generated.json).
-After editing a node reference overview, regenerate both files before the
-final style check. A summary change also changes the node specification
-and catalog fingerprint. Include both generated diffs with the source docs.
-The live catalog consumes that help map so every built-in has useful search/read
-context without loading source files or full documentation at runtime; the
-node-spec file remains the deterministic freshness and packaging snapshot.
-The asset contains choice IDs, display names, safe descriptions, independent
-capability flags, explicit settings descriptors, safe defaults, and the
-catalog fingerprint; it contains no source files, React editors, UI metadata,
-plugin-opaque node data, or credentials. Update and verify it with:
+Use [`getNodeReferenceFileName`](../packages/app/src/utils/nodeDocumentation.ts)
+for source paths. Keep the public ID's case in URLs and sidebar entries.
+For example, `RNG` resolves to [`rng.mdx`](../packages/docs/docs/node-reference/rng.mdx).
+The documentation test compares directory entries exactly so Windows catches
+case mismatches before the Linux build.
+
+The checker calls built-in editors on fresh nodes in an empty project with no
+provider discovery. Only bounded descriptions, reviewed control kinds,
+static choices, numeric limits and string-list port bindings are retained.
+The live catalog adds project-specific choices and short guidance for
+runtime requirements and complex nodes. It resolves defaults and ports
+on demand. Keep plugin editors, user settings, credentials and live model
+lists out of generation.
+
+The node-spec file is a deterministic snapshot of explicit authoring
+capabilities and the catalog fingerprint. Regenerate both assets after
+changing a node overview, control, binding or adapter. Verify freshness
+with the second command and include the resulting diffs.
 
 ```powershell
 node .yarn/releases/yarn-4.17.1.cjs check:graph-builder-node-specs --write
@@ -580,16 +569,12 @@ node-reference page that supplies generated help without refreshing the checked
 assets fails locally and in CI. Run the write command before staging those
 changes; do not wait for the CI freshness gate to discover the drift.
 
-When changing the authoring semantics or transaction normalization contract,
-also run the focused suites below. They cover project-aware and variadic ports,
-secret-safe projection, boundary authorization, cycle-safe deterministic
-placement, explicit LLM-tool/Delegate/Loop Until adapters, ambiguous
-continuation and bounded-loop validation, run-mode envelope fields, and the
-kernel rule that only newly created nodes may be repositioned:
+When changing authoring or normalization, run the focused suites below.
+They cover project-aware and variadic ports, safe templates, edit scopes,
+document revisions, cycle-safe placement, tool delegation and loop validation.
 
 ```powershell
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/features/graphBuilder/authoringSemantics.test.ts
-node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app exec tsx --test src/domain/graphBuilder/graphBuilderTransactionKernel.test.ts
+node .yarn/releases/yarn-4.17.1.cjs workspace @valerypopoff/rivet-app run test:files -- src/features/graphBuilder/authoringSemantics.test.ts src/features/graphBuilder/readExecutor.virtualWorkspace.test.ts src/features/graphBuilder/virtualGraphWorkspace.test.ts src/features/graphBuilder/sessionRuntime.test.ts
 ```
 
 `yarn check:file-tree` rejects unignored generated paths and package source deep
@@ -1209,21 +1194,44 @@ builds and scans main commits separately.
 
 ### Intel fallback
 
-Developer and Stable Desktop Release try Apple Silicon first. If GitHub
-confirms that no runner picked up the job, the same run cross-compiles the
-ARM64 installer on `macos-15-intel`. Windows and Intel builds continue
-independently. Publication uses the successful ARM64 upload ID so a retry
-cannot select an older bundle by name.
+Developer and Stable Desktop Release start an independent **Desktop Release
+Bundles** run for Apple Silicon. GitHub can mark an entire run failed when
+no hosted runner picks up a job, even with `continue-on-error`. Isolating that
+job lets the publishing run succeed after a verified recovery. The separate
+native run can still show a failure. Its link appears in the parent summary.
 
-Only the native ARM64 job tolerates failure. A failure or missing upload ID
-triggers the [allocation check](../.github/scripts/confirm-arm64-shortage.mjs).
-It needs read access to Actions and Checks for the exact run attempt and
-commit. It requires one matching `macos-15` job with runner ID zero, no steps,
-and runner acquisition as the sole failure. A slow queue, manual cancellation,
-started job, or incomplete evidence cannot authorize fallback.
+The channel wrappers call [desktop-release.yml](../.github/workflows/desktop-release.yml)
+with a branch and publication settings. Direct dispatch of the same file runs
+only **Native Apple Silicon**. It checks the branch and source SHA and retrieves
+the verified frontend from the parent's pinned Build run and attempt. Only
+**Resolve Apple Silicon bundle** needs Actions write access for dispatch and
+Checks read access for runner diagnostics.
 
-- **If recovery stops**, inspect the native job and allocation check logs.
-  After fixing the cause, rerun the native job and its dependent jobs.
+The [resolver](../.github/scripts/desktop-arm64.mjs) uses the run ID returned
+by GitHub's dispatch API. It checks the workflow, repository, branch, commit
+and first attempt. Native success requires one matching ARM64 bundle owned by
+that run. Automatic fallback requires one unassigned `macos-15` job with zero
+steps and runner acquisition as its sole failure annotation. Only notices
+and warnings can accompany that evidence. An unknown annotation level, a cancellation
+alone, a slow queue, a failed build, missing evidence or an unexpected rerun
+blocks publication. After a confirmed shortage the parent builds ARM64 on
+`macos-15-intel`. The resolver retries temporary read failures up to twice.
+It sends the dispatch only once.
+
+The [publication check](../.github/scripts/desktop-release-inputs.mjs) runs
+before downloading installers. It checks the planned jobs and pairs the
+native artifact with its independent run or the cross-built artifact with
+the parent run. Missing or contradictory job outputs fail this step. Keeping
+that check inside the job prevents a missing ID from silently skipping
+publication and leaving a green release. A full release also requires the
+frontend Build run and attempt so the final check cannot select a different
+Build. Docs-only releases require the previously published commit and all
+installer jobs skipped.
+
+- **If recovery stops**, inspect the resolver and linked native run. A lost
+  dispatch response may still have started a build. Check Actions before
+  retrying. Rerun the parent release after fixing the cause. Rerunning the
+  native run alone cannot update the parent's selected artifact or publish.
 - **To bypass the queue**, start a new release on `develop` or `main` with
   `arm64_on_intel` checked and the benchmark off. This can publish downloads.
   Rerunning an existing job retains the original inputs.
@@ -1234,8 +1242,10 @@ started job, or incomplete evidence cannot authorize fallback.
   compiles ARM tests with `--no-run` and skips ARM runtime checks. Architecture,
   signing, notarization, stapling and Gatekeeper checks remain mandatory.
 
-If you change the caller job name, ARM64 job name, or runner label, update
-the allocation check and run `node --test .github/scripts/confirm-arm64-shortage.test.mjs`.
+Keep the resolver in sync with the native workflow path, job name, runner
+label and artifact name. The publication check consumes the job IDs in
+`publish-pages.needs`. Run `node --test .github/scripts/desktop-arm64.test.mjs`
+and `yarn node scripts/checks/check-ci-workflows.mjs` after changes.
 
 ## `release.yml`
 
@@ -1268,8 +1278,8 @@ Per matrix entry, the workflow:
 
 A separate Linux prerequisite job installs the pinned Yarn dependencies and
 runs `yarn check:graph-builder-assets` once per workflow before any platform
-bundle job starts. The gate covers the retained legacy context plus the Plan B
-policy project/manifest and generated node help/specification assets. It is
+bundle job starts. The gate covers the policy project and manifest,
+generated node help and template specifications. It is
 platform-independent, so release workflows should keep it as one shared
 prerequisite instead of repeating it in every Windows/macOS/Linux build job.
 
@@ -1322,8 +1332,9 @@ Rivet uses thin branch-specific callers plus one reusable implementation:
 Push triggers are conservatively path-gated to desktop/runtime packages, public
 documentation, release tooling, Graph Builder inputs, and root dependency
 manifests. Studio Server-only and developer-documentation-only commits no longer
-consume signed desktop runners. Manual dispatch remains available and always
-runs the selected branch's release.
+consume signed desktop runners. To publish manually, dispatch the Developer
+or Stable channel workflow. A direct **Desktop Release Bundles** run can
+only build the native Apple Silicon installer.
 
 The read-only publication planner runs first. Developer push callers opt into
 docs-only reuse: both the full push range and the range from the commit in the
@@ -1341,8 +1352,9 @@ the single desktop compiler: it seals every output file with a SHA-256 inventory
 and the source commit and uploads `rivet-desktop-web-<full SHA>`. Desktop Release
 uses read-only Actions access to locate the exact same-repository, same-branch
 **push** Build run and download its exact artifact ID. It verifies the inventory
-without installing dependencies or recompiling, then hands that verified output
-to Windows and both macOS targets. No PR/fork artifact, branch-tip
+without installing dependencies or recompiling. Windows and Intel runners
+use that copy. The independent Apple Silicon run downloads the same Build
+artifact directly and verifies it before packaging. No PR/fork artifact, branch-tip
 substitute, other SHA or unverified fallback build is accepted. Studio Server's
 Node 24 build remains separate. Their explicit Tauri configuration
 override verifies the complete restored inventory before preparing the native
@@ -1625,7 +1637,7 @@ The workflow:
 4. installs dependencies with the checked-in Yarn release and `--immutable --immutable-cache --check-cache`
 5. verifies that the four public npm package manifests use one lockstep version
    before building
-6. verifies the retained legacy and Plan B Graph Builder assets with
+6. verifies Graph Builder's policy and catalog assets with
    `yarn check:graph-builder-assets`
 7. runs `yarn build:npm-public`, which builds `@valerypopoff/rivet2-core`, `@valerypopoff/rivet2-node`, `@valerypopoff/rivet2-evaluations`, and `@valerypopoff/rivet2-cli`
 8. verifies that dependency install and package build touched only generated artifacts
@@ -1647,7 +1659,11 @@ version change for that track with
 `git log -1 -G '^  "version":' -- packages/core/package.json`, substituting the
 relevant manifest. Review changes since that commit, including bundled runtime
 dependencies. A new Decision AI provider in Core can also give Desktop and
-App Executor new capabilities.
+App Executor new capabilities. For model registry changes, check whether
+the execution path uses the new model's token limits, supported features
+or pricing. App Executor bundles Core, so it can gain runtime support for
+a model even when no sidecar source files change. A change confined to the
+editor's model picker leaves the sidecar version unchanged.
 
 Use a patch for compatible fixes and a minor bump for compatible features.
 Check public subpath exports as well as the main entrypoint. Adding a helper

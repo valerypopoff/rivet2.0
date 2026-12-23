@@ -1,5 +1,6 @@
 import {
   compileDataBusTopology,
+  IF_PORT,
   NODE_PREFAB_INSTANCE_TYPE,
   resolveNodePrefabInstance,
   type ChartNode,
@@ -15,23 +16,35 @@ import {
 import deepEqual from 'fast-deep-equal';
 import { cloneDeep } from 'lodash-es';
 import {
+  GRAPH_BUILDER_LIMITS,
   type GraphBuilderAuthoringProject,
-  type GraphBuilderAuthoringSemantics,
-  type GraphBuilderResolvedNodePorts,
-  type GraphBuilderTouchedScope,
   type GraphDiagnostic,
   type GraphValidationResult,
   compareGraphBuilderStrings,
   graphBuilderStringTupleKey,
-  type PortableJsonObject,
+  graphBuilderConnectionKey,
   toBoundedGraphBuilderIdentifier,
 } from '../../domain/graphBuilder/index.js';
 import { getAsyncBranchTopologyViolation } from '../../domain/graphEditing/connectionValidation.js';
+import { indexConnectionsByNode } from '../../domain/graphEditing/indexConnectionsByNode.js';
 import { getPortCompatibilityStatus } from '../../domain/graphEditing/portCompatibility.js';
 import type { GraphBuilderAuthoringCatalogSnapshot } from './authoringCatalog.js';
+import {
+  AI_ASSIST_GENERATOR_CHAT_NODE_TYPE,
+  generatorChatInputs,
+  generatorChatOutputs,
+} from '../../utils/aiAssistGeneratorPorts.js';
+import { reviewImpact } from './impactReview.js';
+import { reviewGraphDesign, verifyDraftGraph } from './draftVerification.js';
 import { layoutGraphBuilderCreatedNodes } from './deterministicGraphLayout.js';
+import { checkHelperGraphs, checkNewCallCycles, discoverGraphCalls } from './helperGraphs.js';
+import { reviewCallers } from './callerReview.js';
+import { boundaryIdentity } from './editScope.js';
+import { composeGraphConnections, composeGraphNodes, type GraphComposition } from './composition.js';
+import { nodeSettingIssues } from './nodeSettings.js';
+import { prepareGraphBuilderNodeTitles, prepareGraphBuilderPortEdits } from './nodeEdits.js';
 
-const RULES_VERSION = 'graph-builder-authoring-v1';
+const RULES_VERSION = 'graph-builder-authoring-v4';
 
 export type CreateGraphBuilderAuthoringSemanticsOptions = {
   registry: NodeRegistration<any, any>;
@@ -55,6 +68,13 @@ type RichResolvedNodePorts = {
   outputs: readonly NodeOutputDefinition[];
 };
 
+type GraphPorts = {
+  graphId: GraphId;
+  nodesById: Record<NodeId, ChartNode>;
+  effectiveNodesById: Record<NodeId, ChartNode>;
+  resolve(nodeId: NodeId): RichResolvedNodePorts;
+};
+
 function diagnostic(input: {
   key: string;
   ruleId: string;
@@ -70,33 +90,42 @@ function diagnostic(input: {
     rulesVersion: RULES_VERSION,
     severity: 'error',
     verification: input.verification ?? 'verified',
-    message: input.message.slice(0, 2_000),
+    message: input.message.slice(0, GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength),
     ...(input.graphId ? { graphId: input.graphId } : {}),
     ...(input.nodeId ? { nodeId: input.nodeId } : {}),
-    ...(input.portId ? { portId: input.portId } : {}),
+    ...(input.portId ? { portId: toBoundedGraphBuilderIdentifier(input.portId) } : {}),
   };
 }
 
-function validation(
-  diagnostics: readonly GraphDiagnostic[],
-  completeness: GraphValidationResult['completeness'] = 'complete',
-): GraphValidationResult {
-  const bounded = [...diagnostics].slice(0, 256);
+function validation(diagnostics: readonly GraphDiagnostic[]): GraphValidationResult {
+  // Advisories and repeated errors must never crowd a blocker out of the bounded result.
+  const unique = new Map<string, GraphDiagnostic>();
+  for (const entry of diagnostics) {
+    if (!unique.has(entry.diagnosticKey) || entry.severity === 'error') unique.set(entry.diagnosticKey, entry);
+  }
+  const priority = { error: 0, warning: 1, info: 2 };
+  const bounded = [...unique.values()]
+    .sort((a, b) => priority[a.severity] - priority[b.severity])
+    .slice(0, GRAPH_BUILDER_LIMITS.maxArrayItems);
+  // Long port names can exceed the portable byte limit even below the item
+  // limit. Retain the most important findings, including at least one error.
+  if (bounded.length > 1) {
+    const encoder = new TextEncoder();
+    let remaining = GRAPH_BUILDER_LIMITS.maxPortableBytes - 128;
+    for (const [i, d] of bounded.entries()) {
+      remaining -= encoder.encode(JSON.stringify([d, d.diagnosticKey])).length;
+      if (remaining < 0) {
+        bounded.length = i;
+        break;
+      }
+    }
+  }
   return {
-    completeness,
+    completeness: diagnostics.some((d) => d.severity === 'error' && d.verification === 'unverified')
+      ? 'incomplete'
+      : 'complete',
     diagnostics: bounded,
     blockingDiagnosticKeys: bounded.filter((entry) => entry.severity === 'error').map((entry) => entry.diagnosticKey),
-  };
-}
-
-function mergeValidationResults(results: readonly GraphValidationResult[]): GraphValidationResult {
-  const diagnostics = results.flatMap((result) => result.diagnostics).slice(0, 256);
-  return {
-    completeness: results.every((result) => result.completeness === 'complete') ? 'complete' : 'incomplete',
-    diagnostics,
-    blockingDiagnosticKeys: diagnostics
-      .filter((entry) => entry.severity === 'error')
-      .map((entry) => entry.diagnosticKey),
   };
 }
 
@@ -134,28 +163,7 @@ function getEffectiveNodesById(
   return result;
 }
 
-function sameEndpoint(left: NodeConnection, right: NodeConnection): boolean {
-  return (
-    left.outputNodeId === right.outputNodeId &&
-    left.outputId === right.outputId &&
-    left.inputNodeId === right.inputNodeId &&
-    left.inputId === right.inputId
-  );
-}
-
-function boundaryIdentity(node: ChartNode | undefined): { type: string; id: unknown; dataType: unknown } | undefined {
-  if (!node || (node.type !== 'graphInput' && node.type !== 'graphOutput')) {
-    return undefined;
-  }
-  const data = node.data as { id?: unknown; dataType?: unknown } | undefined;
-  return {
-    type: node.type,
-    id: data?.id,
-    dataType: data?.dataType,
-  };
-}
-
-export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringSemantics {
+export class AppGraphBuilderAuthoringSemantics {
   readonly #registry: NodeRegistration<any, any>;
   readonly #catalog: GraphBuilderAuthoringCatalogSnapshot;
   readonly #referencedProjects: Record<ProjectId, Project>;
@@ -170,123 +178,54 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     this.#mutableBoundaryGraphIds = new Set(options.mutableBoundaryGraphIds ?? []);
   }
 
-  createNodeFromAuthoringChoice(input: {
-    operation: {
-      authoringChoiceId: string;
-      settings?: PortableJsonObject;
-    };
-    allocatedNodeId: NodeId;
-    project: GraphBuilderAuthoringProject;
-  }): ChartNode {
-    return this.#catalog.createNode({
-      authoringChoiceId: input.operation.authoringChoiceId,
-      allocatedNodeId: input.allocatedNodeId,
-      project: input.project,
-      settings: input.operation.settings,
-    });
-  }
-
-  applyNodeSettings(input: {
-    operation: { settings: PortableJsonObject };
-    node: ChartNode;
-    project: GraphBuilderAuthoringProject;
-  }): ChartNode {
-    return this.#catalog.applyNodeSettings({
-      node: input.node,
-      project: input.project,
-      settings: input.operation.settings,
-    });
-  }
-
-  resolvePorts(input: {
-    graphId: GraphId;
-    nodeId: NodeId;
-    project: GraphBuilderAuthoringProject;
-  }): GraphBuilderResolvedNodePorts {
-    const ports = this.#resolveRichPorts(input);
-    return {
-      inputs: ports.inputs.map((port) => ({
-        id: port.id,
-        dataType: port.dataType,
-        allowsMultipleConnections: false,
-      })),
-      outputs: ports.outputs.map((port) => ({ id: port.id, dataType: port.dataType })),
-    };
-  }
-
-  validateConnection(input: {
-    graphId: GraphId;
-    connection: NodeConnection;
-    project: GraphBuilderAuthoringProject;
-    touchedScope: GraphBuilderTouchedScope;
-  }): GraphValidationResult {
-    const graph = input.project.graphs[input.graphId];
-    if (!graph) {
-      return validation([
-        diagnostic({
-          key: `connection:missing-graph:${input.graphId}`,
-          ruleId: 'graph-existence',
-          graphId: input.graphId,
-          message: 'The graph containing the proposed connection does not exist.',
-        }),
-      ]);
-    }
-
-    const result = this.#validateConnectionWithoutTopology(input.graphId, input.connection, input.project);
-    const topologyViolation = getAsyncBranchTopologyViolation({
-      connections: graph.connections,
-      graphId: input.graphId,
-      nodesById: getEffectiveNodesById(input.project, graph.nodes),
-      project: input.project,
-    });
-    if (!topologyViolation) {
-      return result;
-    }
-
-    return mergeValidationResults([
-      result,
-      validation([
-        diagnostic({
-          key: `async-topology:${topologyViolation.kind}:${topologyViolation.triggerNodeId}:${topologyViolation.nodeId}`,
-          ruleId: `async-branch-${topologyViolation.kind}`,
-          graphId: input.graphId,
-          nodeId: topologyViolation.nodeId,
-          message: topologyViolation.message,
-        }),
-      ]),
-    ]);
-  }
-
   normalizeCandidate(input: {
     base: GraphBuilderAuthoringProject;
     project: GraphBuilderAuthoringProject;
-    createdNodeIds: readonly NodeId[];
-    touchedScope: GraphBuilderTouchedScope;
-  }): { project: GraphBuilderAuthoringProject } {
-    if (input.createdNodeIds.length === 0) {
-      return { project: cloneDeep(input.project) };
+    layoutBase?: GraphBuilderAuthoringProject;
+    original?: GraphBuilderAuthoringProject;
+    composition?: GraphComposition;
+    changedGraphIds: readonly GraphId[];
+  }): GraphBuilderAuthoringProject {
+    const changed = [...new Set(input.changedGraphIds)].sort();
+    if (input.composition && [...input.composition.targets.keys()].some((id) => !changed.includes(id)))
+      throw new Error('Composition targets must be part of the current batch.');
+    const project = { ...input.project, graphs: { ...input.project.graphs } };
+    for (const id of changed) {
+      const graph = input.project.graphs[id];
+      if (graph) project.graphs[id] = cloneDeep(graph);
     }
-    let project = cloneDeep(input.project);
-    for (const graphId of [...new Set(input.touchedScope.graphIds)].sort()) {
-      project = layoutGraphBuilderCreatedNodes({
-        base: input.base,
-        project,
-        graphId: graphId as GraphId,
-        createdNodeIds: input.createdNodeIds,
-      });
+    if (input.composition) composeGraphNodes(project, input.composition, this.#catalog);
+    for (const graphId of changed) {
+      const before = input.base.graphs[graphId];
+      const candidate = project.graphs[graphId];
+      if (!before || !candidate) continue;
+      if (!input.composition) this.#catalog.validateDocumentEdits(before, candidate, project);
+      prepareGraphBuilderNodeTitles(before, candidate, input.original ?? input.base, this.#catalog);
+      prepareGraphBuilderPortEdits(before, candidate);
     }
-    return {
-      project,
-    };
+    if (input.composition) composeGraphConnections(project, input.composition, this);
+    for (const graphId of changed) {
+      const before = input.base.graphs[graphId];
+      const candidate = project.graphs[graphId];
+      if (!before || !candidate) continue;
+      layoutGraphBuilderCreatedNodes(
+        input.layoutBase?.graphs[graphId] ?? before,
+        candidate,
+        this.graphPorts(project, graphId),
+      );
+    }
+    return project;
   }
 
   validateCandidate(input: {
+    /** Only transactional edits may retain equivalent, fully diagnosed defects. */
+    allowExistingIssues?: boolean;
+    helperIds?: readonly GraphId[];
     base: GraphBuilderAuthoringProject;
     candidate: GraphBuilderAuthoringProject;
-    touchedScope: GraphBuilderTouchedScope;
+    changedGraphIds: readonly GraphId[];
   }): GraphValidationResult {
     const diagnostics: GraphDiagnostic[] = [];
-    let complete = true;
 
     if (
       !deepEqual(input.base.metadata, input.candidate.metadata) ||
@@ -307,7 +246,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
       );
     }
 
-    const touchedGraphIds = [...new Set(input.touchedScope.graphIds)].sort();
+    const touchedGraphIds = [...new Set(input.changedGraphIds)].sort();
     for (const graphIdValue of touchedGraphIds) {
       const graphId = graphIdValue as GraphId;
       const graph = input.candidate.graphs[graphId];
@@ -330,21 +269,22 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
             key: `candidate:graph-metadata:${graphId}`,
             ruleId: 'graph-boundary-identity',
             graphId,
-            message: 'Graph metadata and boundary identity cannot be changed by Plan B patches.',
+            message: 'Graph metadata and boundary identity cannot be changed by Graph Builder patches.',
           }),
         );
       }
 
       const baseNodesById = toNodesById(baseGraph.nodes);
-      const candidateNodesById = toNodesById(graph.nodes);
-      const boundaryIsMutable = this.#mutableBoundaryGraphIds.has(graphId);
+      const ports = this.graphPorts(input.candidate, graphId);
+      const { nodesById, effectiveNodesById } = ports;
+      const boundaryIsMutable = this.#mutableBoundaryGraphIds.has(graphId) || input.helperIds?.includes(graphId);
       if (!boundaryIsMutable) {
         for (const baseNode of baseGraph.nodes) {
           const identity = boundaryIdentity(baseNode);
           if (!identity) {
             continue;
           }
-          const candidateIdentity = boundaryIdentity(candidateNodesById[baseNode.id]!);
+          const candidateIdentity = boundaryIdentity(nodesById[baseNode.id]!);
           if (!candidateIdentity || !deepEqual(identity, candidateIdentity)) {
             diagnostics.push(
               diagnostic({
@@ -353,7 +293,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
                 graphId,
                 nodeId: baseNode.id,
                 message:
-                  'Existing Graph Input and Graph Output nodes cannot be deleted, retagged, or have their ID/data type changed by Plan B.',
+                  'Existing Graph Input and Graph Output nodes cannot be deleted, retagged, or have their ID/data type changed by Graph Builder.',
               }),
             );
           }
@@ -361,7 +301,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
       }
       if (!boundaryIsMutable && !this.#additiveBoundaryGraphIds.has(graphId)) {
         for (const candidateNode of graph.nodes) {
-          if (boundaryIdentity(candidateNode) && !baseNodesById[candidateNode.id]) {
+          if (boundaryIdentity(candidateNode) && !boundaryIdentity(baseNodesById[candidateNode.id])) {
             diagnostics.push(
               diagnostic({
                 key: `candidate:new-boundary:${graphId}:${candidateNode.id}`,
@@ -375,8 +315,6 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
         }
       }
 
-      const nodesById = toNodesById(graph.nodes);
-      const effectiveNodesById = getEffectiveNodesById(input.candidate, graph.nodes);
       if (Object.keys(nodesById).length !== graph.nodes.length) {
         diagnostics.push(
           diagnostic({
@@ -402,8 +340,9 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
             }),
           );
         }
-        const configurationChanged = !baseNode || !deepEqual(baseNode.data, node.data);
         const identityChanged = !baseNode || baseNode.type !== node.type;
+        const enabled = !identityChanged && baseNode.disabled && !node.disabled;
+        const configurationChanged = identityChanged || enabled || !deepEqual(baseNode.data, node.data);
         if (identityChanged && !this.#catalog.getNodeAuthoringChoiceId(node)) {
           diagnostics.push(
             diagnostic({
@@ -415,158 +354,61 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
             }),
           );
         }
-        if (configurationChanged) {
-          let effectiveType = node.type;
+        if (!configurationChanged) continue;
+        const effectiveType = effectiveNodesById[node.id]!.type;
+        if (!this.#catalog.hasAuthoringAdapter(effectiveType)) {
+          diagnostics.push(
+            diagnostic({
+              key: `candidate:unsupported-node-settings:${graphId}:${node.id}`,
+              ruleId: 'captured-node-authoring',
+              graphId,
+              nodeId: node.id,
+              message: `Node "${node.title || node.id}" cannot be created or reconfigured because its type has no captured pure authoring adapter.`,
+            }),
+          );
+        } else {
           try {
-            effectiveType = getEffectiveNode(input.candidate, node).type;
+            ports.resolve(node.id);
           } catch {
-            // Missing prefab sources are reported through the captured
-            // authoring capability check below.
-          }
-          if (!this.#catalog.canResolveNodeType(effectiveType)) {
             diagnostics.push(
               diagnostic({
-                key: `candidate:unsupported-node-settings:${graphId}:${node.id}`,
+                key: `candidate:unresolved-node-configuration:${graphId}:${node.id}`,
                 ruleId: 'captured-node-authoring',
                 graphId,
                 nodeId: node.id,
-                message: `Node "${node.title || node.id}" cannot be created or reconfigured because its type has no captured pure authoring adapter.`,
-              }),
-            );
-          } else {
-            try {
-              this.#resolveRichPorts({
-                graphId,
-                nodeId: node.id,
-                project: input.candidate,
-              });
-            } catch {
-              complete = false;
-              diagnostics.push(
-                diagnostic({
-                  key: `candidate:unresolved-node-configuration:${graphId}:${node.id}`,
-                  ruleId: 'captured-node-authoring',
-                  graphId,
-                  nodeId: node.id,
-                  message: `Node "${node.title || node.id}" could not be resolved through its captured authoring adapter after the configuration change.`,
-                  verification: 'unverified',
-                }),
-              );
-            }
-          }
-        }
-        if (!configurationChanged) {
-          continue;
-        }
-
-        if (node.type === 'llmChatV2') {
-          const data = node.data as {
-            autoContinueToolCalls?: unknown;
-            maxToolRounds?: unknown;
-            parallelToolCalls?: unknown;
-            useToolCalling?: unknown;
-          };
-          if (
-            data.useToolCalling !== true &&
-            (data.autoContinueToolCalls === true || data.parallelToolCalls === true)
-          ) {
-            diagnostics.push(
-              diagnostic({
-                key: `tool-config:disabled:${graphId}:${node.id}`,
-                ruleId: 'tool-delegate-mismatch',
-                graphId,
-                nodeId: node.id,
-                message:
-                  'LLM Chat must enable tool calling before automatic continuation or parallel tool calls can be enabled.',
-              }),
-            );
-          }
-          if (
-            data.autoContinueToolCalls === true &&
-            (typeof data.maxToolRounds !== 'number' ||
-              !Number.isSafeInteger(data.maxToolRounds) ||
-              data.maxToolRounds < 1)
-          ) {
-            diagnostics.push(
-              diagnostic({
-                key: `tool-config:round-limit:${graphId}:${node.id}`,
-                ruleId: 'tool-delegate-mismatch',
-                graphId,
-                nodeId: node.id,
-                message: 'Auto-continuing LLM Chat requires maxToolRounds to be a positive safe integer.',
+                message: `Node "${node.title || node.id}" could not be resolved through its captured authoring adapter after the configuration change.`,
+                verification: 'unverified',
               }),
             );
           }
         }
 
-        if (node.type === 'loopUntil') {
-          const data = node.data as {
-            conditionType?: unknown;
-            inputToCheck?: unknown;
-            maxIterations?: unknown;
-            targetGraph?: unknown;
-          };
-          if (
-            typeof data.targetGraph !== 'string' ||
-            !Object.hasOwn(input.candidate.graphs, data.targetGraph as GraphId)
-          ) {
-            diagnostics.push(
-              diagnostic({
-                key: `loop-config:target:${graphId}:${node.id}`,
-                ruleId: 'loop-target-graph',
-                graphId,
-                nodeId: node.id,
-                message: 'Graph Builder-authored Loop Until nodes require an existing target graph.',
-              }),
-            );
-          } else if (data.targetGraph === graphId) {
-            diagnostics.push(
-              diagnostic({
-                key: `loop-config:self-target:${graphId}:${node.id}`,
-                ruleId: 'loop-target-graph',
-                graphId,
-                nodeId: node.id,
-                message:
-                  'Loop Until cannot target the graph that contains it because that would recurse before its iteration limit can apply.',
-              }),
-            );
-          }
-          if (
-            typeof data.maxIterations !== 'number' ||
-            !Number.isSafeInteger(data.maxIterations) ||
-            data.maxIterations < 1
-          ) {
-            diagnostics.push(
-              diagnostic({
-                key: `loop-config:iteration-limit:${graphId}:${node.id}`,
-                ruleId: 'loop-iteration-limit',
-                graphId,
-                nodeId: node.id,
-                message: 'Graph Builder-authored Loop Until nodes require a positive safe-integer maxIterations.',
-              }),
-            );
-          }
-          if (
-            data.conditionType === 'inputEqual' &&
-            (typeof data.inputToCheck !== 'string' || data.inputToCheck.trim().length === 0)
-          ) {
-            diagnostics.push(
-              diagnostic({
-                key: `loop-config:input-equal:${graphId}:${node.id}`,
-                ruleId: 'loop-stop-condition',
-                graphId,
-                nodeId: node.id,
-                message: 'Loop Until inputEqual requires a non-empty inputToCheck output name.',
-              }),
-            );
-          }
+        const previousData = input.allowExistingIssues && !identityChanged && !enabled ? baseNode.data : undefined;
+        for (const issue of nodeSettingIssues(node, input.candidate, previousData, graphId)) {
+          const finding = diagnostic({
+            key: `${issue.key}:${graphId}:${node.id}`,
+            ruleId: issue.ruleId,
+            graphId,
+            nodeId: node.id,
+            message: issue.message,
+          });
+          diagnostics.push(
+            issue.existing
+              ? { ...finding, severity: 'warning', message: 'Pre-existing issue. ' + issue.message }
+              : finding,
+          );
         }
       }
 
-      const seenConnections: NodeConnection[] = [];
+      let basePorts: GraphPorts | undefined;
+      const seenConnections = new Set<string>();
+      const baseline = input.allowExistingIssues
+        ? new Set(baseGraph.connections.map(graphBuilderConnectionKey))
+        : undefined;
       const occupiedInputs = new Set<string>();
       graph.connections.forEach((connection, index) => {
-        if (seenConnections.some((candidate) => sameEndpoint(candidate, connection))) {
+        const wireKey = graphBuilderConnectionKey(connection);
+        if (seenConnections.has(wireKey)) {
           diagnostics.push(
             diagnostic({
               key: `candidate:duplicate-connection:${graphId}:${index}`,
@@ -576,7 +418,7 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
             }),
           );
         }
-        seenConnections.push(connection);
+        seenConnections.add(wireKey);
 
         const inputKey = graphBuilderStringTupleKey(connection.inputNodeId, connection.inputId);
         if (occupiedInputs.has(inputKey)) {
@@ -593,9 +435,30 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
         }
         occupiedInputs.add(inputKey);
 
-        const connectionValidation = this.#validateConnectionWithoutTopology(graphId, connection, input.candidate);
-        diagnostics.push(...connectionValidation.diagnostics);
-        complete &&= connectionValidation.completeness === 'complete';
+        const connectionValidation = this.#validateConnectionWithoutTopology(ports, connection);
+        const unchanged =
+          connectionValidation.cause !== undefined &&
+          baseline?.has(wireKey) &&
+          (input.base === input.candidate ||
+            deepEqual(
+              this.#validateConnectionWithoutTopology((basePorts ??= this.graphPorts(input.base, graphId)), connection)
+                .cause,
+              connectionValidation.cause,
+            ));
+        for (const finding of connectionValidation.diagnostics) {
+          diagnostics.push(
+            unchanged
+              ? {
+                  ...finding,
+                  severity: 'warning',
+                  message: `Pre-existing connection issue. ${finding.message}`.slice(
+                    0,
+                    GRAPH_BUILDER_LIMITS.maxDiagnosticMessageLength,
+                  ),
+                }
+              : finding,
+          );
+        }
       });
 
       for (const node of graph.nodes) {
@@ -712,79 +575,215 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
       }
     }
 
-    const bounded = diagnostics.slice(0, 256);
-    return {
-      completeness: complete ? 'complete' : 'incomplete',
-      diagnostics: bounded,
-      blockingDiagnosticKeys: bounded.map((entry) => entry.diagnosticKey),
-    };
+    return validation(diagnostics);
   }
 
-  #resolveRichPorts(input: {
+  /** Only final drafts need to be runnable. Intermediate documents can be partially wired. */
+  validateForPreview(
+    input: Parameters<AppGraphBuilderAuthoringSemantics['validateCandidate']>[0] & {
+      activeGraphId: GraphId;
+      selectedNodeIds?: readonly NodeId[];
+      canReadGraph?: (id: GraphId) => boolean;
+      isFrozen?: (graphId: GraphId, nodeId: NodeId) => boolean;
+    },
+  ): GraphValidationResult {
+    const structural = this.validateCandidate({ ...input, allowExistingIssues: true });
+    if (structural.completeness !== 'complete' || structural.blockingDiagnosticKeys.length) return structural;
+    const diagnostics = [...structural.diagnostics];
+    const helpers = new Set(input.helperIds);
+    // Empty shells provide content baselines only. In particular their names
+    // must not appear in the original tool routing table.
+    const original = helpers.size
+      ? {
+          ...input.base,
+          graphs: Object.fromEntries(Object.entries(input.base.graphs).filter(([id]) => !helpers.has(id as GraphId))),
+        }
+      : input.base;
+    const before = discoverGraphCalls(original);
+    const after = discoverGraphCalls(input.candidate);
+    for (const issue of checkHelperGraphs(after, input.activeGraphId, input.helperIds ?? [])) {
+      diagnostics.push(diagnostic({ ...issue, key: issue.ruleId + ':' + issue.graphId }));
+    }
+    for (const { graphId, message, blocking } of checkNewCallCycles(
+      before,
+      after,
+      input.changedGraphIds,
+      input.helperIds ?? [],
+    )) {
+      diagnostics.push({
+        ...diagnostic({ key: 'recursive-call:' + graphId + ':' + message, ruleId: 'recursive-call', graphId, message }),
+        severity: blocking ? 'error' : 'warning',
+      });
+    }
+    const callers = reviewCallers(
+      before,
+      after,
+      input.changedGraphIds,
+      input.canReadGraph ?? ((id) => input.changedGraphIds.includes(id)),
+      ({ graphId, node, target }) => {
+        if (!target || (node.type !== 'subGraph' && node.type !== 'loopUntil')) return;
+        let ports: GraphPorts | undefined;
+        const originalPorts = before.boundary(target);
+        const nextPorts = after.boundary(target);
+        for (const wire of after.index(graphId).graph.connections) {
+          const inputSide = wire.inputNodeId === node.id;
+          if (!inputSide && wire.outputNodeId !== node.id) continue;
+          const portId = inputSide ? wire.inputId : wire.outputId;
+          const side = inputSide ? 'inputs' : 'outputs';
+          const old = originalPorts[side].find((port) => port.portId === portId);
+          const next = nextPorts[side].find((port) => port.portId === portId);
+          if (old?.dataType === next?.dataType) continue;
+          const check = this.#validateConnectionWithoutTopology(
+            (ports ??= this.graphPorts(input.candidate, graphId)),
+            wire,
+          );
+          if (check.completeness !== 'complete') return 'incomplete';
+          if (check.blockingDiagnosticKeys.length) return 'broken';
+        }
+      },
+    );
+    for (const issue of callers) {
+      diagnostics.push({
+        ...diagnostic({
+          ...issue,
+          verification:
+            issue.severity === 'warning' || issue.ruleId === 'unverified-caller' ? 'unverified' : 'verified',
+        }),
+        severity: issue.severity,
+      });
+    }
+    for (const id of new Set(input.changedGraphIds)) {
+      const graphId = id as GraphId;
+      // Intermediate batches may still be filling in titles. Only newly
+      // authored cards need a purpose. Existing and linked titles belong to the user.
+      const original = new Set(input.base.graphs[graphId]!.nodes.map((n) => n.id));
+      for (const node of input.candidate.graphs[graphId]!.nodes) {
+        if (original.has(node.id) || node.type === NODE_PREFAB_INSTANCE_TYPE) continue;
+        const type = this.#registry.getDynamicDisplayName(node.type);
+        if (node.title === type)
+          diagnostics.push(
+            diagnostic({
+              key: graphBuilderStringTupleKey('missing-node-purpose', graphId, node.id),
+              ruleId: 'missing-node-purpose',
+              graphId,
+              nodeId: node.id,
+              message: `Give new ${type} node "${node.id}" a short purpose using updates.title. Rivet adds the type prefix.`,
+            }),
+          );
+      }
+      diagnostics.push(
+        ...verifyDraftGraph(input.base, input.candidate, {
+          graphId,
+          catalog: this.#catalog,
+          effectiveNodes: getEffectiveNodesById,
+          inputs: (node, incident, nodes, project) => this.#portDefinitions(node, incident, nodes, project).inputs,
+        }),
+      );
+      diagnostics.push(
+        ...reviewGraphDesign(
+          graphId,
+          input.base.graphs[graphId]!,
+          input.candidate.graphs[graphId]!,
+          this.graphPorts(input.base, graphId),
+          this.graphPorts(input.candidate, graphId),
+        ),
+      );
+    }
+    if (diagnostics.some((issue) => issue.severity === 'error')) return validation(diagnostics);
+    diagnostics.push(
+      ...reviewImpact(before, after, {
+        ...input,
+        effectiveNode: (snapshot, node) => {
+          try {
+            return getEffectiveNode(snapshot.project, node);
+          } catch {
+            return node;
+          }
+        },
+        isPlugin: (type) => !this.#catalog.hasAuthoringAdapter(type) || !!this.#registry.getPluginFor(type),
+      }),
+    );
+    return validation(diagnostics);
+  }
+
+  resolveRichPorts(input: {
     graphId: GraphId;
     nodeId: NodeId;
     project: GraphBuilderAuthoringProject;
   }): RichResolvedNodePorts {
-    const graph = input.project.graphs[input.graphId];
-    if (!graph) {
-      throw new Error(`Graph "${input.graphId}" does not exist.`);
-    }
-    const storedNode = graph.nodes.find((node) => node.id === input.nodeId);
-    if (!storedNode) {
-      throw new Error(`Node "${input.nodeId}" does not exist in graph "${input.graphId}".`);
-    }
+    return this.graphPorts(input.project, input.graphId).resolve(input.nodeId);
+  }
 
-    const effectiveNode = getEffectiveNode(input.project, storedNode);
-    if (!this.#catalog.canResolveNodeType(effectiveNode.type)) {
-      throw new Error(`Node type "${effectiveNode.type}" has no captured pure port adapter.`);
-    }
+  // A resolver belongs to one stable graph in one pass. Never reuse it across
+  // edits, even at the same revision after Undo. Ports depend on wiring and helpers.
+  graphPorts(project: GraphBuilderAuthoringProject, graphId: GraphId): GraphPorts {
+    const graph = project.graphs[graphId];
+    if (!graph) throw new Error(`Graph "${graphId}" does not exist.`);
+    const nodesById = toNodesById(graph.nodes);
+    const effectiveNodesById = getEffectiveNodesById(project, graph.nodes);
+    const incident = indexConnectionsByNode(graph.connections);
+    const resolved = new Map<NodeId, RichResolvedNodePorts>();
+    const resolve = (nodeId: NodeId) => {
+      const known = resolved.get(nodeId);
+      if (known) return known;
+      const node = effectiveNodesById[nodeId];
+      if (!node) throw new Error(`Node "${nodeId}" does not exist in graph "${graphId}".`);
+      const ports = this.#portDefinitions(node, incident[nodeId] ?? [], effectiveNodesById, project);
+      resolved.set(nodeId, ports);
+      return ports;
+    };
+    return { graphId, nodesById, effectiveNodesById, resolve };
+  }
 
-    const nodesById = getEffectiveNodesById(input.project, graph.nodes);
-    nodesById[input.nodeId] = effectiveNode;
-    const incidentConnections = graph.connections.filter(
-      (connection) => connection.inputNodeId === input.nodeId || connection.outputNodeId === input.nodeId,
-    );
+  #portDefinitions(
+    effectiveNode: ChartNode,
+    incidentConnections: NodeConnection[],
+    nodesById: Record<NodeId, ChartNode>,
+    project: GraphBuilderAuthoringProject,
+  ): RichResolvedNodePorts {
+    const { type } = effectiveNode;
+    if (
+      type === AI_ASSIST_GENERATOR_CHAT_NODE_TYPE &&
+      !(this.#registry.isRegistered(type) && this.#registry.getPluginFor(type))
+    ) {
+      const branch = (effectiveNode.data as { aiAssistGeneratorChatBranch?: unknown } | undefined)
+        ?.aiAssistGeneratorChatBranch;
+      if (branch !== 'openaiCompatible' && branch !== 'anthropic')
+        throw new Error('Unrecognized Code generator Chat branch.');
+      const inputs = generatorChatInputs();
+      if (effectiveNode.isConditional) inputs.push(IF_PORT);
+      return { inputs, outputs: generatorChatOutputs() };
+    }
+    if (!this.#catalog.hasAuthoringAdapter(type))
+      throw new Error(`Node type "${type}" has no captured pure port adapter.`);
     const instance = this.#registry.createDynamicImpl(effectiveNode);
     return {
       inputs: instance.getInputDefinitionsIncludingBuiltIn(
         incidentConnections,
         nodesById,
-        input.project as Project,
+        project as Project,
         this.#referencedProjects,
       ),
       outputs: instance.getOutputDefinitions(
         incidentConnections,
         nodesById,
-        input.project as Project,
+        project as Project,
         this.#referencedProjects,
       ),
     };
   }
 
   #validateConnectionWithoutTopology(
-    graphId: GraphId,
+    { graphId, nodesById, effectiveNodesById, resolve }: GraphPorts,
     connection: NodeConnection,
-    project: GraphBuilderAuthoringProject,
-  ): GraphValidationResult {
-    const graph = project.graphs[graphId];
-    if (!graph) {
-      return validation([
-        diagnostic({
-          key: `connection:missing-graph:${graphId}`,
-          ruleId: 'graph-existence',
-          graphId,
-          message: 'The graph containing this connection does not exist.',
-        }),
-      ]);
-    }
-
-    const nodesById = toNodesById(graph.nodes);
+  ): GraphValidationResult & { cause?: unknown } {
     const outputNode = nodesById[connection.outputNodeId];
     const inputNode = nodesById[connection.inputNodeId];
+    const endpoints = graphBuilderStringTupleKey(graphId, graphBuilderConnectionKey(connection));
     if (!outputNode || !inputNode) {
       return validation([
         diagnostic({
-          key: `connection:missing-node:${graphId}:${connection.outputNodeId}:${connection.inputNodeId}`,
+          key: `connection:missing-node:${endpoints}`,
           ruleId: 'connection-node-existence',
           graphId,
           message: 'Both connection endpoints must reference existing nodes.',
@@ -795,36 +794,51 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     let outputPorts: RichResolvedNodePorts;
     let inputPorts: RichResolvedNodePorts;
     try {
-      outputPorts = this.#resolveRichPorts({ graphId, nodeId: outputNode.id, project });
-      inputPorts = this.#resolveRichPorts({ graphId, nodeId: inputNode.id, project });
+      outputPorts = resolve(outputNode.id);
+      inputPorts = resolve(inputNode.id);
     } catch {
-      return validation(
-        [
-          diagnostic({
-            key: `connection:unresolved-ports:${graphId}:${outputNode.id}:${inputNode.id}`,
-            ruleId: 'captured-port-resolution',
-            graphId,
-            message: 'A connection endpoint could not be resolved through its captured pure port adapter.',
-            verification: 'unverified',
-          }),
-        ],
-        'incomplete',
-      );
+      return validation([
+        diagnostic({
+          key: `connection:unresolved-ports:${endpoints}`,
+          ruleId: 'captured-port-resolution',
+          graphId,
+          message: 'A connection endpoint could not be resolved through its captured pure port adapter.',
+          verification: 'unverified',
+        }),
+      ]);
     }
 
     const outputPort = outputPorts.outputs.find((port) => port.id === connection.outputId);
     const inputPort = inputPorts.inputs.find((port) => port.id === connection.inputId);
+    // Only a fully resolved wire with the same effective contract may inherit
+    // a defect. A missing port is distinct from a failed adapter lookup.
+    const issue = (finding: GraphDiagnostic) => ({
+      ...validation([finding]),
+      cause: {
+        rule: finding.ruleId,
+        endpoints: [outputNode, inputNode].map((stored) => {
+          const effective = effectiveNodesById[stored.id]!;
+          return [stored.type, effective.type, !!effective.disabled];
+        }),
+        output: outputPort && [outputPort.dataType],
+        input: inputPort && [inputPort.dataType, !!inputPort.coerced, !!inputPort.required],
+      },
+    });
     if (!outputPort || !inputPort) {
-      return validation([
+      const portId = outputPort ? connection.inputId : connection.outputId;
+      return issue(
         diagnostic({
-          key: `connection:missing-port:${graphId}:${outputNode.id}:${inputNode.id}`,
+          key: `connection:missing-port:${endpoints}`,
           ruleId: 'connection-port-existence',
           graphId,
           nodeId: outputPort ? inputNode.id : outputNode.id,
-          portId: outputPort ? connection.inputId : connection.outputId,
-          message: 'A connection endpoint is absent from the current dynamic port definitions.',
+          portId,
+          message:
+            (outputPort ? 'Input ' : 'Output ') +
+            JSON.stringify(toBoundedGraphBuilderIdentifier(portId)) +
+            ' no longer exists. Reconnect the wire to a current port or restore the missing port.',
         }),
-      ]);
+      );
     }
 
     const compatibility = getPortCompatibilityStatus({
@@ -836,16 +850,16 @@ export class AppGraphBuilderAuthoringSemantics implements GraphBuilderAuthoringS
     if (compatibility === 'compatible' || compatibility === 'coerced') {
       return validation([]);
     }
-    return validation([
+    return issue(
       diagnostic({
-        key: `connection:type:${graphId}:${outputNode.id}:${inputNode.id}`,
+        key: `connection:type:${endpoints}`,
         ruleId: 'connection-data-type',
         graphId,
         nodeId: inputNode.id,
         portId: inputPort.id,
         message: `Output type ${JSON.stringify(outputPort.dataType)} is incompatible with input type ${JSON.stringify(inputPort.dataType)}.`,
       }),
-    ]);
+    );
   }
 }
 

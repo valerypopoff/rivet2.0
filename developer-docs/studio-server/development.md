@@ -104,6 +104,79 @@ uses the running application. Confirm the host, port and compiled assets
 before diagnosing a failure. Use `yarn studio-server:ui:ci --list` to inspect
 CI coverage separately.
 
+For [Graph Builder](../GRAPH-BUILDER-DOMAIN.md#model-and-reasoning),
+run `yarn studio-server:ui:observe graph-builder-edit-scope.spec.ts` against
+the current web build. Start with the default editor settings. The fixture
+intercepts requests and supplies synthetic credentials and scripted replies.
+
+- Check the outgoing model and reasoning effort. **Start over** keeps the
+  selection editable. Closing the dialog restores the saved default.
+- The [edit scope](../GRAPH-BUILDER-DOMAIN.md#edit-scope) cases cover empty
+  and Shift-click selections, required graph choices and permission reset
+  on close. Use distinct editable and read-only graphs to keep both pickers
+  visible. Check that menus escape the scroll region, **Generate** follows
+  all settings and the shortcut hint matches the platform.
+  Check that **Allow moving existing nodes** defaults off and resets on close.
+  **Allow restructuring within selection** starts unchecked and resets
+  when switching to a whole graph. Insert a formatter on the URL wire
+  and inspect the HTTP warning in **Checks → Impact**. Refuse a follow-up
+  that disconnects the outside port, then Apply the retained first preview.
+  The fixture never sends an HTTP request from the workflow.
+- The [local behavior check](../GRAPH-BUILDER-DOMAIN.md#evaluation-examples)
+  fixture supplies a saved suite through `openNodeTestProject`'s
+  `evaluationLibrary` option. In **Checks**, select a complete case before
+  generation. An input-only case must be skipped. If a selected case changes
+  or is disabled before **Generate**, require a fresh selection. Unrelated
+  changes must leave the selection usable. After generation starts, keep
+  checking the captured examples. Verify that an incorrect draft triggers
+  repair. Correct the output and add a disconnected HTTP
+  node. Check for partial evidence, the prior failure and an acknowledgment
+  requirement. Remove the HTTP node and check both result columns. Export
+  the session trace and verify the attempt outcomes without exposing the
+  request, HTTP URL or case values. Add a new
+  HTTP operation after the pass and verify that Apply requires fresh
+  acknowledgment. Undo that change and apply the passing preview. Neither the
+  request nor browser logs may contain private case values. No workflow HTTP
+  request should run.
+- The [review](../GRAPH-BUILDER-DOMAIN.md#preview-apply-and-history) case
+  sends clarification answers and refinement requests through the editor.
+  After a refusal or a canceled clarification, the previous preview must
+  still be ready to apply. One Undo must reverse the entire applied change.
+  The scripted provider requests caller lookup and node inspection, then
+  updates the prompt, adds an output, wires it and removes an obsolete
+  node in one composition. Verify the protected-settings warning in preview
+  and the removal label in **Changes**. A refinement changes only the prompt
+  on that same draft. Compare **All changes** and **Last AI edit**.
+  **Undo last AI edit** restores the earlier conversation and draft.
+  Refine again and check that the editor still receives one history entry.
+  Check that the provider receives the configured prompt. Keep protected
+  settings and private caller details out of requests and browser logs. The
+  **Checks** tab identifies the affected caller locally by workflow name.
+  Run the [offline editing
+  regression suite](../GRAPH-BUILDER-EVALUATION.md#editing-existing-workflows)
+  to verify edits against the original project and check caller behavior.
+
+The helper scenarios open an empty saved graph, a project with an unrelated
+workflow and a project with no saved graphs. Compare **Fit** and **Focus
+edits**, refine just the helper and undo that refinement privately. Verify
+that the helper keeps its ID. Apply, Undo, Redo and save with Ctrl+S. On
+the transient canvas Undo must remove both new entries and Redo must restore
+the entry point. Check the [node titles](../GRAPH-BUILDER-DOMAIN.md#naming-nodes)
+in the preview and after reopening. The helper should show `Text - Welcome`
+even after a settings-only refinement. The saved caller should show
+`Subgraph - Call greeting`. Existing titles should remain unchanged.
+Keep the hosted load and save routes in this test. Loading supplies the
+revision required for a normal save. The provider and hosted API are
+simulated, so no model credentials or real projects are needed. For the
+optional full-corpus layout check, follow the [offline replay guide](../GRAPH-BUILDER-EVALUATION.md#offline-workflow-reconstruction).
+Run the fixed designs and [paired edits](../GRAPH-BUILDER-EVALUATION.md#editing-existing-workflows)
+separately. The layout spec checks rendered card IDs and measures the full
+wire paths. It checks empty canvases directly in the saved project. An edit
+must preserve existing positions and avoid new obstructions.
+When checking a linked library node, compare the body rendered by the editor
+with the space reserved in the draft. For return wires, check the horizontal
+bridge and both turns.
+
 For packages/studio-server-web changes:
 
 1. `yarn workspace @valerypopoff/rivet-studio-server-web run build`
@@ -701,6 +774,10 @@ independently without moving the title or the active section.
 The Project Settings case in `modal-sizing.spec.ts` uses 40 incoming references
 and verifies fixed header/navigation geometry and fully visible final actions
 on wide, narrow and short viewports, scrolling only the active content panel.
+The Transactional Graph Builder positioner overrides the shared width variables
+to allow up to 1420px for the conversation and graph comparison. The same
+viewport gutters apply. Its workspace consumes the Run shortcut so that
+Ctrl+Enter or Cmd+Enter in the composer sends a message without running the project.
 Project connections and Workflow events use content sizing in this same owner.
 They keep the ordinary width as a minimum and grow within the same viewport
 gutters. The map uses the diagram's preferred width. Workflow events uses the

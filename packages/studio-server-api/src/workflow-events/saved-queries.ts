@@ -4,12 +4,14 @@ import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   eventMetadataType,
+  eventValueType,
   visitQueryComparisons,
   type SavedWorkflowEventQueries,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
+import { savedVariableDependencies } from './variables.js';
 import {
   typedFieldSchema,
   eventFieldSchema,
@@ -75,9 +77,8 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     }
     visitQueryComparisons(query, (filter) => {
       if (filter.value === undefined) return;
-      const value = Array.isArray(filter.value) ? filter.value[0] : filter.value;
       const fallback = filter.field.kind === 'metadata' ? eventMetadataType(filter.field.name) : 'string';
-      if (typeof value !== (fields.get(JSON.stringify(filter.field)) ?? fallback))
+      if (eventValueType(filter.value) !== (fields.get(JSON.stringify(filter.field)) ?? fallback))
         throw new Error('Saved comparison types must match their values.');
     });
     return { ...item, definition: { ...item.definition, query } };
@@ -132,5 +133,6 @@ export async function writeSavedWorkflowEventQueries(
   } catch (error) {
     throw badRequest(error instanceof z.ZodError ? 'Invalid saved query definition.' : (error as Error).message);
   }
-  return (await savedWorkflowEventQueriesRepository.update(() => collection, expectedRevision)).value;
+  const dependencies = await savedVariableDependencies(collection.queries.map(({ definition }) => definition.query));
+  return (await savedWorkflowEventQueriesRepository.update(() => collection, expectedRevision, dependencies)).value;
 }

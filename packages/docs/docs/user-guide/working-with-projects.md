@@ -92,6 +92,10 @@ A hollow one means it contributes to another publication.
 - **References N projects** lists the projects this saved draft calls directly.
 - **Changes in referenced projects** helps you decide what to review before updating a publication.
 
+**Contributes to** and **References** group projects by bundle. Your project's
+bundle appears first if it has matches. Projects outside a bundle appear under
+**Unbundled projects**. The numbers on the switcher count individual projects.
+
 ## Studio Server bundles
 
 [Create a bundle](./project-bundles.md) to work on related projects together.

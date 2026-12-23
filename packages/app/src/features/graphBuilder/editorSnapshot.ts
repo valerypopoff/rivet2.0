@@ -49,7 +49,7 @@ export function createGraphBuilderEditorSnapshot(
   }
 
   const activeGraphId = resolveActiveGraphId(options);
-  const graph = cloneDeep({
+  const graph = {
     ...options.graph,
     metadata: {
       name: 'Untitled graph',
@@ -57,7 +57,7 @@ export function createGraphBuilderEditorSnapshot(
       ...options.graph.metadata,
       id: activeGraphId,
     },
-  });
+  };
   const persistedGraph = Object.hasOwn(options.project.graphs, activeGraphId)
     ? options.project.graphs[activeGraphId]
     : undefined;

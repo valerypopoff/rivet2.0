@@ -26,6 +26,10 @@
 .workflow-event-dashboard .workflow-events-results-bar {
   align-items: center;
 }
+.workflow-event-dashboard-zone {
+  margin-inline-start: 8px;
+  color: var(--rivet-web-app-foreground-muted);
+}
 .workflow-event-pages {
   display: flex;
   flex-wrap: wrap;

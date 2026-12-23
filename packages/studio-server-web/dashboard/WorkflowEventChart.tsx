@@ -156,21 +156,23 @@ export function WorkflowEventChart({ chart: result, webApp = false }: { chart: E
   }
   const content = (
     <>
-      <div className="event-chart-heading">
-        <strong>{metric}</strong>
-        {dimension && <span>by {dimension}</span>}
-        {chart.contributorLabel && (
-          <SegmentedControl label="Chart metric">
-            <SegmentedControlButton selected={!contributions} onClick={() => setContributions(false)}>
-              Result
-            </SegmentedControlButton>
-            <SegmentedControlButton selected={contributions} onClick={() => setContributions(true)}>
-              {chart.contributorLabel}
-            </SegmentedControlButton>
-          </SegmentedControl>
-        )}
-        {!webApp && <DownloadButton />}
-      </div>
+      {(!webApp || chart.contributorLabel) && (
+        <div className="event-chart-heading">
+          {!webApp && <strong>{metric}</strong>}
+          {!webApp && dimension && <span>by {dimension}</span>}
+          {chart.contributorLabel && (
+            <SegmentedControl label="Chart metric">
+              <SegmentedControlButton selected={!contributions} onClick={() => setContributions(false)}>
+                Result
+              </SegmentedControlButton>
+              <SegmentedControlButton selected={contributions} onClick={() => setContributions(true)}>
+                {chart.contributorLabel}
+              </SegmentedControlButton>
+            </SegmentedControl>
+          )}
+          {!webApp && <DownloadButton />}
+        </div>
+      )}
       {bucket ? (
         <EventTimeline key={dimension} chart={chart} bucket={bucket} />
       ) : dimension ? (

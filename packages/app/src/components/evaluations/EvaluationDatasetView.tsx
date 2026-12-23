@@ -4,7 +4,7 @@ import { type EvaluationDataset, type EvaluationDatasetField } from '@valerypopo
 import { nanoid } from 'nanoid/non-secure';
 import { useEffect, useState, type FC } from 'react';
 import { ScalableToggle } from '../ScalableToggle.js';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 import { setEvaluationDatasetCaseEnabled } from './evaluationWorkspaceModel.js';
 
 import {

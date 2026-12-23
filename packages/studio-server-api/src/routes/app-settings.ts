@@ -79,6 +79,13 @@ export { readRunRecordingsSettings, writeRunRecordingsSettings } from './workflo
 
 import { getSavedCombineRepository, parseSavedCombine } from '../workflow-events/combine-settings.js';
 import { analysisRepository, parseAnalysisLibrary } from '../workflow-events/analytics-settings.js';
+import {
+  checkVariableEdit,
+  eventVariablesRepository,
+  parseEventVariables,
+  savedVariableDependencies,
+} from '../workflow-events/variables.js';
+import { COMBINE_QUALIFIED } from '../workflow-events/combine-release.js';
 export const appSettingsRouter = Router();
 appSettingsRouter.get('/server-ui-session', (req, res) => {
   const mode = getServerUiAuthMode();
@@ -165,7 +172,8 @@ export function createCombineSettingsRouter() {
       write: async (draft, revision) => {
         if (!revision) throw createHttpError(428, 'Reload saved queries before saving.');
         const value = parseSavedCombine(draft);
-        return (await repo.update(() => value, revision)).value;
+        const dependencies = await savedVariableDependencies(value.queries.map(({ definition }) => definition));
+        return (await repo.update(() => value, revision, dependencies)).value;
       },
       maxBytes: 256 * 1024,
     },
@@ -188,7 +196,34 @@ registerSettingsResource({
   write: async (draft, revision) => {
     if (!revision) throw createHttpError(428, 'Reload entity analytics before saving.');
     const library = parseAnalysisLibrary(draft);
-    return (await analysisRepository.update(() => library, revision)).value;
+    const dependencies = await savedVariableDependencies(library.reports.map(({ query }) => query));
+    return (await analysisRepository.update(() => library, revision, dependencies)).value;
+  },
+  maxBytes: 256 * 1024,
+});
+
+registerSettingsResource({
+  path: '/workflow-event-variables',
+  repository: eventVariablesRepository,
+  read: async () => (await eventVariablesRepository.read()).value,
+  write: async (draft, revision) => {
+    if (!revision) throw createHttpError(428, 'Reload workflow event variables before saving.');
+    const library = parseEventVariables(draft);
+    const [events, analytics, combine] = await Promise.all([
+      savedWorkflowEventQueriesRepository.readDependency(),
+      analysisRepository.readDependency(),
+      COMBINE_QUALIFIED ? getSavedCombineRepository().readDependency() : undefined,
+    ]);
+    for (const { name, definition } of events.value.queries)
+      checkVariableEdit(library, definition.query, `Query “${name}”`);
+    for (const { name, query } of analytics.value.reports) checkVariableEdit(library, query, `Report “${name}”`);
+    const dependencies = [events.dependency, analytics.dependency];
+    if (combine) {
+      for (const { name, definition } of combine.value.queries)
+        checkVariableEdit(library, definition, `Combine query “${name}”`);
+      dependencies.push(combine.dependency);
+    }
+    return (await eventVariablesRepository.update(() => library, revision, dependencies)).value;
   },
   maxBytes: 256 * 1024,
 });

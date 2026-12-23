@@ -55,7 +55,6 @@
     "packages/app/src/components/settings/pages/ClassifierSettingsPage.tsx\t../../../state/settings.js",
     "packages/app/src/components/settings/pages/GeneralSettingsPage.tsx\t../../../providers/ExecutorSessionContext.js",
     "packages/app/src/components/settings/pages/GeneralSettingsPage.tsx\t../../../state/settings.js",
-    "packages/app/src/components/settings/pages/GraphsSettingsPage.tsx\t../../../providers/HostUiConfigContext.js",
     "packages/app/src/components/settings/pages/GraphsSettingsPage.tsx\t../../../state/settings.js",
     "packages/app/src/components/settings/pages/GraphsSettingsPage.tsx\t../../../state/ui.js",
     "packages/app/src/components/settings/pages/LlmSettingsPage.tsx\t../../../hooks/useDependsOnPlugins.js",

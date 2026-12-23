@@ -38,12 +38,25 @@ value or many. Press **Esc** or click the canvas to close the editor.
 
 ### Generate using AI
 
-The sparkles button on the canvas opens Graph Builder. Describe the change you
-want, review the proposed changes and warnings, then choose **Apply** to keep
-them or **Discard** to leave the graph alone. You can undo an applied change.
+The sparkles button on the canvas opens Graph Builder. Describe your change,
+choose a **Model** and, when supported, a **Reasoning** level. Choose which
+graphs Rivet may edit and whether it can create helpers, then click **Generate**
+or press **Cmd+Enter** on macOS or **Ctrl+Enter** elsewhere.
+
+The model can read the entire current graph, even when you select only
+a few nodes to edit. Use **Read-only context** to share other workflows
+without granting permission to edit them.
+
+Review the draft and warnings. Use **Request changes** to refine it.
+If the model cannot complete a follow-up, you can still apply the last
+successful preview while your project remains unchanged.
+Choose **Apply** to publish the draft or **Discard** to drop it.
+Rivet checks the graph structure without running it. Run the graph after
+applying to verify the results. You can undo an applied change. Closing the
+dialog restores your default model.
 
 In a text or code editor, **Generate using AI** drafts content for that field.
-Both tools use the drafting model in **Rivet settings → LLM**. Review any
+Set the default drafting model in **Rivet settings → LLM**. Review any
 sensitive graph or field content before sending it to that provider. For a
 model call inside a workflow, [choose the model and key source in the node or profile](../getting-started/setup.md).
 

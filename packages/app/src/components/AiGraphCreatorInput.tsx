@@ -1,328 +1,128 @@
 import Button from '@atlaskit/button';
+import { PortalSelect as Select } from './PortalSelect.js';
 import { css } from '@emotion/react';
-import { atom, useAtom, useAtomValue } from 'jotai';
-import { useEffect, useRef, useState, type FC } from 'react';
+import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useEffect, useMemo, useState, type FC } from 'react';
 import {
   isGraphBuilderTerminalViewState,
   type GraphBuilderSessionViewState,
 } from '../features/graphBuilder/sessionController.js';
-import {
-  isGraphBuilderSessionWorking,
-  selectGraphBuilderSessionState,
-} from '../features/graphBuilder/sessionPresentation.js';
-import { useLegacyAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
+import { MAX_ADDITIONAL_GRAPHS, type GraphBuilderEditScope } from '../features/graphBuilder/editScope.js';
+import { useAiGraphBuilder } from '../hooks/useAiGraphBuilder.js';
 import { useCenterViewOnGraph } from '../hooks/useCenterViewOnGraph.js';
-import { usePlanBGraphBuilder } from '../hooks/usePlanBGraphBuilder.js';
-import { aiAssistCustomModelState, aiAssistCustomProviderBaseURLState, selectedAssistModelState } from '../state/ai.js';
+import { evaluationLibraryState } from '../state/evaluations.js';
 import { graphState } from '../state/graph.js';
-import { graphBuilderImplementationModeState, type GraphBuilderImplementationMode } from '../state/graphBuilderAi.js';
-import { resolveAiAssistModelSettings } from '../utils/aiAssistModelSettings.js';
+import { selectedNodesState } from '../state/graphBuilder.js';
+import { projectState } from '../state/savedGraphs.js';
+import { getProjectGraphSelectorOptions, type GraphSelectorOption } from '../utils/graphSelectorOptions.js';
+import { graphBuilderModelSelectionState, graphBuilderModelState } from '../state/graphBuilderAi.js';
 import { wrapAsync } from '../utils/errorHandling.js';
-import { AiAssistPromptModal } from './AiAssistPromptModal.js';
-import { GraphBuilderSessionPanel } from './GraphBuilderSessionPanel.js';
-
-const feedbackStyles = css`
-  min-height: calc(120px * var(--ui-font-scale));
-  max-height: calc(240px * var(--ui-font-scale));
-  width: 100%;
-  box-sizing: border-box;
-  overflow: auto;
-  resize: vertical;
-  border: 1px solid var(--grey);
-  border-radius: var(--ui-button-radius);
-  background: var(--grey-dark);
-  color: var(--grey-light);
-  font-family: var(--font-family-monospace);
-  font-size: var(--ui-font-size-sm);
-  line-height: 1.35;
-  padding: calc(8px * var(--ui-font-scale));
-  white-space: pre-wrap;
-`;
+import { GraphBuilderWorkspace } from './GraphBuilderWorkspace.js';
 
 export const showAiGraphCreatorInputState = atom(false);
 
 export const AiGraphCreatorInput: FC = () => {
-  const [feedbackItems, setFeedbackItems] = useState<string[]>([]);
   const [prompt, setPrompt] = useState('');
-  const [clarificationAnswer, setClarificationAnswer] = useState('');
+  const [reply, setReply] = useState('');
   const [show, setShow] = useAtom(showAiGraphCreatorInputState);
-  const implementationMode = useAtomValue(graphBuilderImplementationModeState);
-  const latchedModeRef = useRef<GraphBuilderImplementationMode>();
-  const feedbackLogRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const selectedAssistModel = useAtomValue(selectedAssistModelState);
-  const customAssistProviderBaseURL = useAtomValue(aiAssistCustomProviderBaseURLState);
-  const customAssistModel = useAtomValue(aiAssistCustomModelState);
+  const { assistModel } = useAtomValue(graphBuilderModelState);
+  const setModelSelection = useSetAtom(graphBuilderModelSelectionState);
   const activeGraph = useAtomValue(graphState);
+  const selectedNodes = useAtomValue(selectedNodesState);
+  const [requestedScope, setRequestedScope] = useState<GraphBuilderEditScope>();
+  const editScope: GraphBuilderEditScope =
+    requestedScope ??
+    (selectedNodes.length ? { kind: 'selected-nodes', nodeIds: selectedNodes } : { kind: 'current-graph' });
+  const needsGraphs = editScope.kind === 'additional-graphs' && !editScope.graphIds.length;
   const centerViewOnGraph = useCenterViewOnGraph();
 
-  const assistModel = resolveAiAssistModelSettings({
-    customModel: customAssistModel,
-    customProviderBaseURL: customAssistProviderBaseURL,
-    selectedModel: selectedAssistModel,
-  });
-  const planB = usePlanBGraphBuilder();
-  const planBState = planB.state;
+  const session = useAiGraphBuilder();
+  const { state, reset, setSelectedCases } = session;
+  const library = useAtomValue(evaluationLibraryState);
 
-  const legacy = useLegacyAiGraphBuilder({
-    onFeedback: (feedback: string) => {
-      setFeedbackItems((previous) => [...previous, feedback]);
-    },
-  });
-  const legacyState = legacy.state;
-
-  const resetPlanB = planB.reset;
-  const resetLegacy = legacy.reset;
+  // Re-select if the source changes during setup. Running sessions keep their snapshot.
   useEffect(() => {
-    if (show) {
-      return;
-    }
-    void resetLegacy();
-    void resetPlanB();
-    latchedModeRef.current = undefined;
-    setClarificationAnswer('');
-    setFeedbackItems([]);
-  }, [resetLegacy, resetPlanB, show]);
+    if (!state) setSelectedCases((rows) => (rows.length ? [] : rows));
+  }, [activeGraph, library, state, setSelectedCases]);
+  const canStart = !assistModel.missingConfiguration && !needsGraphs;
+
+  // An unfinished clarification answer must not become a new edit or block Apply.
+  useEffect(() => {
+    setReply('');
+  }, [state?.status]);
 
   useEffect(() => {
-    const log = feedbackLogRef.current;
-    if (log) {
-      log.scrollTop = log.scrollHeight;
-    }
-  }, [feedbackItems]);
+    if (show) return;
+    void reset();
+    setModelSelection(undefined);
+    setRequestedScope(undefined);
+  }, [reset, setModelSelection, show]);
 
-  const runLegacyPrompt = async () => {
-    setFeedbackItems([]);
-    await legacy.start(prompt, assistModel);
-  };
-
-  const runPrimaryAction = wrapAsync(async () => {
-    const mode = latchedModeRef.current;
-    if (!mode) {
-      if (!prompt.trim() || assistModel.missingConfiguration) {
-        return;
-      }
-      latchedModeRef.current = implementationMode;
-      if (implementationMode === 'legacy') {
-        await runLegacyPrompt();
-      } else {
-        await planB.start(prompt);
-      }
+  const send = wrapAsync(async () => {
+    if (!state) {
+      if (!canStart || !prompt.trim()) return;
+      setRequestedScope(editScope);
+      await session.start(prompt, editScope);
       return;
     }
 
-    if (mode === 'legacy') {
-      if (!legacyState) {
-        await legacy.start(prompt, assistModel);
-      } else if (legacyState.status === 'ready-for-preview') {
-        await legacy.apply();
-      } else if (isGraphBuilderTerminalViewState(legacyState)) {
-        await legacy.reset();
-        latchedModeRef.current = undefined;
-        setShow(false);
-      }
-      return;
-    }
-    if (!planBState) {
-      await planB.start(prompt);
-      return;
-    }
-    if (planBState.status === 'awaiting-user') {
-      await planB.resume(clarificationAnswer);
-      setClarificationAnswer('');
-      return;
-    }
-    if (planBState.status === 'ready-for-preview') {
-      await planB.apply();
-      return;
-    }
-    if (isGraphBuilderTerminalViewState(planBState)) {
-      await planB.reset();
-      latchedModeRef.current = undefined;
-      setShow(false);
-    }
-  }, 'Run Graph Builder action');
+    const answer = reply.trim();
+    if (!answer) return;
+    setReply('');
+    if (state.status === 'awaiting-user') await session.resume(answer);
+    else if (state.status === 'ready-for-preview') await session.refine(answer);
+  }, 'Send Graph Builder message');
 
-  const cancelGeneration = wrapAsync(async () => {
-    if (latchedModeRef.current === 'plan-b') {
-      await planB.cancel();
-    } else {
-      await legacy.cancel();
-    }
-  }, 'Cancel Graph Builder');
-
-  const closeModal = wrapAsync(async () => {
-    const activeState = selectGraphBuilderSessionState(latchedModeRef.current, {
-      legacy: legacyState,
-      planB: planBState,
-    });
-    if (activeState?.status === 'committing') {
+  const closeModal = () => {
+    if (state?.status === 'committing') return;
+    if (
+      state &&
+      !isGraphBuilderTerminalViewState(state) &&
+      !window.confirm('Discard the private Graph Builder draft and close?')
+    )
       return;
-    }
-    if (activeState && !isGraphBuilderTerminalViewState(activeState)) {
-      const shouldDiscard = window.confirm('Discard the private Graph Builder draft and close?');
-      if (!shouldDiscard) {
-        return;
-      }
-      if (latchedModeRef.current === 'legacy') {
-        await legacy.discard();
-      } else {
-        await planB.discard();
-      }
-    }
-    await legacy.reset();
-    await planB.reset();
-    latchedModeRef.current = undefined;
     setShow(false);
-  }, 'Close Graph Builder');
-
-  const viewGraph = () => {
-    centerViewOnGraph(activeGraph);
-    closeModal();
   };
-
-  const discardDraft = wrapAsync(async () => {
-    if (latchedModeRef.current === 'legacy') {
-      await legacy.discard();
-    } else {
-      await planB.discard();
-    }
-  }, 'Discard Graph Builder draft');
 
   const startOver = wrapAsync(async () => {
-    const activeState = selectGraphBuilderSessionState(latchedModeRef.current, {
-      legacy: legacyState,
-      planB: planBState,
-    });
-    if (activeState?.status === 'ready-for-preview' && !window.confirm('Discard this private draft and start over?')) {
-      return;
-    }
-    await legacy.reset();
-    await planB.reset();
-    latchedModeRef.current = undefined;
-    setClarificationAnswer('');
+    if (state?.status === 'ready-for-preview' && !window.confirm('Discard this private draft and start over?')) return;
+    await reset();
+    setRequestedScope(undefined);
   }, 'Start Graph Builder over');
 
-  if (!show) {
-    return null;
-  }
-
-  const mode = latchedModeRef.current;
-  const isPlanBSession = mode === 'plan-b';
-  const activeState = selectGraphBuilderSessionState(mode, {
-    legacy: legacyState,
-    planB: planBState,
-  });
-  const isWorking = isGraphBuilderSessionWorking(activeState);
-  const promptIsLocked = activeState != null;
-  const primary = getPrimaryAction(activeState, {
-    idle: mode == null,
-    legacyRunning: mode === 'legacy' && isWorking,
-    missingConfiguration: Boolean(assistModel.missingConfiguration),
-    prompt,
-    clarificationAnswer,
-  });
-
+  if (!show) return null;
   return (
-    <AiAssistPromptModal
-      bodyExtra={
-        activeState ? (
-          <>
-            <GraphBuilderSessionPanel
-              clarificationAnswer={clarificationAnswer}
-              onClarificationAnswerChange={setClarificationAnswer}
-              state={activeState}
-            />
-            {!isPlanBSession && feedbackItems.length > 0 ? (
-              <textarea
-                aria-label="AI graph generation log"
-                css={feedbackStyles}
-                readOnly
-                ref={feedbackLogRef}
-                value={feedbackItems.join('\n')}
-              />
-            ) : null}
-          </>
-        ) : feedbackItems.length > 0 ? (
-          <textarea
-            aria-label="AI graph generation log"
-            css={feedbackStyles}
-            readOnly
-            ref={feedbackLogRef}
-            value={feedbackItems.join('\n')}
-          />
-        ) : null
-      }
-      footerExtra={
-        activeState ? (
-          <GraphBuilderFooterActions
-            onDiscard={discardDraft}
-            onStartOver={startOver}
-            onViewGraph={viewGraph}
-            state={activeState}
-          />
-        ) : null
-      }
-      generateDisabled={primary.disabled}
-      generateLabel={primary.label}
-      isDisabled={promptIsLocked}
-      isOpen={show}
-      missingConfiguration={mode == null ? assistModel.missingConfiguration : undefined}
-      modelDisplayName={
-        mode === 'plan-b'
-          ? planB.capturedModelDisplayName ?? assistModel.displayName
-          : mode === 'legacy'
-            ? legacy.capturedModelDisplayName ?? assistModel.displayName
-            : assistModel.displayName
-      }
-      onCancel={isWorking ? cancelGeneration : undefined}
+    <GraphBuilderWorkspace
+      session={session}
+      model={session.capturedModelDisplayName ?? assistModel.displayName}
+      missingConfiguration={assistModel.missingConfiguration}
       onClose={closeModal}
-      onGenerate={runPrimaryAction}
-      onPromptChange={setPrompt}
-      placeholder="Describe the graph to create or edit..."
+      onCancel={wrapAsync(session.cancel, 'Cancel Graph Builder')}
+      onSend={send}
+      canStart={canStart}
       prompt={prompt}
-      title="Generate graph using AI"
-      working={isWorking}
-    />
+      setPrompt={setPrompt}
+      reply={reply}
+      setReply={setReply}
+      footer={
+        state && (
+          <GraphBuilderFooterActions
+            onDiscard={wrapAsync(session.discard, 'Discard Graph Builder draft')}
+            onStartOver={startOver}
+            onViewGraph={() => {
+              centerViewOnGraph(activeGraph);
+              closeModal();
+            }}
+            state={state}
+          />
+        )
+      }
+    >
+      <GraphBuilderScopePicker scope={editScope} disabled={!!state} onChange={setRequestedScope} />
+    </GraphBuilderWorkspace>
   );
 };
-
-function getPrimaryAction(
-  state: GraphBuilderSessionViewState | undefined,
-  context: {
-    idle: boolean;
-    legacyRunning: boolean;
-    missingConfiguration: boolean;
-    prompt: string;
-    clarificationAnswer: string;
-  },
-): { disabled: boolean; label: string } {
-  if (context.legacyRunning) {
-    return { disabled: true, label: 'Generating…' };
-  }
-  if (context.idle || !state) {
-    return {
-      disabled: context.missingConfiguration || !context.prompt.trim(),
-      label: 'Generate',
-    };
-  }
-  if (isGraphBuilderSessionWorking(state)) {
-    return { disabled: true, label: 'Preparing draft…' };
-  }
-  if (state.status === 'awaiting-user') {
-    return {
-      disabled: !context.clarificationAnswer.trim(),
-      label: 'Resume',
-    };
-  }
-  if (state.status === 'ready-for-preview') {
-    return { disabled: false, label: 'Apply' };
-  }
-  if (state.status === 'committing') {
-    return { disabled: true, label: 'Applying…' };
-  }
-  return { disabled: false, label: 'Close' };
-}
 
 function GraphBuilderFooterActions({
   onDiscard,
@@ -354,3 +154,189 @@ function GraphBuilderFooterActions({
   }
   return null;
 }
+function GraphBuilderScopePicker({
+  scope,
+  disabled,
+  onChange,
+}: {
+  scope: GraphBuilderEditScope;
+  disabled: boolean;
+  onChange: (scope: GraphBuilderEditScope) => void;
+}) {
+  const { graphs } = useAtomValue(projectState);
+  const activeId = useAtomValue(graphState).metadata?.id;
+  const selectedNodes = useAtomValue(selectedNodesState);
+  const selection = scope.kind === 'selected-nodes' ? scope.nodeIds : selectedNodes;
+  const options = useMemo(() => {
+    const all = getProjectGraphSelectorOptions(graphs);
+    const names = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { label } of all) {
+      if (names.has(label)) duplicates.add(label);
+      names.add(label);
+    }
+    return all
+      .filter((option) => option.value !== activeId)
+      .map((option) =>
+        duplicates.has(option.label) ? { ...option, label: `${option.label} (${option.value})` } : option,
+      );
+  }, [graphs, activeId]);
+  const allowCreateGraphs = scope.kind !== 'selected-nodes' && !!scope.allowCreateGraphs;
+  const full = scope.kind === 'additional-graphs' && scope.graphIds.length === MAX_ADDITIONAL_GRAPHS;
+  const contextOptions = options.filter(
+    (graph) => scope.kind !== 'additional-graphs' || !scope.graphIds.includes(graph.value),
+  );
+  const choices: { label: string; value: GraphBuilderEditScope }[] = [];
+  if (selection.length)
+    choices.push({
+      label: `Selected nodes (${selection.length})`,
+      value: { kind: 'selected-nodes', nodeIds: selection },
+    });
+  choices.push({ label: 'Current graph', value: { kind: 'current-graph', allowCreateGraphs } });
+  if (options.length)
+    choices.push({ label: 'Additional graphs', value: { kind: 'additional-graphs', graphIds: [], allowCreateGraphs } });
+  return (
+    <fieldset disabled={disabled} css={scopeStyles}>
+      <legend>Edit scope</legend>
+      <div className="scope-options">
+        {choices.map(({ label, value }) => (
+          <label key={value.kind}>
+            <input
+              type="radio"
+              name="graph-edit-scope"
+              checked={scope.kind === value.kind}
+              onChange={() => onChange({ ...value, readGraphIds: scope.readGraphIds })}
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+      {scope.kind === 'selected-nodes' && (
+        <>
+          <div className="scope-options">
+            <label>
+              <input
+                type="checkbox"
+                checked={!!scope.allowRestructuring}
+                onChange={(event) => onChange({ ...scope, allowRestructuring: event.target.checked })}
+              />
+              Allow restructuring within selection
+            </label>
+          </div>
+          <small>
+            {scope.allowRestructuring
+              ? 'Add, remove or replace nodes inside the selection. Connections to outside ports must be preserved.'
+              : 'Only selected nodes and connections between them can change.'}
+          </small>
+        </>
+      )}
+      {scope.kind === 'additional-graphs' && (
+        <>
+          <small>Allow edits to the current graph and up to {MAX_ADDITIONAL_GRAPHS} other graphs.</small>
+          <Select<GraphSelectorOption, true>
+            aria-label="Additional graphs to edit"
+            isMulti
+            isDisabled={disabled}
+            isSearchable
+            menuPlacement="auto"
+            maxMenuHeight={180}
+            options={options}
+            placeholder="Choose graphs…"
+            value={options.filter((option) => scope.graphIds.includes(option.value))}
+            isOptionDisabled={() => scope.graphIds.length >= MAX_ADDITIONAL_GRAPHS}
+            onChange={(selected) =>
+              onChange({
+                ...scope,
+                graphIds: selected.map((option) => option.value),
+                readGraphIds: scope.readGraphIds?.filter((id) => !selected.some((option) => option.value === id)),
+                allowCreateGraphs: allowCreateGraphs && selected.length < MAX_ADDITIONAL_GRAPHS,
+              })
+            }
+          />
+        </>
+      )}
+      {scope.kind !== 'selected-nodes' && (
+        <div className="scope-options">
+          <label>
+            <input
+              type="checkbox"
+              checked={allowCreateGraphs}
+              disabled={full}
+              onChange={(event) => onChange({ ...scope, allowCreateGraphs: event.target.checked })}
+            />
+            Allow creating helper graphs
+          </label>
+          {full && <small>Deselect an additional graph to make room for helpers.</small>}
+        </div>
+      )}
+      <div className="scope-options">
+        <label>
+          <input
+            type="checkbox"
+            checked={!!scope.allowRepositioning}
+            onChange={(event) => onChange({ ...scope, allowRepositioning: event.target.checked })}
+          />
+          Allow moving existing nodes
+        </label>
+      </div>
+      <small>
+        The model can see the entire current graph, including unselected nodes
+        {scope.kind === 'additional-graphs' ? ', and graphs selected for editing' : ''}.
+        {options.length > 0 && ' Other graphs share names and ports only unless you grant read access.'}
+      </small>
+      {contextOptions.length > 0 && (
+        <>
+          <div className="context-label">Read-only context (optional)</div>
+          <Select<GraphSelectorOption, true>
+            aria-label="Graphs to read without editing"
+            isMulti
+            isDisabled={disabled}
+            isSearchable
+            menuPlacement="auto"
+            maxMenuHeight={180}
+            options={contextOptions}
+            placeholder="Choose graphs to read…"
+            value={contextOptions.filter((graph) => scope.readGraphIds?.includes(graph.value))}
+            onChange={(selected) => onChange({ ...scope, readGraphIds: selected.map((graph) => graph.value) })}
+          />
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+const scopeStyles = css`
+  border: 0;
+  padding: 0;
+  margin: 6px 0;
+  min-width: 0;
+  legend {
+    padding: 0;
+    font-weight: 600;
+  }
+  .context-label {
+    margin: 12px 0 5px;
+    font-weight: 600;
+  }
+  .scope-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    margin-top: 8px;
+  }
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  input {
+    accent-color: var(--primary);
+    margin: 0;
+  }
+  small {
+    display: block;
+    margin: 8px 0;
+    color: var(--grey-light);
+    font-size: var(--ui-font-size-sm);
+  }
+`;

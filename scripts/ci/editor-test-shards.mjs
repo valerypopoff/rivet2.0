@@ -11,6 +11,7 @@ const weightedSpecs = [
   ['workflow-event-dashboard.spec.ts', 10],
   ['rivet-web-app.spec.ts', 30],
   ['add-node-menu.spec.ts', 10],
+  ['graph-builder-edit-scope.spec.ts', 10],
   ['regex-match-node.spec.ts', 15],
   ['modal-sizing.spec.ts', 30],
   ['deployment-status.spec.ts', 35],

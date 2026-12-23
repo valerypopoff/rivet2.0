@@ -2,25 +2,9 @@ import { useStore } from 'jotai';
 import { type GraphId, emptyNodeGraph } from '@valerypopoff/rivet2-core';
 import { graphState } from '../state/graph.js';
 import { projectState, savedGraphsState } from '../state/savedGraphs.js';
-import { frozenNodeOutputsState, runningGraphsState } from '../state/dataFlow.js';
-import { removeFrozenNodeOutputsForGraphs } from '../utils/frozenNodeOutputs.js';
+import { runningGraphsState } from '../state/dataFlow.js';
 import { useStableCallback } from './useStableCallback.js';
-import {
-  graphNavigationStackState,
-  lastCanvasPositionByGraphState,
-  removeCanvasPositionsForGraphs,
-} from '../state/graphBuilder.js';
-import {
-  clearRecoverableNodeConnectionsForGraphs,
-  recoverableNodeConnectionsStatePerGraph,
-} from '../state/recoverableNodeConnections.js';
-import { projectEditorStateByProjectIdState } from '../state/projectEditor.js';
-import {
-  sanitizeNavigationStackForProject,
-  sanitizeProjectEditorStateForProject,
-} from '../utils/projectEditorState.js';
-import { clearProjectWorkspaceTargetState, projectWorkspaceTargetsState } from '../state/workspaceTarget.js';
-import { isProjectWorkspaceTargetValid } from '../domain/workspace/projectWorkspaceTarget.js';
+import { clearRemovedGraphState } from '../state/clearRemovedGraphState.js';
 import { getGraphIdsReferencingGraph, getUiGraphIdsReferencingGraph } from '../utils/graphReachability.js';
 
 export type DeleteGraphsResult = {
@@ -82,42 +66,7 @@ export function useDeleteGraphs() {
     );
 
     const nextProject = store.get(projectState);
-    store.set(frozenNodeOutputsState, (previousOutputs) =>
-      removeFrozenNodeOutputsForGraphs(previousOutputs, deletedGraphIds),
-    );
-    store.set(recoverableNodeConnectionsStatePerGraph, (previousConnections) =>
-      clearRecoverableNodeConnectionsForGraphs(previousConnections, deletedGraphIds),
-    );
-    store.set(lastCanvasPositionByGraphState, (previousPositions) =>
-      removeCanvasPositionsForGraphs(previousPositions, deletedGraphIds),
-    );
-    store.set(projectEditorStateByProjectIdState, (previousEditorStateByProjectId) => {
-      const projectId = nextProject.metadata.id;
-      const previousEditorState = previousEditorStateByProjectId[projectId];
-      if (!previousEditorState) {
-        return previousEditorStateByProjectId;
-      }
-
-      return {
-        ...previousEditorStateByProjectId,
-        [projectId]: sanitizeProjectEditorStateForProject(nextProject, previousEditorState),
-      };
-    });
-
-    // The blank placeholder is deliberately not a project graph. It cannot
-    // share a navigation entry with a deleted graph, otherwise the target and
-    // visible canvas disagree until the next project transition.
-    store.set(graphNavigationStackState, (previousNavigationStack) =>
-      currentGraphWasDeleted
-        ? { stack: [], index: undefined }
-        : sanitizeNavigationStackForProject(nextProject, previousNavigationStack, { preserveForeignViews: true }),
-    );
-
-    const projectId = nextProject.metadata.id;
-    const workspaceTarget = store.get(projectWorkspaceTargetsState)[projectId];
-    if (workspaceTarget && !isProjectWorkspaceTargetValid(workspaceTarget, nextProject)) {
-      store.set(clearProjectWorkspaceTargetState, projectId);
-    }
+    clearRemovedGraphState(store.get, store.set, nextProject, deletedGraphIds, currentGraphWasDeleted);
 
     // Deleting another graph is a project edit; it must not discard the
     // active canvas or its unsaved edits. The deleted active graph has no

@@ -7,7 +7,8 @@ const aiRuntimeFiles = [
   'packages/app/src/utils/aiAssistVercelGenerator.ts',
   'packages/app/src/components/editors/custom/AiAssistEditorBase.tsx',
   'packages/app/src/hooks/useAiGraphBuilder.ts',
-  'packages/app/graphs/graph-creator.rivet-project',
+  'packages/app/src/features/graphBuilder/policyRunner.ts',
+  'packages/app/graphs/graph-builder-policy.rivet-project',
   'packages/app/graphs/code-node-generator.rivet-project',
 ];
 const forbiddenPatterns = [
@@ -26,13 +27,13 @@ for (const file of aiRuntimeFiles) {
   }
 }
 
-const legacyGraphBuilderHost = readFileSync(join(repoRoot, 'packages/app/src/hooks/useAiGraphBuilder.ts'), 'utf8');
+const graphBuilderHost = readFileSync(join(repoRoot, 'packages/app/src/hooks/useAiGraphBuilder.ts'), 'utf8');
 for (const { pattern, reason } of [
-  { pattern: /\bsetGraph\s*\(/, reason: 'legacy Graph Builder publishes editor graph state during generation' },
-  { pattern: /\bclearCurrentGraphHistory\b/, reason: 'legacy Graph Builder clears editor history during generation' },
-  { pattern: /\buseAtom\s*\(\s*graphState\s*\)/, reason: 'legacy Graph Builder owns authoritative graph mutation' },
+  { pattern: /\bsetGraph\s*\(/, reason: 'Graph Builder publishes editor graph state during generation' },
+  { pattern: /\bclearCurrentGraphHistory\b/, reason: 'Graph Builder clears editor history during generation' },
+  { pattern: /\buseAtom\s*\(\s*graphState\s*\)/, reason: 'Graph Builder owns authoritative graph mutation' },
 ]) {
-  if (pattern.test(legacyGraphBuilderHost)) {
+  if (pattern.test(graphBuilderHost)) {
     failures.push(`packages/app/src/hooks/useAiGraphBuilder.ts: ${reason}`);
   }
 }
@@ -54,11 +55,11 @@ for (const seam of [
   }
 }
 if (
-  !legacyGraphBuilderHost.includes('runLegacyGraphBuilderDraft') ||
-  !legacyGraphBuilderHost.includes('tryCommitGraphBuilderDraftState')
+  !graphBuilderHost.includes('createGraphBuilderSessionRuntime') ||
+  !graphBuilderHost.includes('tryCommitGraphBuilderDraftState')
 ) {
   failures.push(
-    'packages/app/src/hooks/useAiGraphBuilder.ts: legacy Graph Builder must use the private draft runner and atomic commit gateway',
+    'packages/app/src/hooks/useAiGraphBuilder.ts: Graph Builder must use the session runtime and atomic commit gateway',
   );
 }
 

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBuiltInRegistry, type BuiltInNodeType } from '@valerypopoff/rivet2-core';
 import {
   BUILT_IN_NODE_DOCUMENTATION_SLUGS,
   getBuiltInNodeDocumentationUrl,
+  getNodeReferenceFileName,
   INTERNAL_BUILT_IN_NODE_TYPES_WITHOUT_NODE_REFERENCE,
   NODE_REFERENCE_BASE_URL,
 } from './nodeDocumentation.js';
@@ -16,15 +17,6 @@ const repoRoot = join(srcDir, '..', '..', '..', '..');
 const docsNodeReferenceDir = join(repoRoot, 'packages', 'docs', 'docs', 'node-reference');
 const docsNodeReferenceIndexPath = join(docsNodeReferenceDir, 'all-nodes.mdx');
 const docsSidebarPath = join(repoRoot, 'packages', 'docs', 'sidebars.js');
-
-// test-style: fixture-read: verifies published Node Reference assets, not App implementation source.
-function getDocSourceFileName(slug: string): string {
-  return slug.toLowerCase() === 'rng' ? 'rng.mdx' : `${slug}.mdx`;
-}
-
-function getDocSourceLink(slug: string): string {
-  return `./${getDocSourceFileName(slug)}`;
-}
 
 function getFrontmatterId(source: string): string | undefined {
   return source
@@ -52,23 +44,17 @@ test('every built-in node type has a specific Node Reference URL', () => {
   }
 });
 
+// test-style: fixture-read: verifies published Node Reference assets, not App implementation source.
 test('built-in node documentation URLs point at checked-in Node Reference pages', () => {
-  const missingSlugs: string[] = [];
+  // Compare directory entries exactly even on case-insensitive filesystems.
+  const files = new Set(readdirSync(docsNodeReferenceDir));
 
   for (const slug of Object.values(BUILT_IN_NODE_DOCUMENTATION_SLUGS)) {
-    const sourcePath = join(docsNodeReferenceDir, getDocSourceFileName(slug));
-    if (!existsSync(sourcePath)) {
-      missingSlugs.push(slug);
-      continue;
-    }
-
-    const frontmatterId = getFrontmatterId(readFileSync(sourcePath, 'utf8'));
-    if (frontmatterId !== undefined) {
-      assert.equal(frontmatterId, slug);
-    }
+    const fileName = getNodeReferenceFileName(slug);
+    assert.ok(files.has(fileName), `Missing Node Reference file for ${slug}: ${fileName}`);
+    const frontmatterId = getFrontmatterId(readFileSync(join(docsNodeReferenceDir, fileName), 'utf8'));
+    assert.equal(frontmatterId ?? basename(fileName, '.mdx'), slug);
   }
-
-  assert.deepEqual(missingSlugs, []);
 });
 
 test('Match case and the legacy Regex Match use their dedicated public documentation routes', () => {
@@ -82,7 +68,7 @@ test('built-in node documentation pages are linked from the Node Reference index
   const slugs = Object.values(BUILT_IN_NODE_DOCUMENTATION_SLUGS);
 
   const missingSidebarSlugs = slugs.filter((slug) => !sidebar.includes(`node-reference/${slug}`));
-  const missingIndexSlugs = slugs.filter((slug) => !allNodesIndex.includes(getDocSourceLink(slug)));
+  const missingIndexSlugs = slugs.filter((slug) => !allNodesIndex.includes(`./${getNodeReferenceFileName(slug)}`));
 
   assert.deepEqual({ missingSidebarSlugs, missingIndexSlugs }, { missingSidebarSlugs: [], missingIndexSlugs: [] });
 });

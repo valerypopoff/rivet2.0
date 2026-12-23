@@ -6,7 +6,7 @@ import type { EvaluationDataset } from '@valerypopoff/rivet2-evaluations';
 import { type FC, useEffect, useMemo, useState } from 'react';
 import { AppModalHeader } from '../AppModalHeader.js';
 import { EvaluationFormField } from './EvaluationFormField.js';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 
 const NEW_DATASET = '__new_evaluation_dataset__';
 

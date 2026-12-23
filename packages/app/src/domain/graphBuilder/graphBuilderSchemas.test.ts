@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { GraphId, NodeConnection, PortId } from '@valerypopoff/rivet2-core';
 import { z } from 'zod';
 import {
   GRAPH_BUILDER_PROTOCOL_VERSION,
   GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES,
+  calculateGraphBuilderDraftDelta,
   canonicalGraphBuilderAuthoringStringify,
   canonicalGraphBuilderStringify,
   compareGraphBuilderStrings,
   graphBuilderStringTupleKey,
+  getGraphBuilderDecisionRepair,
   graphValidationResultSchema,
   hashCanonicalGraphBuilderValue,
   hashGraphBuilderString,
-  parseApplyPatchResult,
   parseGraphBuilderDecision,
-  parseGraphBuilderTransactionalDecision,
   parseGraphBuilderDocumentPatchResult,
   parseGraphBuilderProjectDraftDelta,
   parseGraphBuilderSessionResult,
   parseGraphValidationResult,
-  parseGraphPatch,
   parsePortableJson,
   toBoundedGraphBuilderIdentifier,
 } from './index.js';
@@ -221,102 +221,26 @@ test('authoring canonicalization cannot be replaced by inherited toJSON hooks', 
   }
 });
 
-test('cloneNode accepts only an existing source and shares client IDs with createNode', () => {
-  const parsed = parseGraphPatch({
-    protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-    patchId: 'clone-node',
-    expectedDraftRevision: 0,
-    operations: [
-      {
-        op: 'cloneNode',
-        clientId: 'copy',
-        source: { kind: 'existing', nodeId: 'source' },
-        precondition: { type: 'nodePrefabInstance', title: 'Linked node' },
+test('composition repair reports the nested setting location without echoing provider fields', () => {
+  for (const [patch, pattern] of [
+    [{ title: 42 }, /graphs\[0\].updates\[0\].title as string/],
+    [{ unexpected: 'content' }, /unlisted fields from decision.graphs\[0\].updates\[0\]/],
+  ] as const) {
+    assert.throws(
+      () =>
+        parseGraphBuilderDecision({
+          type: 'compose',
+          baseRevision: 0,
+          graphs: [{ target: 'active', nodes: [], connections: [], updates: [{ id: 'a', ...patch }] }],
+        }),
+      (error) => {
+        const { message } = getGraphBuilderDecisionRepair(error);
+        assert.match(message, pattern);
+        assert.doesNotMatch(message, /unexpected|content|42|Split larger/);
+        return true;
       },
-    ],
-  });
-  assert.deepEqual(parsed.operations, [
-    {
-      op: 'cloneNode',
-      clientId: 'copy',
-      source: { kind: 'existing', nodeId: 'source' },
-      precondition: { type: 'nodePrefabInstance', title: 'Linked node' },
-    },
-  ]);
-
-  assert.throws(
-    () =>
-      parseGraphPatch({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        patchId: 'patch-local-clone',
-        expectedDraftRevision: 0,
-        operations: [
-          {
-            op: 'cloneNode',
-            clientId: 'copy',
-            source: { kind: 'created', clientId: 'source' },
-          },
-        ],
-      }),
-    z.ZodError,
-  );
-
-  assert.throws(
-    () =>
-      parseGraphPatch({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        patchId: 'duplicate-created-node-id',
-        expectedDraftRevision: 0,
-        operations: [
-          { op: 'createNode', clientId: 'same', authoringChoiceId: 'registered:text' },
-          {
-            op: 'cloneNode',
-            clientId: 'same',
-            source: { kind: 'existing', nodeId: 'source' },
-          },
-        ],
-      }),
-    z.ZodError,
-  );
-});
-
-test('strict Graph Builder schemas reject unknown fields and duplicate patch client IDs', () => {
-  assert.throws(
-    () =>
-      parseGraphPatch({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        patchId: 'patch-1',
-        expectedDraftRevision: 0,
-        operations: [
-          { op: 'createNode', clientId: 'same', authoringChoiceId: 'registered:text' },
-          { op: 'createNode', clientId: 'same', authoringChoiceId: 'registered:text' },
-        ],
-      }),
-    z.ZodError,
-  );
-
-  assert.throws(
-    () =>
-      parseGraphPatch({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        patchId: 'patch-1',
-        expectedDraftRevision: 0,
-        unexpected: true,
-        operations: [{ op: 'createNode', clientId: 'node', authoringChoiceId: 'registered:text' }],
-      }),
-    z.ZodError,
-  );
-
-  assert.throws(
-    () =>
-      parseGraphPatch({
-        protocolVersion: GRAPH_BUILDER_PROTOCOL_VERSION,
-        patchId: 'patch-1',
-        expectedDraftRevision: 0,
-        operations: [{ op: 'createNode', clientId: 'constructor', authoringChoiceId: 'registered:text' }],
-      }),
-    z.ZodError,
-  );
+    );
+  }
 });
 
 test('request-context decisions reject duplicate canonical read requests', () => {
@@ -333,45 +257,18 @@ test('request-context decisions reject duplicate canonical read requests', () =>
   );
 });
 
-test('transactional decisions expose only the five policy read types while the broad parser preserves legacy reads', () => {
-  const transactionalRequests = [
+test('a mixed read batch round-trips all supported requests, including a zero cursor', () => {
+  const requests = [
     { type: 'search-node-types', queries: ['text'], limit: 5 },
     { type: 'read-virtual-document', path: 'graphs/active.yaml', startOffset: 0 },
     { type: 'get-node-templates', authoringChoiceIds: ['registered:text'] },
     { type: 'get-diagnostics' },
-    { type: 'list-project-resources', kinds: ['graph'], limit: 5 },
+    { type: 'list-project-resources', graphId: 'helper', kinds: ['caller'], limit: 5, cursor: 'page' },
+    { type: 'inspect-nodes', graphId: 'main', nodeIds: ['condition'], upstream: 1, downstream: 6 },
   ];
-
-  assert.deepEqual(
-    transactionalRequests.map((request) => request.type),
-    Object.values(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES),
-  );
-  for (const request of transactionalRequests) {
-    const parsed = parseGraphBuilderTransactionalDecision({
-      type: 'request-context',
-      requests: [request],
-    });
-    assert.equal(parsed.type, 'request-context');
-    if (request.type === 'read-virtual-document') {
-      assert.equal(parsed.requests[0]!.type, 'read-virtual-document');
-      assert.equal(
-        parsed.requests[0]!.type === 'read-virtual-document' ? parsed.requests[0]!.startOffset : undefined,
-        0,
-      );
-    }
-  }
-
-  for (const request of [
-    { type: 'get-node-specs', authoringChoiceIds: ['registered:text'] },
-    { type: 'inspect-draft', nodeIds: ['node-1'], fields: ['identity'] },
-    { type: 'inspect-draft-diff' },
-  ]) {
-    assert.throws(
-      () => parseGraphBuilderTransactionalDecision({ type: 'request-context', requests: [request] }),
-      z.ZodError,
-    );
-    assert.equal(parseGraphBuilderDecision({ type: 'request-context', requests: [request] }).type, 'request-context');
-  }
+  assert.deepEqual(requests.map((r) => r.type).sort(), Object.values(GRAPH_BUILDER_TRANSACTIONAL_READ_TYPES).sort());
+  const decision = { type: 'request-context', requests };
+  assert.deepEqual(parseGraphBuilderDecision(decision), decision);
 });
 
 test('document patch decisions require a base revision and one exact standard unified diff', () => {
@@ -484,14 +381,14 @@ test('document replacement decisions require one bounded normalized virtual docu
   }
 });
 
-test('read requests reject duplicate values inside semantically set-like arrays', () => {
+test('read requests reject duplicate IDs and out-of-bounds traces', () => {
   const requests = [
     { type: 'search-node-types', queries: ['text', 'text'], limit: 5 },
-    { type: 'get-node-specs', authoringChoiceIds: ['registered:text', 'registered:text'] },
     { type: 'get-node-templates', authoringChoiceIds: ['registered:text', 'registered:text'] },
-    { type: 'inspect-draft', nodeIds: ['node', 'node'], fields: ['identity'] },
-    { type: 'inspect-draft', nodeIds: ['node'], fields: ['identity', 'identity'] },
     { type: 'list-project-resources', kinds: ['graph', 'graph'], limit: 5 },
+    { type: 'inspect-nodes', nodeIds: ['a', 'a'] },
+    { type: 'inspect-nodes', nodeIds: ['a'], downstream: 7 },
+    { type: 'inspect-nodes', nodeIds: Array.from({ length: 13 }, (_, i) => String(i)) },
   ];
 
   for (const request of requests) {
@@ -499,34 +396,33 @@ test('read requests reject duplicate values inside semantically set-like arrays'
   }
 });
 
-test('configured node specifications and templates require one choice and non-empty settings', () => {
-  for (const type of ['get-node-specs', 'get-node-templates'] as const) {
-    const accepted = parseGraphBuilderDecision({
-      type: 'request-context',
-      requests: [
-        {
-          type,
-          authoringChoiceIds: ['registered:codeNew'],
-          authoringSettings: { code: 'return 1;' },
-        },
-      ],
-    });
-    assert.equal(accepted.type, 'request-context');
-
-    for (const request of [
+test('configured node templates require one choice and non-empty settings', () => {
+  const type = 'get-node-templates';
+  const accepted = parseGraphBuilderDecision({
+    type: 'request-context',
+    requests: [
       {
         type,
         authoringChoiceIds: ['registered:codeNew'],
-        authoringSettings: {},
-      },
-      {
-        type,
-        authoringChoiceIds: ['registered:codeNew', 'registered:text'],
         authoringSettings: { code: 'return 1;' },
       },
-    ]) {
-      assert.throws(() => parseGraphBuilderDecision({ type: 'request-context', requests: [request] }), z.ZodError);
-    }
+    ],
+  });
+  assert.equal(accepted.type, 'request-context');
+
+  for (const request of [
+    {
+      type,
+      authoringChoiceIds: ['registered:codeNew'],
+      authoringSettings: {},
+    },
+    {
+      type,
+      authoringChoiceIds: ['registered:codeNew', 'registered:text'],
+      authoringSettings: { code: 'return 1;' },
+    },
+  ]) {
+    assert.throws(() => parseGraphBuilderDecision({ type: 'request-context', requests: [request] }), z.ZodError);
   }
 });
 
@@ -587,88 +483,30 @@ test('validation identities stay bounded and duplicate diagnostic keys fail clos
   );
 });
 
-test('replayed patch results must retain the original patch and proposal identities', () => {
-  const original = {
-    disposition: 'no-op' as const,
-    patchId: 'patch-1',
-    proposalHash: 'proposal-1',
-    draftRevision: 0,
-    delta: {
-      graphId: 'graph',
-      addedNodes: [],
-      removedNodes: [],
-      updatedNodes: [],
-      addedConnections: [],
-      removedConnections: [],
-    },
-    diagnostics: [],
-  };
-
-  assert.equal(
-    parseApplyPatchResult({
-      disposition: 'replayed',
-      patchId: 'patch-1',
-      proposalHash: 'proposal-1',
-      original,
-    }).disposition,
-    'replayed',
+test('patch results preserve wire counts, unique graph IDs and revision correlation on replay', () => {
+  const wire = { outputNodeId: 'a', outputId: 'out', inputNodeId: 'b', inputId: 'left' } as NodeConnection;
+  const other = { ...wire, inputId: 'right' as PortId };
+  const graphDelta = calculateGraphBuilderDraftDelta(
+    'graph' as GraphId,
+    { nodes: [], connections: [wire, wire] },
+    { nodes: [], connections: [other, { ...wire, bendPoint: { x: 10, y: 20 } }] },
   );
-  assert.throws(
-    () =>
-      parseApplyPatchResult({
-        disposition: 'replayed',
-        patchId: 'different-patch',
-        proposalHash: 'proposal-1',
-        original,
-      }),
-    z.ZodError,
-  );
-  assert.throws(
-    () =>
-      parseApplyPatchResult({
-        disposition: 'replayed',
-        patchId: 'patch-1',
-        proposalHash: 'different-proposal',
-        original,
-      }),
-    z.ZodError,
-  );
-});
-
-test('project draft deltas are per-graph, unique, and document patch results retain revision correlation', () => {
-  const graphDelta = {
-    graphId: 'graph',
-    addedNodes: [],
-    removedNodes: [],
-    updatedNodes: [],
-    addedConnections: [],
-    removedConnections: [],
-  };
+  assert.deepEqual(graphDelta.removedConnections, [wire]);
+  assert.deepEqual(graphDelta.addedConnections, [other]);
   const delta = { graphDeltas: [graphDelta] };
   assert.deepEqual(parseGraphBuilderProjectDraftDelta(delta), delta);
   assert.throws(() => parseGraphBuilderProjectDraftDelta({ graphDeltas: [graphDelta, graphDelta] }), z.ZodError);
 
-  const applied = parseGraphBuilderDocumentPatchResult({
+  const applied = {
     disposition: 'applied',
     patchId: 'document-patch-1',
     baseRevision: 2,
     draftRevision: 3,
     delta,
     diagnostics: [],
-  });
-  assert.equal(applied.disposition, 'applied');
-  assert.throws(
-    () =>
-      parseGraphBuilderDocumentPatchResult({
-        disposition: 'applied',
-        patchId: 'document-patch-1',
-        baseRevision: 2,
-        draftRevision: 4,
-        delta,
-        diagnostics: [],
-      }),
-    z.ZodError,
-  );
+  };
+  assert.deepEqual(parseGraphBuilderDocumentPatchResult(applied), applied);
+  assert.throws(() => parseGraphBuilderDocumentPatchResult({ ...applied, draftRevision: 4 }), z.ZodError);
 
   const original = {
     disposition: 'no-op' as const,
@@ -678,29 +516,16 @@ test('project draft deltas are per-graph, unique, and document patch results ret
     delta: { graphDeltas: [] },
     diagnostics: [],
   };
-  assert.equal(
-    parseGraphBuilderDocumentPatchResult({
-      disposition: 'replayed',
-      patchId: original.patchId,
-      baseRevision: original.baseRevision,
-      draftRevision: original.draftRevision,
-      diagnostics: original.diagnostics,
-      original,
-    }).disposition,
-    'replayed',
-  );
-  assert.throws(
-    () =>
-      parseGraphBuilderDocumentPatchResult({
-        disposition: 'replayed',
-        patchId: original.patchId,
-        baseRevision: original.baseRevision,
-        draftRevision: original.draftRevision + 1,
-        diagnostics: original.diagnostics,
-        original,
-      }),
-    z.ZodError,
-  );
+  const replay = {
+    disposition: 'replayed',
+    patchId: original.patchId,
+    baseRevision: original.baseRevision,
+    draftRevision: original.draftRevision,
+    diagnostics: original.diagnostics,
+    original,
+  };
+  assert.deepEqual(parseGraphBuilderDocumentPatchResult(replay), replay);
+  assert.throws(() => parseGraphBuilderDocumentPatchResult({ ...replay, draftRevision: 4 }), z.ZodError);
 });
 
 test('session results are versioned, bounded, and strict', () => {

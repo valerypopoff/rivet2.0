@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "contractVersion": "graph-builder-hidden-holdout-contract-v1",
   "suiteVersion": "graph-builder-hidden-holdout-v1",
-  "protectedManifestSha256": null,
-  "status": "placeholder",
+  "protectedManifestSha256": "sha256:9b7b9f76111ad2c2eff167daaeefb3606031aa5ea0644fa4e2603cf2b0400afe",
+  "status": "bound",
   "inputsIncluded": false,
   "aggregateResultsOnly": true,
   "ownership": "external-protected-release-evaluation"

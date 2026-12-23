@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hasValidNodeSourceSyntax } from '../../../src/model/nodes/nodeSourceSyntax.js';
 import {
   analyzeCodeOutputs,
   getCodeOutputFields,
   getCodeOutputKeys,
   prepareCodeOutputEdit,
 } from '../../../src/model/nodes/codeOutputInference.js';
+
+test('node syntax follows interpolation, expression and synchronous callback rules without execution', () => {
+  assert.equal(hasValidNodeSourceSyntax('expression', 'await lookup({{user.id}})'), true);
+  assert.equal(hasValidNodeSourceSyntax('expression', 'return 2;'), false);
+  assert.equal(hasValidNodeSourceSyntax('code', 'return { result: inputs.x };'), true);
+  assert.equal(hasValidNodeSourceSyntax('code', 'return {{x}};'), false);
+  assert.equal(hasValidNodeSourceSyntax('jsMap', 'return item * {{factor}};'), true);
+  assert.equal(hasValidNodeSourceSyntax('jsFilter', 'return await check(item);'), false);
+  assert.equal(hasValidNodeSourceSyntax('codeNew', 'throw new Error("never executed");'), true);
+  assert.equal(hasValidNodeSourceSyntax('codeNew', 'return 1; } function incomplete() {'), false);
+});
 
 test('direct returns expose ordered explicit fields without evaluating expressions', () => {
   assert.deepEqual(

@@ -9,6 +9,8 @@ time.
 
 - [`packages/app/src/utils/graphDependencyDiscovery.ts`](../packages/app/src/utils/graphDependencyDiscovery.ts)
   owns ordered connection indexes and the closed built-in dependency resolvers.
+  It resolves node library instances before indexing both call targets and
+  Data Bus connections so a linked Subgraph follows its current definition.
 - [`packages/app/src/utils/graphReachability.ts`](../packages/app/src/utils/graphReachability.ts)
   owns roots, definite/dynamic propagation, plugin diagnostics, and final
   reachability buckets.
@@ -17,8 +19,11 @@ time.
   deliberately owns graph identity: runtime uses metadata IDs, while analysis
   uses serialized project-map keys.
 - [`templateProjectGraphIds.ts`](../packages/app/src/utils/templateProjectGraphIds.ts)
-  remaps the Main Graph ID and supported references in node data and variants
-  when duplicating a template. Its inputs are project metadata and graphs.
+  identifies stored local targets in node data and variants, including
+  disabled nodes. Template and clipboard copies remap these links in the
+  graphs and any copied library definitions. Graph Builder checks the same
+  fields before removing a helper. A Subgraph with
+  a target project keeps its external ID even if a local graph shares it.
 
 ## Root Set
 

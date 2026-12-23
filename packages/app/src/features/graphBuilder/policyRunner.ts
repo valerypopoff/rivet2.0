@@ -15,6 +15,7 @@ import {
   type Project,
   type RuntimeSettings,
   coreCreateProcessor,
+  getChatV2SystemTokenPricing,
   deserializeProject,
   graphInputNode,
   graphOutputNode,
@@ -27,44 +28,39 @@ import { loadGraphBuilderPolicyProjectAsset } from '../../graphBuilderAssets.js'
 import {
   GRAPH_BUILDER_LIMITS,
   GRAPH_BUILDER_PROTOCOL_VERSION,
-  canonicalGraphBuilderStringify,
-  parseGraphBuilderTransactionalDecision,
-  type GraphBuilderTransactionalDecision,
+  canonicalGraphBuilderAuthoringStringify,
+  parseGraphBuilderDecision,
+  type GraphBuilderDecision,
 } from '../../domain/graphBuilder/index.js';
 import type { ResolvedAiAssistModelSettings } from '../../utils/aiAssistModelSettings.js';
-import type {
-  GraphBuilderPolicyExecutionResult,
-  GraphBuilderPolicyTurn,
-  GraphBuilderPolicyUsage,
-} from './sessionController.js';
+import type { GraphBuilderPolicyExecutionResult, GraphBuilderPolicyTurn } from './sessionController.js';
+import { usageCompleteness, type GraphBuilderPolicyUsage, type GraphBuilderPolicyReservation } from './policyUsage.js';
 import {
   GRAPH_BUILDER_POLICY_ALLOWED_NODE_TYPES,
-  GRAPH_BUILDER_POLICY_ACTIVE_VARIANT,
   GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEYS,
   GRAPH_BUILDER_POLICY_MANIFEST,
   GRAPH_BUILDER_POLICY_VERSION,
-  type GraphBuilderPolicyVariantManifest,
-  type GraphBuilderPolicyVariantName,
 } from './policyManifest.js';
 import {
   GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS,
   GRAPH_BUILDER_POLICY_SEALED_EMPTY_LLM_DATA_KEYS,
   GRAPH_BUILDER_POLICY_SEALED_FALSE_LLM_DATA_KEYS,
 } from './policyAssetContract.js';
-import { GRAPH_BUILDER_POLICY_SYSTEM_PROMPT, normalizeGraphBuilderPolicyPrompt } from './policyPrompt.js';
+import {
+  GRAPH_BUILDER_POLICY_SYSTEM_PROMPT,
+  graphBuilderPolicyPrompt,
+  normalizeGraphBuilderPolicyPrompt,
+} from './policyPrompt.js';
 
-export type {
-  GraphBuilderPolicyExecutionResult,
-  GraphBuilderPolicyTurn,
-  GraphBuilderPolicyUsage,
-} from './sessionController.js';
+export type { GraphBuilderPolicyExecutionResult, GraphBuilderPolicyTurn } from './sessionController.js';
+export type { GraphBuilderPolicyUsage } from './policyUsage.js';
 export { GRAPH_BUILDER_POLICY_VERSION } from './policyManifest.js';
 
 type InjectableLlmDataKey = (typeof GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEYS)[number];
 
 export type GraphBuilderPolicyAssistModel = Pick<
   ResolvedAiAssistModelSettings,
-  'customProviderBaseURL' | 'displayName' | 'missingConfiguration' | 'model' | 'provider'
+  'customProviderBaseURL' | 'displayName' | 'missingConfiguration' | 'model' | 'provider' | 'reasoning'
 > &
   Partial<Pick<LLMChatV2NodeData, InjectableLlmDataKey>>;
 
@@ -73,6 +69,8 @@ export type GraphBuilderPolicyRunnerExecuteOptions = {
   runtimeSettings: Readonly<RuntimeSettings>;
   abortSignal: AbortSignal;
   onActivity?: () => void;
+  onDispatch?: (reservation: GraphBuilderPolicyReservation) => void;
+  onChatV2CallFinished?: (event: ChatV2CallFinishedEvent) => void;
 };
 
 export interface GraphBuilderPolicyRunner {
@@ -85,6 +83,7 @@ export interface GraphBuilderPolicyRunner {
 export type GraphBuilderPolicyRunnerErrorCode =
   | 'aborted'
   | 'accounting-invariant'
+  | 'budget-exhausted'
   | 'invalid-asset'
   | 'invalid-decision'
   | 'invalid-model-configuration'
@@ -192,7 +191,6 @@ function defaultProcessorFactory(
     googleApiKey: settings.googleApiKey,
     customAiApiKey: settings.customAiApiKey,
     openAiOrganization: settings.openAiOrganization,
-    openAiEndpoint: settings.openAiEndpoint,
     chatNodeTimeout: settings.chatNodeTimeout,
     throttleChatNode: settings.throttleChatNode,
     graph: options.graph,
@@ -228,19 +226,6 @@ async function defaultPolicyProjectLoader(): Promise<Project> {
   return project;
 }
 
-function getActiveVariant(): {
-  name: typeof GRAPH_BUILDER_POLICY_ACTIVE_VARIANT;
-  manifest: GraphBuilderPolicyVariantManifest;
-} {
-  // The authoritative decision contract contains arbitrary-key portable JSON
-  // settings and optional fields. That contract cannot be represented
-  // faithfully by the strict structured-output subsets used by the supported
-  // providers. Keep provider formatting advisory and enforce the exact JSON
-  // object plus the full runtime schema locally.
-  const name = GRAPH_BUILDER_POLICY_ACTIVE_VARIANT;
-  return { name, manifest: GRAPH_BUILDER_POLICY_MANIFEST.variants[name] };
-}
-
 function hasConnection(
   graph: NodeGraph,
   outputNodeId: string,
@@ -257,23 +242,20 @@ function hasConnection(
   );
 }
 
-function assertPolicyGraph(
-  graph: NodeGraph,
-  name: GraphBuilderPolicyVariantName,
-  variant: GraphBuilderPolicyVariantManifest,
-): LLMChatV2Node {
-  const expectedConnections = GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS[name];
+function assertPolicyGraph(graph: NodeGraph) {
+  const expectedConnections = GRAPH_BUILDER_POLICY_EXPECTED_CONNECTIONS;
+  const config = GRAPH_BUILDER_POLICY_MANIFEST.graph;
   const expectedNodeCount = new Set(
     expectedConnections.flatMap(([outputNodeId, _outputId, inputNodeId]) => [outputNodeId, inputNodeId]),
   ).size;
-  if (graph.metadata?.id !== variant.graphId) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph identity does not match its manifest.`);
+  if (graph.metadata?.id !== config.graphId) {
+    throw policyError('invalid-asset', `Graph Builder policy graph identity does not match its manifest.`);
   }
   if (graph.nodes.length !== expectedNodeCount || graph.connections.length !== expectedConnections.length) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph topology is not the checked topology.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph topology is not the checked topology.`);
   }
   if (graph.nodes.some((node) => !allowedNodeTypes.has(node.type))) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph contains a disallowed node type.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph contains a disallowed node type.`);
   }
   if (
     graph.nodes.some(
@@ -286,17 +268,13 @@ function assertPolicyGraph(
         (node.variants?.length ?? 0) > 0,
     )
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph enables an unsealed execution mode.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph enables an unsealed execution mode.`);
   }
 
-  const llmNode = graph.nodes.find((node) => node.id === variant.llmNodeId);
-  const turnInput = graph.nodes.find((node) => node.id === variant.policyTurnInputNodeId);
-  const decisionOutput = graph.nodes.find((node) => node.id === variant.decisionOutputNodeId);
+  const llmNode = graph.nodes.find((node) => node.id === config.llmNodeId);
+  const turnInput = graph.nodes.find((node) => node.id === config.policyTurnInputNodeId);
+  const decisionOutput = graph.nodes.find((node) => node.id === config.decisionOutputNodeId);
   const systemPromptNodes = graph.nodes.filter((node) => node.type === 'text');
-  const responseSchemaInput =
-    variant.responseSchemaInputNodeId == null
-      ? undefined
-      : graph.nodes.find((node) => node.id === variant.responseSchemaInputNodeId);
 
   if (
     llmNode?.type !== 'llmChatV2' ||
@@ -304,32 +282,20 @@ function assertPolicyGraph(
     decisionOutput?.type !== 'graphOutput' ||
     systemPromptNodes.length !== 1
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph has incompatible designated nodes.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph has incompatible designated nodes.`);
   }
   const typedLlmNode = llmNode as LLMChatV2Node;
   const typedTurnInput = turnInput as GraphInputNode;
   const typedDecisionOutput = decisionOutput as GraphOutputNode;
-  const expectedDecisionOutputType = name === 'text' ? 'string' : 'any';
   if (
     typedTurnInput.data.id !== 'policyTurn' ||
     typedTurnInput.data.dataType !== 'string' ||
     typedTurnInput.data.useDefaultValueInput !== false ||
     typedTurnInput.data.defaultValue !== undefined ||
     typedDecisionOutput.data.id !== 'decision' ||
-    typedDecisionOutput.data.dataType !== expectedDecisionOutputType
+    typedDecisionOutput.data.dataType !== 'string'
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph has incompatible graph ports.`);
-  }
-  if (
-    (name === 'schema' &&
-      (responseSchemaInput?.type !== 'graphInput' ||
-        (responseSchemaInput.data as { id?: unknown }).id !== 'responseSchema' ||
-        (responseSchemaInput.data as { dataType?: unknown }).dataType !== 'object' ||
-        (responseSchemaInput.data as { useDefaultValueInput?: unknown }).useDefaultValueInput !== false ||
-        (responseSchemaInput.data as { defaultValue?: unknown }).defaultValue !== undefined)) ||
-    (name === 'text' && responseSchemaInput != null)
-  ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph has an incompatible schema input.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph has incompatible graph ports.`);
   }
 
   const systemPromptNode = systemPromptNodes[0]!;
@@ -339,7 +305,7 @@ function assertPolicyGraph(
     normalizeGraphBuilderPolicyPrompt(String(systemPromptData.text ?? '')) !==
       normalizeGraphBuilderPolicyPrompt(GRAPH_BUILDER_POLICY_SYSTEM_PROMPT)
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} prompt does not match the checked prompt.`);
+    throw policyError('invalid-asset', `Graph Builder policy prompt does not match the checked prompt.`);
   }
   if (
     expectedConnections.some(
@@ -347,14 +313,14 @@ function assertPolicyGraph(
         !hasConnection(graph, outputNodeId, outputId, inputNodeId, inputId),
     )
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} graph wiring is not the checked wiring.`);
+    throw policyError('invalid-asset', `Graph Builder policy graph wiring is not the checked wiring.`);
   }
 
   const data = typedLlmNode.data;
   if (
     data.configurationMode !== 'inline' ||
     data.apiKeySource !== 'environment' ||
-    data.responseFormat !== variant.responseFormat ||
+    data.responseFormat !== '' ||
     GRAPH_BUILDER_POLICY_SEALED_FALSE_LLM_DATA_KEYS.some((key) => Boolean(data[key])) ||
     GRAPH_BUILDER_POLICY_SEALED_EMPTY_LLM_DATA_KEYS.some((key) => data[key] !== '') ||
     !Array.isArray(data.headers) ||
@@ -363,20 +329,17 @@ function assertPolicyGraph(
     data.retryOnNon200CooldownMs !== 0 ||
     data.maxToolRounds !== 1
   ) {
-    throw policyError('invalid-asset', `Graph Builder policy ${name} LLM node violates its sealed runtime contract.`);
+    throw policyError('invalid-asset', `Graph Builder policy LLM node violates its sealed runtime contract.`);
   }
 
-  return typedLlmNode;
+  return { llmNode: typedLlmNode, systemPromptData };
 }
 
-function assertAndClonePolicyProject(
-  sourceProject: Project,
-  name: GraphBuilderPolicyVariantName,
-): { project: Project; llmNode: LLMChatV2Node } {
+function assertAndClonePolicyProject(sourceProject: Project) {
   const project = cloneDeep(sourceProject);
   if (
     project.metadata?.id !== GRAPH_BUILDER_POLICY_MANIFEST.projectId ||
-    Object.keys(project.graphs).length !== 2 ||
+    Object.keys(project.graphs).length !== 1 ||
     project.data != null ||
     project.nodePrefabs != null ||
     project.uiGraphs != null ||
@@ -387,25 +350,9 @@ function assertAndClonePolicyProject(
     throw policyError('invalid-asset', 'Graph Builder policy project does not match its sealed manifest.');
   }
 
-  let selectedLlmNode: LLMChatV2Node | undefined;
-  for (const [variantName, variantManifest] of Object.entries(GRAPH_BUILDER_POLICY_MANIFEST.variants) as [
-    GraphBuilderPolicyVariantName,
-    GraphBuilderPolicyVariantManifest,
-  ][]) {
-    const graph = project.graphs[variantManifest.graphId as GraphId];
-    if (graph == null) {
-      throw policyError('invalid-asset', `Graph Builder policy project is missing its ${variantName} graph.`);
-    }
-    const llmNode = assertPolicyGraph(graph, variantName, variantManifest);
-    if (variantName === name) {
-      selectedLlmNode = llmNode;
-    }
-  }
-
-  if (selectedLlmNode == null) {
-    throw policyError('invalid-asset', `Graph Builder policy project is missing its selected ${name} graph.`);
-  }
-  return { project, llmNode: selectedLlmNode };
+  const graph = project.graphs[GRAPH_BUILDER_POLICY_MANIFEST.graph.graphId as GraphId];
+  if (!graph) throw policyError('invalid-asset', 'Graph Builder policy project is missing its entry graph.');
+  return { project, ...assertPolicyGraph(graph) };
 }
 
 function sanitizeModelConfiguration(
@@ -420,11 +367,12 @@ function sanitizeModelConfiguration(
     model: assistModel.model,
     customProviderBaseURL: assistModel.customProviderBaseURL ?? '',
   };
+  const settings = { ...assistModel, ...assistModel.reasoning };
   for (const key of GRAPH_BUILDER_POLICY_INJECTABLE_LLM_DATA_KEYS) {
     if (key === 'provider' || key === 'model' || key === 'customProviderBaseURL') {
       continue;
     }
-    const value = assistModel[key];
+    const value = settings[key];
     if (value !== undefined) {
       candidate[key] = value;
     }
@@ -464,6 +412,12 @@ function injectModelConfiguration(
   }
 }
 
+/** Validate the bundled policy and model before launching an evaluation. */
+export function validateGraphBuilderPolicySetup(project: Project, model?: GraphBuilderPolicyAssistModel): void {
+  const { llmNode } = assertAndClonePolicyProject(project);
+  if (model) injectModelConfiguration(llmNode, sanitizeModelConfiguration(model));
+}
+
 function validateAndSerializeTurn(turn: GraphBuilderPolicyTurn): string {
   if (
     turn.protocolVersion !== GRAPH_BUILDER_PROTOCOL_VERSION ||
@@ -477,14 +431,28 @@ function validateAndSerializeTurn(turn: GraphBuilderPolicyTurn): string {
 
   let serialized: string;
   try {
-    serialized = canonicalGraphBuilderStringify(turn);
+    // The host envelopes multiple separately validated reads and diagnostics.
+    // Keep the whole-request byte budget without reapplying per-setting limits.
+    serialized = canonicalGraphBuilderAuthoringStringify(turn);
   } catch (error) {
     throw policyError('invalid-turn', 'Graph Builder policy turn is not bounded portable JSON.', error);
   }
   if (utf8Encoder.encode(serialized).byteLength > GRAPH_BUILDER_LIMITS.maxPortableBytes) {
     throw policyError('invalid-turn', 'Graph Builder policy turn exceeds the request-size limit.');
   }
-  return serialized;
+  // Provider caches match a prefix. Keep the validated, canonical subtrees intact
+  // and put changing IDs, budgets and read results after the reusable context.
+  const { protocolVersion, policyVersion, workspace, userRequest, transcript, ...tail } = JSON.parse(
+    serialized,
+  ) as GraphBuilderPolicyTurn;
+  return JSON.stringify({
+    protocolVersion,
+    policyVersion,
+    workspace: { starterTemplates: workspace.starterTemplates, ...workspace },
+    userRequest,
+    transcript,
+    ...tail,
+  });
 }
 
 function assertNoDuplicateJsonObjectKeys(text: string): void {
@@ -631,7 +599,7 @@ function assertNoDuplicateJsonObjectKeys(text: string): void {
   }
 }
 
-export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderTransactionalDecision {
+export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderDecision {
   const text = value.trim();
   if (
     text.length === 0 ||
@@ -654,13 +622,13 @@ export function parseExactGraphBuilderDecisionJson(value: string): GraphBuilderT
   assertNoDuplicateJsonObjectKeys(text);
 
   try {
-    return parseGraphBuilderTransactionalDecision(parsed);
+    return parseGraphBuilderDecision(parsed);
   } catch (error) {
     throw policyError('invalid-decision', 'Graph Builder policy response does not match the decision contract.', error);
   }
 }
 
-function parseDecisionOutput(value: DataValue | undefined): GraphBuilderTransactionalDecision {
+function parseDecisionOutput(value: DataValue | undefined): GraphBuilderDecision {
   if (value == null || value.type === 'control-flow-excluded') {
     throw policyError('invalid-decision', 'Graph Builder policy did not return a decision.');
   }
@@ -670,17 +638,63 @@ function parseDecisionOutput(value: DataValue | undefined): GraphBuilderTransact
   return parseExactGraphBuilderDecisionJson(value.value);
 }
 
-function usageFromEvent(event: ChatV2CallFinishedEvent): GraphBuilderPolicyUsage {
+// Bound output before dispatch. UTF-8 bytes plus framing are a conservative
+// input allowance, not a tokenizer or a guarantee about provider billing.
+function planCall(
+  data: LLMChatV2NodeData,
+  input: string,
+  prompt: string,
+  budget: GraphBuilderPolicyTurn['remainingBudget'],
+) {
+  const inputTokens = utf8Encoder.encode(prompt + input).byteLength + 256;
+  const pricing = getChatV2SystemTokenPricing(data.provider, data.model);
+  let outputTokens = Math.min(data.maxTokens ?? 32768, budget.outputTokens);
+  if (pricing) {
+    const remaining = budget.costUsd * 1e6 - inputTokens * pricing.inputPerMillionTokens;
+    if (remaining < 0) outputTokens = 0;
+    else if (pricing.outputPerMillionTokens > 0)
+      outputTokens = Math.min(outputTokens, Math.floor(remaining / pricing.outputPerMillionTokens));
+  }
+  const thinking =
+    data.provider === 'anthropic' && data.anthropicThinkingMode === 'enabled'
+      ? data.anthropicThinkingBudget
+      : data.provider === 'google'
+        ? data.googleThinkingBudget
+        : 0;
+  if (inputTokens > budget.inputTokens || outputTokens <= Math.max(0, thinking ?? 0)) {
+    throw policyError('budget-exhausted', 'Insufficient session budget for the next request.');
+  }
+  data.maxTokens = outputTokens;
+  return { inputTokens, outputTokens, pricing };
+}
+
+function reserveUsage(
+  plan: ReturnType<typeof planCall>,
+  inputTokens = plan.inputTokens,
+  outputTokens = plan.outputTokens,
+): GraphBuilderPolicyReservation {
+  const { pricing } = plan;
+  const costUsd = pricing
+    ? (inputTokens * pricing.inputPerMillionTokens + outputTokens * pricing.outputPerMillionTokens) / 1e6
+    : undefined;
+  return { inputTokens, outputTokens, costUsd };
+}
+
+function usageFromEvent(event: ChatV2CallFinishedEvent, plan: ReturnType<typeof planCall>): GraphBuilderPolicyUsage {
   const inputTokens = event.normalizedUsage?.promptTokens;
   const outputTokens = event.normalizedUsage?.completionTokens;
   const costUsd = event.pricing.costUsd;
-  const presentCount = [inputTokens, outputTokens, costUsd].filter((value) => value != null).length;
-
+  // Reserve only where measurements are missing. Reported usage takes priority.
+  const reservation =
+    inputTokens == null || outputTokens == null || (costUsd == null && plan.pricing)
+      ? reserveUsage(plan, inputTokens, outputTokens)
+      : undefined;
   return {
+    ...(reservation && { reservation }),
     ...(inputTokens == null ? {} : { inputTokens }),
     ...(outputTokens == null ? {} : { outputTokens }),
     ...(costUsd == null ? {} : { costUsd }),
-    completeness: presentCount === 0 ? 'unavailable' : presentCount === 3 ? 'complete' : 'partial',
+    completeness: usageCompleteness({ inputTokens, outputTokens, costUsd }),
   };
 }
 
@@ -723,7 +737,7 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
     throwIfAborted(options.abortSignal);
     const serializedTurn = validateAndSerializeTurn(turn);
     const configuration = sanitizeModelConfiguration(options.assistModel);
-    const variant = getActiveVariant();
+    const config = GRAPH_BUILDER_POLICY_MANIFEST.graph;
 
     let loadedProject: Project;
     try {
@@ -733,32 +747,37 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
     }
     throwIfAborted(options.abortSignal);
 
-    const { project, llmNode } = assertAndClonePolicyProject(loadedProject, variant.name);
+    const { project, llmNode, systemPromptData } = assertAndClonePolicyProject(loadedProject);
     injectModelConfiguration(llmNode, configuration);
+    const prompt = graphBuilderPolicyPrompt(turn.workspace);
+    systemPromptData.text = prompt;
+    const plan = planCall(llmNode.data, serializedTurn, prompt, turn.remainingBudget);
 
     const observedCalls: ChatV2CallFinishedEvent[] = [];
     const inputs: Record<string, LooseDataValue> = { policyTurn: serializedTurn };
 
     const processor = this.#createProcessor(project, {
-      graph: variant.manifest.graphId,
+      graph: config.graphId,
       inputs,
       registry: graphBuilderPolicyRegistry,
       runtimeSettings: options.runtimeSettings,
       abortSignal: options.abortSignal,
       onActivity: options.onActivity,
       onChatV2CallFinished(event) {
-        if (event.nodeId === (variant.manifest.llmNodeId as NodeId)) {
+        if (event.nodeId === (config.llmNodeId as NodeId)) {
           observedCalls.push(event);
+          options.onChatV2CallFinished?.(structuredClone(event));
         }
       },
     });
 
     let outputs: Outputs;
     try {
+      options.onDispatch?.(reserveUsage(plan));
       outputs = await processor.run();
     } catch (error) {
       const observedCall = validateObservedCall(observedCalls, configuration);
-      const usage = observedCall == null ? undefined : usageFromEvent(observedCall);
+      const usage = observedCall == null ? undefined : usageFromEvent(observedCall, plan);
       if (options.abortSignal.aborted) {
         throw policyError('aborted', 'Graph Builder policy execution was canceled.', error, usage);
       }
@@ -770,19 +789,20 @@ class DefaultGraphBuilderPolicyRunner implements GraphBuilderPolicyRunner {
         'aborted',
         'Graph Builder policy execution was canceled.',
         undefined,
-        observedCall == null ? undefined : usageFromEvent(observedCall),
+        observedCall == null ? undefined : usageFromEvent(observedCall, plan),
       );
     }
 
     const observedCall = validateObservedCall(observedCalls, configuration, 'success')!;
-    const usage = usageFromEvent(observedCall);
+    const usage = usageFromEvent(observedCall, plan);
 
-    let decision: GraphBuilderTransactionalDecision;
+    let decision: GraphBuilderDecision;
     try {
       decision = parseDecisionOutput(outputs['decision' as PortId]);
     } catch (error) {
       if (error instanceof GraphBuilderPolicyRunnerError && error.code === 'invalid-decision') {
-        throw policyError('invalid-decision', error.message, error, usage);
+        // Preserve the original validation issue for the next repair turn.
+        throw policyError('invalid-decision', error.message, error.cause, usage);
       }
       throw error;
     }

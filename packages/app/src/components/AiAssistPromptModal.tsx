@@ -2,7 +2,7 @@ import Button from '@atlaskit/button';
 import Modal, { ModalBody, ModalFooter, ModalTransition } from '@atlaskit/modal-dialog';
 import TextArea from '@atlaskit/textarea';
 import { css } from '@emotion/react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useMultilineEditorFontSize } from '../hooks/useMultilineEditorFontSize.js';
 import { AppModalHeader } from './AppModalHeader.js';
 
@@ -55,10 +55,7 @@ export type AiAssistPromptModalProps = {
   modelDisplayName: string;
   onClose: () => void;
   onGenerate: () => void | Promise<void>;
-  bodyExtra?: ReactNode;
-  footerExtra?: ReactNode;
   generateDisabled?: boolean;
-  generateLabel?: string;
   isDisabled?: boolean;
   isReadonly?: boolean;
   missingConfiguration?: string;
@@ -68,26 +65,28 @@ export type AiAssistPromptModalProps = {
   working?: boolean;
 };
 
-export function AiAssistPromptModal({
-  bodyExtra,
-  footerExtra,
-  generateDisabled = false,
-  generateLabel = 'Generate',
-  isDisabled = false,
-  isOpen,
-  isReadonly = false,
-  minimumRows = 4,
-  missingConfiguration,
-  modelDisplayName,
-  onCancel,
-  onClose,
-  onGenerate,
-  onPromptChange,
-  placeholder = 'What should Rivet generate?',
+export function AiAssistPromptInput({
   prompt,
-  title,
-  working = false,
-}: AiAssistPromptModalProps) {
+  onPromptChange,
+  generateDisabled,
+  onGenerate,
+  placeholder,
+  isDisabled,
+  isReadonly,
+  minimumRows,
+  working,
+}: Pick<
+  AiAssistPromptModalProps,
+  | 'prompt'
+  | 'onPromptChange'
+  | 'generateDisabled'
+  | 'onGenerate'
+  | 'placeholder'
+  | 'isDisabled'
+  | 'isReadonly'
+  | 'minimumRows'
+  | 'working'
+>) {
   const {
     fontSize,
     handleKeyDown: handleMultilineEditorFontSizeKeyDown,
@@ -109,45 +108,77 @@ export function AiAssistPromptModal({
   };
 
   return (
+    <div className="ai-assist-textarea-shell">
+      <TextArea
+        className="text-area"
+        isDisabled={isDisabled || working}
+        isReadOnly={isReadonly}
+        minimumRows={minimumRows}
+        onChange={(e) => onPromptChange(e.target.value)}
+        onKeyDown={handleKeyDown}
+        onWheel={(e) => handleMultilineEditorFontSizeWheel(e.nativeEvent)}
+        placeholder={placeholder}
+        resize="vertical"
+        style={{ fontSize }}
+        value={prompt}
+      />
+    </div>
+  );
+}
+
+export function AiAssistPromptModal({
+  generateDisabled = false,
+  isDisabled = false,
+  isOpen,
+  isReadonly = false,
+  minimumRows = 4,
+  missingConfiguration,
+  modelDisplayName,
+  onCancel,
+  onClose,
+  onGenerate,
+  onPromptChange,
+  placeholder = 'What should Rivet generate?',
+  prompt,
+  title,
+  working = false,
+}: AiAssistPromptModalProps) {
+  return (
     <ModalTransition>
       {isOpen && (
         <Modal autoFocus={false} onClose={onClose} width="large">
           <AppModalHeader title={title} onClose={onClose} />
           <ModalBody>
             <div css={styles} className="ai-assist-modal-panel">
-              <div className="ai-assist-textarea-shell">
-                <TextArea
-                  className="text-area"
-                  isDisabled={isDisabled || working}
-                  isReadOnly={isReadonly}
-                  minimumRows={minimumRows}
-                  onChange={(e) => onPromptChange(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onWheel={(e) => handleMultilineEditorFontSizeWheel(e.nativeEvent)}
-                  placeholder={placeholder}
-                  resize="vertical"
-                  style={{ fontSize }}
-                  value={prompt}
-                />
-              </div>
+              <AiAssistPromptInput
+                {...{
+                  prompt,
+                  onPromptChange,
+                  generateDisabled,
+                  onGenerate,
+                  placeholder,
+                  isDisabled,
+                  isReadonly,
+                  minimumRows,
+                  working,
+                }}
+              />
               <div className="ai-assist-model-note">
                 <span>
                   Using <strong>{modelDisplayName}</strong>. To change it, go to Settings &gt; LLM.
                 </span>
                 {missingConfiguration && <div className="ai-assist-missing-configuration">{missingConfiguration}</div>}
               </div>
-              {bodyExtra}
             </div>
           </ModalBody>
           <ModalFooter>
-            {footerExtra}
             {working && onCancel ? (
               <Button aria-label="Cancel generation" onClick={onCancel}>
                 Cancel
               </Button>
             ) : null}
             <Button appearance="primary" onClick={() => void onGenerate()} isDisabled={generateDisabled}>
-              {generateLabel}
+              Generate
             </Button>
           </ModalFooter>
         </Modal>

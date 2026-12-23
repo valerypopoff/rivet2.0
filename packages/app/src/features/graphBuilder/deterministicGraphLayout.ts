@@ -1,40 +1,20 @@
-import type { ChartNode, GraphId, NodeConnection, NodeId } from '@valerypopoff/rivet2-core';
-import { cloneDeep } from 'lodash-es';
-import type { GraphBuilderAuthoringProject } from '../../domain/graphBuilder/index.js';
+import type { ChartNode, NodeConnection, NodeId, NodeGraph } from '@valerypopoff/rivet2-core';
+import { graphBuilderConnectionKey } from '../../domain/graphBuilder/index.js';
+import { fitCreatedNodeTitle, measureCards, portY, type CardSource } from './graphGeometry.js';
+import {
+  COLLISION_PADDING,
+  HORIZONTAL_GAP,
+  VERTICAL_GAP,
+  type PositionedNode,
+  type PlacedWire,
+  intersectsRow,
+  retainedBands,
+  endpoints,
+  crossesCard,
+  routeNewWires,
+} from './graphWireRouting.js';
 
-const DEFAULT_NODE_WIDTH = 230;
 const DEFAULT_NODE_HEIGHT = 180;
-const HORIZONTAL_GAP = 140;
-const VERTICAL_GAP = 80;
-const COLLISION_PADDING = 24;
-
-type PositionedNode = {
-  id: NodeId;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
-function nodeWidth(node: ChartNode): number {
-  return Number.isFinite(node.visualData.width) && (node.visualData.width ?? 0) > 0
-    ? node.visualData.width!
-    : DEFAULT_NODE_WIDTH;
-}
-
-function nodeHeight(_node: ChartNode): number {
-  return DEFAULT_NODE_HEIGHT;
-}
-
-function positionedNode(node: ChartNode): PositionedNode {
-  return {
-    id: node.id,
-    x: node.visualData.x,
-    y: node.visualData.y,
-    width: nodeWidth(node),
-    height: nodeHeight(node),
-  };
-}
 
 function median(values: readonly number[]): number | undefined {
   if (values.length === 0) {
@@ -43,15 +23,6 @@ function median(values: readonly number[]): number | undefined {
   const sorted = [...values].sort((left, right) => left - right);
   const midpoint = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[midpoint - 1]! + sorted[midpoint]!) / 2 : sorted[midpoint]!;
-}
-
-function overlaps(left: PositionedNode, right: PositionedNode): boolean {
-  return (
-    left.x < right.x + right.width + COLLISION_PADDING &&
-    left.x + left.width + COLLISION_PADDING > right.x &&
-    left.y < right.y + right.height + COLLISION_PADDING &&
-    left.y + left.height + COLLISION_PADDING > right.y
-  );
 }
 
 function safeCoordinate(value: number): number {
@@ -215,49 +186,122 @@ function buildComponentTopology(
   return { componentByNodeId, outgoing, ranks, weakGroups };
 }
 
-function findCollisionFreeY(candidate: PositionedNode, occupied: readonly PositionedNode[]): number {
+function findCollisionFreeY(
+  candidate: PositionedNode,
+  occupied: readonly PositionedNode[],
+  local: boolean,
+  retained: PlacedWire[],
+): number {
+  const column: { y: number; height: number }[] = occupied.filter(
+    (b) => b.x < candidate.x + candidate.width + COLLISION_PADDING && b.x + b.width + COLLISION_PADDING > candidate.x,
+  );
+  const bands = retainedBands(candidate, retained);
+  column.push(...bands);
+  const anchored = local || bands.length > 0;
+  // Walk a stack once. Disconnected groups keep their regular row spacing.
   const step = candidate.height + VERTICAL_GAP;
-  let y = candidate.y;
-  const maximumAttempts = occupied.length + 1;
-  for (let attempt = 0; attempt < maximumAttempts; attempt += 1) {
-    const positioned = { ...candidate, y };
-    if (!occupied.some((other) => overlaps(positioned, other))) {
-      return y;
-    }
-    y += step;
+  let below = candidate.y;
+  for (const box of column.sort((a, b) => a.y - b.y)) {
+    if (!intersectsRow(below, candidate.height, box)) continue;
+    const edge = box.y + box.height + COLLISION_PADDING;
+    below = anchored ? edge : below + Math.ceil((edge - below) / step) * step;
   }
-
-  return occupied.reduce((bottom, node) => Math.max(bottom, node.y + node.height + VERTICAL_GAP), y);
+  if (!anchored || below === candidate.y) return below;
+  // An insertion can often stay closer to its neighbours above the stack.
+  let above = candidate.y;
+  for (const box of column.sort((a, b) => b.y + b.height - a.y - a.height)) {
+    if (intersectsRow(above, candidate.height, box)) above = box.y - candidate.height - COLLISION_PADDING;
+  }
+  return candidate.y - above < below - candidate.y ? above : below;
 }
 
-export function layoutGraphBuilderCreatedNodes(input: {
-  base: GraphBuilderAuthoringProject;
-  project: GraphBuilderAuthoringProject;
-  graphId: GraphId;
-  createdNodeIds: readonly NodeId[];
-}): GraphBuilderAuthoringProject {
-  const project = cloneDeep(input.project);
-  const graph = project.graphs[input.graphId];
-  const baseGraph = input.base.graphs[input.graphId];
-  if (!graph || !baseGraph) {
-    return project;
-  }
+function withinLayoutLimit(graph: NodeGraph) {
+  return graph.nodes.length <= 256 && graph.connections.length <= 512;
+}
 
-  const baseNodeIds = new Set(baseGraph.nodes.map((node) => node.id));
-  const requestedCreatedIds = new Set(input.createdNodeIds);
-  const createdNodes = graph.nodes.filter((node) => requestedCreatedIds.has(node.id) && !baseNodeIds.has(node.id));
-  if (createdNodes.length === 0) {
-    return project;
-  }
+// Anchor the last reviewed canvas. Batches in the same turn can still be
+// laid out together as their connections and dynamic ports become known.
+export function layoutGraphBuilderCreatedNodes(base: NodeGraph, graph: NodeGraph, source: CardSource): void {
+  const baseNodeIds = new Set(base.nodes.map((node) => node.id));
+  const createdNodes = graph.nodes.filter((node) => !baseNodeIds.has(node.id));
+  const anchoredWires = new Set(base.connections.map(graphBuilderConnectionKey));
+  const bounded = withinLayoutLimit(graph);
+  if (
+    !createdNodes.length &&
+    (!bounded || graph.connections.every((w) => anchoredWires.has(graphBuilderConnectionKey(w))))
+  )
+    return;
 
   const createdIds = new Set(createdNodes.map((node) => node.id));
   const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
   const existingNodes = graph.nodes.filter((node) => !createdIds.has(node.id));
-  const occupied = existingNodes.map(positionedNode);
+  for (const node of createdNodes) fitCreatedNodeTitle(node);
+  const { cards } = measureCards(graph, source);
+  const routes: NodeConnection[] = [];
+  const retained: PlacedWire[] = [];
+  const columns: PositionedNode[][] = [];
+  if (bounded)
+    for (const wire of graph.connections) {
+      if (!nodesById.has(wire.inputNodeId) || !nodesById.has(wire.outputNodeId)) continue;
+      // A port migration can change the key but keep the original manual bend.
+      const bend = wire.bendPoint;
+      if (
+        anchoredWires.has(graphBuilderConnectionKey(wire)) ||
+        (bend &&
+          base.connections.some(
+            (old) =>
+              old.outputNodeId === wire.outputNodeId &&
+              old.inputNodeId === wire.inputNodeId &&
+              old.bendPoint?.x === bend.x &&
+              old.bendPoint.y === bend.y,
+          ))
+      ) {
+        retained.push({ ...endpoints(wire, nodesById, cards), bend, wire });
+      } else routes.push(wire);
+    }
+  const nodeHeight = (node: ChartNode) => cards.get(node.id)!.height;
+  const nodeWidth = (node: ChartNode) => cards.get(node.id)!.width;
+  const occupied = existingNodes.map((node) => ({
+    id: node.id,
+    x: node.visualData.x,
+    y: node.visualData.y,
+    width: nodeWidth(node),
+    height: nodeHeight(node),
+  }));
   const adjacency = buildCreatedAdjacency(createdNodes, graph.connections);
   const components = findStronglyConnectedComponents(createdNodes, adjacency);
   const topology = buildComponentTopology(components, adjacency);
-  const horizontalStep = Math.max(DEFAULT_NODE_WIDTH, ...createdNodes.map(nodeWidth)) + HORIZONTAL_GAP;
+  // Place single-purpose inputs and constants near their first consumer.
+  const { outgoing, componentByNodeId } = topology;
+  const ranks = [...topology.ranks];
+  const ordered = components.map((_, i) => i).sort((a, b) => ranks[b]! - ranks[a]!);
+  for (const i of ordered) {
+    const children = outgoing.get(i)!;
+    if (children.length) ranks[i] = Math.min(...[...children].map((child) => ranks[child]!)) - 1;
+  }
+  const widths: number[] = [];
+  for (const node of createdNodes) {
+    const rank = ranks[componentByNodeId.get(node.id)!]!;
+    widths[rank] = Math.max(widths[rank] ?? 0, nodeWidth(node));
+  }
+  const offsets = [0];
+  for (const width of widths) offsets.push(offsets.at(-1)! + (width ?? 0) + HORIZONTAL_GAP);
+  // Alternate direction so both ends of a branch influence its ordering.
+  const positions = new Map(createdNodes.map((n, i) => [n.id, i]));
+  const edges = graph.connections.filter((w) => createdIds.has(w.outputNodeId) && createdIds.has(w.inputNodeId));
+  for (const forward of [false, true, false, true]) {
+    const scores = new Map<NodeId, number[]>();
+    for (const w of edges) {
+      const id = forward ? w.inputNodeId : w.outputNodeId;
+      const peer = forward ? w.outputNodeId : w.inputNodeId;
+      const card = cards.get(peer)!;
+      const port = forward ? portY(card, 'outputs', w.outputId) : portY(card, 'inputs', w.inputId);
+      const values = scores.get(id) ?? [];
+      values.push(positions.get(peer)! + port / card.height);
+      scores.set(id, values);
+    }
+    for (const [id, values] of scores) positions.set(id, median(values)!);
+  }
   const existingRight =
     existingNodes.length === 0 ? 0 : Math.max(...existingNodes.map((node) => node.visualData.x + nodeWidth(node)));
   const existingTop = existingNodes.length === 0 ? 0 : Math.min(...existingNodes.map((node) => node.visualData.y));
@@ -284,11 +328,11 @@ export function layoutGraphBuilderCreatedNodes(input: {
     }
     const component = topology.componentByNodeId.get(createdNodeId)!;
     const group = groupByComponent.get(component)!;
-    const rank = topology.ranks[component]!;
+    const rank = ranks[component]!;
     const desiredNodeX = outputCreated
       ? existingNode.visualData.x - HORIZONTAL_GAP - nodeWidth(createdNode)
       : existingNode.visualData.x + nodeWidth(existingNode) + HORIZONTAL_GAP;
-    baseXCandidatesByGroup[group]!.push(desiredNodeX - rank * horizontalStep);
+    baseXCandidatesByGroup[group]!.push(desiredNodeX - offsets[rank]!);
     externalCentersByComponent.get(component)!.push(existingNode.visualData.y + nodeHeight(existingNode) / 2);
   }
 
@@ -297,39 +341,112 @@ export function layoutGraphBuilderCreatedNodes(input: {
       median(baseXCandidatesByGroup[groupIndex]!) ?? (existingNodes.length === 0 ? 0 : existingRight + HORIZONTAL_GAP);
     const componentsByRank = new Map<number, number[]>();
     for (const component of group) {
-      const rank = topology.ranks[component]!;
+      const rank = ranks[component]!;
       const atRank = componentsByRank.get(rank) ?? [];
       atRank.push(component);
       componentsByRank.set(rank, atRank);
     }
 
     for (const [rank, rankedComponents] of [...componentsByRank].sort(([left], [right]) => left - right)) {
-      const rankedNodeIds = rankedComponents.flatMap((component) => components[component]!);
+      const rankedNodeIds = rankedComponents
+        .flatMap((component) => components[component]!)
+        .sort((a, b) => positions.get(a)! - positions.get(b)!);
       const anchoredCenters = rankedComponents.flatMap((component) => externalCentersByComponent.get(component) ?? []);
       const centerY = median(anchoredCenters) ?? existingTop + DEFAULT_NODE_HEIGHT / 2;
       const totalHeight = rankedNodeIds.reduce(
         (height, nodeId, index) => height + nodeHeight(nodesById.get(nodeId)!) + (index === 0 ? 0 : VERTICAL_GAP),
         0,
       );
-      let nextY = centerY - totalHeight / 2;
+      const parents = edges
+        .filter((w) => rankedNodeIds.includes(w.inputNodeId) && ranks[componentByNodeId.get(w.outputNodeId)!]! < rank)
+        .map((w) => {
+          const from = nodesById.get(w.outputNodeId)!;
+          return from.visualData.y + nodeHeight(from) / 2;
+        });
+      let nextY =
+        !parents.length && !anchoredCenters.length && rankedNodeIds.length === 1
+          ? existingTop
+          : (median(parents) ?? centerY) - totalHeight / 2;
 
+      const column: PositionedNode[] = [];
+      columns.push(column);
       for (const nodeId of rankedNodeIds) {
         const node = nodesById.get(nodeId)!;
         const candidate: PositionedNode = {
           id: node.id,
-          x: safeCoordinate(groupBaseX + rank * horizontalStep),
+          x: safeCoordinate(groupBaseX + offsets[rank]!),
           y: safeCoordinate(nextY),
           width: nodeWidth(node),
           height: nodeHeight(node),
         };
-        candidate.y = safeCoordinate(findCollisionFreeY(candidate, occupied));
+        candidate.y = safeCoordinate(
+          findCollisionFreeY(candidate, occupied, baseXCandidatesByGroup[groupIndex]!.length > 0, retained),
+        );
         node.visualData.x = candidate.x;
         node.visualData.y = candidate.y;
         occupied.push(candidate);
+        column.push(candidate);
         nextY = candidate.y + candidate.height + VERTICAL_GAP;
       }
     }
   }
 
-  return project;
+  if (routes.length) routeNewWires(routes, nodesById, cards, occupied, columns, retained);
+}
+
+// Compare pairs and routes by identity. Removing one old obstruction must
+// never cancel out a new one elsewhere. These are estimates, not renderings.
+function inspectLayout(graph: NodeGraph, source: CardSource) {
+  const { cards, incomplete } = measureCards(graph, source);
+  let missingEndpoint = false;
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  const boxes = graph.nodes.map(({ id, visualData: { x, y } }) => ({
+    id,
+    x,
+    y,
+    width: cards.get(id)!.width,
+    height: cards.get(id)!.height,
+  }));
+  const overlaps = new Set<string>();
+  for (const [i, a] of boxes.entries()) {
+    for (let j = 0; j < i; j++) {
+      const b = boxes[j]!;
+      if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height)
+        overlaps.add(JSON.stringify([a.id, b.id].sort()));
+    }
+  }
+  const backward = new Set<string>();
+  const obstructions = new Set<string>();
+  for (const wire of graph.connections) {
+    if (!nodes.has(wire.outputNodeId) || !nodes.has(wire.inputNodeId)) {
+      missingEndpoint = true;
+      continue;
+    }
+    const { start, end } = endpoints(wire, nodes, cards);
+    const key = graphBuilderConnectionKey(wire);
+    const bend = wire.bendPoint;
+    if (start.x >= end.x || (bend && (bend.x <= start.x || bend.x >= end.x))) {
+      backward.add(key);
+      continue;
+    }
+    for (const box of boxes) {
+      if (box.id === wire.outputNodeId || box.id === wire.inputNodeId) continue;
+      if (crossesCard({ start, end, bend }, box, -4)) obstructions.add(JSON.stringify([key, box.id]));
+    }
+  }
+  return { overlaps, backward, obstructions, incomplete: incomplete || missingEndpoint };
+}
+
+export function compareGraphLayout(base: NodeGraph, draft: NodeGraph, basePorts: CardSource, draftPorts: CardSource) {
+  if (!withinLayoutLimit(base) || !withinLayoutLimit(draft)) return;
+  const before = inspectLayout(base, basePorts);
+  const after = inspectLayout(draft, draftPorts);
+  const added = (key: 'overlaps' | 'backward' | 'obstructions') =>
+    [...after[key]].filter((id) => !before[key].has(id)).length;
+  return {
+    overlaps: added('overlaps'),
+    backward: added('backward'),
+    obstructions: added('obstructions'),
+    incomplete: before.incomplete || after.incomplete,
+  };
 }

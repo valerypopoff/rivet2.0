@@ -28,6 +28,7 @@ export class InMemoryAppSettingsBackend implements AppSettingsBackend {
 
     await Promise.resolve();
     const latest = this.records.get(input.key);
+    if (input.dependencies?.some(({ key, revision }) => this.records.get(key)?.revision !== revision)) return null;
     if (input.expectedRevision == null ? latest != null : latest?.revision !== input.expectedRevision) {
       return null;
     }

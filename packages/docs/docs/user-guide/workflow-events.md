@@ -33,8 +33,12 @@ events until they expire. Reducing retention can delete older events.
 
 In **Settings → Workflow events → Analytics time zone**, choose UTC or search
 for a city such as Asia/Tbilisi, then click **Save**. The choice applies only
-in this browser. It changes exact date inputs, result timestamps and time splits
-without changing recorded events, shared reports or web apps.
+in this browser. It changes exact dates, timestamps and how events are grouped
+by time in Workflow events and in web app tables and graphs that share the
+same browser storage. Open dashboards regroup the same time range when you
+save. Click **Refresh** on a card to apply edited dates or move a rolling
+window forward. Recorded events, saved queries and other viewers' settings
+stay unchanged.
 
 **Automatic** uses local time for date inputs, UTC for result timestamps and
 the query's time zone for splits. CSV retains full timestamps.

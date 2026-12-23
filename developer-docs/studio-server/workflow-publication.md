@@ -988,9 +988,20 @@ A divider sits above every nonempty relationship block, including projects
 without API/APP rows. Both links open **`<project name>`: project relationships**
 with the matching **Contributes to N / References N** option selected. The
 switcher changes the list in the same modal without fetching again. Zero-count
-options remain selectable; missing reference data is shown as unavailable rather
-than as zero. Refreshing reference data or the project name keeps the selected
+options remain selectable. Missing reference data appears as unavailable.
+Refreshing reference data or the project name keeps the selected
 view. The title uses the current project name and wraps long headings.
+
+Both views resolve project IDs against the current tree, then group by
+`bundleId`. A stale or missing path in the reference overview can predate
+a move or restore. Use the live project for its name, path and open action.
+The current project's bundle appears first when it has matches. Other bundles
+and the projects within each group are sorted alphabetically. Headings use the
+bundle folder name, or its full relative path when displayed names collide.
+**Unbundled projects** and **Unavailable projects** appear last when present.
+The switcher counts distinct projects. Grouping reuses the loaded tree and
+updates when it refreshes.
+
 The **Contributes to N** view lists published projects that depend on it, directly or through other
 referenced projects. Each project appears once, even when both its
 endpoint and several web apps use the dependency. The list uses current project
@@ -1016,10 +1027,8 @@ that reverse list. Other unverified callers, truncated publication inventories
 and older incomplete responses still produce the warning. This distinction does
 not relax the caller's own dependency or release-verification warning.
 
-The **References N** view lists distinct direct references in Saved latest, including unpublished work
-and projects in the same bundle. The count includes both **In the same bundle** and
-**External references**, which appear as separate groups in the modal. Grouping
-uses current bundle identities; it does not remove same-bundle projects from the count.
+The **References N** view lists distinct direct references in Saved latest,
+including unpublished work and projects in the same bundle.
 Indirect dependencies and a publication's older captured references do not add
 to this count. It reuses the project list/open action and omits the file extension
 from displayed paths. The reference overview carries bounded advisory metadata
@@ -1097,7 +1106,11 @@ declared project references retain their existing cross-bundle selection rules.
 
 Regression coverage lives in the managed `test:references-managed` suite,
 `tests/published-items.test.ts`, `playwright-observe/published-revision-history.spec.ts`
-and the publication-state case in `playwright-observe/workflow-library-layout.spec.ts`.
+and the relationship and publication cases in `playwright-observe/workflow-library-layout.spec.ts`.
+Check the status strip for each publication state. Exercise the relationships
+dialog by direction and availability, including empty lists. Keep it open
+across project saves to check that the selected direction survives an incomplete
+overview and the next refresh picks up renamed bundles.
 The PostgreSQL suites verify active app and uncaptured endpoint roots, live
 selectors, cycles, invalid metadata and forbidden branches without reading
 project blobs. The 5,000-project fixture checks the actual recursive SQL plan

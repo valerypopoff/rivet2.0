@@ -6,6 +6,7 @@ import {
   calculateChatV2UsageCost,
   getChatV2ModelInfo,
   getChatV2ModelRegistry,
+  getChatV2SystemTokenPricing,
 } from '../../../src/model/chat-v2/modelRegistry.js';
 import { getChatV2ModelOptions } from '../../../src/model/chat-v2/providerOptions.js';
 import { openaiModels } from '../../../src/utils/openai.js';
@@ -32,6 +33,17 @@ void describe('LLM Chat V2 model pricing registry', () => {
     );
   });
 
+  void it('offers GPT-6.1 Terra with its context window and standard text rates', () => {
+    const model = 'gpt-6.1-terra';
+    const option = getChatV2ModelOptions('openai').find(({ value }) => value === model);
+    assert.equal(option?.label, 'GPT-6.1 Terra');
+    assert.equal(getChatV2ModelInfo('openai', model)?.maxTokens, 1_050_000);
+    assert.deepEqual(getChatV2SystemTokenPricing('openai', model), {
+      inputPerMillionTokens: 1,
+      outputPerMillionTokens: 5,
+    });
+  });
+
   void it('registers the GPT-5.6 family with per-token pricing for model selection and accounting', () => {
     const luna = getChatV2ModelInfo('openai', 'gpt-5.6-luna');
 
@@ -50,7 +62,10 @@ void describe('LLM Chat V2 model pricing registry', () => {
     assert.equal(calculateChatV2UsageCost('openai', 'gpt-5.6-luna', { inputTokens: 10 }), undefined);
     assert.equal(calculateChatV2UsageCost('openai', 'gpt-5.6-luna', { outputTokens: 5 }), undefined);
     for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
-      for (const usage of [{ inputTokens: invalid, outputTokens: 1 }, { inputTokens: 1, outputTokens: invalid }]) {
+      for (const usage of [
+        { inputTokens: invalid, outputTokens: 1 },
+        { inputTokens: 1, outputTokens: invalid },
+      ]) {
         assert.equal(calculateChatV2UsageCost('openai', 'gpt-5.6-luna', usage), undefined);
         assert.equal(calculateChatV2Cost('openai', 'gpt-5.6-luna', usage.inputTokens, usage.outputTokens), undefined);
       }

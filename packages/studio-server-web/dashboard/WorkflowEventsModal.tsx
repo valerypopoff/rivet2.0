@@ -3,6 +3,7 @@ import { WorkflowEventTable, EventCellTable } from './WorkflowEventTable';
 import { SavedEventQueries } from './SavedEventQueries';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EntityAnalyticsPanel } from './EntityAnalyticsPanel';
+import { WorkflowEventPanels, type WorkflowEventPanel } from './WorkflowEventPanels';
 import { newAnalysisDraft, type AnalysisDraft } from './entityAnalytics';
 import {
   newestFirstOrder,
@@ -110,7 +111,9 @@ export default function WorkflowEventsModal(props: ModalProps) {
 function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   const { timeZone } = useEventTimeView();
   const [combining, setCombining] = useState(false);
-  const [analytics, setAnalytics] = useState<{ source?: EventFieldSource } | null>(null);
+  const [panel, setPanel] = useState<{ name: WorkflowEventPanel; source?: EventFieldSource }>({
+    name: 'events',
+  });
   const [analysis, setAnalysis] = useState<AnalysisDraft | null>(null);
   const updateAnalysis = useCallback(
     (update: (current: AnalysisDraft) => AnalysisDraft) => setAnalysis((current) => current && update(current)),
@@ -119,7 +122,7 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   const [capabilities, setCapabilities] = useState<Partial<WorkflowEventCapabilities> | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const [combineDraft, setCombineDraft] = useState(newCombineDraft);
-  const browsing = open && !combining && !analytics;
+  const browsing = open && !combining && panel.name === 'events';
   const canSplitByTime = capabilities && !!capabilities.canSplitByTime;
   const c = useWorkflowEventsController({ open, browsing, canSplitByTime });
   const { access } = c;
@@ -178,11 +181,11 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
   );
   const distinctField =
     draft.mode === 'summary' && draft.metric === 'distinct' && fieldOptions.find((f) => f.value === draft.distinct);
-  function switchMode(next: boolean) {
-    if (next === !!analytics) return;
-    if (next && !analysis) setAnalysis(newAnalysisDraft(draft, fields, c.manualFields));
+  function switchMode(next: typeof panel.name) {
+    if (next === panel.name) return;
+    if (next === 'analytics' && !analysis) setAnalysis(newAnalysisDraft(draft, fields, c.manualFields));
     // The Events read may have been cancelled by the time capabilities arrive.
-    setAnalytics(next ? { source: c.eventSource } : null);
+    setPanel({ name: next, source: c.eventSource });
     if (content.current) content.current.scrollTop = 0;
   }
   // Moving the picker between panels remounts its buttons.
@@ -234,31 +237,15 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
       <ModalBody>
         <WorkflowEventSelectMenuContext.Provider value={setSelectMenuOpen}>
           <div className="workflow-events">
-            <div className="project-settings-modal-header-row">
-              <h2 className="project-settings-modal-title">Workflow events</h2>
-              <SegmentedControl label="Workflow events mode">
-                <SegmentedControlButton
-                  aria-label="Events mode"
-                  selected={!analytics}
-                  onClick={() => switchMode(false)}
-                >
-                  Events
-                </SegmentedControlButton>
-                <SegmentedControlButton selected={!!analytics} onClick={() => switchMode(true)}>
-                  Entity analytics
-                </SegmentedControlButton>
-              </SegmentedControl>
-              <button
-                type="button"
-                className="project-settings-close-button"
-                aria-label="Close workflow events"
-                onClick={close}
-              >
-                ×
-              </button>
-            </div>
-            <div className="workflow-events-content" ref={content}>
-              {analytics && analysis ? (
+            <WorkflowEventPanels
+              contentRef={content}
+              access={access}
+              canUseVariables={capabilities && !!capabilities.canUseVariables}
+              active={panel.name}
+              onSwitch={switchMode}
+              onClose={close}
+            >
+              {panel.name === 'analytics' && analysis ? (
                 capabilities?.canAnalyze ? (
                   <EntityAnalyticsPanel
                     canSplitByTime={canSplitByTime}
@@ -266,7 +253,7 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
                     draft={analysis}
                     setDraft={updateAnalysis}
                     discovery={c.discovery}
-                    openingSource={analytics.source}
+                    openingSource={panel.source}
                     access={access}
                   />
                 ) : (
@@ -455,7 +442,7 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
                   )}
                 </>
               )}
-            </div>
+            </WorkflowEventPanels>
           </div>
         </WorkflowEventSelectMenuContext.Provider>
       </ModalBody>

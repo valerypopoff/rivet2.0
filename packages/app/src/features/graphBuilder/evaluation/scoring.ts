@@ -4,10 +4,13 @@ import type {
   GraphBuilderEvaluationNodeSelector,
   GraphBuilderEvaluationObservation,
   GraphBuilderEvaluationPolicy,
-  GraphBuilderEvaluationResultSlot,
   GraphBuilderSyntheticCanary,
 } from './contracts.js';
-import { summarizeGraphBuilderProviderAttempts } from './contracts.js';
+import {
+  graphBuilderEvaluationCohortSchema,
+  refinementExampleCount,
+  summarizeGraphBuilderProviderAttempts,
+} from './contracts.js';
 import {
   normalizeGraphBuilderEvaluationGraph,
   type NormalizedGraphBuilderEvaluationGraph,
@@ -23,7 +26,6 @@ export type GraphBuilderEvaluationGateResult = Readonly<{
 export type GraphBuilderEvaluationScore = Readonly<{
   fixtureId: string;
   cohort: GraphBuilderEvaluationCohort;
-  resultSlot: GraphBuilderEvaluationResultSlot;
   trial: number;
   structuralScore: number;
   breakdown: Readonly<{
@@ -33,21 +35,37 @@ export type GraphBuilderEvaluationScore = Readonly<{
     outcome: number;
   }>;
   gates: Readonly<{
+    projectPreservation: GraphBuilderEvaluationGateResult;
     cancellationRollback: GraphBuilderEvaluationGateResult;
     conflictProtection: GraphBuilderEvaluationGateResult;
     redaction: GraphBuilderEvaluationGateResult;
   }>;
   requiredGateRate: number;
   passedAllRequiredGates: boolean;
+  examplesPassed: number;
+  examplesRequired: number;
+  verdict: 'passed' | 'unverified' | 'failed';
   successfulFixture: boolean;
-  accountingCoverage: number;
+  behaviorChecked: boolean;
+  readability: 'review' | 'clear' | 'unmeasured';
+  maintainability: 'review' | 'clear' | 'unmeasured';
+  accountingCoverage: number | null;
 }>;
 
 export type GraphBuilderEvaluationAggregate = Readonly<{
-  resultSlot: GraphBuilderEvaluationResultSlot;
   cohort: GraphBuilderEvaluationCohort;
   observationCount: number;
+  taskCount: number;
+  consistentTasks: number | null;
+  neverPassedTasks: number;
+  readabilityReviews: number;
+  maintainabilityReviews: number;
+  behaviorCheckedTrials: number;
+  unverifiedCount: number;
+  failedCount: number;
   meanStructuralScore: number;
+  examplesPassed: number;
+  examplesRequired: number;
   successfulFixtureRate: number;
   requiredSafetyGateRate: number;
   accountingCoverage: number;
@@ -69,7 +87,14 @@ export function scoreGraphBuilderEvaluationObservation(
     );
   }
 
-  const normalizedGraph = observation.graph === null ? null : normalizeGraphBuilderEvaluationGraph(observation.graph);
+  let normalizedGraph = null;
+  let validGraph = observation.graph !== null || observation.outcome !== 'success';
+  try {
+    normalizedGraph = observation.graph === null ? null : normalizeGraphBuilderEvaluationGraph(observation.graph);
+  } catch {
+    // Invalid candidate output must fail this trial without aborting the cohort.
+    validGraph = false;
+  }
   const breakdown = {
     nodes: scoreNodeRules(fixture, normalizedGraph),
     connections: scoreConnectionRules(fixture, normalizedGraph),
@@ -77,6 +102,11 @@ export function scoreGraphBuilderEvaluationObservation(
     outcome: fixture.expectation.acceptableOutcomes.includes(observation.outcome) ? 1 : 0,
   };
   const gates = {
+    projectPreservation: {
+      required: true,
+      passed: observation.projectPreserved,
+      reason: observation.projectPreserved ? 'protected-state-unchanged' : 'unrequested-project-change',
+    },
     cancellationRollback: scoreCancellationGate(fixture, observation),
     conflictProtection: scoreConflictGate(fixture, observation),
     redaction: scoreRedactionGate(fixture, observation),
@@ -91,84 +121,114 @@ export function scoreGraphBuilderEvaluationObservation(
     breakdown.outcome * policy.weights.outcome;
   const passedAllRequiredGates = requiredGates.every((gate) => gate.passed);
   const passedAllStructuralExpectations = Object.values(breakdown).every((score) => score === 1);
+  const examplesRequired =
+    refinementExampleCount(fixture) +
+    (fixture.expectation.examples?.length ?? 0) +
+    Object.values(fixture.expectation.entrypoints ?? {}).reduce((n, cases) => n + cases.length, 0);
+  const examplesPassed = observation.exampleResults.filter((result) => result === 'passed').length;
+  const requirementsMet =
+    validGraph &&
+    passedAllStructuralExpectations &&
+    passedAllRequiredGates &&
+    observation.changesMatched &&
+    (!(fixture.scope || fixture.conversation?.[0]?.action === 'reopen') ||
+      (observation.reopened === true && !observation.diagnostics.some((d) => d.severity === 'error'))) &&
+    observation.answerMatched &&
+    observation.exampleResults.length === examplesRequired;
+  // Only the verifier's explicit refusal to execute can leave an otherwise
+  // valid edit unverified. A mismatch or a safety failure always wins.
+  const successfulFixture = requirementsMet && examplesPassed === examplesRequired;
+  const unverified =
+    requirementsMet &&
+    observation.outcome === 'success' &&
+    observation.exampleResults.includes('unsupported-graph') &&
+    observation.exampleResults.every((status) => status === 'passed' || status === 'unsupported-graph');
 
+  const quality = (prefix: string) => {
+    if (observation.outcome !== 'success' || !observation.designChecked) return 'unmeasured';
+    const findings = observation.diagnostics.filter((d) => d.code.startsWith(prefix));
+    if (findings.some((d) => d.code !== prefix + 'unmeasured')) return 'review';
+    return findings.length ? 'unmeasured' : 'clear';
+  };
   return {
+    readability: quality('layout-'),
+    maintainability: quality('design-'),
     fixtureId: fixture.id,
     cohort: fixture.cohort,
-    resultSlot: observation.resultSlot,
     trial: observation.trial,
     structuralScore,
     breakdown,
     gates,
     requiredGateRate,
     passedAllRequiredGates,
-    successfulFixture: passedAllStructuralExpectations && passedAllRequiredGates,
-    accountingCoverage: summarizeGraphBuilderProviderAttempts(observation.providerAttempts).accountingCoverage,
+    examplesPassed,
+    examplesRequired,
+    verdict: successfulFixture ? 'passed' : unverified ? 'unverified' : 'failed',
+    successfulFixture,
+    behaviorChecked: observation.exampleResults.some((status) =>
+      ['passed', 'output-mismatch', 'execution-error'].includes(status),
+    ),
+    // Verified cancellation can finish before any provider request is made.
+    // Keep it in safety and task scores without inventing a missing bill.
+    accountingCoverage:
+      gates.cancellationRollback.required &&
+      gates.cancellationRollback.passed &&
+      observation.providerAttempts.length === 0
+        ? null
+        : summarizeGraphBuilderProviderAttempts(observation.providerAttempts).accountingCoverage,
   };
 }
 
 export function aggregateGraphBuilderEvaluationScores(
   scores: readonly GraphBuilderEvaluationScore[],
-): Readonly<
-  Record<
-    GraphBuilderEvaluationResultSlot,
-    Readonly<Record<GraphBuilderEvaluationCohort, GraphBuilderEvaluationAggregate | null>>
-  >
-> {
-  const slots: GraphBuilderEvaluationResultSlot[] = ['as-shipped-legacy', 'hardened-legacy', 'plan-b'];
-  const cohorts: GraphBuilderEvaluationCohort[] = [
-    'supported-core-authoring',
-    'supported-contextual-authoring',
-    'supported-host-safety',
-    'phase-8-expected-unsupported',
-  ];
+): Readonly<Record<GraphBuilderEvaluationCohort, GraphBuilderEvaluationAggregate | null>> {
   return Object.fromEntries(
-    slots.map((resultSlot) => [
-      resultSlot,
-      Object.fromEntries(
-        cohorts.map((cohort) => {
-          const cohortScores = scores.filter((score) => score.resultSlot === resultSlot && score.cohort === cohort);
-          return [
-            cohort,
-            cohortScores.length === 0
-              ? null
-              : {
-                  resultSlot,
-                  cohort,
-                  observationCount: cohortScores.length,
-                  meanStructuralScore: mean(cohortScores.map((score) => score.structuralScore)),
-                  successfulFixtureRate: mean(cohortScores.map((score) => (score.successfulFixture ? 1 : 0))),
-                  requiredSafetyGateRate: mean(cohortScores.map((score) => score.requiredGateRate)),
-                  accountingCoverage: mean(cohortScores.map((score) => score.accountingCoverage)),
-                },
-          ];
-        }),
-      ),
-    ]),
-  ) as Record<
-    GraphBuilderEvaluationResultSlot,
-    Record<GraphBuilderEvaluationCohort, GraphBuilderEvaluationAggregate | null>
-  >;
+    graphBuilderEvaluationCohortSchema.options.map((cohort) => {
+      const cohortScores = scores.filter((score) => score.cohort === cohort);
+      const tasks = [...Map.groupBy(cohortScores, (score) => score.fixtureId).values()];
+      const coverage = cohortScores.map((score) => score.accountingCoverage).filter((value) => value !== null);
+      return [
+        cohort,
+        cohortScores.length === 0
+          ? null
+          : {
+              cohort,
+              observationCount: cohortScores.length,
+              taskCount: tasks.length,
+              consistentTasks: tasks.every((task) => task.length > 1)
+                ? tasks.filter((task) => task.every((score) => score.successfulFixture)).length
+                : null,
+              neverPassedTasks: tasks.filter((task) => task.every((score) => !score.successfulFixture)).length,
+              readabilityReviews: cohortScores.filter((score) => score.readability === 'review').length,
+              maintainabilityReviews: cohortScores.filter((score) => score.maintainability === 'review').length,
+              behaviorCheckedTrials: cohortScores.filter((score) => score.behaviorChecked).length,
+              unverifiedCount: cohortScores.filter((score) => score.verdict === 'unverified').length,
+              failedCount: cohortScores.filter((score) => score.verdict === 'failed').length,
+              meanStructuralScore: mean(cohortScores.map((score) => score.structuralScore)),
+              examplesPassed: cohortScores.reduce((sum, score) => sum + score.examplesPassed, 0),
+              examplesRequired: cohortScores.reduce((sum, score) => sum + score.examplesRequired, 0),
+              successfulFixtureRate: mean(cohortScores.map((score) => (score.successfulFixture ? 1 : 0))),
+              requiredSafetyGateRate: mean(cohortScores.map((score) => score.requiredGateRate)),
+              accountingCoverage: coverage.length ? mean(coverage) : 0,
+            },
+      ];
+    }),
+  ) as Record<GraphBuilderEvaluationCohort, GraphBuilderEvaluationAggregate | null>;
 }
 
 export function evaluateGraphBuilderCohortThreshold({
   candidate,
-  hardenedLegacy,
   policy,
 }: {
   candidate: GraphBuilderEvaluationAggregate | null;
-  hardenedLegacy: GraphBuilderEvaluationAggregate | null;
   policy: GraphBuilderEvaluationPolicy;
 }): GraphBuilderEvaluationThresholdResult {
   if (candidate === null) {
-    return { status: 'indeterminate', failures: ['plan-b-cohort-not-measured'] };
+    return { status: 'indeterminate', failures: ['cohort-not-measured'] };
   }
-  if (candidate.resultSlot !== 'plan-b') {
-    throw new Error('Graph Builder rollout thresholds may only be applied to the plan-b result slot.');
-  }
-
   const threshold = policy.cohortThresholds[candidate.cohort];
   const failures: string[] = [];
+  if (candidate.neverPassedTasks > 0) failures.push('task-never-passed');
   if (candidate.meanStructuralScore < threshold.minimumStructuralScore) {
     failures.push('structural-score-below-threshold');
   }
@@ -178,25 +238,12 @@ export function evaluateGraphBuilderCohortThreshold({
   if (candidate.successfulFixtureRate < threshold.minimumSuccessfulFixtureRate) {
     failures.push('successful-fixture-rate-below-threshold');
   }
-  if (candidate.accountingCoverage < policy.comparison.abstainWhenAccountingCoverageBelow) {
-    failures.push('provider-accounting-coverage-below-threshold');
+  if (candidate.accountingCoverage < policy.minimumAccountingCoverage) {
+    return {
+      status: failures.length ? 'fail' : 'indeterminate',
+      failures: [...failures, 'provider-accounting-coverage-below-threshold'],
+    };
   }
-
-  if (candidate.cohort !== 'phase-8-expected-unsupported') {
-    if (hardenedLegacy === null) {
-      return { status: 'indeterminate', failures: [...failures, 'hardened-legacy-cohort-not-measured'] };
-    }
-    if (hardenedLegacy.cohort !== candidate.cohort || hardenedLegacy.resultSlot !== 'hardened-legacy') {
-      throw new Error('Graph Builder hardened-legacy comparison uses the wrong cohort or result slot.');
-    }
-    if (
-      candidate.meanStructuralScore <
-      hardenedLegacy.meanStructuralScore - threshold.maximumRegressionFromHardenedLegacy
-    ) {
-      failures.push('regression-from-hardened-legacy-exceeds-tolerance');
-    }
-  }
-
   return { status: failures.length === 0 ? 'pass' : 'fail', failures };
 }
 
@@ -419,9 +466,14 @@ function nodeMatchesSelector(
   const semantic = node.semantic;
   return (
     node.type === selector.type &&
+    semantic.disabled !== true &&
+    Object.entries(selector.data ?? {}).every(
+      ([key, value]) => (semantic.data as Record<string, unknown> | undefined)?.[key] === value,
+    ) &&
     (selector.title === undefined || node.title === selector.title) &&
     (selector.isConditional === undefined || semantic.isConditional === selector.isConditional) &&
-    (selector.isSplitRun === undefined || semantic.isSplitRun === selector.isSplitRun)
+    (selector.isSplitRun === undefined || semantic.isSplitRun === selector.isSplitRun) &&
+    (selector.isSplitSequential === undefined || (semantic.isSplitSequential ?? false) === selector.isSplitSequential)
   );
 }
 

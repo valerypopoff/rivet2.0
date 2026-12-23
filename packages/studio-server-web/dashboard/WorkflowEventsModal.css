@@ -375,6 +375,151 @@
   flex: 1 1 180px;
   min-width: 0;
 }
+.workflow-events .rule .workflow-event-literal {
+  min-width: 110px;
+}
+.workflow-event-variable .workflow-event-select__single-value {
+  color: #badbff !important;
+  font-family: monospace;
+}
+.workflow-event-variables {
+  display: grid;
+  grid-template-columns: minmax(240px, 31%) minmax(0, 1fr);
+  gap: 24px;
+}
+.event-variable-library {
+  display: flex;
+  flex-direction: column;
+  padding-right: 18px;
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+}
+.event-variable-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  margin-bottom: 12px;
+}
+.event-variable-heading h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.workflow-event-variables p {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.workflow-event-variables p:not([role]) {
+  color: var(--grey-light);
+}
+.event-variable-library input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 8px;
+}
+.event-variable-list {
+  display: grid;
+  align-content: start;
+  flex: 1;
+  /* Keep the editor in control of the modal height, even with 100 rows. */
+  contain: size;
+  gap: 3px;
+  overflow-y: auto;
+}
+.event-variable-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px;
+  min-width: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.event-variable-list button:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.event-variable-list button[aria-pressed='true'] {
+  background: rgba(110, 174, 255, 0.15);
+  color: #badbff;
+}
+.event-variable-list button:focus-visible {
+  outline: 2px solid #80baff;
+  outline-offset: -2px;
+}
+.event-variable-list code {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.event-variable-list span {
+  white-space: nowrap;
+  color: var(--grey-light);
+  font-size: 12px;
+}
+.event-variable-list span::first-letter {
+  text-transform: uppercase;
+}
+.event-variable-delete svg {
+  width: 16px;
+  height: 16px;
+}
+.event-variable-delete:hover:not(:disabled) {
+  color: #ffaaaa !important;
+}
+.workflow-event-variables .event-variable-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr);
+  margin: 0;
+  gap: 16px;
+}
+.event-variable-value {
+  grid-column: 1 / -1;
+}
+.event-variable-value textarea {
+  box-sizing: border-box;
+  resize: vertical;
+  line-height: 1.5;
+  padding: 8px;
+  min-height: var(--workflow-event-control-height);
+}
+.workflow-event-variables .event-variable-actions {
+  justify-content: flex-end;
+  align-items: center;
+  margin: 20px 0 0;
+}
+.event-variable-actions [role='status'] {
+  color: var(--grey-light);
+  font-size: 13px;
+}
+@media (max-width: 740px) {
+  .workflow-event-variables {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .event-variable-library {
+    display: block;
+    padding: 0 0 16px;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .event-variable-list {
+    contain: none;
+    max-height: 140px;
+  }
+}
+@media (max-width: 375px) {
+  .workflow-event-variables .event-variable-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .workflow-events textarea.rule-value {
   box-sizing: border-box;
   field-sizing: content;

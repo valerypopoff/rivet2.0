@@ -1,8 +1,16 @@
 import { values } from '../utils/typeSafety.js';
+import { findMissingRequiredInputs } from './NodeBase.js';
 import { findStronglyConnectedComponents } from './CycleDetector.js';
 import type { NodeRegistration } from './NodeRegistration.js';
 import type { NodeGraph } from './NodeGraph.js';
-import type { NodeConnection, NodeId, ChartNode, NodeInputDefinition, NodeOutputDefinition, PortId } from './NodeBase.js';
+import type {
+  NodeConnection,
+  NodeId,
+  ChartNode,
+  NodeInputDefinition,
+  NodeOutputDefinition,
+  PortId,
+} from './NodeBase.js';
 import type { NodeDefinitionContext, NodeImpl } from './NodeImpl.js';
 import type { Project, ProjectId } from './Project.js';
 import { resolveNodePrefabInstances } from './NodePrefabResolver.js';
@@ -61,9 +69,7 @@ export function preprocessGraphState(
 export function preprocessGraphState(
   options: GraphPreprocessorOptions & { buildExecutionPlan?: false | undefined },
 ): GraphPreprocessorResult;
-export function preprocessGraphState(
-  options: GraphPreprocessorOptions,
-): GraphPreprocessedState;
+export function preprocessGraphState(options: GraphPreprocessorOptions): GraphPreprocessedState;
 export function preprocessGraphState(options: GraphPreprocessorOptions): GraphPreprocessedState {
   const { buildExecutionPlan, definitionContext, graph, loadedProjects, project, registry, warnOnInvalidGraph } =
     options;
@@ -163,7 +169,9 @@ export function isGraphExecutionPlan(
   return 'inputConnectionByNodeAndPort' in preprocessedGraph;
 }
 
-export function toReusableGraphExecutionPlan(preprocessedGraph: GraphPreprocessorExecutionPlanResult): GraphExecutionPlan {
+export function toReusableGraphExecutionPlan(
+  preprocessedGraph: GraphPreprocessorExecutionPlanResult,
+): GraphExecutionPlan {
   return {
     connections: preprocessedGraph.connections,
     cycleIndexByNode: preprocessedGraph.cycleIndexByNode,
@@ -400,12 +408,7 @@ function buildGraphExecutionPlan(options: {
   stronglyConnectedComponents: ChartNode[][];
 }): Omit<
   GraphExecutionPlan,
-  | 'connections'
-  | 'definitions'
-  | 'graphNodes'
-  | 'nodesById'
-  | 'nodesNotInCycle'
-  | 'stronglyConnectedComponents'
+  'connections' | 'definitions' | 'graphNodes' | 'nodesById' | 'nodesNotInCycle' | 'stronglyConnectedComponents'
 > {
   const { connections, definitions, graphNodes, nodesById, stronglyConnectedComponents } = options;
   const cycleIndexByNode: Record<NodeId, number> = {};
@@ -452,8 +455,9 @@ function buildGraphExecutionPlan(options: {
       .map((connection) => nodesById[connection.outputNodeId])
       .filter((inputNode): inputNode is ChartNode => inputNode != null);
 
-    missingRequiredInputsByNode[node.id] = inputDefinitions.filter(
-      (input) => input.required && inputConnectionByNodeAndPort[node.id]?.[input.id] == null,
+    missingRequiredInputsByNode[node.id] = findMissingRequiredInputs(
+      inputDefinitions,
+      (id) => inputConnectionByNodeAndPort[node.id]?.[id] != null,
     );
 
     const outputNodes: ChartNode[] = [];

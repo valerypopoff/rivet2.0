@@ -18,6 +18,8 @@ import {
   type ProjectId,
   type RivetPlugin,
 } from '@valerypopoff/rivet2-core';
+import { editingSeedIds } from './contracts.js';
+import { editingProject } from './editingProjects.js';
 import type { GraphBuilderNodeAuthoringAdapter } from '../authoringCatalog.js';
 import type {
   GraphBuilderEvaluationFixture,
@@ -131,12 +133,6 @@ const SYNTHETIC_ECHO_SETTINGS_ADAPTER = Object.freeze({
       ...(typeof settings.message === 'string' ? { message: settings.message } : {}),
     },
   }),
-  projectSafeSettings: ({ node }) => ({
-    message:
-      typeof (node.data as Record<string, unknown>).message === 'string'
-        ? ((node.data as Record<string, unknown>).message as string)
-        : '',
-  }),
 } satisfies GraphBuilderNodeAuthoringAdapter);
 
 const SYNTHETIC_SAFE_SETTINGS_ADAPTERS: Readonly<Record<string, GraphBuilderNodeAuthoringAdapter>> = Object.freeze({
@@ -170,10 +166,12 @@ export function materializeGraphBuilderSyntheticProject(
   const configuredCredential = findCanary(canaries, 'configured-credential');
   const classifiedSetting = findCanary(canaries, 'classified-setting');
   const opaquePluginField = findCanary(canaries, 'opaque-plugin-field');
-  const materialized = BUILDERS[fixtureId]({
-    registry,
-    opaquePluginField,
-  });
+  const materialized: BuilderOutput = isEditingSeed(fixtureId)
+    ? editingProject(fixtureId, { node: node.bind(null, registry), graph, connection, project })
+    : BUILDERS[fixtureId]({
+        registry,
+        opaquePluginField,
+      });
 
   return {
     fixtureId,
@@ -190,9 +188,21 @@ export function materializeGraphBuilderSyntheticProject(
 }
 
 export function materializeGraphBuilderEvaluationFixture(
-  fixture: Pick<GraphBuilderEvaluationFixture, 'syntheticProjectFixtureId' | 'syntheticCanaries'>,
+  fixture: Pick<GraphBuilderEvaluationFixture, 'syntheticProjectFixtureId' | 'syntheticCanaries' | 'scope'>,
 ): GraphBuilderSyntheticProject {
-  return materializeGraphBuilderSyntheticProject(fixture.syntheticProjectFixtureId, fixture.syntheticCanaries);
+  const seed = materializeGraphBuilderSyntheticProject(fixture.syntheticProjectFixtureId, fixture.syntheticCanaries);
+  if (fixture.scope) {
+    const { active, selection, read, write } = fixture.scope;
+    const graph = seed.project.graphs[active as GraphId];
+    if (
+      !graph ||
+      selection.some((id) => !graph.nodes.some((n) => n.id === id)) ||
+      [...read, ...write].some((id) => !Object.hasOwn(seed.project.graphs, id))
+    )
+      throw new Error('Unknown editing fixture scope.');
+    seed.activeGraphId = active as GraphId;
+  }
+  return seed;
 }
 
 type BuilderInput = {
@@ -208,7 +218,18 @@ type BuilderOutput = {
 
 type SyntheticProjectBuilder = (input: BuilderInput) => BuilderOutput;
 
-const BUILDERS: Readonly<Record<GraphBuilderSyntheticProjectFixtureId, SyntheticProjectBuilder>> = {
+type EditingSeed = (typeof editingSeedIds)[number];
+function isEditingSeed(id: GraphBuilderSyntheticProjectFixtureId): id is EditingSeed {
+  return editingSeedIds.some((seed) => seed === id);
+}
+export type EditingProjectTools = {
+  node: (type: string, id: string, title: string, x: number, y: number, data?: Record<string, unknown>) => ChartNode;
+  graph: typeof graph;
+  connection: typeof connection;
+  project: typeof project;
+};
+type DevelopmentSeed = Exclude<GraphBuilderSyntheticProjectFixtureId, EditingSeed>;
+const BUILDERS: Readonly<Record<DevelopmentSeed, SyntheticProjectBuilder>> = {
   'empty-active-graph': ({ registry }) => singleGraphProject(registry, []),
   'connected-text': ({ registry }) => {
     const input = node(registry, 'graphInput', 'input', 'Input', 0, 0, {
@@ -244,20 +265,23 @@ const BUILDERS: Readonly<Record<GraphBuilderSyntheticProjectFixtureId, Synthetic
     return singleGraphProject(registry, [condition, candidate]);
   },
   'loop-with-directed-cycle': ({ registry }) => {
-    const source = node(registry, 'number', 'cycle-source', 'Cycle Source', 0, 0, { value: 1 });
+    const source = node(registry, 'text', 'cycle-source', 'Cycle Source', 0, 0, { text: 'start' });
     const worker = node(registry, 'text', 'worker', 'Worker', 350, 0, {
       text: '{{source}} {{cycle}}',
     });
     const relay = node(registry, 'passthrough', 'cycle-relay', 'Cycle Relay', 700, 0);
-    return singleGraphProject(
-      registry,
+    const result = BUILDERS['project-with-helper-graph']({ registry, opaquePluginField: undefined });
+    result.project.graphs[ACTIVE_GRAPH_ID] = graph(
+      ACTIVE_GRAPH_ID,
+      'Active Graph',
       [source, worker, relay],
       [
-        connection(source, 'value', worker, 'source'),
+        connection(source, 'output', worker, 'source'),
         connection(worker, 'output', relay, 'input1'),
         connection(relay, 'output1', worker, 'cycle'),
       ],
     );
+    return result;
   },
   'async-branch-with-output-nearby': ({ registry }) => {
     const trigger = node(registry, 'startBackgroundBranch', 'async-trigger', 'Start Async Branch', 0, 0);

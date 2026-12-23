@@ -24,6 +24,12 @@ div:has(> [role='dialog'][aria-modal='true'][data-modal-stack]):not(
   max-width: min(var(--studio-modal-max-width), calc(100vw - 2 * var(--studio-modal-gutter))) !important;
 }
 
+/* The private graph review keeps the conversation and diff side by side. */
+div:has(> [data-testid='graph-builder-workspace'][data-modal-stack]) {
+  --studio-modal-width: 1420px;
+  --studio-modal-max-width: var(--studio-modal-width);
+}
+
 /* Grow for diagrams and for result tables that would otherwise scroll. Keep
    the usual gutters and let the content scroller handle any excess. */
 [data-testid='bundle-project-connections-modal'],

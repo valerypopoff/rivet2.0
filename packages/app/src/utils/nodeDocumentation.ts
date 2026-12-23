@@ -124,6 +124,11 @@ export const BUILT_IN_NODE_DOCUMENTATION_SLUGS: Record<DocumentedBuiltInNodeType
   waitForEvent: 'wait-for-event',
 };
 
+// Node Reference filenames are lowercase even for public IDs such as RNG.
+export function getNodeReferenceFileName(slug: string): string {
+  return `${slug.toLowerCase()}.mdx`;
+}
+
 export function getBuiltInNodeDocumentationUrl(nodeType: string): string | undefined {
   if (!Object.prototype.hasOwnProperty.call(BUILT_IN_NODE_DOCUMENTATION_SLUGS, nodeType)) {
     return undefined;

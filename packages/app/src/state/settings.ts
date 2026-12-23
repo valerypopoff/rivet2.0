@@ -4,8 +4,6 @@ import { isInTauri } from '../utils/tauri';
 import { getContrastingMonochromeColor } from '../utils/colorContrast.js';
 import { createHybridStorage, memoryStorage } from './storage.js';
 
-export { graphBuilderImplementationModeState } from './graphBuilderAi.js';
-
 // Legacy storage key for recoil-persist to avoid breaking existing users' settings
 const SETTINGS_STORAGE_KEY = 'recoil-persist';
 const LEGACY_INVALID_OPENAI_API_KEY_PLACEHOLDER = 'admin@123';

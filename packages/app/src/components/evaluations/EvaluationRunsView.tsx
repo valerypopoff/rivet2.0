@@ -11,7 +11,7 @@ import { useHostedEvaluationCoordinator, type HostedEvaluationRunState } from '.
 import { type EvaluationRunTrialExpansion } from '../../state/evaluations.js';
 import { CollapsiblePanel } from '../CollapsiblePanel.js';
 import { EvaluationFormField } from './EvaluationFormField.js';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 import { EvaluationTrialDetails } from './EvaluationTrialDetails.js';
 import { getEvaluationRunRecordingReferences } from './evaluationRunCommands.js';
 import {

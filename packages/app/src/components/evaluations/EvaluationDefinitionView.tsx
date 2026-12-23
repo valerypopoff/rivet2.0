@@ -24,7 +24,7 @@ import {
   type EvaluationDefinitionTabId,
 } from './EvaluationDefinitionTabs.js';
 import { EvaluationFormField } from './EvaluationFormField.js';
-import { EvaluationSelect as Select } from './EvaluationSelect.js';
+import { PortalSelect as Select } from '../PortalSelect.js';
 import {
   evaluationAssertionOperatorOptions,
   getEvaluationAssertionAuthoringIssue,

@@ -2,6 +2,8 @@ import type { RuleGroupType, RuleType } from 'react-querybuilder';
 import type { CombineRef } from '../../studio-server-shared/workflow-events-combine';
 import {
   eventOperatorInputs,
+  isEventVariableRef,
+  type ScalarType,
   eventComparisonInputs,
   validRunResultCondition,
   maxHistoryDays,
@@ -53,11 +55,11 @@ export function eventListValues(value: unknown): unknown[] {
 export function eventFilterListText(value: unknown): string {
   return eventListValues(value)
     .map(String)
-    .map((line) => (!line.trim() || /[,"\r\n]/.test(line) ? JSON.stringify(line) : line))
+    .map((line) => (!line || line !== line.trim() || /[,"\r\n]/.test(line) ? JSON.stringify(line) : line))
     .join('\n');
 }
 
-export function parseEventFilterList(text: string): string[] {
+export function parseEventFilterList(text: string, trimEntries = false): string[] {
   return text.split(/\r\n?|\n/).flatMap((line) => {
     if (line.startsWith('"') && line.endsWith('"')) {
       try {
@@ -66,7 +68,8 @@ export function parseEventFilterList(text: string): string[] {
         // Keep partially typed quotes editable.
       }
     }
-    return line.split(',').filter((item) => item.trim());
+    const entries = line.split(',').filter((item) => item.trim());
+    return trimEntries ? entries.map((item) => item.trim()) : entries;
   });
 }
 
@@ -124,8 +127,16 @@ function comparison(
   const operator = op.code;
   if (!isComparison(operator) || !supportsEventOperator(op, type))
     throw new Error('Choose an operator compatible with the field type.');
+  const value = isEventVariableRef(rule.value) ? rule.value : parseEventLiteral(rule.value, type, op.input === 'list');
+  if (isEventVariableRef(value) && value.type !== type) throw new Error('Choose a variable compatible with the field.');
+  if (field.kind === 'metadata' && field.name === 'runResult' && !validRunResultCondition(operator, value))
+    throw new Error('Select a valid run result.');
+  return { operator, value };
+}
+
+export function parseEventLiteral(value: unknown, type: ScalarType, list: boolean) {
   const parse = (v: unknown) => {
-    if (v === undefined || v === null) throw new Error('Enter a filter value.');
+    if (v === undefined || v === null || typeof v === 'object') throw new Error('Enter a filter value.');
     if (type === 'number') {
       if (typeof v !== 'number' && typeof v !== 'string') throw new Error('Enter a valid number.');
       const n = Number(v);
@@ -140,12 +151,10 @@ function comparison(
     }
     return String(v);
   };
-  const values = op.input === 'list' ? eventListValues(rule.value) : [rule.value];
+  const values = list ? eventListValues(value) : [value];
   if (!values.length || values.length > 100) throw new Error('Enter 1–100 values for a list condition.');
   const typed = values.map(parse);
-  if (field.kind === 'metadata' && field.name === 'runResult' && !validRunResultCondition(operator, typed))
-    throw new Error('Select a valid run result.');
-  return { operator, value: op.input === 'list' ? typed : typed[0]! };
+  return list ? typed : typed[0]!;
 }
 
 function toConditions<Rule>(group: RuleGroupType, encode: (rule: RuleType) => Rule) {
