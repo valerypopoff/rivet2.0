@@ -11,6 +11,8 @@ import {
 } from '@valerypopoff/rivet2-core';
 import { type ContextMenuContext } from '../components/ContextMenu';
 import { createRootGraphViewContext } from '../domain/graphEditing/navigationActions.js';
+import { warnRecordingReadOnly } from '../commands/Command.js';
+import { isRecordingProjectState } from '../state/execution.js';
 import { editingNodeState } from '../state/graphBuilder';
 import { projectState } from '../state/savedGraphs';
 import { useCanvasPositioning } from './useCanvasPositioning';
@@ -40,6 +42,7 @@ export function useGraphBuilderContextMenuHandler(runGraph: EditorGraphRun) {
   const { clientToCanvasPosition } = useCanvasPositioning();
   const loadGraph = useLoadGraph();
   const project = useAtomValue(projectState);
+  const recording = useAtomValue(isRecordingProjectState);
   const pasteNodes = usePasteNodes();
   const copyNodes = useCopyNodes();
   const duplicateNode = useDuplicateNode();
@@ -72,6 +75,14 @@ export function useGraphBuilderContextMenuHandler(runGraph: EditorGraphRun) {
 
   return useStableCallback(
     (menuItemId: string, data: unknown, context: ContextMenuContext, meta: { x: number; y: number }) => {
+      if (
+        recording &&
+        !menuItemId.startsWith('go-to-graph:') &&
+        !['node-copy', 'node-edit', 'node-go-to-subgraph'].includes(menuItemId)
+      ) {
+        warnRecordingReadOnly();
+        return;
+      }
       match(menuItemId)
         .with(P.string.startsWith('add-node:'), () => {
           const nodeType = data as string;

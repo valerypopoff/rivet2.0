@@ -3,6 +3,7 @@ import {
   maxComparisonSeries,
   type EventLookback,
   type SavedEventDefinition,
+  type SavedEventDetails,
   type SavedQueryEntry,
 } from '../../studio-server-shared/workflow-events-types';
 import { savedWorkflowEventQueriesResource, type AppSettingsResource } from './appSettingsApi';
@@ -11,6 +12,14 @@ import type { WorkflowEventAccess } from './useWorkflowEventsController';
 import { newWorkflowEventQueryId, restoreWorkflowEventQuery } from './workflowEventsQuery';
 
 const empty: never[] = [];
+
+export function validSavedEventDetails(item: SavedEventDetails) {
+  return (
+    typeof item.id === 'string' &&
+    typeof item.name === 'string' &&
+    (item.description === undefined || typeof item.description === 'string')
+  );
+}
 
 type QueryController<D> = {
   access: WorkflowEventAccess;
@@ -61,14 +70,14 @@ export function useSavedEventDefinitions<D>(
       if (!Array.isArray(settings.queries) || settings.queries.length > 50)
         throw new Error('Invalid saved queries response.');
       for (const query of settings.queries) {
-        if (typeof query.id !== 'string' || typeof query.name !== 'string') throw new Error('Invalid saved query.');
+        if (!validSavedEventDetails(query)) throw new Error('Invalid saved query.');
         validate(query.definition);
       }
       return settings.queries;
     },
   });
   const [selected, setSelected] = useState<SavedQueryEntry<D>>();
-  const [name, setName] = useState('');
+  const [details, setDetails] = useState({ name: '', description: '' });
   const [error, setError] = useState('');
   const pending = useRef(false);
   const queries = collection.baseline;
@@ -82,15 +91,28 @@ export function useSavedEventDefinitions<D>(
       : 'This query was deleted in another session. Choose Unsaved query to save a copy.';
   }, [selected, latest]);
 
-  function select(id: string) {
-    if (pending.current) return;
+  function setCurrent(item?: SavedQueryEntry<D>) {
+    setSelected(item);
+    setDetails({ name: item?.name ?? '', description: item?.description ?? '' });
+  }
+
+  function clearFeedback() {
     setError('');
     collection.clearFeedback();
+  }
+
+  function updateDetails(patch: Partial<typeof details>) {
+    clearFeedback();
+    setDetails((current) => ({ ...current, ...patch }));
+  }
+
+  function select(id: string) {
+    if (pending.current) return;
+    clearFeedback();
     try {
       const item = queries.find((query) => query.id === id);
       if (item) controller.restoreQuery(item.definition, item.last);
-      setSelected(item);
-      setName(item?.name ?? '');
+      setCurrent(item);
     } catch {
       setError('This saved query could not be loaded. Your current query was kept.');
     }
@@ -99,10 +121,9 @@ export function useSavedEventDefinitions<D>(
   async function save(remove = false) {
     if (pending.current || !collection.loaded || conflict) return;
     pending.current = true;
-    setError('');
-    collection.clearFeedback();
+    clearFeedback();
     try {
-      const title = name.trim();
+      const title = details.name.trim();
       if (!remove && (!title || title.length > 100)) throw new Error('Enter a query name of 1–100 characters.');
       if (
         !remove &&
@@ -111,13 +132,16 @@ export function useSavedEventDefinitions<D>(
         throw new Error('A query with this name already exists. Select it to update it, or choose another name.');
       const id = selectedId || newWorkflowEventQueryId();
       const next = queries.filter((query) => query.id !== id);
-      if (!remove) next.push({ id, name: title, last: controller.last, definition: controller.captureQuery() });
+      if (!remove)
+        next.push({
+          id,
+          name: title,
+          description: details.description.trim() || undefined,
+          last: controller.last,
+          definition: controller.captureQuery(),
+        });
       const saved = await collection.save({ queries: next });
-      if (saved) {
-        const item = saved.queries.find((query) => query.id === id);
-        setSelected(item);
-        setName(item?.name ?? '');
-      }
+      if (saved) setCurrent(saved.queries.find((query) => query.id === id));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save this query.');
     } finally {
@@ -127,8 +151,8 @@ export function useSavedEventDefinitions<D>(
   return {
     queries,
     selectedId,
-    name,
-    setName,
+    details,
+    updateDetails,
     select,
     save: () => save(),
     remove: () => save(true),

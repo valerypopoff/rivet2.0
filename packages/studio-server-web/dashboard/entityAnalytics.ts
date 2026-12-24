@@ -20,6 +20,7 @@ import { resolveEventPeriod, type EventPeriod } from './workflowEventRanges';
 export type AnalysisDraft = EventPeriod & {
   original: AnalysisLibrary['reports'][number] | null;
   name: string;
+  description: string;
   eventName: string;
   filters: RuleGroupType;
   retained: TypedField[];
@@ -49,6 +50,7 @@ export function newAnalysisDraft(
   const filters = scopedEventConditions(draft);
   return {
     name: '',
+    description: '',
     original: null,
     from: draft.from,
     skipped: draft.skipped,
@@ -99,6 +101,7 @@ export function restoreAnalysis(report: AnalysisLibrary['reports'][number]): Ana
   return {
     original: report,
     name,
+    description: report.description ?? '',
     from: q.source.from,
     to: q.source.to,
     last: report.last,

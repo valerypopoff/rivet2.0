@@ -75,13 +75,8 @@ test('event reads accept historical and future date filters and return empty mat
   const statements: unknown[][] = [];
   const store = testEventStore(async (sql, values = []) => {
     statements.push(values);
-    return {
-      rows: sql.startsWith('WITH k0')
-        ? [{ invalid: [0, 0], matches: [] }]
-        : sql.startsWith('SELECT COUNT(*)')
-          ? [{ count: '0', excluded: '0' }]
-          : [],
-    };
+    if (sql.startsWith('SELECT count(*)::int AS n')) return { rows: [{ n: 0 }] };
+    return { rows: sql.startsWith('SELECT COUNT(*)') ? [{ count: '0', excluded: '0' }] : [] };
   });
   const server = await listenEventApi(createWorkflowEventsRouter(() => store, true));
   const combine: Pick<CombineQuery, 'match' | 'sources' | 'columns'> = {

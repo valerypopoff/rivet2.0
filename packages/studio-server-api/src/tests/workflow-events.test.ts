@@ -861,20 +861,19 @@ test(
   async (t) => {
     let now = performance.now();
     t.mock.method(performance, 'now', () => now);
-    for (const stop of ['abort', 'drain', 'deadline', 'oversize'] as const) {
+    for (const stop of ['abort', 'drain', 'deadline'] as const) {
       const dispatched = createDeferred<void>();
       const blocked = createDeferred<void>();
       let discarded = false;
-      const calls: string[] = [];
+      let reading = false;
       const owner = new AbortController();
       const store = testEventStore(
-        async (text, params) => {
-          calls.push(text);
-          if (text.startsWith('SELECT event_id FROM')) {
+        async (_, values) => {
+          assert.ok(!reading, 'Unexpected follow-up SQL');
+          if (values?.includes(combination.from)) {
+            reading = true;
             dispatched.resolve();
             await blocked.promise;
-            if (stop === 'oversize')
-              return { rows: Array.from({ length: Number(params?.at(-1)) }, () => ({ event_id: 'unused' })) };
           }
           return { rows: [] };
         },
@@ -882,7 +881,7 @@ test(
           discarded = discard;
         },
       );
-      const task = store.combine(combination, owner.signal);
+      const task = store.combine({ ...combination, timeBucket: { unit: 'day', timeZone: 'UTC' } }, owner.signal);
       try {
         await Promise.race([dispatched.promise, task.then(() => assert.fail('Expected a dispatched candidate read'))]);
         assert.equal(store.reads.active, 1);
@@ -894,14 +893,9 @@ test(
       } finally {
         blocked.resolve();
       }
-      await assert.rejects(
-        task,
-        { abort: /abort/i, drain: /draining/, deadline: /timed out/, oversize: /candidate/ }[stop],
-      );
+      await assert.rejects(task, { abort: /abort/i, drain: /draining/, deadline: /timed out/ }[stop]);
       assert.equal(store.reads.active, 0);
       assert.ok(discarded);
-      assert.equal(calls.filter((t) => t.startsWith('SELECT event_id FROM')).length, 1);
-      assert.ok(!calls.some((t) => /WITH k0|octet_length/.test(t)));
     }
   },
 );

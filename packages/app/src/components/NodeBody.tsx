@@ -1,10 +1,6 @@
 import clsx from 'clsx';
 import { type FC, memo, useState } from 'react';
-import {
-  type HeightCache,
-  shouldPreserveCachedNodeBodyHeight,
-  useNodeBodyHeight,
-} from '../hooks/useNodeBodyHeight';
+import { type HeightCache, shouldPreserveCachedNodeBodyHeight, useNodeBodyHeight } from '../hooks/useNodeBodyHeight';
 import { useUnknownNodeComponentDescriptorFor } from '../hooks/useNodeTypes.js';
 import {
   type ChartNode,
@@ -25,14 +21,14 @@ import { useProjectNodeRegistry } from '../hooks/useProjectNodeRegistry';
 import { useAsyncEffect } from 'use-async-effect';
 import { handleError } from '../utils/errorHandling.js';
 
-export const NodeBody: FC<{ heightCache: HeightCache; node: ChartNode; interactive?: boolean; suspended?: boolean }> = memo(
-  ({ heightCache, node, interactive = true, suspended = false }) =>
+export const NodeBody: FC<{ heightCache: HeightCache; node: ChartNode; interactive?: boolean; suspended?: boolean }> =
+  memo(({ heightCache, node, interactive = true, suspended = false }) =>
     suspended ? (
       <SuspendedNodeBody heightCache={heightCache} node={node} />
     ) : (
       <ActiveNodeBody heightCache={heightCache} interactive={interactive} node={node} />
     ),
-);
+  );
 
 NodeBody.displayName = 'NodeBody';
 
@@ -45,16 +41,10 @@ const ActiveNodeBody: FC<{ heightCache: HeightCache; interactive: boolean; node:
   useDependsOnPlugins();
 
   const body = Body ? <Body node={node} /> : <UnknownNodeBody heightCache={heightCache} node={node} />;
-  const readOnlyAttributes = interactive
-    ? {}
-    : ({
-        'aria-disabled': true,
-        inert: true,
-      } as Record<string, unknown>);
 
   return (
     <div
-      {...readOnlyAttributes}
+      {...(!interactive && { 'aria-disabled': true, inert: '' })}
       className={clsx('node-body', { 'node-body-readonly': !interactive })}
     >
       {body}

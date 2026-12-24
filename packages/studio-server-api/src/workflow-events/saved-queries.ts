@@ -24,7 +24,7 @@ import {
   eventFieldSchema,
   parseEventQueryDefinition,
   portableString,
-  savedLookback,
+  savedEventDetails,
   scopeEventQuery,
 } from './query-definition.js';
 
@@ -55,9 +55,7 @@ const collectionSchema = z.strictObject({
   queries: z
     .array(
       z.strictObject({
-        id: z.string().uuid(),
-        name: z.string().trim().min(1).max(100),
-        last: savedLookback,
+        ...savedEventDetails,
         definition: z.union([
           comparisonSchema,
           z.strictObject({

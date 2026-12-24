@@ -1,6 +1,6 @@
 import { atom } from 'jotai';
 import type { GraphId, NodeRegistration, ProjectId } from '@valerypopoff/rivet2-core';
-import { graphState, isReadOnlyGraphState } from './graph.js';
+import { graphState, isGraphContentReadOnlyState } from './graph.js';
 import { projectState, referencedProjectsState } from './savedGraphs.js';
 import { nodeEditorSessionRevisionState } from './graphBuilder.js';
 import { projectWorkspaceTargetsState } from './workspaceTarget.js';
@@ -41,7 +41,7 @@ export const applyNodeLibraryOperationState = atom(
       project.metadata.id !== input.projectId ||
       get(nodeEditorSessionRevisionState) !== input.revision ||
       get(projectWorkspaceTargetsState)[input.projectId]?.type !== 'nodeLibrary' ||
-      get(isReadOnlyGraphState)
+      get(isGraphContentReadOnlyState)
     )
       return { type: 'ignored' };
 

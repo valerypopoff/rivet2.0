@@ -8,17 +8,14 @@ import {
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { analysisColumnsSchema, parseAnalysis } from './analytics.js';
-import { EventQueryError, portableString, savedLookback, typedFieldSchema } from './query-definition.js';
+import { EventQueryError, savedEventDetails, typedFieldSchema } from './query-definition.js';
 
-const name = z.string().trim().min(1).max(100).refine(portableString);
 const schema = z.strictObject({
-  entities: z.array(typedFieldSchema.partial({ type: true }).extend({ name })).max(100),
+  entities: z.array(typedFieldSchema.partial({ type: true }).extend({ name: savedEventDetails.name })).max(100),
   reports: z
     .array(
       z.strictObject({
-        id: z.string().uuid(),
-        name,
-        last: savedLookback,
+        ...savedEventDetails,
         columns: analysisColumnsSchema.optional(),
         query: z.unknown(),
         fields: z.array(typedFieldSchema).max(512),

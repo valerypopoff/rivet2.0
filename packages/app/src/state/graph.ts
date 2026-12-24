@@ -1,4 +1,7 @@
 import { type NodeId } from '@valerypopoff/rivet2-core';
+import { atom } from 'jotai';
+import { isReadOnlyGraphState } from './atoms/graph.js';
+import { isRecordingProjectState } from './execution.js';
 import { connectionsForSingleNodeState } from './selectors/graphSelectors';
 import { ioDefinitionsForNodeState, removeIoDefinitionsForNodeState } from './selectors/ioDefinitions';
 import { removeCanvasIoDefinitionsForNodeState } from './selectors/canvasGraphSelectors';
@@ -26,6 +29,9 @@ export {
   nodeInstanceByIdState,
   nodeInstancesState,
 } from './selectors/nodeSelectors';
+
+// Recordings allow temporary node positioning. Revision previews also lock movement.
+export const isGraphContentReadOnlyState = atom((get) => get(isReadOnlyGraphState) || get(isRecordingProjectState));
 
 export function removeGraphNodeStateFamilies(nodeId: NodeId): void {
   connectionsForSingleNodeState.remove(nodeId);

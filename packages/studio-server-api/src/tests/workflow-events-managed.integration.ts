@@ -660,12 +660,15 @@ try {
       SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+s*interval '1 second','continuation',gen_random_uuid()::text,'published-endpoint','game','game','{}',
         jsonb_build_object('story',jsonb_build_object('id','A'),'thread',jsonb_build_object('id',id,'currentScene',scene))
       FROM (VALUES (1,0,1),(1,10,3),(1,30,2),(2,3,1),(2,63,5)) turns(id,s,scene)`);
+    // 25,261 candidates across two hours. Leave order 31 unmatched in the newer hour.
     await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
-      SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+n*interval '1 microsecond',alias,gen_random_uuid()::text,'browser-combine','browser','browser',
+      SELECT gen_random_uuid(),date_trunc('minute',statement_timestamp())-interval '5 minutes'+n*interval '1 microsecond'
+        - CASE WHEN n<=30 THEN interval '3 hours' ELSE interval '0' END,alias,gen_random_uuid()::text,'browser-combine','browser','browser',
         jsonb_build_object('rootRunId',alias||n),CASE WHEN alias='combine_left'
           THEN jsonb_build_object('order_id',n::text,'flag',CASE WHEN n%2=0 THEN 'false'::jsonb ELSE '"false"'::jsonb END)
           ELSE jsonb_build_object('orderId',n::text) END
-      FROM generate_series(1,61)n CROSS JOIN unnest(ARRAY['combine_left','combine_right']) alias`);
+      FROM generate_series(1,61)n CROSS JOIN unnest(ARRAY['combine_left','combine_right']) alias
+      CROSS JOIN generate_series(1,CASE WHEN alias='combine_right' THEN 420 ELSE 1 END) attempt WHERE alias='combine_left' OR n<>31`);
     await new Promise<void>((resolve, reject) => {
       const root = path.resolve('../..');
       const child = spawn(
@@ -861,6 +864,10 @@ try {
           ? 'queries'
           : 'full',
     );
+  if (process.argv.includes('--combine-study')) {
+    const { measureCombine } = await import('./helpers/workflow-event-combine-study.js');
+    await measureCombine(admin, store);
+  }
   store.closeAdmission();
   assert.equal((await store.append(event('after-drain'), 'test')).error?.outcome, 'rejected');
   console.log(

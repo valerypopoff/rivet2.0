@@ -7,6 +7,7 @@ import { act } from 'react-dom/test-utils';
 import { createStore, getDefaultStore, Provider } from 'jotai';
 import {
   createBuiltInRegistry,
+  ExecutionRecorder,
   inspectNodePrefabInstance,
   pluginNodeDefinition,
   type ChartNode,
@@ -16,6 +17,7 @@ import {
 import { toast } from 'react-toastify';
 import { HostUiConfigProvider, type RivetAppHostUiConfig } from '../providers/HostUiConfigContext.js';
 import { graphState, nodesState } from '../state/graph.js';
+import { loadedRecordingState } from '../state/execution.js';
 import { projectState } from '../state/savedGraphs.js';
 import { projectNodeRegistryState } from '../state/plugins.js';
 import { clipboardState } from '../state/clipboard.js';
@@ -603,6 +605,48 @@ for (const nativeEvents of [false, true]) {
     assert.equal(store.get(nodesState).length, 3);
   });
 }
+
+test('an attached recording protects live edits and history until unload', async (t) => {
+  const { store, graph, fire, undo, redo, actions } = await mount(t);
+  const a = graph.nodes[0]!.id;
+  const b = graph.nodes[1]!.id;
+  act(() => {
+    actions.edit({ nodeId: a, newNode: { title: 'Before playback' } });
+    const edited = store.get(nodesState);
+    assert.equal(edited[0]!.title, 'Before playback');
+    store.set(loadedRecordingState, {
+      path: 'local.rivet-recording',
+      recorder: new ExecutionRecorder(),
+      projectId: store.get(projectState).metadata.id,
+      projectPath: null,
+    });
+    actions.edit({ nodeId: b, newNode: { title: 'Blocked' } });
+    assert.equal(store.get(nodesState), edited);
+    undo();
+    assert.equal(store.get(nodesState), edited);
+
+    store.set(selectedNodesState, [b]);
+    fire('c');
+    const copied = store.get(clipboardState);
+    assert.equal(copied?.type, 'nodes');
+    assert.deepEqual(
+      copied.nodes.map((node) => node.id),
+      [b],
+    );
+    store.set(selectedNodesState, [a]);
+    for (const key of ['x', 'v', 'd']) {
+      assert.ok(fire(key).defaultPrevented, key);
+      assert.equal(store.get(nodesState), edited, key);
+    }
+    assert.equal(store.get(clipboardState), copied);
+
+    store.set(loadedRecordingState, null);
+    undo();
+    assert.deepEqual(store.get(nodesState), graph.nodes);
+    redo();
+    assert.deepEqual(store.get(nodesState), edited);
+  });
+});
 
 test('hosted hovered-node fallback is opt-in and never permits hover-only cut', async (t) => {
   const { store, fire, native, root, render } = await mount(t);

@@ -40,6 +40,7 @@ test('Workflow events offers independent graph and table components with live pr
         ...(body.type === 'eventChart'
           ? {
               name: dates ? 'Reach' : 'Depth',
+              description: dates ? '   ' : 'Scenes per user',
               chart: {
                 metric: dates ? 'First visit' : 'Average',
                 dates,
@@ -76,6 +77,7 @@ test('Workflow events offers independent graph and table components with live pr
   await selectSource(1, 'Events · Visits');
   await expect(preview.getByRole('cell')).toHaveText('112');
   const chart = preview.getByRole('region', { name: 'Depth' });
+  await expect(chart.getByText('Scenes per user', { exact: true })).toBeVisible();
   const first = chart.getByRole('listitem').first();
   await expect(first.locator('small')).toHaveText('Users · 4');
   await expect(chart.getByText(/Average|by Story/)).toHaveCount(0);
@@ -113,6 +115,7 @@ test('Workflow events offers independent graph and table components with live pr
     '2026-12-02 11:00 GMT-5',
     '2026-12-01 20:30 GMT-5',
   ]);
+  await expect(other.locator('.workflow-event-dashboard-description')).toHaveCount(0);
   await expect(other.getByRole('button', { name: 'Result', pressed: true })).toBeVisible();
   await expect(other.getByRole('button', { name: 'Sort by value ascending', pressed: true })).toBeVisible();
   await selectSource(0, 'Entity analytics · Depth');

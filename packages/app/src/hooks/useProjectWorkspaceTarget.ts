@@ -1,4 +1,5 @@
 import { useAtomValue } from 'jotai';
+import { isRecordingProjectState } from '../state/execution.js';
 import { currentGraphViewState } from '../state/dataFlow.js';
 import { graphState } from '../state/graph.js';
 import { projectState } from '../state/savedGraphs.js';
@@ -13,6 +14,7 @@ export function useProjectWorkspaceTarget() {
   const currentGraphView = useAtomValue(currentGraphViewState);
   const targets = useAtomValue(projectWorkspaceTargetsState);
   const comparison = useAtomValue(projectCompareReferenceState);
+  const recording = useAtomValue(isRecordingProjectState);
   const storedTarget = targets[project.metadata.id];
 
   if (
@@ -23,7 +25,12 @@ export function useProjectWorkspaceTarget() {
   )
     return storedTarget;
 
-  if (storedTarget && isProjectWorkspaceTargetValid(storedTarget, project)) {
+  // A recording can finish loading while the web app or node library editor is open.
+  if (
+    storedTarget &&
+    (!recording || storedTarget.type === 'graph') &&
+    isProjectWorkspaceTargetValid(storedTarget, project)
+  ) {
     return storedTarget;
   }
 

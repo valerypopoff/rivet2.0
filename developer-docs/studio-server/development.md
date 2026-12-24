@@ -1410,6 +1410,10 @@ changes. Run the repository-structure check before building a release candidate.
 Review [changes since the last server version bump](../PACKAGES.md).
 Use a patch for compatible fixes and a minor bump for new capabilities,
 including operational endpoints such as the [release echo](release.md#production-execution-smoke).
+For analytics, check which reports users can run. Applying the
+[Combine events limit per period](workflow-events.md#combine-events) lets
+existing saved queries cover larger ranges in the explorer and web apps.
+That warrants a server minor release even though the query format stays the same.
 
 These private package versions are release metadata, not npm publication or
 container selectors. Studio Server images are built together from one Git

@@ -5,6 +5,7 @@ import { connectionBendSelectionScopeState, selectedConnectionBendsState } from 
 import { offsetConnectionBends, type ConnectionBendMove } from '../domain/graphEditing/connectionBendSelection.js';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { canvasPositionState, selectedNodesState } from '../state/graphBuilder.js';
+import { isRecordingProjectState } from '../state/execution.js';
 import { nodesByIdState, nodesState, connectionsState, isReadOnlyGraphState } from '../state/graph.js';
 import { useMoveNodeCommand } from '../commands/moveNodeCommand';
 import { useDuplicateNodesCommand } from '../commands/duplicateNodesCommand.js';
@@ -104,8 +105,10 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
   const controlledNodes = options.nodes;
   const controlledOnNodesChanged = options.onNodesChanged;
   const graphCommandsEnabled = options.graphCommandsEnabled ?? true;
+  const recording = useAtomValue(isRecordingProjectState);
+  const moveBends = graphCommandsEnabled && !recording;
   const controlledCanvas = Boolean(controlledNodes && controlledOnNodesChanged);
-  const duplicateDragEnabled = graphCommandsEnabled || controlledCanvas;
+  const duplicateDragEnabled = !recording && (graphCommandsEnabled || controlledCanvas);
   const excludedNodeIds = options.excludedNodeIds;
   const nodes = controlledNodes ?? graphNodes;
   const nodesById = useMemo(
@@ -216,7 +219,7 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
       }).filter((nodeId) => !excludedNodeIds?.has(nodeId));
       const { sourceNodeIds, sourceNodes } = resolveDraggedSourceNodes(nextDraggedNodeIds, nodesById);
 
-      if (graphCommandsEnabled && !bendActivatorRef.current) {
+      if (moveBends && !bendActivatorRef.current) {
         const movableConnections = excludedNodeIds
           ? connections.filter(
               (connection) =>
@@ -274,7 +277,7 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
       nodesById,
       connections,
       excludedNodeIds,
-      graphCommandsEnabled,
+      moveBends,
       setSessionBendStarts,
       setSessionPreviewNodes,
       setSessionSourceNodeIds,
@@ -379,7 +382,7 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
       dragScopeRef.current = selectionScope;
       const isSelectedBend = !!bendKey && selectedBends.includes(bendKey);
       const bendKeys = bendKey && !isSelectedBend ? [bendKey] : selectedBends;
-      const initialBendStarts = graphCommandsEnabled
+      const initialBendStarts = moveBends
         ? connections.flatMap((connection) => {
             if (excludedNodeIds?.has(connection.inputNodeId) || excludedNodeIds?.has(connection.outputNodeId))
               return [];
@@ -420,6 +423,7 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
       connections,
       excludedNodeIds,
       graphCommandsEnabled,
+      moveBends,
       selectionScope,
       isReadOnly,
       selectedBends,
@@ -506,7 +510,8 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
           return;
         }
 
-        if (!graphCommandsEnabled) {
+        // Recording drags only reposition nodes. Leave the editable graph’s undo/redo stacks alone.
+        if (!graphCommandsEnabled || recording) {
           controlledOnNodesChanged?.(
             bringNodesToFront(
               nodes.map((node) => {
@@ -556,6 +561,7 @@ export const useDraggingNode = (options: UseDraggingNodeOptions = {}) => {
       canvasPosition.zoom,
       selectionScope,
       isReadOnly,
+      recording,
       controlledOnNodesChanged,
       duplicateNodes,
       graphCommandsEnabled,

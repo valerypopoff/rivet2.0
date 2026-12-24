@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import type { ChartNode } from '@valerypopoff/rivet2-core';
-import { graphState, isReadOnlyGraphState } from '../../state/graph.js';
+import { graphState, isGraphContentReadOnlyState } from '../../state/graph.js';
 import { projectState, projectsState } from '../../state/savedGraphs.js';
 import { editingNodeState, nodeEditorSessionRevisionState } from '../../state/graphBuilder.js';
 import { projectWorkspaceTargetsState } from '../../state/workspaceTarget.js';
@@ -38,7 +38,7 @@ export function useNodeEditorSession(node: ChartNode, library: boolean, variant?
   const projectId = useAtomValue(projectState).metadata.id;
   const graphId = useAtomValue(graphState).metadata?.id;
   const revision = useAtomValue(nodeEditorSessionRevisionState);
-  const readOnly = useAtomValue(isReadOnlyGraphState);
+  const readOnly = useAtomValue(isGraphContentReadOnlyState);
   const target = useAtomValue(projectWorkspaceTargetsState)[projectId];
   const prefabId = library && target?.type === 'nodeLibrary' ? target.editingPrefabId : undefined;
   const [lifetime, renewLifetime] = useReducer((value: number) => value + 1, 0);
@@ -57,7 +57,7 @@ export function useNodeEditorSession(node: ChartNode, library: boolean, variant?
         store.get(projectState).metadata.id === projectId &&
         store.get(graphState).metadata?.id === graphId &&
         store.get(nodeEditorSessionRevisionState) === revision &&
-        store.get(isReadOnlyGraphState) === readOnly &&
+        store.get(isGraphContentReadOnlyState) === readOnly &&
         (!tabWasOpen || store.get(projectsState).openedProjects[projectId] != null) &&
         getNode()?.id === node.id &&
         getNode()?.type === node.type &&
@@ -73,7 +73,7 @@ export function useNodeEditorSession(node: ChartNode, library: boolean, variant?
         attached = value;
       },
       getNode,
-      canWrite: () => attached && token.isCurrent() && variant == null && !store.get(isReadOnlyGraphState),
+      canWrite: () => attached && token.isCurrent() && variant == null && !store.get(isGraphContentReadOnlyState),
       modelScope: JSON.stringify([
         library ? 'library' : 'graph',
         prefabId ?? null,
@@ -101,7 +101,7 @@ export function useNodeEditorSession(node: ChartNode, library: boolean, variant?
       editingNodeState,
       nodeEditorSessionRevisionState,
       projectWorkspaceTargetsState,
-      isReadOnlyGraphState,
+      isGraphContentReadOnlyState,
     ].map((state) => store.sub(state, check));
     return () => {
       session.setAttached(false);

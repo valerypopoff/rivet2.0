@@ -15,7 +15,7 @@ export function eventBucketSql(bucket: EventTimeBucket | undefined, param: SqlPa
   const clock = bucket.unit === 'hour' || bucket.unit === 'minute';
   const start = (instant: string) => {
     const floor = `date_trunc(${unit},${instant},${zone})`;
-    if (bucket.unit !== 'hour') return floor;
+    if (bucket.unit !== 'hour' || bucket.timeZone === 'UTC') return floor;
     // PostgreSQL keeps the instant's UTC offset when truncating an hour. If the
     // offset changed partway through it, the nominal start uses the old offset.
     // Only in that short hour, find its first minute on the new clock.

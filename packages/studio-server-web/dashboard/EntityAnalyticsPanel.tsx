@@ -6,6 +6,7 @@ import { WorkflowEventColumnsSelect, WorkflowEventColumnsToggle } from './Workfl
 import { useCustomFieldInput, WorkflowEventCustomFields } from './WorkflowEventCustomFields';
 import { EntityMeasurements } from './EntityMeasurements';
 import { EventConditions } from './EventConditions';
+import { SavedEventFields } from './SavedEventQueries';
 import { analysisLayout, analysisSummary, visibleAnalysisColumns } from './entityAnalytics';
 import { analysisTable } from '../../studio-server-shared/workflow-events-presentation';
 import { encodeEventField } from './workflowEventFields';
@@ -140,7 +141,7 @@ export function EntityAnalyticsPanel(
         )}
       </WorkflowEventsSection>
       <hr />
-      <div className="workflow-events-controls workflow-events-saved">
+      <div className="workflow-events-controls workflow-events-save-form">
         <label>
           Saved reports
           <WorkflowEventSelect
@@ -155,16 +156,7 @@ export function EntityAnalyticsPanel(
             onChange={c.selectReport}
           />
         </label>
-        <label>
-          Report name
-          <input
-            value={d.name}
-            maxLength={100}
-            disabled={c.disabled}
-            placeholder="Name this report"
-            onChange={(e) => c.update({ name: e.target.value })}
-          />
-        </label>
+        <SavedEventFields label="Report name" value={d} onChange={c.update} disabled={c.disabled} />
         <Button
           isDisabled={c.disabled || c.conflict || (!!d.timeBucket && !props.canSplitByTime)}
           onClick={() => c.saveReport()}

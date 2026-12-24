@@ -5,6 +5,8 @@ import { useEffect } from 'react';
 import { useCopyNodes } from './useCopyNodes';
 import { usePasteNodes } from './usePasteNodes';
 import { useDuplicateNode } from './useDuplicateNode';
+import { warnRecordingReadOnly } from '../commands/Command.js';
+import { isRecordingProjectState } from '../state/execution.js';
 import { useDeleteNodesCommand } from '../commands/deleteNodeCommand';
 import { clipboardState } from '../state/clipboard.js';
 import { nodesState } from '../state/graph.js';
@@ -63,6 +65,8 @@ export function useCopyNodesHotkeys() {
 
     e.preventDefault();
     e.stopPropagation();
+    // Cut writes the clipboard before its delete command runs.
+    if (shortcut !== 'copy' && store.get(isRecordingProjectState)) return warnRecordingReadOnly();
     switch (shortcut) {
       case 'copy':
         copyNodes(selectedNodeIds.length === 0 ? fallbackNodeId : undefined);

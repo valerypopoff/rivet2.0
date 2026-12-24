@@ -13,7 +13,7 @@ import {
   type SubGraphNode,
 } from '@valerypopoff/rivet2-core';
 import { graphState, nodesState, isReadOnlyGraphState } from '../../state/graph.js';
-import { projectState, projectsState, referencedProjectsState } from '../../state/savedGraphs.js';
+import { loadedProjectState, projectState, projectsState, referencedProjectsState } from '../../state/savedGraphs.js';
 import { editingNodeState, nodeEditorSessionRevisionState } from '../../state/graphBuilder.js';
 import { projectWorkspaceTargetsState } from '../../state/workspaceTarget.js';
 import { configureHybridStorageBackend, MemoryAsyncStorage, memoryStorage } from '../../state/storage.js';
@@ -230,6 +230,8 @@ test('same-ID replacement, read-only entry and deleted nodes fail closed', async
   for (const invalidate of [
     (store: ReturnType<typeof createStore>) => store.set(nodeEditorSessionRevisionState, (revision) => revision + 1),
     (store: ReturnType<typeof createStore>) => store.set(isReadOnlyGraphState, true),
+    (store: ReturnType<typeof createStore>) =>
+      store.set(loadedProjectState, { loaded: true, path: 'recording://test/replay.rivet-project' }),
     (store: ReturnType<typeof createStore>) => store.set(nodesState, []),
     (store: ReturnType<typeof createStore>) => store.set(editingNodeState, null),
   ]) {

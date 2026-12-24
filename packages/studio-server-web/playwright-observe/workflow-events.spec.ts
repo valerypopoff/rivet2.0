@@ -214,8 +214,13 @@ async function submitQuery(page: Page) {
   return (await request).postDataJSON() as WorkflowEventQuery | CombineQuery;
 }
 
-async function saveEventQuery(page: Page, name: string) {
+function descriptionField(page: Page) {
+  return page.getByTestId('workflow-events-modal').getByRole('textbox', { name: 'Description', exact: true });
+}
+
+async function saveEventQuery(page: Page, name: string, description?: string) {
   await page.getByLabel('Query name', { exact: true }).fill(name);
+  if (description !== undefined) await descriptionField(page).fill(description);
   await page.getByRole('button', { name: 'Save query', exact: true }).click();
   await expect(eventSelectControl(page, 'Saved queries')).toContainText(name);
 }
@@ -1286,8 +1291,13 @@ test(
       'workflow-events/query',
       'app-settings/workflow-event-analytics',
     );
-    await open(page);
-    await openAnalytics(page);
+    async function openReportEditor() {
+      await open(page);
+      // Switching tabs cancels the browser request, but its SQL still holds the single reader.
+      await expect(page.locator('.workflow-events-results tbody tr').first()).toBeVisible();
+      await openAnalytics(page);
+    }
+    await openReportEditor();
     await page.getByLabel('Event name', { exact: true }).fill('continuation');
     await chooseLast(page, 2, 'days');
     await page.getByRole('button', { name: 'Find fields' }).click();
@@ -1306,22 +1316,25 @@ test(
     await expect(table.getByRole('cell')).toHaveText(['4', 'A']);
     await chooseEventOption(page, 'Split by time', 'Day');
     await page.getByLabel('Report name', { exact: true }).fill('Depth');
+    const description = descriptionField(page);
+    await description.fill('Average progress per user');
     await page.getByRole('button', { name: 'Save report' }).click();
     await expect(page.getByRole('button', { name: 'Update report' })).toBeEnabled();
     const preview = await dashboardPreview(page, 'Depth', 'report', 'eventTable');
+    expect(preview.description).toBe('Average progress per user');
     expect(preview.table.headers).toEqual([
       expect.stringMatching(/^Day /),
       'Average · Highest value · Data: thread › currentScene',
       'Data: story › id',
     ]);
     expect(preview.table.cells[0].slice(1)).toEqual([expect.any(Number), 'A']);
-    await open(page);
-    await openAnalytics(page);
+    await openReportEditor();
     await chooseEventOption(page, 'One contribution per', 'Event');
     await chooseEventOption(page, 'What to measure', 'Field value');
     await chooseEventOption(page, 'Field to measure', 'Data: thread › id');
     await expect(eventSelectControl(page, 'Across events, show')).toContainText('average');
     await chooseEventOption(page, 'Saved reports', 'Depth');
+    await expect(description).toHaveValue('Average progress per user');
     await expect(eventSelectControl(page, 'Split by time')).toContainText('By day');
     await expect(page.getByLabel('Period length')).toHaveValue('2');
     await expect(eventSelectControl(page, 'Period unit')).toContainText('days');
@@ -1502,6 +1515,12 @@ test('growing column selections keep the menu reachable and the modal header sta
   await page.setViewportSize({ width: 1250, height: 1080 });
   await open(page);
   const modal = page.getByTestId('workflow-events-modal');
+  const picker = (await eventSelectControl(page, 'Saved queries').boundingBox())!;
+  const name = (await modal.getByLabel('Query name', { exact: true }).boundingBox())!;
+  const description = (await descriptionField(page).boundingBox())!;
+  expect(name.width).toBeGreaterThan(picker.width);
+  expect(description.y).toBeGreaterThan(name.y + name.height);
+  expect([description.x, description.width]).toEqual([name.x, name.width]);
   const controlHeights = await modal
     .locator(
       '.workflow-events-controls > input, .workflow-events-controls label > input, .workflow-events-controls > button, .workflow-event-select__control, .workflow-events-controls > .segmented-control, .queryBuilder button',
@@ -2614,6 +2633,9 @@ test('saved queries restore unused fields and column order after draft changes a
   await expect(headers).toHaveText(order);
   await page.getByRole('button', { name: 'Save query', exact: true }).click();
   await expect(saved).toBeVisible();
+  const description = descriptionField(page);
+  await description.fill('Pending description');
+  await expect(saved).toBeHidden();
   const deleteButton = page.getByRole('button', { name: 'Delete saved query', exact: true });
   const danger = await deleteButton.evaluate((button) => {
     const [red, green, blue] = getComputedStyle(button).backgroundColor.match(/\d+/g)!.map(Number);
@@ -2629,8 +2651,9 @@ test('saved queries restore unused fields and column order after draft changes a
   await page.getByRole('button', { name: 'Workflow events', exact: true }).click();
   await expect(headers).toHaveText(order.filter((label) => label !== 'Project'));
   await expect(remove).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Run query', exact: true })).toBeEnabled();
+  await expect(description).toHaveValue('Pending description');
   await chooseEventOption(page, 'Saved queries', 'Planned fields');
+  await expect(description).toHaveValue('');
   await expect(headers).toHaveText(order);
   for (const [name, type] of declared)
     await expect(custom.getByRole('listitem').filter({ hasText: name }).getByText(type, { exact: true })).toBeVisible();
@@ -3090,7 +3113,7 @@ test(
     await chooseEventOption(page, 'Saved queries', 'Unsaved query');
     await chooseEventOption(page, 'Metric', 'Count distinct values');
     await chooseEventOption(page, 'Distinct field', 'Data: user_id');
-    await saveEventQuery(page, 'Unique players');
+    await saveEventQuery(page, 'Unique players', 'Source description');
     await chooseEventOption(page, 'Saved queries', 'Unsaved query');
     await page
       .getByRole('region', { name: 'Value conditions' })
@@ -3109,7 +3132,7 @@ test(
     await page.getByRole('button', { name: 'Exact dates' }).click();
     await page.getByLabel('From (UTC)').fill('2026-12-02T00:00');
     await page.getByLabel('To (exclusive, UTC)').fill('2026-12-05T00:00');
-    await saveEventQuery(page, 'Daily audience');
+    await saveEventQuery(page, 'Daily audience', 'New and total players');
     await open(page);
     await chooseEventOption(page, 'Saved queries', 'Daily audience');
     await expect(page.getByLabel('Display name 1')).toHaveValue('New');
@@ -3146,7 +3169,7 @@ test(
       }
     }
     const table = await dashboardPreview(page, 'Daily audience', 'query', 'eventTable', 'UTC');
-    expect(table.table).toMatchObject({ headers, cells });
+    expect(table).toMatchObject({ description: 'New and total players', table: { headers, cells } });
 
     // CSV uses the draft. The chart keeps its last run until refreshed.
     const warning = page.getByText('Showing the previous result.', { exact: false });
@@ -3196,14 +3219,18 @@ test(
     await panel.locator('textarea').fill('123, 456');
     await chooseLast(page, 3, 'weeks');
     await chooseEventOption(page, 'Split by time', 'Day');
-    await saveEventQuery(page, 'Users by workflow');
+    const description = descriptionField(page);
+    const text = 'Unique users\nExcludes test accounts';
+    await saveEventQuery(page, 'Users by workflow', `  ${text}  `);
     const preview = await dashboardPreview(page, 'Users by workflow', 'query', 'eventChart');
+    expect(preview.description).toBe(text);
     expect(preview.chart.metric).toBe('Distinct · Data: user_id');
     expect(preview.chart.bucket.unit).toBe('day');
     await open(page);
     await expect(page.getByRole('cell', { name: 'workflow_step', exact: true })).toBeVisible();
     const before = queries.length;
     await chooseEventOption(page, 'Saved queries', 'Users by workflow');
+    await expect(description).toHaveValue(text);
     await expect(eventSelectControl(page, 'Split by time')).toContainText('By day');
     await expect(page.getByLabel('Period length')).toHaveValue('3');
     await expect(eventSelectControl(page, 'Period unit')).toContainText('weeks');
@@ -3218,8 +3245,11 @@ test(
     await page.getByRole('button', { name: 'Events', exact: true }).click();
     await expect(page.locator('th[scope="col"]')).toHaveText(['Event', 'Project', 'Data: user_id', 'Data: text']);
     await page.getByLabel('Query name', { exact: true }).fill('Updated query');
+    await description.fill('   ');
     await page.getByRole('button', { name: 'Update query', exact: true }).click();
     await expect(eventSelectControl(page, 'Saved queries')).toContainText('Updated query');
+    await expect(description).toHaveValue('');
+    expect(await dashboardPreview(page, 'Updated query', 'query', 'eventTable')).not.toHaveProperty('description');
     await page.getByRole('button', { name: 'Delete saved query', exact: true }).click();
     await expect(eventSelectControl(page, 'Saved queries')).toContainText('Unsaved query');
     await page.getByRole('combobox', { name: 'Saved queries', exact: true }).click();
@@ -3268,11 +3298,22 @@ test(
     await chooseEventOption(page, 'Field for column 1', 'Source 1 · Data: flag');
     await chooseEventOption(page, 'Field for column 2', 'Source 2 · Data: orderId');
     await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
+    await chooseLast(page, 2, 'hours');
+    await saveEventQuery(page, 'Matched orders', 'By order ID');
+    const orders = await dashboardPreview(page, 'Matched orders', 'combine', 'eventChart');
+    expect(orders.chart.points).toMatchObject([
+      { label: 'Source 1 + Source 2', value: 30 },
+      { label: 'Source 1 only', value: 1 },
+    ]);
     await chooseLast(page, 48, 'hours');
     await chooseEventOption(page, 'Split by time', 'Hour');
-    await saveEventQuery(page, 'Combined browser fixture');
+    await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
+    await modal.getByRole('button', { name: 'Update query', exact: true }).click();
+    await expect(eventSelectControl(page, 'Saved queries')).toContainText('Combined browser fixture');
     const preview = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventChart');
-    expect(preview.chart.points.reduce((total: number, p: { value: number }) => total + p.value, 0)).toBe(61);
+    expect(preview.description).toBe('By order ID');
+    expect(preview.chart.points).toMatchObject([{ value: 31 }, { value: 30 }]);
+    const { table } = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventTable');
     await modal.getByRole('button', { name: 'Exact dates' }).click();
     await chooseEventOption(page, 'Split by time', 'No split');
     await modal.getByRole('button', { name: 'Close workflow events' }).click();
@@ -3299,10 +3340,14 @@ test(
     const downloading = page.waitForEvent('download');
     await modal.getByRole('button', { name: 'Download CSV' }).click();
     const csv = await csvRows(await downloading);
-    expect(csv).toHaveLength(62);
     expect(csv[0]).toEqual([expect.stringMatching(/^Hour \(/), 'Source 1 · Data: flag', 'Export order ID']);
+    expect(csv.slice(1)).toEqual(table.cells);
     expect(csv.slice(1)).toEqual(
-      Array.from({ length: 61 }, (_, i) => [expect.stringMatching(/\d\d:00/), 'false', String(61 - i)]),
+      Array.from({ length: 61 }, (_, i) => [
+        expect.stringMatching(/\d\d:00/),
+        'false',
+        i === 30 ? 'No match' : String(61 - i),
+      ]),
     );
     await expect(modal.getByRole('columnheader', { name: 'Order ID', exact: true })).toBeVisible();
     expect(joins).toBe(2);
@@ -3565,7 +3610,7 @@ test('Combine sorts before paging and charts keep their metric across time split
   await expect(table.getByRole('row').nth(1)).toContainText('2026-12-01 10:00 UTC');
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
-  await expect(chart.getByRole('listitem').locator('span')).toHaveText('Source 1 / Source 2');
+  await expect(chart.getByRole('listitem').locator('span')).toHaveText('Source 1 + Source 2');
   await expect(chart.getByRole('listitem').locator('strong')).toHaveText('51');
   await chooseEventOption(page, 'Chart show', 'Average · Price');
   await expect(chart.getByRole('listitem').locator('strong')).toHaveText('17');
@@ -3574,7 +3619,7 @@ test('Combine sorts before paging and charts keep their metric across time split
   await expect(chart.getByRole('application')).toBeVisible();
   await expect(eventSelectControl(page, 'Chart group by')).toHaveText('No grouping');
   await chooseEventOption(page, 'Chart group by', 'Matched sources');
-  await expect(chart).toContainText('Source 1 / Source 2');
+  await expect(chart).toContainText('Source 1 + Source 2');
   await chooseEventOption(page, 'Chart group by', 'No grouping');
   await chooseEventOption(page, 'Split by time', 'No split');
   matched = false;

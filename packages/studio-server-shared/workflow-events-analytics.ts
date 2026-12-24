@@ -1,5 +1,5 @@
 import type {
-  EventLookback,
+  SavedEventDetails,
   ScalarType,
   TypedField,
   EventTimeBucket,
@@ -105,14 +105,11 @@ export function validAnalysisColumns(query: ColumnSource, columns: string[]): co
 
 export type AnalysisLibrary = {
   entities: NamedEntity[];
-  reports: {
-    id: string;
-    name: string;
-    last?: EventLookback;
+  reports: (SavedEventDetails & {
     query: AnalysisQuery;
     fields: TypedField[];
     columns?: AnalysisColumn[];
-  }[];
+  })[];
 };
 export type AnalysisResult = {
   mode: 'analytics';

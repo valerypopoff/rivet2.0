@@ -473,13 +473,13 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
     await authenticateIfNeeded(page);
     await waitForDashboardReady(page);
     const editor = page.frameLocator('iframe.dashboard-editor-frame');
+    const node = editor.locator('.node[data-nodeid="child-text"]');
+    const output = node.locator('.node-output');
     if (kind === 'child') {
       await page.locator('.project-row', { hasText: 'Neighbor' }).dblclick();
       await expect(editor.locator('.node[data-nodeid="child-text"]')).toBeVisible();
       await editor.locator('.run-button button').first().click();
-      await expect(editor.locator('.node[data-nodeid="child-text"] .node-output')).toContainText(
-        'neighbor live evidence',
-      );
+      await expect(output).toContainText('neighbor live evidence');
     }
     if (kind === 'root') {
       await page.locator('.project-row', { hasText: 'Current child' }).dblclick();
@@ -640,7 +640,6 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
     if (['child', 'nested child', 'legacy child'].includes(kind))
       await recordingInfo.screenshot({ path: `../../artifacts/playwright/loaded-recording-${child.status}.png` });
     const play = editor.getByRole('button', { name: 'Play Recording', exact: true });
-    const output = editor.locator('.node[data-nodeid="child-text"] .node-output');
     let previousActivityKey: string | undefined;
     for (let iteration = 0; iteration < 3; iteration++) {
       await expect(play).toBeEnabled();
@@ -737,38 +736,42 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
         );
     await expect.poll(saved).toEqual([serializedRecording]);
     if (kind === 'child') {
+      const replayTab = editor.locator('.projects-container .project').filter({ hasText: 'Child replay' });
+      const returnToReplay = async () => {
+        await replayTab.click();
+        await expect(play).toBeEnabled();
+        await expect(output).toContainText('child playback evidence');
+      };
+      await expect(node.locator('.node-resize-handles')).toHaveCount(0);
+      await node.locator('.node-title').click();
+      await page.keyboard.press('ControlOrMeta+a');
+      await expect(node).toHaveClass(/\bselected\b/);
+      await page.keyboard.press('Delete');
+      await expect(editor.locator('.Toastify__toast--warning')).toContainText('This recording is read-only');
+      await expect(node).toHaveClass(/\bselected\b/);
       const moveReplayNode = async () => {
-        const node = editor.locator('.node[data-nodeid="child-text"]');
         const before = await node.evaluate((element) => (element as HTMLElement).style.transform);
         const title = (await node.locator('.node-title').boundingBox())!;
         await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
         await page.mouse.down();
         await page.mouse.move(title.x + title.width / 2 + 60, title.y + title.height / 2 + 30, { steps: 6 });
         await page.mouse.up();
-        await expect.poll(() => node.evaluate((element) => (element as HTMLElement).style.transform)).not.toBe(before);
         // dnd-kit's pointer sensor deliberately captures clicks for 50 ms after
         // drag end. Settle that exact quarantine before issuing a single Play /
         // Close command in one task; otherwise the test never reaches the owner
         // race it claims to verify. Do not conceal it by retrying either command.
         await node.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 75)));
+        await expect.poll(() => node.evaluate((element) => (element as HTMLElement).style.transform)).not.toBe(before);
       };
       await editor.locator('.projects-container .project').filter({ hasText: 'Neighbor' }).click();
       await expect(play).toHaveCount(0);
       await expect(editor.getByRole('region', { name: 'Loaded recording', exact: true })).toHaveCount(0);
       await expect(editor.locator('.projects-container .project.active .recording-tab-icon')).toHaveCount(0);
-      await expect(
-        editor
-          .locator('.projects-container .project')
-          .filter({ hasText: 'Child replay' })
-          .locator('.recording-tab-icon'),
-      ).toHaveAttribute('data-recording-status', 'succeeded');
-      await expect(editor.locator('.node[data-nodeid="child-text"] .node-output')).toContainText(
-        'neighbor live evidence',
-      );
+      await expect(replayTab.locator('.recording-tab-icon')).toHaveAttribute('data-recording-status', 'succeeded');
+      await expect(output).toContainText('neighbor live evidence');
       await expect(editor.getByText(/^Execution: \d+\/\d+$/)).toHaveCount(0);
-      await editor.locator('.projects-container .project').filter({ hasText: 'Child replay' }).click();
-      await expect(play).toBeEnabled();
-      await expect(output).toContainText('child playback evidence');
+      await expect(node.locator('.node-resize-handles')).toHaveCount(1);
+      await returnToReplay();
       // One macrotask deliberately switches/ closes the owner before the
       // executor's preparation repaint yield can finish.
       await play.evaluate((button) => {
@@ -780,12 +783,8 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
         neighborTab.click();
       });
       await expect(play).toHaveCount(0);
-      await expect(editor.locator('.node[data-nodeid="child-text"] .node-output')).toContainText(
-        'neighbor live evidence',
-      );
-      await editor.locator('.projects-container .project').filter({ hasText: 'Child replay' }).click();
-      await expect(play).toBeEnabled();
-      await expect(output).toContainText('child playback evidence');
+      await expect(output).toContainText('neighbor live evidence');
+      await returnToReplay();
       await expect(editor.getByText(/^Execution: \d+\/\d+$/)).toHaveCount(0);
       // Cancel as soon as the reserved run's Abort control is rendered, then
       // switch tabs in that same turn, before preparation can settle.
@@ -816,12 +815,8 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
           }),
       );
       await expect(play).toHaveCount(0);
-      await expect(editor.locator('.node[data-nodeid="child-text"] .node-output')).toContainText(
-        'neighbor live evidence',
-      );
-      await editor.locator('.projects-container .project').filter({ hasText: 'Child replay' }).click();
-      await expect(play).toBeEnabled();
-      await expect(output).toContainText('child playback evidence');
+      await expect(output).toContainText('neighbor live evidence');
+      await returnToReplay();
       // Disposable replay geometry must not trigger an unsaved-close dialog.
       await moveReplayNode();
       await play.evaluate((button) => {
@@ -830,12 +825,10 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
         if (!close) throw new Error('Missing replay close button');
         close.click();
       });
-      await expect(editor.locator('.projects-container .project').filter({ hasText: 'Child replay' })).toHaveCount(0);
+      await expect(replayTab).toHaveCount(0);
       await expect(editor.getByRole('dialog', { name: 'Unsaved changes', exact: true })).toHaveCount(0);
       await expect(play).toHaveCount(0);
-      await expect(editor.locator('.node[data-nodeid="child-text"] .node-output')).toContainText(
-        'neighbor live evidence',
-      );
+      await expect(output).toContainText('neighbor live evidence');
       await page.getByRole('button', { name: 'Run recordings', exact: true }).click();
       await expect(modal).toBeVisible();
       await expect(modal.locator('.run-recordings-run').first()).toBeVisible();
@@ -864,14 +857,9 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
       const parentTab = editor.locator('.projects-container .project').filter({ hasText: 'Parent' });
       await expect(parentTab).toBeVisible();
       await expect(parentTab.locator('.recording-tab-icon')).toHaveAttribute('data-recording-status', 'succeeded');
-      await expect(
-        editor
-          .locator('.projects-container .project')
-          .filter({ hasText: 'Child replay' })
-          .locator('.recording-tab-icon'),
-      ).toHaveAttribute('data-recording-status', 'succeeded');
+      await expect(replayTab.locator('.recording-tab-icon')).toHaveAttribute('data-recording-status', 'succeeded');
       await expect(play).toBeEnabled();
-      await editor.locator('.projects-container .project').filter({ hasText: 'Child replay' }).click();
+      await replayTab.click();
       await expect(play).toBeEnabled();
       await play.evaluate((button) => {
         (button as HTMLButtonElement).click();
@@ -883,17 +871,16 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
       });
       await expect(parentTab).toHaveClass(/active/);
       await expect(play).toBeEnabled();
-      await editor.locator('.projects-container .project').filter({ hasText: 'Child replay' }).click();
+      await replayTab.click();
       await expect(play).toBeEnabled();
       await play.click();
       await expect(play).toBeEnabled();
       await expect(output).toContainText('child playback evidence');
       await expect(editor.getByText(/^Execution: \d+\/\d+$/)).toHaveCount(0);
       await parentTab.click();
-      const inactiveReplay = editor.locator('.projects-container .project').filter({ hasText: 'Child replay' });
-      await inactiveReplay.hover();
-      await inactiveReplay.locator('.close-project').click();
-      await expect(inactiveReplay).toHaveCount(0);
+      await replayTab.hover();
+      await replayTab.locator('.close-project').click();
+      await expect(replayTab).toHaveCount(0);
       await expect(parentTab).toHaveClass(/active/);
       await expect(editor.getByRole('dialog', { name: 'Unsaved changes', exact: true })).toHaveCount(0);
     }
@@ -908,6 +895,10 @@ for (const kind of ['child', 'nested child', 'legacy child', 'root', 'prompt chi
       await expect(settings.locator('[data-recorded-target]')).toBeVisible();
       await expect(settings.locator('[data-recorded-target]')).toHaveText(`Child replay / ${recordedGraphName}`);
       await expect(settings).toContainText('Recorded graph');
+      await expect(settings).not.toContainText('This recording is read-only');
+      const editTitle = settings.locator('.node-title-read-button');
+      await editTitle.focus();
+      await expect(editTitle).not.toBeFocused();
       await expect(settings.getByRole('group', { name: 'Subgraph graph source', exact: true })).toHaveCount(0);
       await expect(
         settings.getByText('Could not check this project’s published version.', { exact: true }),

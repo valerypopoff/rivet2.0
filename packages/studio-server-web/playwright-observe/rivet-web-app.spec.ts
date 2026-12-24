@@ -1056,6 +1056,7 @@ test('dashboard cards follow the viewing zone, page results and remember the gra
         ...(body.componentId === 'chart'
           ? {
               name: 'Daily visits',
+              description: 'Unique visitors by day',
               chart: {
                 metric: 'Visitors',
                 dimension: 'Story',
@@ -1071,6 +1072,7 @@ test('dashboard cards follow the viewing zone, page results and remember the gra
             }
           : {
               name: 'Visits',
+              description: 'Activity <by story>',
               table: {
                 headers: ['ID'],
                 cells: body.cursor
@@ -1094,6 +1096,8 @@ test('dashboard cards follow the viewing zone, page results and remember the gra
   await page.goto(url);
   const chart = page.getByRole('region', { name: 'Daily visits' });
   const table = page.getByRole('region', { name: 'Visits', exact: true });
+  await expect(chart.locator('strong + .workflow-event-dashboard-description')).toHaveText('Unique visitors by day');
+  await expect(table.getByText('Activity <by story>', { exact: true })).toBeVisible();
   await expect(chart.getByRole('spinbutton')).toHaveValue('6');
   await expect(chart).toContainText('Day (UTC)');
   await expect(chart.locator('.event-chart-heading')).toHaveCount(0);

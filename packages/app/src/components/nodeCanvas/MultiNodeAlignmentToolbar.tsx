@@ -12,7 +12,7 @@ import {
 } from '../../domain/graphEditing/multiNodeAlignment.js';
 import { getCanvasNodeWidth } from '../../hooks/canvasVisibilityBounds.js';
 import { useStableCallback } from '../../hooks/useStableCallback.js';
-import { isReadOnlyGraphState } from '../../state/graph.js';
+import { isGraphContentReadOnlyState } from '../../state/graph.js';
 import { Tooltip } from '../Tooltip.js';
 
 const DEFAULT_NODE_HEIGHT = 200;
@@ -258,14 +258,12 @@ export const MultiNodeAlignmentToolbar: FC<MultiNodeAlignmentToolbarProps> = ({
 }) => {
   const moveNode = useMoveNodeCommand();
   const setNodeWidths = useSetNodeWidthsCommand();
-  const isReadOnlyGraph = useAtomValue(isReadOnlyGraphState);
+  const isReadOnlyGraph = useAtomValue(isGraphContentReadOnlyState);
   const controlledCanvas = Boolean(nodes && onNodesChanged);
 
   const applyLocalNodeUpdates = useStableCallback(
     (
-      update: (
-        node: ChartNode,
-      ) => {
+      update: (node: ChartNode) => {
         position?: { x: number; y: number };
         width?: number;
       },

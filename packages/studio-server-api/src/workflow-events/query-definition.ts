@@ -60,6 +60,18 @@ export const savedLookback = z
   .refine((last) => !!eventLookbackStart(last, Date.now()))
   .optional();
 
+export const savedEventDetails = {
+  id: z.string().uuid(),
+  name: z.string().trim().min(1).max(100).refine(portableString),
+  description: z
+    .string()
+    .trim()
+    .refine(portableString)
+    .transform((text) => text || undefined)
+    .optional(),
+  last: savedLookback,
+};
+
 export const eventTimeZoneSchema = z
   .string()
   .max(100)

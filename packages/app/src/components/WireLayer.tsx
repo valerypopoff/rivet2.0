@@ -26,7 +26,7 @@ import { ConditionallyRenderWire, PartialWire, ToolContinuationEndpointMarkers }
 import { useCanvasPositioning } from '../hooks/useCanvasPositioning.js';
 import { ErrorBoundary } from 'react-error-boundary';
 import { draggingWireClosestPortState } from '../state/graphBuilder.js';
-import { effectiveNodesByIdState, graphState, isReadOnlyGraphState, nodesByIdState } from '../state/graph.js';
+import { effectiveNodesByIdState, graphState, isGraphContentReadOnlyState, nodesByIdState } from '../state/graph.js';
 import { projectState, referencedProjectsState } from '../state/savedGraphs.js';
 import { projectNodeRegistryState } from '../state/plugins.js';
 import type { PortPositions } from './nodeCanvas/wireEndpoints.js';
@@ -388,7 +388,7 @@ export const WireLayer: FC<WireLayerProps> = ({
   const lastRunDataByNode = useAtomValue(lastRunDataByNodeState);
   const selectedProcessPageNodes = useAtomValue(selectedProcessPageNodesState);
   const graphSelectionOptions = useAtomValue(resolvedGraphSelectionState);
-  const isReadOnlyGraph = useAtomValue(isReadOnlyGraphState);
+  const isReadOnlyGraph = useAtomValue(isGraphContentReadOnlyState);
   const setConnectionBendPoint = useSetConnectionBendPointCommand();
   const highlightedNodeIdSet = useMemo(() => new Set(highlightedNodes), [highlightedNodes]);
 
@@ -1121,7 +1121,7 @@ function ConnectionBendHandle({
   onMouseLeave: () => void;
 }) {
   const selectedBends = useAtomValue(selectedConnectionBendsState);
-  const isReadOnly = useAtomValue(isReadOnlyGraphState);
+  const isReadOnly = useAtomValue(isGraphContentReadOnlyState);
   const activatorData = useRef({ connectionBendKey: connectionKey, shiftKey: false });
   const { setNodeRef, listeners, isDragging } = useDraggable({
     id: `connection-bend:${connectionKey}`,

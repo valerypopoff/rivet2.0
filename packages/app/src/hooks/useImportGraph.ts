@@ -1,5 +1,5 @@
 import { useSetAtom, useStore } from 'jotai';
-import { graphState, isReadOnlyGraphState } from '../state/graph';
+import { graphState, isGraphContentReadOnlyState } from '../state/graph';
 import { duplicateGraph } from '../utils/duplicateGraph';
 import { savedGraphsState, projectState } from '../state/savedGraphs';
 import { nodeEditorSessionRevisionState } from '../state/graphBuilder.js';
@@ -18,13 +18,13 @@ export function useImportGraph() {
   return () => {
     const projectId = store.get(projectState).metadata.id;
     const revision = store.get(nodeEditorSessionRevisionState);
-    if (store.get(isReadOnlyGraphState)) return;
+    if (store.get(isGraphContentReadOnlyState)) return;
     void ioProvider
       .loadGraphData((data) => {
         if (
           store.get(projectState).metadata.id !== projectId ||
           store.get(nodeEditorSessionRevisionState) !== revision ||
-          store.get(isReadOnlyGraphState)
+          store.get(isGraphContentReadOnlyState)
         )
           return;
         try {

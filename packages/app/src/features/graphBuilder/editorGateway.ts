@@ -45,7 +45,7 @@ import {
   selectedProcessPageNodesState,
   type RunDataByNodeId,
 } from '../../state/dataFlow.js';
-import { graphState, historicalGraphState, isReadOnlyGraphState } from '../../state/graph.js';
+import { graphState, historicalGraphState, isGraphContentReadOnlyState } from '../../state/graph.js';
 import { pluginRefreshCounterState, pluginsState, projectNodeRegistryState } from '../../state/plugins.js';
 import {
   projectDataState,
@@ -441,7 +441,7 @@ export function prepareGraphBuilderCommit(options: {
 }
 
 export function getGraphBuilderEligibilityFromGetter(get: Getter, ownerSessionId?: string): GraphBuilderEligibility {
-  if (get(isReadOnlyGraphState)) {
+  if (get(isGraphContentReadOnlyState)) {
     return { eligible: false, reason: 'The current graph is read-only.' };
   }
   if (get(historicalGraphState)) {

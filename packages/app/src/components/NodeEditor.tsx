@@ -10,7 +10,8 @@ import {
   type ReactNode,
 } from 'react';
 import { editingNodeState, nodeEditorSessionRevisionState } from '../state/graphBuilder.js';
-import { nodesByIdState, graphMetadataState, isReadOnlyGraphState } from '../state/graph.js';
+import { isRecordingProjectState } from '../state/execution.js';
+import { nodesByIdState, graphMetadataState, isGraphContentReadOnlyState } from '../state/graph.js';
 import { projectState } from '../state/savedGraphs.js';
 import styled from '@emotion/styled';
 import {
@@ -782,7 +783,7 @@ export const NodeEditor: FC<NodeEditorProps> = (props) => {
   const projectId = useAtomValue(projectState).metadata.id;
   const graphId = useAtomValue(graphMetadataState)?.id;
   const revision = useAtomValue(nodeEditorSessionRevisionState);
-  const readOnly = useAtomValue(isReadOnlyGraphState);
+  const readOnly = useAtomValue(isGraphContentReadOnlyState);
   const ownerKey = JSON.stringify([
     projectId,
     graphId,
@@ -800,6 +801,7 @@ export const NodeEditor: FC<NodeEditorProps> = (props) => {
 };
 
 const OwnedNodeEditor: FC<NodeEditorProps> = ({ selectedNode, onDeselect, onUpdateNode, onDeleteNode }) => {
+  const recording = useAtomValue(isRecordingProjectState);
   const session = useNodeEditorSession(selectedNode, onUpdateNode != null);
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>();
   const [addVariantPopupOpen, setAddVariantPopupOpen] = useState(false);
@@ -978,53 +980,56 @@ const OwnedNodeEditor: FC<NodeEditorProps> = ({ selectedNode, onDeselect, onUpda
         />
         <div className="panel-container">
           <div className="panel">
-            {showGlobalControls && (
-              <NodeEditorGlobalControls
-                node={selectedNode}
-                selectedVariant={selectedVariant}
-                setSelectedVariant={setSelectedVariant}
-                addVariantPopupOpen={addVariantPopupOpen}
-                setAddVariantPopupOpen={setAddVariantPopupOpen}
-                variantOptions={variantOptions}
-                selectedVariantOption={selectedVariantOption}
-                onTitleChange={nodeTitleChanged}
-                onDescriptionChange={nodeDescriptionChanged}
-                onColorChange={nodeColorChanged}
-                onDisabledChange={nodeDisabledChanged}
-                onUpdateNode={updateNode}
-                onApplyVariant={handleApplyVariant}
-                onDeleteVariant={handleDeleteVariant}
-                onSaveAsVariant={handleSaveAsVariant}
-              />
-            )}
-
-            <div className="section section-node">
-              <div className="section-node-content">
-                <NodeEditorFieldSession
-                  key={selectedVariant ?? 'current'}
+            {/* Keep the scroll container active while locking native and custom controls alike. */}
+            <div style={{ display: 'contents' }} {...(recording && { inert: '' })}>
+              {showGlobalControls && (
+                <NodeEditorGlobalControls
                   node={selectedNode}
-                  library={onUpdateNode != null}
-                  variant={selectedVariant}
-                >
-                  {selectedNode.type === 'dataBus' ? (
-                    <div className="node-type-action data-bus-settings-actions">
-                      <Button appearance="danger" onClick={deleteSelectedNode}>
-                        Delete Data Bus
-                      </Button>
-                    </div>
-                  ) : Editor ? (
-                    <Editor node={nodeForEditor} onChange={isVariant ? () => {} : updateNode} />
-                  ) : (
-                    <DefaultNodeEditor
-                      node={nodeForEditor}
-                      isReadonly={isVariant}
-                      onChange={isVariant ? () => {} : updateNode}
-                      onClose={closeEditor}
-                    />
-                  )}
-                </NodeEditorFieldSession>
+                  selectedVariant={selectedVariant}
+                  setSelectedVariant={setSelectedVariant}
+                  addVariantPopupOpen={addVariantPopupOpen}
+                  setAddVariantPopupOpen={setAddVariantPopupOpen}
+                  variantOptions={variantOptions}
+                  selectedVariantOption={selectedVariantOption}
+                  onTitleChange={nodeTitleChanged}
+                  onDescriptionChange={nodeDescriptionChanged}
+                  onColorChange={nodeColorChanged}
+                  onDisabledChange={nodeDisabledChanged}
+                  onUpdateNode={updateNode}
+                  onApplyVariant={handleApplyVariant}
+                  onDeleteVariant={handleDeleteVariant}
+                  onSaveAsVariant={handleSaveAsVariant}
+                />
+              )}
+
+              <div className="section section-node">
+                <div className="section-node-content">
+                  <NodeEditorFieldSession
+                    key={selectedVariant ?? 'current'}
+                    node={selectedNode}
+                    library={onUpdateNode != null}
+                    variant={selectedVariant}
+                  >
+                    {selectedNode.type === 'dataBus' ? (
+                      <div className="node-type-action data-bus-settings-actions">
+                        <Button appearance="danger" onClick={deleteSelectedNode}>
+                          Delete Data Bus
+                        </Button>
+                      </div>
+                    ) : Editor ? (
+                      <Editor node={nodeForEditor} onChange={isVariant ? () => {} : updateNode} />
+                    ) : (
+                      <DefaultNodeEditor
+                        node={nodeForEditor}
+                        isReadonly={isVariant || recording}
+                        onChange={isVariant ? () => {} : updateNode}
+                        onClose={closeEditor}
+                      />
+                    )}
+                  </NodeEditorFieldSession>
+                </div>
+                <div className="bottom-spacer" />
               </div>
-              <div className="bottom-spacer" />
             </div>
           </div>
           <div className={`section section-footer${nodeDocumentationUrl ? ' has-node-doc-link' : ''}`}>

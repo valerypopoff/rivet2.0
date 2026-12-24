@@ -345,9 +345,35 @@
 .workflow-events-custom-fields button:hover {
   background: rgba(255, 255, 255, 0.1);
 }
-.workflow-events-saved label {
-  width: 200px;
-  max-width: 100%;
+.workflow-events-controls.workflow-events-save-form {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  grid-auto-columns: max-content;
+}
+.workflow-events-save-form > * {
+  grid-row: 1;
+}
+.workflow-events-save-form .workflow-events-description {
+  grid-area: 2 / 2;
+}
+.workflow-events-description textarea {
+  box-sizing: border-box;
+  padding: 8px;
+  line-height: 20px;
+  min-height: var(--workflow-event-control-height);
+  resize: vertical;
+}
+.workflow-events-save-form > [role='status'] {
+  grid-area: 2 / 3;
+  align-self: start;
+}
+@media (max-width: 840px) {
+  .workflow-events-controls.workflow-events-save-form {
+    display: flex;
+  }
+  .workflow-events-save-form label {
+    flex: 1 1 100%;
+  }
 }
 .workflow-events-columns {
   margin: 12px 0 8px;

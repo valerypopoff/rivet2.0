@@ -48,7 +48,7 @@ import {
   expandedOutputNodeIdsState,
   fullscreenOutputNodeState,
 } from '../state/graphBuilder';
-import { graphMetadataState, isReadOnlyGraphState } from '../state/graph.js';
+import { graphMetadataState, isGraphContentReadOnlyState } from '../state/graph.js';
 import {
   frozenNodeOutputsState,
   graphRunningState,
@@ -91,7 +91,8 @@ import { groupConnectionsByNode } from './nodeCanvas/groupConnectionsByNode.js';
 import { getDraggingViewportNodeIds } from './nodeCanvas/draggingViewportNodeIds.js';
 import { filterValidSubGraphConnections } from '../domain/graphEditing/connectionValidation.js';
 import { useExecutorSessionState } from '../hooks/useExecutorSession.js';
-import { currentProjectLoadedRecordingState } from '../state/execution.js';
+import { warnRecordingReadOnly } from '../commands/Command.js';
+import { currentProjectLoadedRecordingState, isRecordingProjectState } from '../state/execution.js';
 import { type DragActivatorModifierState } from './nodeCanvas/nodeDragInteraction.js';
 import {
   getCanvasHighlightedNodeIds,
@@ -213,7 +214,8 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
   const activeResizeGroupRef = useRef<ActiveResizeGroup | null>(null);
 
   const selectedGraphMetadata = useAtomValue(graphMetadataState);
-  const graphReadOnly = useAtomValue(isReadOnlyGraphState);
+  const graphReadOnly = useAtomValue(isGraphContentReadOnlyState);
+  const recording = useAtomValue(isRecordingProjectState);
   const closestPort = useAtomValue(draggingWireClosestPortState);
   const graphSearch = useAtomValue(searchingGraphState);
   const expandedOutputNodeIds = useAtomValue(expandedOutputNodeIdsState);
@@ -369,12 +371,12 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
   }, [selectedGraphMetadata?.id]);
 
   useEffect(() => {
-    if (connections.length === _connections.length) {
+    if (graphReadOnly || connections.length === _connections.length) {
       return;
     }
 
     onConnectionsChanged(connections);
-  }, [_connections.length, connections, onConnectionsChanged]);
+  }, [_connections.length, connections, graphReadOnly, onConnectionsChanged]);
 
   useEffect(() => {
     const targetOptions = {
@@ -460,6 +462,7 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
     nodes,
     onNodesChanged,
   });
+  const canEditWires = !disableConnections && !graphReadOnly;
   const {
     clearDraggingWire: cancelWireDrag,
     draggingWire,
@@ -467,19 +470,17 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
     onWireEndDrag,
   } = useDraggingWire({
     connections,
-    enabled: !disableConnections,
+    enabled: canEditWires,
     graphId: selectedGraphMetadata?.id,
     nodesById: canvasEffectiveNodesById,
     project,
   });
   useEffect(() => {
-    if (disableConnections) {
-      cancelWireDrag();
-    }
-  }, [cancelWireDrag, disableConnections]);
+    if (!canEditWires) cancelWireDrag();
+  }, [cancelWireDrag, canEditWires]);
 
-  const visibleDraggingWire = disableConnections ? undefined : draggingWire;
-  const visibleClosestPort = disableConnections ? undefined : closestPort;
+  const visibleDraggingWire = canEditWires ? draggingWire : undefined;
+  const visibleClosestPort = canEditWires ? closestPort : undefined;
   const isDraggingNode = draggingNodes.length > 0;
   const isDraggingCanvasItem = isDragActive;
   const dragPreviewConnections = moveConnectionBends(previewConnections, draggingBendMoves);
@@ -902,6 +903,7 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
       return;
     }
 
+    if (recording) return warnRecordingReadOnly();
     if (disableGraphCommands) {
       onNodesDeleted?.(selectedNodeIds);
       return;
@@ -1062,20 +1064,21 @@ export const NodeCanvas: FC<NodeCanvasProps> = ({
       onNodeMouseEnter,
       onNodeMouseLeave,
       onNodeSelected: nodeSelected,
-      onNodeSizeChanged,
+      onNodeSizeChanged: graphReadOnly ? undefined : onNodeSizeChanged,
       onNodeStartEditing: nodeStartEditing,
       onPortMouseOut,
       onPortMouseOver,
-      onResizeFinish,
-      onWireEndDrag: disableConnections ? undefined : onWireEndDrag,
-      onWireStartDrag: disableConnections ? undefined : onWireStartDrag,
+      onResizeFinish: graphReadOnly ? undefined : onResizeFinish,
+      onWireEndDrag: canEditWires ? onWireEndDrag : undefined,
+      onWireStartDrag: canEditWires ? onWireStartDrag : recording ? warnRecordingReadOnly : undefined,
       onDataBusChannelHoverChange: setPointerHoveredDataBusChannelKeys,
       onDataBusChannelsReorder: disableGraphCommands || graphReadOnly ? undefined : reorderDataBusChannels,
     }),
     [
-      disableConnections,
+      canEditWires,
       disableGraphCommands,
       graphReadOnly,
+      recording,
       reorderDataBusChannels,
       nodeSelected,
       nodeStartEditing,

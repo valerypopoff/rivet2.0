@@ -8,7 +8,8 @@ import {
   useState,
 } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { isRecordingProjectState } from '../../state/execution.js';
 import {
   type ChartNode,
   type CommentNode,
@@ -84,6 +85,7 @@ export const NormalVisualNodeContent: FC<{
     isNodePrefabInstance = false,
   }) => {
     useDependsOnPlugins();
+    const recording = useAtomValue(isRecordingProjectState);
     const { onNodeSelected, onNodeSizeChanged, onNodeStartEditing, onResizeFinish } = useCanvasHandlersContext();
     const { clientToCanvasPosition } = useCanvasPositioning();
     const setViewingNodeChanges = useSetAtom(viewingNodeChangesState);
@@ -325,7 +327,7 @@ export const NormalVisualNodeContent: FC<{
               </Tooltip>
             )}
             {!isNodePrefabInstance && (
-              <Tooltip className="edit-button-tooltip" content="Edit Node">
+              <Tooltip className="edit-button-tooltip" content={recording ? 'View recorded node' : 'Edit Node'}>
                 <button
                   type="button"
                   className="edit-button"
@@ -350,7 +352,7 @@ export const NormalVisualNodeContent: FC<{
           {isKnownNodeType ? (
             <NodeBody
               heightCache={heightCache}
-              interactive={!isNodePrefabInstance}
+              interactive={!isNodePrefabInstance && !recording}
               node={node}
               suspended={!renderHeavyContent}
             />
@@ -369,18 +371,20 @@ export const NormalVisualNodeContent: FC<{
             isHovered={isOutputPreviewHovered}
           />
         </ErrorBoundary>
-        <div className="node-resize-handles">
-          {resizeDirections.map((direction) => (
-            <ResizeHandle
-              key={direction}
-              className={`resize-handle resize-handle-${direction}`}
-              dragCursor={getBoxResizeCursor(direction)}
-              onResizeStart={(event) => handleResizeStart(direction, event)}
-              onResizeMove={handleResizeMove}
-              onResizeEnd={handleResizeEnd}
-            />
-          ))}
-        </div>
+        {onNodeSizeChanged && (
+          <div className="node-resize-handles">
+            {resizeDirections.map((direction) => (
+              <ResizeHandle
+                key={direction}
+                className={`resize-handle resize-handle-${direction}`}
+                dragCursor={getBoxResizeCursor(direction)}
+                onResizeStart={(event) => handleResizeStart(direction, event)}
+                onResizeMove={handleResizeMove}
+                onResizeEnd={handleResizeEnd}
+              />
+            ))}
+          </div>
+        )}
       </>
     );
   },
