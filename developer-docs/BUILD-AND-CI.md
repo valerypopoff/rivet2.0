@@ -1665,6 +1665,11 @@ or pricing. App Executor bundles Core, so it can gain runtime support for
 a model even when no sidecar source files change. A change confined to the
 editor's model picker leaves the sidecar version unchanged.
 
+For a dependency-only fix, check which artifacts include the changed code.
+App Executor bundles third-party dependencies, so a runtime dependency fix
+can warrant a sidecar patch. Core and Node leave those dependencies external.
+A root Yarn resolution alone does not change their published npm packages.
+
 Use a patch for compatible fixes and a minor bump for compatible features.
 Check public subpath exports as well as the main entrypoint. Adding a helper
 to Core's `web-app-runtime` API warrants a public npm minor release even when
