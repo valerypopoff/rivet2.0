@@ -385,11 +385,23 @@ function invalidSavedCollections<T extends { id: string; name: string }>(item: T
   ];
 }
 
-test('Combine queries accepts two through six summaries and rejects inline filters', () => {
+test('Combine queries validates source counts, operands and visible series before reading', () => {
   const series = Array.from({ length: 7 }, (_, i) => ({ queryId: savedId(i) }));
   const comparison = { ...base, mode: 'compare', series: series.slice(0, 6) };
   assert.deepEqual(parseComparison(comparison), comparison);
-  for (const change of [{ series: series.slice(0, 1) }, { series }, { filter: {} }]) {
+  const share = { label: 'Share', operator: 'percentage', left: 0, right: 1 };
+  assert.throws(
+    () => parseComparison({ ...comparison, calculations: [{ ...share, operator: 'eval' }] }),
+    /valid calculations/,
+  );
+  assert.throws(() => parseComparison({ ...comparison, calculations: [{ ...share, right: 6 }] }), /both inputs/);
+  assert.throws(() => parseComparison({ ...comparison, calculations: [share], includeSources: true }), /six series/);
+  for (const change of [
+    { series: series.slice(0, 1) },
+    { series },
+    { filter: {} },
+    { series: [series[0], { ...series[1], rows: 'invalid' }] },
+  ]) {
     assert.throws(() => parseComparison({ ...comparison, ...change }), /saved summaries/);
   }
 });
@@ -415,12 +427,12 @@ test('comparisons follow saved summaries by ID and reject broken or ambiguous de
     await save([combined, a, b]);
     const renamed = source(2, 'New', { ...weekly, eventName: 'play' });
     const saved = await save([combined, a, renamed]);
-    const sources = comparisonSources(combined.definition, saved.queries);
+    const sources = await comparisonSources(combined.definition, saved.queries);
     assert.deepEqual(
       sources.map((s) => s.label),
       ['All', 'New'],
     );
-    assert.equal(sources[1]!.query.eventName, 'play');
+    assert.ok('eventName' in sources[1]!.query && sources[1]!.query.eventName === 'play');
     assert.equal(sources[1]!.query.timeBucket, undefined);
     const reject = (queries: unknown[], message: RegExp) => assert.rejects(save(queries), { status: 400, message });
     await reject([combined, a], /missing summary/);
@@ -899,7 +911,7 @@ test(
     }
   },
 );
-test('Combine definitions register on demand and survive ordinary collection writes', async () => {
+test('Combine settings validate collections, reject stale edits and respect server availability', async () => {
   const repo = getSavedCombineRepository();
   await withMemoryAppSettings(async () => {
     assert.equal(repo.descriptor.capturePerRequest, false);
@@ -914,8 +926,16 @@ test('Combine definitions register on demand and survive ordinary collection wri
       repo.update(() => ({ queries: [] }), previous),
       { status: 409 },
     );
-    await writeSavedWorkflowEventQueries({ queries: [] }, savedWorkflowEventQueriesRepository.readSync().revision);
-    assert.deepEqual(repo.readSync().value.queries, draft.queries);
+    const queryId = draft.queries[0]!.id;
+    const comparison = parseComparison({
+      ...base,
+      mode: 'compare',
+      series: [
+        { queryId, rows: 'only' },
+        { queryId, rows: 'all' },
+      ],
+    });
+    await assert.rejects(comparisonSources(comparison, [], false), /unavailable/);
   });
 });
 

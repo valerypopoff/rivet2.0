@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { validateWorkflowEventString } from '@valerypopoff/rivet2-core';
+import type { SavedCombineQueries } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import {
   WORKFLOW_EVENT_DEFAULT_COLUMNS,
   eventMetadataType,
   eventValueType,
-  resolveComparisonSeries,
+  calculationOperators,
+  comparisonRows,
   maxComparisonSeries,
   visitQueryComparisons,
   type EventComparison,
@@ -15,6 +17,9 @@ import {
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
 import { requireSettingsRecord } from '../app-settings/schema.js';
 import { badRequest, createHttpError } from '../utils/httpError.js';
+import { calculationIssue, resolveComparisonSeries, usesCombinedRows } from '../workflow-event-comparison.js';
+import { COMBINE_QUALIFIED } from './combine-release.js';
+import { getSavedCombineRepository } from './combine-settings.js';
 import { savedVariableDependencies } from './variables.js';
 import {
   typedFieldSchema,
@@ -37,16 +42,35 @@ const comparisonSchema = z.strictObject({
     .array(
       z.strictObject({
         queryId: z.string().uuid(),
+        rows: z.enum(comparisonRows).optional(),
         label: z.string().trim().min(1).max(100).refine(portableString).optional(),
       }),
     )
     .min(2)
     .max(maxComparisonSeries),
+  calculations: z
+    .array(
+      z.strictObject({
+        operator: z.enum(calculationOperators),
+        label: z.string().trim().min(1).max(96).refine(portableString),
+        left: z.number().int().nonnegative(),
+        right: z.number().int().nonnegative(),
+      }),
+    )
+    .min(1)
+    .max(maxComparisonSeries)
+    .optional(),
+  includeSources: z.boolean().optional(),
 });
 
 export function parseComparison(input: unknown): EventComparison {
   const parsed = comparisonSchema.safeParse(input);
-  if (!parsed.success) throw new EventQueryError(`Choose 2–${maxComparisonSeries} saved summaries and a valid period.`);
+  if (!parsed.success)
+    throw new EventQueryError(
+      `Choose 2–${maxComparisonSeries} saved summaries or combined row counts, valid calculations and a period.`,
+    );
+  const issue = calculationIssue(parsed.data);
+  if (issue) throw new EventQueryError(issue);
   checkEventRange(parsed.data);
   return parsed.data;
 }
@@ -75,16 +99,36 @@ export function executableSavedQuery(definition: SavedWorkflowEventQuery['defini
   return scopeEventQuery(definition.query, definition);
 }
 
-export function comparisonSources(
-  { from, to, timeBucket, series }: EventComparison,
+export async function comparisonSources(
+  comparison: EventComparison,
   queries: SavedWorkflowEventQueries['queries'],
+  combineEnabled = COMBINE_QUALIFIED,
 ) {
-  const sources = resolveComparisonSeries(series, queries);
+  const { from, to, timeBucket } = comparison;
+  const needsCombine = usesCombinedRows(comparison);
+  if (needsCombine && !combineEnabled) throw new EventQueryError('Combine events is unavailable on this server.');
+  const combined = needsCombine ? (await getSavedCombineRepository().read()).value.queries : [];
+  const sources = resolveComparisonSeries(comparison, queries, combined);
   if (typeof sources === 'string') throw new EventQueryError(sources);
-  return sources.map(({ label, definition }) => ({
-    label,
-    query: { ...executableSavedQuery(definition), from, to, timeBucket },
-  }));
+  return sources.map((source) => {
+    const { label } = source;
+    if ('rows' in source) {
+      const { queryId, rows, definition } = source;
+      return { label, queryId, rows, query: { ...definition, from, to, timeBucket } };
+    }
+    return { label, query: { ...executableSavedQuery(source.definition), from, to, timeBucket } };
+  });
+}
+
+export function checkComparisonReferences(
+  { queries }: SavedWorkflowEventQueries,
+  combined: SavedCombineQueries['queries'],
+) {
+  for (const { name, definition } of queries) {
+    if (!('series' in definition)) continue;
+    const sources = resolveComparisonSeries(definition, queries, combined, '“' + name + '”');
+    if (typeof sources === 'string') throw new EventQueryError(sources);
+  }
 }
 
 function parseCollection(input: unknown): SavedWorkflowEventQueries {
@@ -131,12 +175,6 @@ function parseCollection(input: unknown): SavedWorkflowEventQueries {
     });
     return { ...item, definition: { ...item.definition, query } };
   });
-  // Check the complete proposed collection so forward references and renames work.
-  for (const { name, definition } of queries) {
-    if (!('series' in definition)) continue;
-    const sources = resolveComparisonSeries(definition.series, queries, `“${name}”`);
-    if (typeof sources === 'string') throw new EventQueryError(sources);
-  }
   return { queries };
 }
 
@@ -190,5 +228,9 @@ export async function writeSavedWorkflowEventQueries(
   const dependencies = await savedVariableDependencies(
     collection.queries.flatMap(({ definition }) => ('query' in definition ? [definition.query] : [])),
   );
+  const usesCombine = collection.queries.some(({ definition }) => usesCombinedRows(definition));
+  const combined = usesCombine && COMBINE_QUALIFIED ? await getSavedCombineRepository().readDependency() : undefined;
+  checkComparisonReferences(collection, combined?.value.queries ?? []);
+  if (combined) dependencies.push(combined.dependency);
   return (await savedWorkflowEventQueriesRepository.update(() => collection, expectedRevision, dependencies)).value;
 }

@@ -1880,6 +1880,8 @@ test('a published dashboard binds dates to the selected output and protects save
           mode: 'compare',
           timeBucket: visits.timeBucket,
           series: [{ queryId: all.id }, { queryId: filtered.id, label: 'Included' }],
+          calculations: [{ label: 'Share', operator: 'percentage', left: 1, right: 0 }],
+          includeSources: true,
         },
       };
       await writeSavedWorkflowEventQueries({ queries: [comparison, all, filtered] }, revision);
@@ -1888,8 +1890,8 @@ test('a published dashboard binds dates to the selected output and protects save
       // One local day spans both UTC dates. Changing the list affects only the second series.
       const day = { timeZone, period: { from: '2026-09-01T20:00:00Z', to: '2026-09-02T20:00:00Z' } };
       const audience = await read(day);
-      assert.deepEqual(audience.table.headers, ['Day (Asia/Tbilisi)', 'All', 'Included']);
-      assert.deepEqual(audience.table.cells, [['2026-09-02', '3', '2']]);
+      assert.deepEqual(audience.table.headers, ['Day (Asia/Tbilisi)', 'All', 'Included', 'Share (%)']);
+      assert.deepEqual(audience.table.cells, [['2026-09-02', '3', '2', '66.67']]);
       await includeUsers(['secret-id-2', 'secret-id-4', 'secret-id-5']);
       const comparisonGraph = await read({ componentId: 'trend', ...day });
       const chart: EventChart = comparisonGraph.chart;
@@ -1900,6 +1902,7 @@ test('a published dashboard binds dates to the selected output and protects save
         [
           ['All', 3],
           ['Included', 1],
+          ['Share (%)', 33.33],
         ],
       );
       for (const result of [audience, comparisonGraph]) {

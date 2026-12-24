@@ -135,8 +135,11 @@ or two minutes.
 
 ## Combine queries
 
-Compare up to six saved summaries on one graph. For example, save a distinct
-player count with no value conditions as **All players**. Choose **Unsaved
+Choose two to six inputs from saved summaries or **Combine events** row
+counts. You can show the counts, calculate new values or display both.
+
+For example, save a distinct player count with no value conditions as
+**All players**. Choose **Unsaved
 query**, add **Appeared → For the first time**, then save it as **New players**.
 Leave both **Group by** fields empty in each summary.
 
@@ -147,7 +150,7 @@ Leave both **Group by** fields empty in each summary.
    the saved query's name. Each series needs a unique name.
 3. Choose the date range and **By day**, then click **Run query** and **Chart**.
    **Columns** shows the bars side by side. **Lines** shows the same counts as
-   separate lines. The table and CSV contain a column for each query.
+   separate lines. The table and CSV contain one column per displayed series.
 
 Each run uses the latest saved filters and conditions. All series share the
 same dates, time split and viewing time zone. You can compare up to 500 time
@@ -160,6 +163,34 @@ Save the comparison to use it as a **Graph** or **Table** under **Components →
 Workflow events** in the web app builder. Viewers can change the date range
 and refresh. The time split stays as saved. To delete a source or add grouping
 to it, first remove it from any saved comparisons.
+
+### Calculate a percentage per day
+
+For example, to find the percentage of threads that opened a chat but had
+no generation **that same day**, start in **Combine events**.
+
+1. Use `preGenerationStart` as the base source **Pregen** and
+   `generationStart` as the additional source **Gen**. Match both on
+   `thread.id`. Choose **First recorded** for both and **Keep base rows**
+   for missing matches. Leave **Result conditions** empty so the total
+   includes every pregenerated thread. Save as **Threads**.
+2. In **Combine queries**, select **Threads · Pregen only** first and
+   **Threads · All rows** second. Click **+ Add calculation**, enter
+   **No generation**, and leave **% of** selected.
+3. Choose **By day**, run the query and save it. Use **Show source queries**
+   to check the counts. Add the saved query to a web app as a graph or table.
+
+If 14 of 28 threads have no match, the result is 50%. If none of the 28
+have a match, it is 100%. No pregenerations means the percentage is undefined,
+so Rivet leaves that period blank. A generation tomorrow does not change
+today's percentage. A match anywhere in the same period counts, regardless
+of event order. **No split** matches across the whole selected range.
+
+You can also add, subtract, multiply or divide two source counts.
+Each calculation uses two inputs from your list. Choose up to six visible
+series, including any source counts you show. Calculations use the saved
+filters and the shared time split. Expanded matches count rows, so choose **First recorded** or
+**Latest recorded** to count each match key once per period.
 
 ## Use events in a graph
 

@@ -13,6 +13,7 @@ import {
   needsOutcomeView,
   isWorkflowEventPathSegment,
   type EventComparisonResult,
+  type ComparisonRows,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type WorkflowEventFields,
@@ -24,6 +25,7 @@ import { compileEventQuery } from './query.js';
 import { beginEventRead } from './read-snapshot.js';
 import { bindEventVariables } from './variables.js';
 import { checkEventRange, EventQueryError, parseEventQueryDefinition } from './query-definition.js';
+import type { CombineQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { eventTimeSql } from './event-time-sql.js';
 import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './config.js';
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
@@ -403,36 +405,71 @@ export class WorkflowEventStore {
   }
 
   async compare(
-    sources: { label: string; query: WorkflowEventQuery }[],
+    sources: (
+      | { label: string; query: WorkflowEventQuery }
+      | {
+          label: string;
+          queryId: string;
+          rows: ComparisonRows;
+          query: CombineQuery;
+        }
+    )[],
     signal: AbortSignal,
     verifyAvailable: () => void,
   ): Promise<EventComparisonResult> {
     const deadline = performance.now() + multiQueryTimeoutMs;
-    const queries = sources.map(({ query }) => parseEventQueryDefinition(query));
-    await bindEventVariables(...queries);
+    const summaries: { index: number; query: WorkflowEventQuery }[] = [];
+    const combinations = new Map<string, CombineQuery>();
+    for (const [index, source] of sources.entries()) {
+      if ('rows' in source) {
+        if (!combinations.has(source.queryId)) {
+          const { parseCombine } = await import('./combine-definition.js');
+          combinations.set(source.queryId, parseCombine(source.query));
+        }
+      } else summaries.push({ index, query: parseEventQueryDefinition(source.query) });
+    }
+    await bindEventVariables(...summaries.map((s) => s.query), ...combinations.values());
     const check = this.#readAccess(signal, verifyAvailable);
     return this.#read(signal, async (client) => {
       const read = await beginEventRead(client, deadline, check);
-      const snapshot = queries.some(needsOutcomeView)
+      const snapshot = summaries.some(({ query }) => needsOutcomeView(query))
         ? (await read<OutcomeSnapshot>(outcomeSnapshotSql))[0]
         : undefined;
       const rows: EventComparisonResult['rows'] = [];
+      const initialize = (periods: { bucketStart?: string }[]) => {
+        if (periods.length > maxSummaryGroups)
+          throw new EventQueryError(`More than ${maxSummaryGroups} periods. Use a larger split or shorter range.`);
+        if (!periods.length) throw new EventQueryError('No time periods in this range.');
+        for (const { bucketStart } of periods) rows.push({ bucketStart, counts: sources.map(() => '0') });
+      };
       let excluded = false;
-      for (const [index, query] of queries.entries()) {
+      for (const { index, query } of summaries) {
         // Ungrouped summaries include every bucket, even those with zero matches.
         const sql = compileEventQuery(query, snapshot);
         const groups = await read<{ bucketStart?: string; count: string; excluded: string }>(sql.text, sql.values);
-        if (groups.length > maxSummaryGroups)
-          throw new EventQueryError(`More than ${maxSummaryGroups} periods. Use a larger split or shorter range.`);
-        const aligned =
-          index === 0 ||
-          (groups.length === rows.length && groups.every((g, i) => g.bucketStart === rows[i]!.bucketStart));
-        if (!groups.length || !aligned) throw new EventQueryError('The summaries returned different time periods.');
+        if (!rows.length) initialize(groups);
+        else if (groups.length !== rows.length || groups.some((g, i) => g.bucketStart !== rows[i]!.bucketStart))
+          throw new EventQueryError('The summaries returned different time periods.');
         excluded ||= groups[0]!.excluded !== '0';
-        groups.forEach(({ bucketStart, count }, i) => {
-          if (index === 0) rows.push({ bucketStart, counts: [count] });
-          else rows[i]!.counts.push(count);
-        });
+        groups.forEach(({ count }, i) => (rows[i]!.counts[index] = count));
+      }
+      // Run joins last. Their planner settings are local to the transaction.
+      if (combinations.size) {
+        const { readCombinedCounts, combinePlannerSql, comparisonPeriods } = await import('./combine-read.js');
+        if (!rows.length) initialize(await comparisonPeriods(read, sources[0]!.query));
+        const byPeriod = new Map(rows.map((r) => [r.bucketStart, r]));
+        await read(combinePlannerSql);
+        for (const [id, q] of combinations) {
+          const result = await readCombinedCounts(read, q);
+          excluded ||= result.excluded;
+          for (const [period, counts] of result.periods) {
+            const row = byPeriod.get(period);
+            if (!row) throw new EventQueryError('The combined query returned an unexpected time period.');
+            sources.forEach((source, i) => {
+              if ('rows' in source && source.queryId === id) row.counts[i] = String(counts[source.rows]);
+            });
+          }
+        }
       }
       await read('COMMIT');
       return { labels: sources.map((s) => s.label), rows, excluded };

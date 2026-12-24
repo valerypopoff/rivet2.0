@@ -1,7 +1,7 @@
+import type { ComparisonValues } from './workflow-events-comparison.js';
 import { combineColumns, noMatch, type CombineQuery, type CombineResult } from './workflow-events-combine.js';
 import type {
   SavedEventDetails,
-  EventComparisonResult,
   EventTimeBucket,
   WorkflowEventField,
   WorkflowEventQuery,
@@ -38,6 +38,7 @@ export type EventChart = {
   dates?: boolean;
   distribution?: boolean;
   orderedSeries?: boolean;
+  emptyPeriods?: string[];
   contributorLabel?: string;
   note?: string;
 };
@@ -85,19 +86,31 @@ export function eventChartQuery(query: WorkflowEventQuery, group?: WorkflowEvent
   return { mode: 'summary', metric: 'count', from, to, filter, eventName, timeBucket, groupBy: group ? [group] : [] };
 }
 
-export function comparisonChart(result: EventComparisonResult, bucket?: EventTimeBucket): EventChart {
+export function comparisonChart(result: ComparisonValues, bucket?: EventTimeBucket): EventChart {
   return {
     metric: 'Combined queries',
     dimension: bucket ? '' : 'Query',
     bucket,
     orderedSeries: true,
+    emptyPeriods: result.rows.flatMap(({ bucketStart, counts }) =>
+      bucketStart && counts.every((c) => c === null) ? [bucketStart] : [],
+    ),
+    note: result.rows.some((r) => r.counts.some((value) => value === null))
+      ? 'No result where the denominator is zero.'
+      : undefined,
     points: result.rows.flatMap(({ bucketStart, counts }) =>
-      counts.map((count, i) => ({
-        key: String(i),
-        label: result.labels[i]!,
-        period: bucketStart,
-        value: Number(count),
-      })),
+      counts.flatMap((count, i) =>
+        count === null
+          ? []
+          : [
+              {
+                key: String(i),
+                label: result.labels[i]!,
+                period: bucketStart,
+                value: Number(count),
+              },
+            ],
+      ),
     ),
   };
 }
@@ -253,10 +266,16 @@ function bucketIndex(period: number, label: string, unit: EventTimeBucket['unit'
   return unit === 'week' ? Math.floor(day / 7) : day;
 }
 
-export function chartTimeline(points: ChartPoint[], bucket: EventTimeBucket, orderedSeries = false) {
+export function chartTimeline(
+  points: ChartPoint[],
+  bucket: EventTimeBucket,
+  orderedSeries = false,
+  emptyPeriods: string[] = [],
+) {
   const axis = timeBucketColumn(bucket)!;
   const series = new Map<string, { value: string; label: string; peak: number }>();
   const periods = new Map<number, Map<string, ChartPoint>>();
+  for (const start of emptyPeriods) periods.set(Date.parse(start), new Map());
   for (const point of points) {
     const { key, label } = point;
     // The response validators require a timestamp for every split row.
@@ -280,7 +299,11 @@ export function chartTimeline(points: ChartPoint[], bucket: EventTimeBucket, ord
   return {
     axis: axis.label,
     series: orderedSeries
-      ? [...series.values()].map((s, colorIndex) => ({ ...s, colorIndex }))
+      ? // The first period may have gaps. Comparison keys are the saved series
+        // positions, so even a completely empty series keeps its color reserved.
+        [...series.values()]
+          .map((s) => ({ ...s, colorIndex: Number(s.value) }))
+          .sort((a, b) => a.colorIndex - b.colorIndex)
       : [...series.values()].sort((a, b) => b.peak - a.peak),
     rows,
     compressed: rows.length > periods.size,

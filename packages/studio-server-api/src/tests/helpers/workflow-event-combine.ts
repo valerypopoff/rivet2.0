@@ -4,8 +4,8 @@ import type { CombineQuery, CombineSource } from '@valerypopoff/rivet-studio-ser
 import type { WorkflowEventStore } from '../../workflow-events/store.js';
 import { candidateProbe, combineCandidateLimit } from '../../workflow-events/combine-read.js';
 import { compileEventQuery } from '../../workflow-events/query.js';
-import { testEventStore } from './workflow-event-store.js';
-import { explainEventRead, inspectCombine, type PlanNode } from './workflow-event-combine-plans.js';
+import { rowCountInputs, testEventStore } from './workflow-event-store.js';
+import { explainEventRead, inspectCombineRead, type PlanNode } from './workflow-event-combine-plans.js';
 
 const data = (...path: string[]) => ({ kind: 'data' as const, path });
 export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
@@ -50,6 +50,8 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
     await seed('payments', { id: 0, status: null }, -1);
     await seed('payments', { id: false }, 5);
     await seed('payments', { id: null }, 6);
+    const compare = (definition: CombineQuery) =>
+      store.compare(rowCountInputs(definition), new AbortController().signal, () => {});
     const base = await query();
     assert.deepEqual(base.invalidKeys, [0, 1]);
     assert.deepEqual(
@@ -63,6 +65,30 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
       (await query({ sources: [order, { ...payment, pick: 'first', required: true }] })).rows.map((r) => r.cells),
       [[[0], ['failed'], [2]]],
     );
+    // Interleave sources. A summary provides the calendar, even when it comes second.
+    const timeBucket = { unit: 'day' as const, timeZone: 'UTC' };
+    const sources = rowCountInputs({ ...q, timeBucket });
+    const summary = {
+      label: 'Payments',
+      query: { mode: 'summary' as const, eventName: 'payments', from, to, timeBucket },
+    };
+    const mixed = await store.compare(
+      [sources[0]!, summary, ...sources.slice(1)],
+      new AbortController().signal,
+      () => {},
+    );
+    assert.deepEqual(mixed.rows, [{ bucketStart: '2026-11-01T00:00:00.000000Z', counts: ['1', '4', '2', '1'] }]);
+    // A result condition still needs the first/last event, even when no cells are returned.
+    const failed = { field: { alias: payment.id, field: data('status') }, operator: 'eq' as const, value: 'failed' };
+    const first = await compare({ ...q, sources: [order, { ...payment, pick: 'first' }], filter: failed });
+    assert.equal(first.excluded, true);
+    assert.deepEqual(first.rows[0]?.counts, ['0', '1', '1']);
+    assert.deepEqual((await compare({ ...q, filter: failed })).rows[0]?.counts, ['0', '0', '0']);
+    assert.deepEqual((await compare({ ...q, sources: [order, { ...payment, pick: 'all' }] })).rows[0]?.counts, [
+      '1',
+      '3',
+      '2',
+    ]);
     // Both numeric payments arrived just before the hour. Neither matches an order in the next hour.
     const split = await query({ timeBucket: { unit: 'hour', timeZone: 'UTC' } });
     assert.deepEqual(
@@ -73,14 +99,7 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
       ],
     );
     assert.equal(split.rows[0]?.bucketStart, hour);
-    assert.equal(
-      (
-        await query({
-          filter: { field: { alias: 'payments', field: data('status') }, operator: 'eq', value: 'failed' },
-        })
-      ).rows.length,
-      0,
-    );
+    assert.equal((await query({ filter: failed })).rows.length, 0);
     assert.deepEqual(
       (
         await query({
@@ -295,12 +314,14 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
       }
     }
     checkCompletionPlan((await explainEventRead(admin, page.text, page.values)).nodes, 101);
-    const { result: full, plans } = await inspectCombine(store.readPool, {
-      ...q,
-      sources: [pair[0]!, { ...pair[1]!, filter: { field: runField, operator: 'exists' } }],
-      ...withTime,
-      filter: { field: { alias: payment.id, field: runField }, operator: 'eq', value: 1 },
-    });
+    const { result: full, plans } = await inspectCombineRead(store.readPool, (db) =>
+      db.combine({
+        ...q,
+        sources: [pair[0]!, { ...pair[1]!, filter: { field: runField, operator: 'exists' } }],
+        ...withTime,
+        filter: { field: { alias: payment.id, field: runField }, operator: 'eq', value: 1 },
+      }),
+    );
     assert.equal(full?.rows.length, 2000);
     checkCompletionPlan(
       plans.flatMap((p) => p.nodes),
@@ -316,6 +337,8 @@ export async function verifyCombine(admin: Pool, store: WorkflowEventStore) {
       (await query({ sources: lean, columns: [{ alias: order.id, field: meta, label: 'Project' }] })).rows[0]!.counts,
       [140, 140],
     );
+    // An unused display column must not force decoding 8+ MiB of unrelated payloads.
+    assert.deepEqual((await compare({ ...q, sources: lean })).rows[0]?.counts, ['0', '1', '1']);
     // Build byte-exact fixtures with legal event sizes. One ASCII character adds one logical byte.
     const pad = (name: string, extra: number, n: number) =>
       admin.query(

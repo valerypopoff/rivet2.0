@@ -13,6 +13,7 @@ import {
 } from '../dashboard/entityAnalytics';
 import {
   analysisTable,
+  comparisonTable,
   eventTimeView,
   eventViewQuery,
   summaryTable,
@@ -53,13 +54,16 @@ import {
   analysisChart,
   contributorChart,
   chartTimeline,
+  comparisonChart,
   combineChart,
   eventChartQuery,
   summaryChart,
 } from '../../studio-server-shared/workflow-events-charts';
 import assert from 'node:assert/strict';
+import { comparisonValues } from '../../studio-server-shared/workflow-events-comparison';
 import { parse as parseCsv } from 'csv-parse/browser/esm/sync';
 import type {
+  ComparisonCalculation,
   DistinctHistory,
   WorkflowEventQuery,
   WorkflowEventRow,
@@ -1316,6 +1320,53 @@ test('Combine keeps alias identity, typed paths and headers across save and edit
   assert.notEqual(replacement.sources[2]!.id, three.sources[1]!.id);
   reopened.sources[0]!.fields = [];
   assert.throws(() => captureCombine(reopened), /current field|current source/);
+});
+
+test('comparison arithmetic rounds ties half up, keeps large counts exact and leaves undefined ratios blank', () => {
+  const calculate = (left: string, right: string, ...operators: ComparisonCalculation['operator'][]) =>
+    comparisonValues(
+      { labels: ['A', 'B'], excluded: false, rows: [{ counts: [left, right] }] },
+      {
+        series: [{ queryId: 'a' }, { queryId: 'b' }],
+        calculations: operators.map((operator) => ({ operator, left: 0, right: 1, label: operator })),
+      },
+    ).rows[0]!.counts;
+  assert.deepEqual(calculate('1', '32', 'percentage', 'subtract'), ['3.13', '-31']);
+  assert.deepEqual(calculate('1', '64', 'divide', 'percentage'), ['0.01563', '1.56']);
+  assert.deepEqual(calculate('0', '3', 'percentage'), ['0']);
+  assert.deepEqual(calculate('1', '0', 'percentage', 'divide'), [null, null]);
+  assert.deepEqual(calculate('9007199254740993', '2', 'add', 'multiply', 'divide'), [
+    '9007199254740995',
+    '18014398509481986',
+    '4503599627370496.5',
+  ]);
+});
+
+test('comparison gaps preserve the calendar, series colors and missing sort keys', () => {
+  const values = {
+    labels: ['Share', 'Never defined', 'Delta'],
+    rows: [
+      { bucketStart, counts: [null, null, '0'] },
+      { bucketStart: '2026-12-01T20:00:00Z', counts: ['25', null, '-1'] },
+      { bucketStart: '2026-12-02T20:00:00Z', counts: [null, null, null] },
+    ],
+  };
+  const table = comparisonTable(values, day);
+  assert.deepEqual(table.sortKeys?.[1], { 0: null, 2: null });
+  assert.deepEqual(table.sortKeys?.[3], { 2: null });
+  const chart = comparisonChart(values, day);
+  const { series, rows } = chartTimeline(chart.points, day, chart.orderedSeries, chart.emptyPeriods);
+  assert.deepEqual(
+    series.map((s) => [s.label, 'colorIndex' in s && s.colorIndex]),
+    [
+      ['Share', 0],
+      ['Delta', 2],
+    ],
+  );
+  assert.deepEqual(
+    rows.map((r) => r.values.size),
+    [1, 2, 0],
+  );
 });
 
 test('Combine queries rejects incomplete series and ambiguous periods before display or export', async (t) => {

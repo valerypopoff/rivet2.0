@@ -16,14 +16,14 @@ record per root. This keeps historical events immutable and lets reports and
 CSV exports use the same outcome and duration as Run Activity.
 
 **Combine events** matches individual events by run or selected fields.
-It can join retained events to the root completion record. **[Combine
-queries](#combine-queries)** compares the counts from saved summaries over
-the same periods. A player can contribute to both series on the same day.
-The comparison never matches individual players across queries.
+It can join retained events to the root completion record.
+[Combine queries](#combine-queries) aligns counts from saved summaries and
+event joins by period. Calculations work on those counts. Two series can
+include the same player, so adding their counts can count a player twice.
 
 Recording can be switched off while retained events remain queryable.
 The API advertises the two views independently through `canCombine` and
-`canCompareQueries`. Only **Combine events** needs the join qualification.
+`canCompareQueries`. Comparisons with Combine events inputs also need the join qualification.
 
 ## Combine events
 
@@ -980,7 +980,7 @@ Events, Summary and the query node keep the original `Conditions` storage label
 for **Event conditions** to preserve existing preferences and fold independently
 of Entity analytics. Both modes use `WorkflowEventCustomFields.tsx`, with a
 separate **Report custom fields** storage label for reports.
-Combine queries lists the saved summaries and their optional display names.
+Combine queries lists eligible summaries and combined row counts, optional display names and calculations.
 Combine events has Match on, Base source, each Additional
 source, Columns and Result conditions. Source headings include their editable names so folded
 sources remain identifiable. An empty name falls back to its source number,
@@ -1060,7 +1060,7 @@ saved definitions, table columns, pagination and CSV output unchanged.
 | --- | --- |
 | Events | Count events across all pages. Group by event name by default, by source for a single named event, or by time alone for a split query. Pick a field to compare groups. |
 | Summary | Use the returned counts or distinct counts at the requested grouping level. Keep both group keys together. Adding distinct counts across groups can double-count a value. |
-| Combine queries | Compare saved ungrouped summaries in source order, with one series per query. Split results default to side-by-side columns. Unsplit results compare the whole-range counts as ranked bars. |
+| Combine queries | Show source counts, calculated series or both in saved order. Split results default to side-by-side columns. Unsplit results compare the whole-range counts as ranked bars. |
 | Combine events | Count the final combined rows by matched sources, or by time alone for a split query. Group by a projected scalar or choose the average of a numeric column. Each row contributes once regardless of source match counts. |
 | Entity analytics | Plot the returned statistic. Switch to the number of contributing entities, events or intervals to check sample size. For distributions, plot the frequency of each value within its group. |
 
@@ -1246,8 +1246,9 @@ values remain numbers. Nested values remain JSON, with explicit `null` and
 
 **Download CSV** in Combine queries executes the current draft once.
 `comparisonTable` supplies the headers and cells for both table and export.
-Renaming a series changes the export immediately. The displayed result
-keeps its original labels until the next successful run.
+Changing a formula or renaming a series changes the export immediately.
+The displayed table and chart keep the formulas and labels from the last
+successful run. Web apps read the saved comparison on refresh.
 
 **Export CSV** in Entity analytics uses the same CSV writer. It runs one
 report against a single database snapshot. `analysisTable` supplies the rows
@@ -1275,21 +1276,40 @@ snapshot; concurrent retention can remove rows while an export is in progress.
 
 ### Combine queries
 
-The operator posts `mode: 'compare'`, absolute bounds, an optional `timeBucket` and an ordered
-`series` list of `{queryId, label?}` to `/api/workflow-events/query`. Store this
-definition in the ordinary saved queries collection with the usual optional
-`last`. Each of the 2–6 different IDs must reference a Summary with no grouping
-fields, so each source supplies exactly one count per period. The editor,
-settings validator and query reader share `resolveComparisonSeries` for
-eligibility and unique display names. Check the full proposed collection on
-save, including forward references. Removing a source from an unsaved draft's
-library leaves its row editable and blocks Run, CSV and Save until repaired.
+The operator posts `mode: 'compare'`, absolute bounds, optional `timeBucket`
+and 2–6 ordered `series` to `/api/workflow-events/query`. Save these in the
+ordinary query collection with the usual optional `last`. A series with
+`{queryId, label?}` references an ungrouped Summary. Adding `rows` selects a
+saved Combine events definition in its separate collection. Count all final
+rows (`all`), rows with just the base (`only`) or rows with at least one
+additional match (`matched`). Use a different query or row selection per input.
+`resolveComparisonSeries` checks source IDs and effective names in the editor,
+on save and at execution. It keeps the saved join ID and row selection together.
+When a comparison references a join, each collection checks the other
+collection's revision on write. Renaming a source keeps the reference intact.
+A concurrent edit returns HTTP 409. Reload the definitions before retrying.
 
-Existing Events and Summary definitions need no conversion. Older readers
-expect every entry in this collection to have a `definition.query`. Finish
-upgrading the servers that read the collection before saving a comparison.
-Before reverting to a version without comparison support, remove the
-comparisons using the current editor and check any dashboard references.
+Optional `calculations` contain `{label, operator, left, right}`. Both operands
+are zero-based source positions. Block removal of referenced sources and shift
+positions when removing an earlier row. There are no expressions or references
+to other calculations. Show calculations alone unless `includeSources` is true,
+with at most six visible series. `workflow-events-comparison.ts` applies
+`comparisonValues` once to the raw counts for the applied query or CSV draft.
+The dashboard applies it before projection, so viewers get only the displayed
+values. Use integer arithmetic for add, subtract and multiply. Round division
+to five decimals and percentage to two, half up. Keep the percent unit in the
+heading. A zero denominator gives an empty table/CSV cell and a chart gap,
+including at the edges of the range. Never drop an entire empty day.
+Comparison point keys are zero-based positions in the displayed series.
+Preserve them in dashboard projection and use them for ordering and colors,
+even when the first period has gaps or a whole series is undefined.
+
+Existing Events, Summary and summary-only comparisons need no conversion.
+Servers with the original comparison schema reject `rows`, `calculations`
+and `includeSources`. Upgrade all readers before saving those fields. For a
+rollback, use the current editor to remove unsupported comparisons or save
+them as plain Summary comparisons. Check their web app bindings first.
+Versions predating Combine queries require removing all comparisons.
 
 Switching to **Combine queries** with a saved Summary selected can fill the
 first row of an empty comparison. Clear the saved selection so **Save query**
@@ -1305,8 +1325,17 @@ comparison's, including an absent split. Apply the viewing zone at execution.
 Bind variables from one settings read to freshly parsed queries. The store
 holds one reader slot for a repeatable-read snapshot with a shared five-second
 deadline. Reuse the Summary SQL for zero-filled buckets, history and outcome
-filters. Require identical ordered bucket starts and reject more than 500
-periods or any failed source before returning data. A database statement timeout
+filters. Run joins last because of their transaction-local planner settings.
+Without summaries, generate the same calendar with `eventBucketSql`. Read
+each saved join once with `collectMatches` and reuse its match counts. After
+validation pass an empty internal column list. This skips the output sort,
+event IDs in the response and byte charges for unused display fields. Keep
+the full match key, source and result predicates, and any expansion. For
+first/latest use the selected event when a result predicate reads its fields.
+Otherwise a single timestamp from the group identifies the same period.
+Keep the candidate, byte and row limits for each join. Require identical
+ordered bucket starts. Reject the whole comparison if a source fails or the
+range contains more than 500 periods. A database statement timeout
 and the local deadline both return a range error so viewers can shorten the
 period and retry. A successful response has ordered `labels`, `rows` and an
 `excluded` flag. Each row pairs one count per label with the bucket start.
@@ -1516,19 +1545,27 @@ both the resulting count and the absence of unselected IDs in the response.
 
 ### Combine queries checks
 
-Keep malformed requests, invalid saved references and failed reads in the API
-unit suite. The web unit suite checks response shape and period order. Use
-the mocked editor for draft recovery after a source disappears.
+Keep malformed requests, unsupported sources and failed reads in the API
+unit suite. Web unit tests own arithmetic, rounding, missing values, stable
+series colors and response validation. Use the mocked editor to check that
+repairing a missing source or removing an unused one preserves formula inputs.
 
-The managed browser test runs one saved comparison against PostgreSQL.
-Use the same daily counts for the table, grouped bars, CSV and dashboard
-preview. Include a return visit, a repeated first visit and an empty day.
-Check that exporting a renamed series uses the current draft while the chart
-keeps its last run. Without a split, count each player once across the range.
+The managed PostgreSQL suite interleaves saves with source deletions for both
+variables and saved joins. Check both write orders for a revision conflict
+and reject deletion of a referenced source even with a fresh revision.
+Reuse the saved **Thread activity** join for the browser calculation test.
+The separate Combine events test covers creating and editing a join.
 
-In the published dashboard test in `api-profile.test.ts`, keep the same local
-day across a variable edit. Only the filtered series should change. Include
-IDs from another project and source to make a missing restriction visible.
+Use the saved Summary comparison to verify history, grouped bars, line
+selection and distinct totals without a split. For thread counts include
+repeated opens, several threads for one user, an unrelated generation,
+a next-day generation and an empty day. Verify that the comparison overrides
+the join's own time split. Export a draft ratio while the chart and web app
+still show the saved percentage. Check both daily and whole-range results.
+
+The published dashboard check in `api-profile.test.ts` changes a variable
+within the same local day. Include other projects and sources to catch lost
+restrictions and verify that only the selected results reach viewers.
 
 ### Field discovery test plan
 
@@ -1721,7 +1758,13 @@ keys within a full period and across days, a dominant source, four sources,
 expansion, sparse nodes and oversized inputs. It exercises 120,000 events as
 daily and minute reports and as an oversized single month. Check for ordered
 index reads, sequential scans, excessive join comparisons and temporary
-writes, including on rejected requests. The managed browser check uses one
+writes, including on rejected requests. The `compare-12` and `compare-30`
+cases request all three row counts from one saved join. Compare them with
+`day-25000` and `month-daily` on the same data. Assert equal match batch
+counts for the comparison and full join. Expect one calendar query instead
+of the two projection queries.
+Replay the transaction-local planner settings only from the point where
+the original request enabled them. The managed browser check uses one
 saved join to verify matched and unmatched labels, counts in each hour and
 agreement between dashboard rows and CSV across more than 25,000 candidates.
 

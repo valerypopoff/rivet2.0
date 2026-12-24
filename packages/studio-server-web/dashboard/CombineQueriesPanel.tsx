@@ -2,9 +2,20 @@ import Button from '@atlaskit/button';
 import equal from 'fast-deep-equal';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  comparisonValues,
+  resolveComparisonSeries,
+  rowLabel,
+  seriesKey,
+} from '../../studio-server-shared/workflow-events-comparison';
+import { savedCombineResource } from './appSettingsApi';
+import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
+import { useWorkflowEventResource, type useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
+import {
   isComparisonSource,
   maxComparisonSeries,
-  resolveComparisonSeries,
+  comparisonRows,
+  calculationOperators,
+  type ComparisonCalculation,
   type EventComparison,
   type EventComparisonResult,
   type EventLookback,
@@ -14,7 +25,6 @@ import { comparisonChart } from '../../studio-server-shared/workflow-events-char
 import { comparisonExclusionWarning, comparisonTable } from '../../studio-server-shared/workflow-events-presentation';
 import { eventSeriesColors } from './EventTimeline';
 import { SavedEventQueries } from './SavedEventQueries';
-import type { useSavedWorkflowEventQueries } from './useSavedWorkflowEventQueries';
 import { WorkflowEventChart } from './WorkflowEventChart';
 import { WorkflowEventResultsBar } from './WorkflowEventResultsBar';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
@@ -32,7 +42,7 @@ import {
 } from './workflowEventRanges';
 import type { WorkflowEventAccess } from './useWorkflowEventsController';
 
-type Draft = EventPeriod & Pick<EventComparison, 'series'>;
+type Draft = EventPeriod & Pick<EventComparison, 'series' | 'calculations' | 'includeSources'>;
 type Snapshot = { query: EventComparison; result: EventComparisonResult; scope: string };
 
 function newComparison(): Draft {
@@ -71,7 +81,11 @@ export function useEventComparison(active: boolean, access: WorkflowEventAccess)
     mode: 'compare',
     ...resolveEventPeriod(draft),
     timeBucket: draft.timeBucket,
-    series: draft.series.map(({ queryId, label }) => ({ queryId, label: label?.trim() || undefined })),
+    series: draft.series.map(({ queryId, label, rows }) => ({ queryId, rows, label: label?.trim() || undefined })),
+    ...(draft.calculations?.length && {
+      calculations: draft.calculations.map((c) => ({ ...c, label: c.label.trim() })),
+      includeSources: draft.includeSources || undefined,
+    }),
   });
   const viewQuery = () => eventViewQuery(captureQuery(), timeZone);
   let stale = false;
@@ -95,7 +109,7 @@ export function useEventComparison(active: boolean, access: WorkflowEventAccess)
       const result = await requestEventComparison(query, request.signal);
       request.signal.throwIfAborted();
       if (kind === 'csv') {
-        const table = comparisonTable(result, query.timeBucket);
+        const table = comparisonTable(comparisonValues(result, query), query.timeBucket);
         const csv = csvWriter();
         csv.append([table.headers, ...table.cells]);
         triggerBrowserDownload(csv.finish(), 'workflow-queries.csv');
@@ -141,13 +155,24 @@ export function useEventComparison(active: boolean, access: WorkflowEventAccess)
   };
 }
 
+const operationLabels = {
+  percentage: '% of',
+  divide: '÷ Divide by',
+  subtract: '− Minus',
+  add: '+ Plus',
+  multiply: '× Times',
+};
 export function CombineQueriesPanel({
+  access,
+  canCombine,
   controller,
   saved,
   viewPicker,
   available,
   canSplitByTime,
 }: {
+  access: WorkflowEventAccess;
+  canCombine: boolean;
   controller: ReturnType<typeof useEventComparison>;
   saved: ReturnType<typeof useSavedWorkflowEventQueries>;
   viewPicker: ReactNode;
@@ -155,26 +180,63 @@ export function CombineQueriesPanel({
   canSplitByTime: boolean | null;
 }) {
   const { draft, setDraft, busy, error, snapshot, run } = controller;
-  const { series } = draft;
-  const sources = saved.queries.filter((s) => isComparisonSource(s.definition));
-  const resolved = resolveComparisonSeries(series, saved.queries);
-  const issue = typeof resolved === 'string' ? resolved : '';
-  const options = sources.map(({ id, name }) => ({
-    value: id,
-    label: name,
-    isDisabled: series.some((s) => s.queryId === id),
+  const { series, calculations = [] } = draft;
+  const combined = useSettingsFormResource({
+    enabled: canCombine && !!available,
+    resource: useWorkflowEventResource(savedCombineResource, access),
+    defaultForm: { queries: [] },
+    toForm: (settings) => settings,
+  });
+  const joins = canCombine ? combined.baseline.queries : [];
+  const selected = new Set(series.map(seriesKey));
+  const usedInputs = new Set(calculations.flatMap((c) => [c.left, c.right]));
+  const options = [
+    ...saved.queries
+      .filter((s) => isComparisonSource(s.definition))
+      .map(({ id, name }) => ({ input: { queryId: id, rows: undefined }, label: name, operand: name })),
+    ...joins.flatMap(({ id, name, definition }) =>
+      comparisonRows.map((rows) => {
+        // Keep the row selection visible even when a long query name is truncated.
+        const selection = rowLabel(definition, rows);
+        return { input: { queryId: id, rows }, label: name + ' · ' + selection, operand: selection + ' · ' + name };
+      }),
+    ),
+  ].map((option) => {
+    const value = seriesKey(option.input);
+    return { ...option, value, isDisabled: selected.has(value) };
+  });
+  const resolved = resolveComparisonSeries(draft, saved.queries, joins);
+  const issue =
+    combined.loading && series.some((s) => s.rows)
+      ? 'Loading saved queries…'
+      : typeof resolved === 'string'
+        ? resolved
+        : '';
+  const operands = series.map((s, i) => ({
+    value: String(i),
+    label: s.label?.trim() || options.find((o) => o.value === seriesKey(s))?.operand || 'Query ' + (i + 1),
   }));
   const update = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
   const edit = (index: number, patch: Partial<Draft['series'][number]>) =>
     update({ series: series.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
-  const output = useMemo(
-    () =>
-      snapshot && {
-        chart: comparisonChart(snapshot.result, snapshot.query.timeBucket),
-        table: comparisonTable(snapshot.result, snapshot.query.timeBucket),
-      },
-    [snapshot],
-  );
+  const editCalculation = (index: number, patch: Partial<ComparisonCalculation>) =>
+    update({ calculations: calculations.map((c, i) => (i === index ? { ...c, ...patch } : c)) });
+  const removeSource = (index: number) => {
+    // Never silently redirect a formula to a different query.
+    const shift = (i: number) => (i > index ? i - 1 : i);
+    update({
+      series: series.filter((_, i) => i !== index),
+      calculations: calculations.map((c) => ({ ...c, left: shift(c.left), right: shift(c.right) })),
+    });
+  };
+  const output = useMemo(() => {
+    if (!snapshot) return;
+    const result = comparisonValues(snapshot.result, snapshot.query);
+    return {
+      chart: comparisonChart(result, snapshot.query.timeBucket),
+      table: comparisonTable(result, snapshot.query.timeBucket),
+    };
+  }, [snapshot]);
   const scope = saved.selectedId || 'compare';
   const header = (
     <>
@@ -194,31 +256,37 @@ export function CombineQueriesPanel({
       {header}
       <div className="workflow-query-series">
         <div className="workflow-query-series-labels">
-          <span>Saved summary</span>
+          <span>Saved query</span>
           <span>Display name</span>
         </div>
-        {series.map(({ queryId, label }, i) => (
+        {series.map(({ queryId, rows, label }, i) => (
           <div key={i} className="workflow-events-controls">
-            <i aria-hidden="true" style={{ background: eventSeriesColors[i] }} />
+            <i
+              aria-hidden="true"
+              style={{
+                background: calculations.length && !draft.includeSources ? 'var(--grey-light)' : eventSeriesColors[i],
+              }}
+            />
             <WorkflowEventSelect
-              label={`Saved summary ${i + 1}`}
-              value={queryId}
+              label={`Source query ${i + 1}`}
+              value={seriesKey({ queryId, rows })}
               options={options}
-              placeholder="Choose a summary…"
+              placeholder="Choose a query…"
               searchable
-              onChange={(value) => edit(i, { queryId: value })}
+              onChange={(value) => edit(i, options.find((o) => o.value === value)!.input)}
             />
             <input
               aria-label={`Display name ${i + 1}`}
               maxLength={100}
               value={label ?? ''}
-              placeholder={sources.find((s) => s.id === queryId)?.name ?? 'Use query name'}
+              placeholder={options.find((o) => o.value === seriesKey({ queryId, rows }))?.label ?? 'Use query name'}
               onChange={(e) => edit(i, { label: e.target.value })}
             />
             <Button
               aria-label={`Remove query ${i + 1}`}
-              isDisabled={series.length <= 2}
-              onClick={() => update({ series: series.filter((_, j) => i !== j) })}
+              isDisabled={series.length <= 2 || usedInputs.has(i)}
+              title={usedInputs.has(i) ? 'Used by a calculation' : undefined}
+              onClick={() => removeSource(i)}
             >
               ×
             </Button>
@@ -226,16 +294,90 @@ export function CombineQueriesPanel({
         ))}
         <div className="workflow-query-add">
           <Button
-            isDisabled={series.length >= Math.min(sources.length, maxComparisonSeries)}
+            isDisabled={series.length >= Math.min(options.length, maxComparisonSeries)}
             onClick={() => update({ series: [...series, { queryId: '' }] })}
           >
             + Add query
           </Button>
           <span>
-            {sources.length < 2
-              ? 'Save at least two queries in Summary with both Group by fields set to No grouping.'
-              : `Choose 2–${maxComparisonSeries} saved summaries without grouping. All use the period below.`}
+            Choose 2–{maxComparisonSeries} ungrouped summaries{canCombine && ' or row counts from Combine events'}. All
+            use the period below.
           </span>
+        </div>
+        {combined.error && <p role="alert">{combined.error}</p>}
+        {series.some((s) => s.rows) && (
+          <p className="workflow-query-hint">
+            Counts combined rows after result conditions. For one row per key, use First or Latest and keep missing
+            matches.
+          </p>
+        )}
+        <div className="workflow-query-calculations">
+          {calculations.map((calc, i) => (
+            <div key={i} className="workflow-events-controls">
+              <i
+                aria-hidden="true"
+                style={{ background: eventSeriesColors[i + (draft.includeSources ? series.length : 0)] }}
+              />
+              <input
+                aria-label={`Calculation name ${i + 1}`}
+                placeholder="Calculation name"
+                maxLength={96}
+                value={calc.label}
+                onChange={(e) => editCalculation(i, { label: e.target.value })}
+              />
+              <WorkflowEventSelect
+                label={`Left input ${i + 1}`}
+                options={operands}
+                menuMinWidth={300}
+                value={String(calc.left)}
+                onChange={(value) => editCalculation(i, { left: Number(value) })}
+              />
+              <WorkflowEventSelect
+                label={`Operation ${i + 1}`}
+                options={calculationOperators.map((value) => ({ value, label: operationLabels[value] }))}
+                value={calc.operator}
+                onChange={(value) => editCalculation(i, { operator: value as ComparisonCalculation['operator'] })}
+              />
+              <WorkflowEventSelect
+                label={`Right input ${i + 1}`}
+                options={operands}
+                menuMinWidth={300}
+                value={String(calc.right)}
+                onChange={(value) => editCalculation(i, { right: Number(value) })}
+              />
+              <Button
+                aria-label={`Remove calculation ${i + 1}`}
+                onClick={() => update({ calculations: calculations.filter((_, j) => j !== i) })}
+              >
+                ×
+              </Button>
+            </div>
+          ))}
+          <div className="workflow-query-add">
+            <Button
+              isDisabled={calculations.length >= maxComparisonSeries}
+              onClick={() =>
+                update({ calculations: [...calculations, { label: '', operator: 'percentage', left: 0, right: 1 }] })
+              }
+            >
+              + Add calculation
+            </Button>
+            {calculations.length > 0 && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!draft.includeSources}
+                  onChange={(e) => update({ includeSources: e.target.checked })}
+                />{' '}
+                Show source queries
+              </label>
+            )}
+            <span>
+              {calculations.length
+                ? 'Calculated per period. Division by zero leaves a gap.'
+                : 'Calculate a percentage, ratio, difference, sum or product.'}
+            </span>
+          </div>
         </div>
       </div>
       <WorkflowEventResultsBar

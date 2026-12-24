@@ -56,6 +56,7 @@ import {
 import {
   readSavedWorkflowEventQueries,
   writeSavedWorkflowEventQueries,
+  checkComparisonReferences,
   savedWorkflowEventQueriesRepository,
 } from '../workflow-events/saved-queries.js';
 import {
@@ -173,6 +174,9 @@ export function createCombineSettingsRouter() {
         if (!revision) throw createHttpError(428, 'Reload saved queries before saving.');
         const value = parseSavedCombine(draft);
         const dependencies = await savedVariableDependencies(value.queries.map(({ definition }) => definition));
+        const saved = await savedWorkflowEventQueriesRepository.readDependency();
+        checkComparisonReferences(saved.value, value.queries);
+        dependencies.push(saved.dependency);
         return (await repo.update(() => value, revision, dependencies)).value;
       },
       maxBytes: 256 * 1024,
