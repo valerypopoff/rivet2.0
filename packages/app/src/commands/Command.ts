@@ -7,9 +7,10 @@ import {
   type ProjectId,
 } from '@valerypopoff/rivet2-core';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { connectionsState, graphMetadataState, nodesState, isReadOnlyGraphState } from '../state/graph';
+import { connectionsState, graphMetadataState, nodesState, isGraphContentReadOnlyState } from '../state/graph';
 import { useStableCallback } from '../hooks/useStableCallback';
 import { projectState, referencedProjectsState } from '../state/savedGraphs';
+import { isRecordingProjectState } from '../state/execution.js';
 import { editingNodeState } from '../state/graphBuilder';
 import { projectScopedAtom } from '../state/projectScopedAtom.js';
 import {
@@ -91,26 +92,32 @@ export function readGraphCommandState(store: ReturnType<typeof useStore>): Graph
     graphId,
     editingNodeId,
     referencedProjects,
-    readOnly: store.get(isReadOnlyGraphState) || isDetachedInspectionProject(project.metadata.id),
+    readOnly: store.get(isGraphContentReadOnlyState) || isDetachedInspectionProject(project.metadata.id),
   };
 }
 
-function useGraphCommandState() {
-  const store = useStore();
-  return () => readGraphCommandState(store);
+export function warnRecordingReadOnly() {
+  toast.warn('This recording is read-only. You can still move nodes.', { toastId: 'recording-read-only-edit' });
+}
+
+function writableCommandState(store: ReturnType<typeof useStore>) {
+  const state = readGraphCommandState(store);
+  if (!state.readOnly) return state;
+  if (store.get(isRecordingProjectState)) warnRecordingReadOnly();
+  return undefined;
 }
 
 export function useCommand<T, U>(command: Command<T, U>) {
   const setCommandHistoryStacks = useSetAtom(commandHistoryStackStatePerGraph);
   const setRedoStacks = useSetAtom(redoStackStatePerGraph);
 
-  const readCurrentState = useGraphCommandState();
+  const store = useStore();
 
   return useStableCallback((data: T) => {
     // Multiple editor changes can occur before a React render. Each command
     // must build on the previous committed graph, never the render snapshot.
-    const currentState = readCurrentState();
-    if (currentState.readOnly) return undefined;
+    const currentState = writableCommandState(store);
+    if (!currentState) return undefined;
     const graphId = currentState.graphId;
     let appliedData: U;
     try {
@@ -188,9 +195,9 @@ function useGraphHistoryStep(direction: 'undo' | 'redo') {
   const destination = direction === 'undo' ? redoStackStatePerGraph : commandHistoryStackStatePerGraph;
 
   return () => {
-    const current = readGraphCommandState(store);
+    const current = writableCommandState(store);
+    if (!current?.graphId) return;
     const { graphId } = current;
-    if (current.readOnly || !graphId) return;
     store.set(source, (stacks) => {
       const stack = stacks[graphId] ?? [];
       const entry = stack.at(-1);

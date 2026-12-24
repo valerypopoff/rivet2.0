@@ -106,24 +106,24 @@ test('hosted identity-changing Save As preserves its source and only opens a con
       const sourcePath = store.get(loadedProjectState).path;
       const sourceTabPath = store.get(projectsState).openedProjects[sourceId]?.fsPath;
       const cleanBefore = store.get(savedProjectContentDigestsState)[sourceId];
-      if (scenario === 'running') store.set(graphRunningState, true);
       let saving!: Promise<boolean>;
       try {
         await act(async () => {
+          if (scenario === 'running') store.set(graphRunningState, true);
           saving = fixture.saveProjectAs();
           await Promise.resolve();
         });
-        if (scenario === 'switched') {
-          const other = createBlankProjectWithDefaultGraph();
-          store.set(projectState, other);
-          store.set(projectsState, (state) => addOpenedProject(state, other));
-        }
-        if (scenario === 'closed-reopened') {
-          const original = store.get(projectsState);
-          store.set(projectsState, { openedProjects: {}, openedProjectsSortedIds: [] });
-          store.set(projectsState, original);
-        }
         await act(async () => {
+          if (scenario === 'switched') {
+            const other = createBlankProjectWithDefaultGraph();
+            store.set(projectState, other);
+            store.set(projectsState, (state) => addOpenedProject(state, other));
+          }
+          if (scenario === 'closed-reopened') {
+            const original = store.get(projectsState);
+            store.set(projectsState, { openedProjects: {}, openedProjectsSortedIds: [] });
+            store.set(projectsState, original);
+          }
           release();
           assert.equal(await saving, true);
         });

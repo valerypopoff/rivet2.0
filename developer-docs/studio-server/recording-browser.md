@@ -284,6 +284,18 @@ When a run is opened, the hosted editor:
 
 ### Loaded-recording presentation
 
+The editor locks workflow edits as soon as it recognizes a `recording://` tab,
+including while playback data loads. On an ordinary project the lock applies
+only while that tab owns a loaded recording. If a recording loads over the
+node library or web app editor, show the graph and restore the previous
+workspace selection on unload. Other projects remain editable.
+
+Users can search, copy nodes, inspect settings and outputs, replay the run
+and drag nodes for a clearer view. Node settings stay read-only without a
+banner. Warn on attempted edits, including wire connections. Block Cut
+before it changes the clipboard and Delete before it opens a confirmation
+or clears selection. Node moves leave Undo and Redo untouched.
+
 The editor action bar becomes a compact recording panel while the active tab owns
 a loaded recording. Its controls retain Play/Abort, Pause/Resume and the existing
 More menu. Standalone `recording://` tabs opened from Run recordings do not expose
@@ -346,16 +358,17 @@ never rebind playback from stale save results.
 An ordinary in-place save does not reselect the recording or reset a pending
 playback reservation; only an actual, accepted path change moves ownership.
 
-Regression coverage uses the public workspace-save hook for read-only warning
-severity, persistence failures and Save As ownership (including pathless desktop
-tabs). The headless `recording-playback-history` observer moves replay nodes and
-closes active/inactive snapshots, checks warning toasts and verifies actual Run
-Activity rows through repeated playback. `project-tab-shortcuts` separately
-checks that ordinary editable tabs still require unsaved-close confirmation.
-Save As is tested through the save hook, not the hosted menu that hides it.
-The recording-browser regression also verifies that standalone tabs have no
-Unload action, closing them restores the neighboring ordinary project, and a
-recording loaded from a file onto that ordinary project can still be unloaded.
+Test save warnings, persistence failures and Save As ownership through
+the public workspace-save hook, including pathless desktop tabs. The hosted
+menu hides Save As. Cover clipboard contents, history and attempts to apply
+a previously prepared Graph Builder draft in the editor tests.
+
+The headless `recording-playback-history` test covers selection after Delete,
+read-only settings, Run Activity and repeated playback. After moving nodes,
+close both active and inactive replay tabs without a save prompt.
+`project-tab-shortcuts` verifies that editable tabs still prompt on close.
+The recording browser tests cover the transition from a detached replay
+without an Unload action to an ordinary project with an unloadable recording.
 
 The canvas border follows the **original recording**: succeeded is green, failed
 is red, suspicious/control-flow-excluded is yellow. Replaying or aborting playback

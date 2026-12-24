@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { authenticateIfNeeded, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
 test.describe('Graph-list filter', () => {
@@ -11,6 +11,7 @@ test.describe('Graph-list filter', () => {
     const alphaGraphId = `graph-list-filter-${suffix}-alpha`;
     const betaGraphId = `graph-list-filter-${suffix}-beta`;
 
+    await mockHostedEditorBootstrap(page);
     await seedHostedEditorProject(page, {
       extraGraphs: [
         { id: alphaGraphId, name: 'Alpha workflow' },

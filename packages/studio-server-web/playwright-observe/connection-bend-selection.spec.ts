@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { authenticateIfNeeded, mockHostedEditorBootstrap, waitForDashboardReady } from './helpers/hostedEditorObserve';
+import { readCommittedWorkspaceCheckpoint } from './helpers/workspaceRecovery';
 import type { WorkflowProjectItem } from '../dashboard/types';
 
 const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -263,7 +264,11 @@ test('marquee and group dragging include bends with nodes and share Undo/Redo', 
   await expect.poll(() => positions(nodes, bends)).toEqual(bendOnly);
   await page.keyboard.press(`${modifier}+s`);
   await expect.poll(() => saves).toBeGreaterThan(0);
-  expect(contents).toContain('__rivet_bend:');
+  expect(contents).toContain(`__rivet_bend:${bendOnly.bends[0]!.x},${bendOnly.bends[0]!.y}`);
+  // Reload restores the open tab from its checkpoint, which can trail the save request.
+  await expect
+    .poll(async () => JSON.parse((await readCommittedWorkspaceCheckpoint(page)) ?? '{}').groups?.graph?.graphState)
+    .toMatchObject({ connections: bendOnly.bends.map((bendPoint) => ({ bendPoint })) });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitForDashboardReady(page);
   await expect(page.locator('.project-row', { hasText: name })).toBeEnabled({ timeout: 90_000 });

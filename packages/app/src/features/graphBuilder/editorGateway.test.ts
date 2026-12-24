@@ -22,7 +22,7 @@ import { selectedNodesState } from '../../state/graphBuilder.js';
 import { frozenNodeOutputsState, runningGraphsState, graphRunningState } from '../../state/dataFlow.js';
 import { projectNodeRegistryState } from '../../state/plugins.js';
 import { recoverableNodeConnectionsStatePerGraph } from '../../state/recoverableNodeConnections.js';
-import { projectState } from '../../state/savedGraphs.js';
+import { loadedProjectState, projectState } from '../../state/savedGraphs.js';
 import { NodeLibraryRestorationError } from '../../domain/nodeLibrary/nodeLibraryHistory.js';
 import { fullscreenOutputNodeState } from '../../state/fullscreenOutput.js';
 import {
@@ -586,7 +586,7 @@ test('one prepared commit atomically publishes, undoes and redoes multiple graph
   assert.equal(store.get(projectState).graphs[unrelatedGraphId]?.metadata?.name, 'Unrelated user edit');
 });
 
-test('multi-graph commit conflicts after a sibling edit and stays ineligible during a run', () => {
+test('multi-graph commit rejects changes to a sibling or a running sibling', () => {
   const conflictStore = createReadyStore();
   const conflictContext = captureGraphBuilderEditorContext(conflictStore);
   const conflictDraft = structuredClone(conflictContext.snapshot.authoringProject);
@@ -625,15 +625,18 @@ test('multi-graph commit conflicts after a sibling edit and stays ineligible dur
   siblingStore.set(runningGraphsState, [siblingGraphId]);
   assert.equal(siblingStore.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'ineligible');
   assert.deepEqual(siblingStore.get(projectState).graphs[siblingGraphId]!.nodes, []);
-  const runningStore = createReadyStore();
-  const runningPrepared = prepareChangedCommit(runningStore);
-  runningStore.set(graphRunningState, true);
-  const ineligible = runningStore.set(tryCommitGraphBuilderDraftState, {
-    prepared: runningPrepared,
-  });
-  assert.equal(ineligible.status, 'ineligible');
-  assert.equal(runningStore.get(graphState).metadata?.name, 'Before');
-  assert.equal(runningStore.get(commandHistoryStackStatePerGraph)[graphId], undefined);
+});
+
+test('Apply rechecks whether a run or recording has locked the graph since preparation', () => {
+  for (const lock of ['run', 'recording']) {
+    const store = createReadyStore();
+    const prepared = prepareChangedCommit(store);
+    if (lock === 'run') store.set(graphRunningState, true);
+    else store.set(loadedProjectState, { loaded: true, path: 'recording://test/replay.rivet-project' });
+    assert.equal(store.set(tryCommitGraphBuilderDraftState, { prepared }).status, 'ineligible', lock);
+    assert.equal(store.get(graphState).metadata?.name, 'Before', lock);
+    assert.equal(store.get(commandHistoryStackStatePerGraph)[graphId], undefined, lock);
+  }
 });
 
 test('commit rejects a sibling graph snapshot mutated after preparation', () => {

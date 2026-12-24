@@ -51,6 +51,7 @@ import {
 import { createBlankProjectWithDefaultGraph } from '../utils/blankProject.js';
 import { addOpenedProject } from '../utils/openedProjects.js';
 import { useLoadProject } from './useLoadProject.js';
+import { useProjectWorkspaceTarget } from './useProjectWorkspaceTarget.js';
 import { useLoadRecording } from './useLoadRecording.js';
 import {
   activateLoadedRecordingState,
@@ -161,6 +162,7 @@ test('a file-picker result after a newer tab selection cannot import or open its
 async function mount(
   load: PathBasedIOProvider['loadProjectDataNoPrompt'],
   projectActivation?: ProjectActivationPolicy,
+  children?: React.ReactNode,
 ) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://rivet.test/' });
   const keys = ['React', 'document', 'localStorage', 'navigator', 'window', 'IS_REACT_ACT_ENVIRONMENT'] as const;
@@ -269,6 +271,7 @@ async function mount(
           <HostCallbacksProvider callbacks={{ onOpenError: (event) => errors.push(event.error) }}>
             <ExecutorSessionProvider>
               <Harness />
+              {children}
               {recoverStaticData && <StaticDataRecovery />}
             </ExecutorSessionProvider>
           </HostCallbacksProvider>
@@ -285,6 +288,9 @@ async function mount(
     storage,
     errors,
     activate,
+    get openNodeLibrary() {
+      return transitions.switchToNodeLibrary;
+    },
     get recordingActions() {
       return recordingActions;
     },
@@ -423,19 +429,27 @@ test('recording picker preserves its owning tab across a switch and a verified p
   }
 });
 
-test('recording picker uses the current tab path while the global loaded path is stale', async () => {
-  const fixture = await mount(async () => assert.fail('Unexpected disk load'));
+test('recording picker uses the owning tab path and temporarily replaces its open library', async () => {
+  function Workspace() {
+    return <output>{useProjectWorkspaceTarget()?.type}</output>;
+  }
+  const fixture = await mount(async () => assert.fail('Unexpected disk load'), undefined, <Workspace />);
+  const target = () => document.querySelector('output')?.textContent;
   const picks = holdRecordingPicker(fixture.io);
   try {
-    fixture.store.set(loadedProjectState, { loaded: true, path: 'stale.rivet-project' });
+    act(() => fixture.store.set(loadedProjectState, { loaded: true, path: 'stale.rivet-project' }));
     const loading = fixture.recordingActions.loadRecording();
+    await act(async () => fixture.openNodeLibrary());
+    assert.equal(target(), 'nodeLibrary');
     await act(async () => {
       picks[0]!.complete({ recorder: new ExecutionRecorder(), path: 'picked.rivet-recording' });
       await loading;
     });
     assert.equal(fixture.store.get(loadedRecordingState)?.projectPath, 'a.rivet-project');
-    fixture.otherRecordingActions.unloadRecording();
+    assert.equal(target(), 'graph');
+    await act(async () => fixture.otherRecordingActions.unloadRecording());
     assert.equal(fixture.store.get(loadedRecordingState), null);
+    assert.equal(target(), 'nodeLibrary');
   } finally {
     picks.forEach((pick) => pick.cancel());
     await fixture.cleanup();
@@ -535,11 +549,11 @@ for (const owner of ['current', 'replaced', 'superseded'] as const) {
   });
 }
 
-test('recording picker cancellation leaves a newer request alive and supports standalone sessions', async () => {
+test('standalone recording survives cancellation of an older picker and clears on project replacement', async () => {
   const fixture = await mount(async () => assert.fail('Unexpected disk load'));
   const picks = holdRecordingPicker(fixture.io);
   try {
-    fixture.store.set(projectsState, { openedProjects: {}, openedProjectsSortedIds: [] });
+    act(() => fixture.store.set(projectsState, { openedProjects: {}, openedProjectsSortedIds: [] }));
     const older = fixture.recordingActions.loadRecording();
     const newer = fixture.otherRecordingActions.loadRecording();
     picks[0]!.cancel();
@@ -551,6 +565,16 @@ test('recording picker cancellation leaves a newer request alive and supports st
     });
     assert.equal(fixture.store.get(loadedRecordingState)?.recorder, recorder);
     assert.equal(fixture.store.get(loadedRecordingState)?.projectPath, 'a.rivet-project');
+    assert.equal(fixture.store.get(isRecordingProjectState), true);
+
+    const replacement = createBlankProjectWithDefaultGraph();
+    replacement.metadata.id = fixture.a.metadata.id;
+    await act(async () =>
+      assert.equal(await fixture.open.replaceCurrent({ project: replacement, path: 'a.rivet-project' }), true),
+    );
+    assert.equal(fixture.store.get(loadedRecordingState), null);
+    assert.equal(fixture.store.get(isRecordingProjectState), false);
+    assert.equal(fixture.store.get(recordingTabIndicatorsState)[fixture.a.metadata.id], undefined);
   } finally {
     picks.forEach((pick) => pick.cancel());
     await fixture.cleanup();
@@ -700,29 +724,6 @@ test('tab switching and a verified move preserve an already loaded recording', a
   }
 });
 
-test('explicit standalone project replacement clears its previously loaded recording', async () => {
-  const fixture = await mount(async () => assert.fail('Replacement must not read disk'));
-  try {
-    fixture.store.set(projectsState, { openedProjects: {}, openedProjectsSortedIds: [] });
-    fixture.store.set(activateLoadedRecordingState, {
-      recorder: new ExecutionRecorder(),
-      path: 'standalone.rivet-recording',
-      projectId: fixture.a.metadata.id,
-      projectPath: 'a.rivet-project',
-    });
-    const replacement = createBlankProjectWithDefaultGraph();
-    replacement.metadata.id = fixture.a.metadata.id;
-    await act(async () =>
-      assert.equal(await fixture.open.replaceCurrent({ project: replacement, path: 'a.rivet-project' }), true),
-    );
-    assert.equal(fixture.store.get(loadedRecordingState), null);
-    assert.equal(fixture.store.get(isRecordingProjectState), false);
-    assert.equal(fixture.store.get(recordingTabIndicatorsState)[fixture.a.metadata.id], undefined);
-  } finally {
-    await fixture.cleanup();
-  }
-});
-
 test('tab close retains context while explicit project deletion clears only its durable local context', async () => {
   const fixture = await mount(async () => {
     throw new Error('Snapshots should avoid disk reads');
@@ -830,11 +831,15 @@ test('host activation policy supplies cached evaluations without replacing live 
     },
   );
   try {
-    fixture.store.set(savedProjectContentDigestsState, (digests) => markProjectClean(digests, { project: fixture.b }));
     const snapshot = structuredClone(fixture.b);
     snapshot.metadata.description = 'Unsaved inactive content';
-    fixture.store.set(openedProjectSnapshotsState, { [fixture.b.metadata.id]: { project: snapshot, data: undefined } });
     await act(async () => {
+      fixture.store.set(savedProjectContentDigestsState, (digests) =>
+        markProjectClean(digests, { project: fixture.b }),
+      );
+      fixture.store.set(openedProjectSnapshotsState, {
+        [fixture.b.metadata.id]: { project: snapshot, data: undefined },
+      });
       assert.equal(
         await fixture.activate(fixture.store.get(projectsState).openedProjects[fixture.b.metadata.id]!),
         true,
@@ -990,17 +995,19 @@ test('bundle tab activation uses its remembered manifest when loading a missing 
     return { project: fixture.b, evaluation };
   });
   try {
-    fixture.store.set(projectsState, (previous) => ({
-      ...previous,
-      openedProjects: {
-        ...previous.openedProjects,
-        [fixture.b.metadata.id]: {
-          ...previous.openedProjects[fixture.b.metadata.id]!,
-          bundleManifestPath: 'rivet-bundle.json',
+    await act(async () => {
+      fixture.store.set(projectsState, (previous) => ({
+        ...previous,
+        openedProjects: {
+          ...previous.openedProjects,
+          [fixture.b.metadata.id]: {
+            ...previous.openedProjects[fixture.b.metadata.id]!,
+            bundleManifestPath: 'rivet-bundle.json',
+          },
         },
-      },
-    }));
-    await act(async () => assert.equal(await fixture.activate(fixture.info(fixture.b.metadata.id)), true));
+      }));
+      assert.equal(await fixture.activate(fixture.info(fixture.b.metadata.id)), true);
+    });
     assert.equal(reads, 1);
     assert.equal(fixture.info(fixture.b.metadata.id).bundleManifestPath, 'rivet-bundle.json');
   } finally {
@@ -1059,21 +1066,23 @@ for (const membership of ['desktop', 'hosted'] as const)
       const node = TextNodeImpl.create();
       node.id = 'shared-node' as NodeId;
       fixture.b.graphs[fixture.b.metadata.mainGraphId!]!.nodes.push(node);
-      await act(async () => fixture.baseline.markProjectClean(fixture.b.metadata.id, { project: fixture.b }));
-      fixture.store.set(projectsState, (state) => ({
-        ...state,
-        openedProjects: Object.fromEntries(
-          Object.entries(state.openedProjects).map(([id, info]) => [
-            id,
-            {
-              ...info,
-              ...(membership === 'desktop'
-                ? { bundleManifestPath: 'rivet-bundle.json' }
-                : { hostedBundleKey: 'server:bundle' }),
-            },
-          ]),
-        ),
-      }));
+      await act(async () => {
+        await fixture.baseline.markProjectClean(fixture.b.metadata.id, { project: fixture.b });
+        fixture.store.set(projectsState, (state) => ({
+          ...state,
+          openedProjects: Object.fromEntries(
+            Object.entries(state.openedProjects).map(([id, info]) => [
+              id,
+              {
+                ...info,
+                ...(membership === 'desktop'
+                  ? { bundleManifestPath: 'rivet-bundle.json' }
+                  : { hostedBundleKey: 'server:bundle' }),
+              },
+            ]),
+          ),
+        }));
+      });
       const graph = fixture.b.graphs[fixture.b.metadata.mainGraphId!]!;
       const execution: GraphExecutionMetadata = {
         projectId: fixture.b.metadata.id,

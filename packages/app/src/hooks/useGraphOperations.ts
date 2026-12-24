@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
-import { graphState, isReadOnlyGraphState } from '../state/graph.js';
+import { graphState, isGraphContentReadOnlyState } from '../state/graph.js';
 import { projectMetadataState, savedGraphsState, projectState, replaceProjectGraphs } from '../state/savedGraphs.js';
 import { useDeleteGraphs } from './useDeleteGraph.js';
 import { useLoadGraph } from './useLoadGraph.js';
@@ -88,7 +88,7 @@ export function useGraphOperations() {
   });
 
   const pasteGraphs = useStableCallback((destinationFolderPath?: string) => {
-    if (clipboard?.type !== 'graphs' || store.get(isReadOnlyGraphState)) return;
+    if (clipboard?.type !== 'graphs' || store.get(isGraphContentReadOnlyState)) return;
     try {
       const project = store.get(projectState);
       const prepared = prepareGraphPaste({

@@ -190,6 +190,13 @@ Current performance-oriented hook boundaries now carry explicit contracts:
 
 ### Canvas edit history and wire-preview model
 
+Check `isGraphContentReadOnlyState` at the point of writing. A recording
+can load after a dialog opens or a Graph Builder draft is prepared.
+`useDraggingNode` is the one exception. During playback inspection it updates
+node positions directly, leaving wire bends and both history stacks untouched.
+Alt-drag cannot duplicate a node. See [Recording playback](studio-server/recording-browser.md)
+for tab ownership and the distinction between detached and local recordings.
+
 Library source actions use `domain/nodeLibrary/nodeLibraryOperations.ts` and the
 single guarded writer `state/nodeLibrary.ts`; the view owns selection, keyboard
 behavior and notification presentation. These operations do not enter graph
@@ -574,7 +581,8 @@ Important pieces:
 - `graphMetadataState`
 - `historicalGraphState`
 - `historicalChangedNodesState`
-- `isReadOnlyGraphState`
+- `isReadOnlyGraphState` locks historical views, including movement
+- `isGraphContentReadOnlyState` combines that lock with the active tab’s `isRecordingProjectState`
 - lookup/selectors such as `nodesByIdState`, `nodeByIdState`, `nodeInstanceByIdState`, and IO-definition selectors
 
 Important nuance:
