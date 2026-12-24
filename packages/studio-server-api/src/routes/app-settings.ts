@@ -215,7 +215,7 @@ registerSettingsResource({
       COMBINE_QUALIFIED ? getSavedCombineRepository().readDependency() : undefined,
     ]);
     for (const { name, definition } of events.value.queries)
-      checkVariableEdit(library, definition.query, `Query “${name}”`);
+      if ('query' in definition) checkVariableEdit(library, definition.query, `Query “${name}”`);
     for (const { name, query } of analytics.value.reports) checkVariableEdit(library, query, `Report “${name}”`);
     const dependencies = [events.dependency, analytics.dependency];
     if (combine) {

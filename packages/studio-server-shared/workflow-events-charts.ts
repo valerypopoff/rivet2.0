@@ -1,6 +1,7 @@
 import { combineColumns, noMatch, type CombineQuery, type CombineResult } from './workflow-events-combine.js';
 import type {
   EventLookback,
+  EventComparisonResult,
   EventTimeBucket,
   WorkflowEventField,
   WorkflowEventQuery,
@@ -36,6 +37,7 @@ export type EventChart = {
   points: ChartPoint[];
   dates?: boolean;
   distribution?: boolean;
+  orderedSeries?: boolean;
   contributorLabel?: string;
   note?: string;
 };
@@ -83,6 +85,23 @@ export function defaultEventChartGroup(query: WorkflowEventQuery): WorkflowEvent
 export function eventChartQuery(query: WorkflowEventQuery, group?: WorkflowEventField): WorkflowEventQuery {
   const { from, to, filter, eventName, timeBucket } = query;
   return { mode: 'summary', metric: 'count', from, to, filter, eventName, timeBucket, groupBy: group ? [group] : [] };
+}
+
+export function comparisonChart(result: EventComparisonResult, bucket?: EventTimeBucket): EventChart {
+  return {
+    metric: 'Combined queries',
+    dimension: bucket ? '' : 'Query',
+    bucket,
+    orderedSeries: true,
+    points: result.rows.flatMap(({ bucketStart, counts }) =>
+      counts.map((count, i) => ({
+        key: String(i),
+        label: result.labels[i]!,
+        period: bucketStart,
+        value: Number(count),
+      })),
+    ),
+  };
 }
 
 export function summaryChart(query: WorkflowEventQuery, result: WorkflowEventQueryResult): EventChart {
@@ -234,7 +253,7 @@ function bucketIndex(period: number, label: string, unit: EventTimeBucket['unit'
   return unit === 'week' ? Math.floor(day / 7) : day;
 }
 
-export function chartTimeline(points: ChartPoint[], bucket: EventTimeBucket) {
+export function chartTimeline(points: ChartPoint[], bucket: EventTimeBucket, orderedSeries = false) {
   const axis = timeBucketColumn(bucket)!;
   const series = new Map<string, { value: string; label: string; peak: number }>();
   const periods = new Map<number, Map<string, ChartPoint>>();
@@ -260,7 +279,9 @@ export function chartTimeline(points: ChartPoint[], bucket: EventTimeBucket) {
   }
   return {
     axis: axis.label,
-    series: [...series.values()].sort((a, b) => b.peak - a.peak),
+    series: orderedSeries
+      ? [...series.values()].map((s, colorIndex) => ({ ...s, colorIndex }))
+      : [...series.values()].sort((a, b) => b.peak - a.peak),
     rows,
     compressed: rows.length > periods.size,
   };

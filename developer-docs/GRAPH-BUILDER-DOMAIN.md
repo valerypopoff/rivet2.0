@@ -314,11 +314,19 @@ create arbitrary files or delete a persisted graph.
 The initial prompt includes **Model** and **Reasoning** selectors.
 The searchable model list groups the AI Assist catalog by provider, including
 models refreshed in **Settings → LLM** and the configured custom model.
-Credentials stay in Settings. Opening the dialog uses the saved drafting model
-and the provider's default reasoning. Changing models resets reasoning.
-**Start over** keeps the current choices editable. Closing clears the override.
+Credentials stay in Settings. The first session starts with the drafting
+model from Settings and the provider's default reasoning. Changing models
+resets reasoning. **Start over** keeps the current choices editable.
 
-The picker and editor gateway read the same in-memory selection from
+Once **Generate** passes the startup checks, Rivet stores the model and
+reasoning level together under `graphBuilderModel` in the editor's
+[`ai` preferences](../packages/app/src/state/ai.ts). Closing discards
+unsubmitted choices. Reopening or reloading restores the last submitted
+pair even if the provider request failed. The picker keeps the last used
+model available if a catalog refresh omits it. Unsupported reasoning levels
+fall back to **Default**. The custom provider uses its current Settings.
+
+The picker and editor gateway read the same resolved selection from
 [`graphBuilderAi.ts`](../packages/app/src/state/graphBuilderAi.ts).
 Generation captures the configuration once, including it in the identity
 checked through clarification, repair, refinement and Apply. It never changes
@@ -1198,7 +1206,14 @@ A pending follow-up disables
   project. Choose **Last AI edit** to compare with the previous preview,
   including reverted changes and discarded helpers. The settings paths in
   the change picker help locate edits. Choose an item or a highlighted node
-  or wire to open the full read-only Monaco comparison. `VirtualGraphWorkspace.getReviewGraph` checks
+  or wire to open the full read-only Monaco comparison. The shared
+  [diff editor](../packages/app/src/components/ProjectComparisonDiffEditor.tsx)
+  replaces both text models together when the comparison changes. Calling
+  `setValue` individually clears decorations Monaco uses to position
+  highlights and scrollbar markers. The editor colors removed text red and
+  added text green using Monaco's character ranges, falling back to line
+  ranges for whole-line changes.
+  `VirtualGraphWorkspace.getReviewGraph` checks
   the revision and changed graph ID, masks secret fields on detached copies
   and uses [graphReview.ts](../packages/app/src/features/graphBuilder/graphReview.ts)
   to project the diagram and before/after text. The bounded

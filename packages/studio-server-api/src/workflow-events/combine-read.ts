@@ -1,4 +1,5 @@
-import type { PoolClient, QueryResultRow } from 'pg';
+import type { PoolClient } from 'pg';
+import { beginEventRead } from './read-snapshot.js';
 import type {
   CombineField,
   CombineQuery,
@@ -180,22 +181,7 @@ export async function readCombine(
   deadline: number,
   check: () => void,
 ): Promise<CombineResult> {
-  const remaining = () => {
-    check();
-    const ms = Math.floor(deadline - performance.now());
-    if (ms <= 0) throw new EventQueryError('Combine query timed out. Narrow the time range.');
-    return ms;
-  };
-  const query = async <T extends QueryResultRow>(text: string, values: unknown[] = []) => {
-    await client.query("SELECT set_config('statement_timeout',$1,true)", [String(remaining())]);
-    remaining();
-    const result = await client.query<T>(text, values);
-    remaining();
-    return result.rows;
-  };
-  remaining();
-  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  // The read owner destroys the connection (and rolls back) on every error.
+  const query = await beginEventRead(client, deadline, check);
   await query('SET LOCAL max_parallel_workers_per_gather=0');
   const ids: string[][] = [];
   let available: number = combineLimits.candidates;

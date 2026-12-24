@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
-import type { EventLookback, SavedWorkflowEventQuery } from '../../studio-server-shared/workflow-events-types';
+import {
+  maxComparisonSeries,
+  type EventLookback,
+  type SavedEventDefinition,
+  type SavedQueryEntry,
+} from '../../studio-server-shared/workflow-events-types';
 import { savedWorkflowEventQueriesResource, type AppSettingsResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
 import type { WorkflowEventAccess } from './useWorkflowEventsController';
@@ -14,11 +19,18 @@ type QueryController<D> = {
   restoreQuery(definition: D, last?: EventLookback): void;
 };
 
-export function useSavedWorkflowEventQueries(
-  open: boolean,
-  controller: QueryController<SavedWorkflowEventQuery['definition']>,
-) {
-  return useSavedEventDefinitions(open, controller, savedWorkflowEventQueriesResource, restoreWorkflowEventQuery);
+export function useSavedWorkflowEventQueries(open: boolean, controller: QueryController<SavedEventDefinition>) {
+  return useSavedEventDefinitions(open, controller, savedWorkflowEventQueriesResource, (definition) => {
+    if (!('series' in definition)) return restoreWorkflowEventQuery(definition);
+    if (
+      definition.mode !== 'compare' ||
+      !Array.isArray(definition.series) ||
+      definition.series.length < 2 ||
+      definition.series.length > maxComparisonSeries ||
+      definition.series.some((s) => !s.queryId || (s.label !== undefined && typeof s.label !== 'string'))
+    )
+      throw new Error('Invalid saved query comparison.');
+  });
 }
 
 export function useWorkflowEventResource<T>(resource: AppSettingsResource<T, T>, access: WorkflowEventAccess) {
@@ -34,17 +46,16 @@ export function useWorkflowEventResource<T>(resource: AppSettingsResource<T, T>,
   }, [resource, access]);
 }
 
-type Entry<D> = { id: string; name: string; last?: EventLookback; definition: D };
 export function useSavedEventDefinitions<D>(
   open: boolean,
   controller: QueryController<D>,
-  resource: AppSettingsResource<{ queries: Entry<D>[] }, { queries: Entry<D>[] }>,
+  resource: AppSettingsResource<{ queries: SavedQueryEntry<D>[] }, { queries: SavedQueryEntry<D>[] }>,
   validate: (value: D) => unknown,
 ) {
   const guardedResource = useWorkflowEventResource(resource, controller.access);
   const collection = useSettingsFormResource({
     enabled: open,
-    defaultForm: empty as Entry<D>[],
+    defaultForm: empty as SavedQueryEntry<D>[],
     resource: guardedResource,
     toForm: (settings) => {
       if (!Array.isArray(settings.queries) || settings.queries.length > 50)
@@ -56,7 +67,7 @@ export function useSavedEventDefinitions<D>(
       return settings.queries;
     },
   });
-  const [selected, setSelected] = useState<Entry<D>>();
+  const [selected, setSelected] = useState<SavedQueryEntry<D>>();
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const pending = useRef(false);
@@ -122,6 +133,7 @@ export function useSavedEventDefinitions<D>(
     save: () => save(),
     remove: () => save(true),
     disabled: !collection.loaded || collection.loading || collection.saving,
+    saving: collection.saving,
     conflict,
     error: error || conflict || collection.error,
     saved: collection.saved,

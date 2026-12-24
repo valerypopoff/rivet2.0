@@ -27,7 +27,7 @@ import { useEnvironmentProvider } from '../providers/ProvidersContext.js';
 import { frozenNodeOutputsState } from '../state/dataFlow.js';
 import { evaluationLibraryLoadState, evaluationLibraryState } from '../state/evaluations.js';
 import { selectedNodesState } from '../state/graphBuilder.js';
-import { activeGraphBuilderSessionOwnerState } from '../state/graphBuilderAi.js';
+import { activeGraphBuilderSessionOwnerState, rememberGraphBuilderModelState } from '../state/graphBuilderAi.js';
 import { settingsState } from '../state/settings.js';
 import { fillMissingSettingsFromEnvironmentVariables } from '../utils/tauri.js';
 
@@ -152,6 +152,7 @@ export function useAiGraphBuilder() {
         return;
       }
 
+      store.set(rememberGraphBuilderModelState);
       const sessionId = newId();
       sessionIdRef.current = sessionId;
       const startupAbort = new AbortController();

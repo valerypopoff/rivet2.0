@@ -87,6 +87,7 @@ export function useWorkflowEventsController({
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const metadataRequested = useRef(false);
+  const restoredOnEntry = useRef(false);
   const request = useRef<AbortController | null>(null);
   const exportRequest = useRef<AbortController | null>(null);
   const fields = useMemo(
@@ -249,6 +250,12 @@ export function useWorkflowEventsController({
   const waitingForSplit = splitBlocked && canSplitByTime === null;
   useEffect(() => {
     if (!browsing || waitingForSplit) return;
+    // Picking an ordinary saved query from Combine queries also changes editors.
+    // As with in-place selection, leave the draft unsubmitted until Run query.
+    if (restoredOnEntry.current) {
+      restoredOnEntry.current = false;
+      return cancelReads;
+    }
     const query = queryToRefresh;
     if (splitBlocked) {
       metadataRequested.current = false;
@@ -368,6 +375,7 @@ export function useWorkflowEventsController({
       ),
     restoreQuery: (definition: SavedWorkflowEventQuery['definition'], last?: EventLookback) => {
       const restored = restoreWorkflowEventQuery(definition);
+      restoredOnEntry.current = !browsing;
       cancelReads();
       setExportError('');
       setError('');

@@ -47,6 +47,14 @@ const styles = css`
     opacity: 0.85;
   }
 
+  .monaco-editor .diff-text-removed {
+    color: color-mix(in srgb, var(--error-light) 40%, var(--foreground-bright));
+  }
+
+  .monaco-editor .diff-text-added {
+    color: color-mix(in srgb, var(--success-light) 40%, var(--foreground-bright));
+  }
+
   .monaco-scrollable-element > .scrollbar {
     opacity: 0.8;
   }
@@ -70,8 +78,6 @@ export const ProjectComparisonDiffEditor: FC<ProjectComparisonDiffEditorProps> =
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneDiffEditor>();
-  const previousModelRef = useRef<monaco.editor.ITextModel>();
-  const currentModelRef = useRef<monaco.editor.ITextModel>();
   const appTheme = useAtomValue(themeState);
   const resolvedTheme = resolveMonacoDisplayTheme(undefined, appTheme);
   const [editorHeight, setEditorHeight] = useState(() => getEstimatedDiffEditorHeight(previousText, currentText));
@@ -91,10 +97,7 @@ export const ProjectComparisonDiffEditor: FC<ProjectComparisonDiffEditorProps> =
       return;
     }
 
-    const previousModel = monaco.editor.createModel(previousText, 'plaintext');
-    const currentModel = monaco.editor.createModel(currentText, 'plaintext');
     const editor = monaco.editor.createDiffEditor(container, {
-      theme: resolvedTheme,
       readOnly: true,
       originalEditable: false,
       renderSideBySide: true,
@@ -125,36 +128,31 @@ export const ProjectComparisonDiffEditor: FC<ProjectComparisonDiffEditorProps> =
     });
     editorRef.current = editor;
     const resizeObserver = new ResizeObserver(() => editor.layout());
+    const removed = editor.getOriginalEditor().createDecorationsCollection();
+    const added = editor.getModifiedEditor().createDecorationsCollection();
     const disposables = [
-      editor.onDidUpdateDiff(updateEditorHeight),
+      editor.onDidUpdateDiff(() => {
+        const model = editor.getModel();
+        if (!model) return;
+        const changes = editor.getLineChanges() ?? [];
+        removed.set(changedTextDecorations(changes, model, 'original'));
+        added.set(changedTextDecorations(changes, model, 'modified'));
+        updateEditorHeight();
+      }),
       editor.getModifiedEditor().onDidContentSizeChange(updateEditorHeight),
       editor.getOriginalEditor().onDidContentSizeChange(updateEditorHeight),
     ];
 
-    editor.setModel({
-      modified: currentModel,
-      original: previousModel,
-    });
     resizeObserver.observe(container);
     editor.layout();
-    updateEditorHeight();
-
-    previousModelRef.current = previousModel;
-    currentModelRef.current = currentModel;
 
     return () => {
       resizeObserver.disconnect();
       disposables.forEach((disposable) => disposable.dispose());
       editorRef.current = undefined;
-      previousModelRef.current = undefined;
-      currentModelRef.current = undefined;
       editor.dispose();
-      previousModel.dispose();
-      currentModel.dispose();
     };
-    // Monaco diff editor setup is intentionally one-shot; prop changes update the existing models below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [updateEditorHeight]);
 
   useEffect(() => {
     monaco.editor.setTheme(resolvedTheme);
@@ -169,23 +167,20 @@ export const ProjectComparisonDiffEditor: FC<ProjectComparisonDiffEditorProps> =
   }, [wrapLines, updateEditorHeight]);
 
   useEffect(() => {
-    if (previousModelRef.current && previousModelRef.current.getValue() !== previousText) {
-      previousModelRef.current.setValue(previousText);
-    }
-
-    if (currentModelRef.current && currentModelRef.current.getValue() !== currentText) {
-      currentModelRef.current.setValue(currentText);
-    }
-
-    if (!editorRef.current) {
-      setEditorHeight(getEstimatedDiffEditorHeight(previousText, currentText));
-      return;
-    }
-
+    const editor = editorRef.current;
+    if (!editor) return;
+    // setValue clears decorations that Monaco still uses to map the previous
+    // diff. Give each comparison its own model pair and keep the editor.
+    const original = monaco.editor.createModel(previousText, 'plaintext');
+    const modified = monaco.editor.createModel(currentText, 'plaintext');
+    editor.setModel({ original, modified });
     updateEditorHeight();
-    const animationFrame = requestAnimationFrame(updateEditorHeight);
 
-    return () => cancelAnimationFrame(animationFrame);
+    return () => {
+      editorRef.current?.setModel(null);
+      original.dispose();
+      modified.dispose();
+    };
   }, [currentText, previousText, updateEditorHeight]);
 
   useEffect(() => {
@@ -202,6 +197,36 @@ export const ProjectComparisonDiffEditor: FC<ProjectComparisonDiffEditorProps> =
     />
   );
 };
+
+// Monaco paints the diff backgrounds separately from the text. Reuse its
+// character ranges so shared prefixes and unchanged parts keep their color.
+function changedTextDecorations(
+  changes: monaco.editor.ILineChange[],
+  model: monaco.editor.IDiffEditorModel,
+  side: 'original' | 'modified',
+): monaco.editor.IModelDeltaDecoration[] {
+  const options = { inlineClassName: side === 'original' ? 'diff-text-removed' : 'diff-text-added' };
+  const decorations: monaco.editor.IModelDeltaDecoration[] = [];
+  for (const change of changes) {
+    const end = change[`${side}EndLineNumber`];
+    if (!end) continue; // This side is empty for a whole-line insertion or deletion.
+    if (!change.charChanges?.length) {
+      const range = new monaco.Range(change[`${side}StartLineNumber`], 1, end, model[side].getLineMaxColumn(end));
+      decorations.push({ range, options });
+      continue;
+    }
+    for (const part of change.charChanges) {
+      const range = new monaco.Range(
+        part[`${side}StartLineNumber`],
+        part[`${side}StartColumn`],
+        part[`${side}EndLineNumber`],
+        part[`${side}EndColumn`],
+      );
+      if (!range.isEmpty()) decorations.push({ range, options });
+    }
+  }
+  return decorations;
+}
 
 function getMeasuredDiffEditorHeight(editor: monaco.editor.IStandaloneDiffEditor): number {
   return clampDiffEditorHeight(

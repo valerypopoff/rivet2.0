@@ -128,6 +128,34 @@ Deleting a query leaves its events intact.
 the explorer open until it finishes. Narrow the query if it exceeds 32 MiB
 or two minutes.
 
+## Combine queries
+
+Compare up to six saved summaries on one graph. For example, save a distinct
+player count with no value conditions as **All players**. Choose **Unsaved
+query**, add **Appeared → For the first time**, then save it as **New players**.
+Leave both **Group by** fields empty in each summary.
+
+1. Under **Events**, choose **Combine queries** and select your two saved
+   summaries. Rivet fills the first row of an empty comparison if you already
+   selected a summary. Use **+ Add query** for more series, such as returning players.
+2. Optionally give each series a shorter **Display name**. A blank name follows
+   the saved query's name. Each series needs a unique name.
+3. Choose the date range and **By day**, then click **Run query** and **Chart**.
+   **Columns** shows the bars side by side. **Lines** shows the same counts as
+   separate lines. The table and CSV contain a column for each query.
+
+Each run uses the latest saved filters and conditions. All series share the
+same dates, time split and viewing time zone. You can compare up to 500 time
+periods per run. Choose **No split** to compare totals over the whole range.
+Rivet counts distinct players once across that range. **All players** already
+includes **New players**, so adding the counts would double-count new players.
+First visits use the matching event history still retained by the server.
+
+Save the comparison to use it as a **Graph** or **Table** under **Components →
+Workflow events** in the web app builder. Viewers can change the date range
+and refresh. The time split stays as saved. To delete a source or add grouping
+to it, first remove it from any saved comparisons.
+
 ## Use events in a graph
 
 Add **Debug → [Query workflow events](../node-reference/query-workflow-events.mdx)**.

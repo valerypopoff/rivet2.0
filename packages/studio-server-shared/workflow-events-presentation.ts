@@ -2,6 +2,7 @@ import {
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRange,
   type EventTimeBucket,
+  type EventComparisonResult,
   type WorkflowEventColumn,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
@@ -213,6 +214,18 @@ export function newestFirstOrder(time: number, split: boolean): EventTableOrder 
 export function combineTableOrder(query: CombineQuery) {
   const time = query.columns.findIndex((c) => c.alias === query.sources[0]!.id && c.field.kind === 'time');
   return newestFirstOrder(time, !!query.timeBucket);
+}
+
+export const comparisonExclusionWarning = 'Some distinct values were missing or invalid and were excluded.';
+
+export function comparisonTable(result: EventComparisonResult, timeBucket?: EventTimeBucket): EventTableData {
+  const bucket = timeBucketColumn(timeBucket);
+  return {
+    headers: [...(bucket ? [bucket.label] : []), ...result.labels],
+    cells: result.rows.map(({ bucketStart, counts }) => [...(bucket ? [bucket.format(bucketStart!)] : []), ...counts]),
+    order: bucket ? { column: 0, direction: 'ascending' } : undefined,
+    sortKeys: bucketSortKeys(timeBucket, result.rows),
+  };
 }
 
 export function summaryTable(query: WorkflowEventQuery, groups: WorkflowEventQueryResult['groups'], display = false) {

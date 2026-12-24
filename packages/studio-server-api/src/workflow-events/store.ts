@@ -9,8 +9,11 @@ import {
   type WorkflowEventResult,
 } from '@valerypopoff/rivet2-core';
 import {
+  maxSummaryGroups,
   needsOutcomeView,
   isWorkflowEventPathSegment,
+  type EventComparisonResult,
+  type WorkflowEventQuery,
   type WorkflowEventQueryResult,
   type WorkflowEventFields,
   type WorkflowEventField,
@@ -18,6 +21,7 @@ import {
 } from '../../../studio-server-shared/workflow-events-types.js';
 import { z } from 'zod';
 import { compileEventQuery } from './query.js';
+import { beginEventRead } from './read-snapshot.js';
 import { bindEventVariables } from './variables.js';
 import { checkEventRange, EventQueryError, parseEventQueryDefinition } from './query-definition.js';
 import { eventTimeSql } from './event-time-sql.js';
@@ -25,6 +29,9 @@ import { WORKFLOW_EVENT_READER_LIMIT, WORKFLOW_EVENT_WRITER_LIMIT } from './conf
 import { parseWorkflowEventRunCompletion, WorkflowEventCompletionError } from './completion.js';
 import { cursorOutcomeView, decodeOutcomeView, encodeOutcomeView, type OutcomeSnapshot } from './outcome-view.js';
 import { analysisResult, compileAnalysis, parseAnalysis } from './analytics.js';
+
+const outcomeSnapshotSql = 'SELECT pg_current_snapshot()::text AS snapshot, pg_postmaster_start_time()::text AS epoch';
+const multiQueryTimeoutMs = 5000;
 
 const metadataSchema = z.strictObject({
   rootRunId: z.string().min(1).max(128),
@@ -350,7 +357,7 @@ export class WorkflowEventStore {
     });
   }
   async combine(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void) {
-    const deadline = performance.now() + 5000;
+    const deadline = performance.now() + multiQueryTimeoutMs;
     const { parseCombine } = await import('./combine-definition.js');
     const { readCombine } = await import('./combine-read.js');
     const q = parseCombine(input);
@@ -394,6 +401,44 @@ export class WorkflowEventStore {
       );
     });
   }
+
+  async compare(
+    sources: { label: string; query: WorkflowEventQuery }[],
+    signal: AbortSignal,
+    verifyAvailable: () => void,
+  ): Promise<EventComparisonResult> {
+    const deadline = performance.now() + multiQueryTimeoutMs;
+    const queries = sources.map(({ query }) => parseEventQueryDefinition(query));
+    await bindEventVariables(...queries);
+    const check = this.#readAccess(signal, verifyAvailable);
+    return this.#read(signal, async (client) => {
+      const read = await beginEventRead(client, deadline, check);
+      const snapshot = queries.some(needsOutcomeView)
+        ? (await read<OutcomeSnapshot>(outcomeSnapshotSql))[0]
+        : undefined;
+      const rows: EventComparisonResult['rows'] = [];
+      let excluded = false;
+      for (const [index, query] of queries.entries()) {
+        // Ungrouped summaries include every bucket, even those with zero matches.
+        const sql = compileEventQuery(query, snapshot);
+        const groups = await read<{ bucketStart?: string; count: string; excluded: string }>(sql.text, sql.values);
+        if (groups.length > maxSummaryGroups)
+          throw new EventQueryError(`More than ${maxSummaryGroups} periods. Use a larger split or shorter range.`);
+        const aligned =
+          index === 0 ||
+          (groups.length === rows.length && groups.every((g, i) => g.bucketStart === rows[i]!.bucketStart));
+        if (!groups.length || !aligned) throw new EventQueryError('The summaries returned different time periods.');
+        excluded ||= groups[0]!.excluded !== '0';
+        groups.forEach(({ bucketStart, count }, i) => {
+          if (index === 0) rows.push({ bucketStart, counts: [count] });
+          else rows[i]!.counts.push(count);
+        });
+      }
+      await read('COMMIT');
+      return { labels: sources.map((s) => s.label), rows, excluded };
+    });
+  }
+
   async query(input: unknown, signal?: AbortSignal, verifyAvailable?: () => void): Promise<WorkflowEventQueryResult> {
     const q = parseEventQueryDefinition(input);
     await bindEventVariables(q);
@@ -417,11 +462,7 @@ export class WorkflowEventStore {
               await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
               transaction = true;
               check();
-              snapshot = (
-                await client.query<OutcomeSnapshot>(
-                  'SELECT pg_current_snapshot()::text AS snapshot, pg_postmaster_start_time()::text AS epoch',
-                )
-              ).rows[0]!;
+              snapshot = (await client.query<OutcomeSnapshot>(outcomeSnapshotSql)).rows[0]!;
               outcomeView = encodeOutcomeView(q, snapshot);
             }
           } catch {
@@ -445,7 +486,7 @@ export class WorkflowEventStore {
               count: row.count,
             };
             const size = Buffer.byteLength(JSON.stringify(group));
-            if (groups.length >= 500 || bytes + size > 4 * 1024 * 1024) break;
+            if (groups.length >= maxSummaryGroups || bytes + size > 4 * 1024 * 1024) break;
             bytes += size;
             groups.push(group);
           }

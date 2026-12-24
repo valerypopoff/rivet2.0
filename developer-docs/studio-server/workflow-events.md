@@ -15,10 +15,15 @@ retains that focus transfer so Enter/Space navigation remains usable.
 record per root. This keeps historical events immutable and lets reports and
 CSV exports use the same outcome and duration as Run Activity.
 
-**Combine events** joins retained events to the root completion record.
+**Combine events** matches individual events by run or selected fields.
+It can join retained events to the root completion record. **[Combine
+queries](#combine-queries)** compares the counts from saved summaries over
+the same periods. A player can contribute to both series on the same day.
+The comparison never matches individual players across queries.
 
 Recording can be switched off while retained events remain queryable.
-Older servers do not advertise Combine. There is no environment switch.
+The API advertises the two views independently through `canCombine` and
+`canCompareQueries`. Only **Combine events** needs the join qualification.
 
 The control-plane router owns capability negotiation. `combine-definition.ts`
 validates execution and saved definitions. `combine-read.ts` admits scoped
@@ -46,8 +51,9 @@ Field suggestions apply only while their source, date range and custom fields
 remain current. Keep source aliases stable when a source is removed or added.
 Saved query and source IDs must also work on plain-HTTP local dashboards.
 
-Events, Summary, Entity analytics and both Combine menus share the comparison
-operators and typed operand conversion in `workflowEventConditions.ts`.
+Events, Summary, Entity analytics and the source and result filters in
+Combine events share the operators and typed operand conversion in
+`workflowEventConditions.ts`. Combine queries uses each summary's saved rules.
 `useConditionBuilder` in `EventConditions.tsx` looks up fields by name and
 chooses the editor for each rule. Numbers support range comparisons and
 strings support text matching. Run results use a fixed list of choices.
@@ -73,14 +79,14 @@ a query preserves its saved headings, including those used in CSV.
 
 ## Entity analytics
 
-The header switches between **Events** (the existing Events, Summary and
-Combine views) and **Entity analytics**. The first switch copies the ordinary
+The header switches between **Events** (Events, Summary, Combine events and
+Combine queries), **Entity analytics** and **Variables**. The first switch to analytics copies the ordinary
 event name, time range, conditions, source, project and custom fields. The two
 drafts then change independently. `scopedEventConditions` applies the same
 project and source restrictions to both views. It keeps OR groups nested
 under AND so the restrictions apply to every alternative. Copied conditions
 keep their field types.
-Combine stays a separate event join.
+The two Combine views keep their own drafts.
 
 Opening a saved report restores its settings without running it. Events,
 Summary and Entity analytics share field suggestions for the same event name
@@ -298,11 +304,11 @@ is pending, the draft retains those edits and the UI withholds **Saved**.
 ## Time periods
 
 `WorkflowEventResultsBar.tsx` puts the time controls on the left and the Run
-and CSV buttons together on the right in Events, Summary, Combine and Entity
-analytics. It stays visible when panels are folded. The shared view switcher
-for Events, Summary and Combine sits between horizontal dividers. Events and
-Summary show it after Event conditions. Combine shows it just below Saved queries,
-before Match on, and scrolls to the top on entry. When the switcher moves,
+and CSV buttons together on the right in every result view. It stays
+visible when panels are folded. The shared view switcher
+for the four Events views sits between horizontal dividers. Events and
+Summary show it after Event conditions. Combine events and Combine queries show it
+just below Saved queries and scroll to the top on entry. When the switcher moves,
 keyboard focus follows the selected view. Align result
 status and analytics counts under the actions, outside the scrollable table.
 The time controls are the only range display. Omit the query timestamp and
@@ -615,7 +621,7 @@ headings in the modal, web apps and exports. The distinct chart title is
 
 ## Ordinary Events and Summary reads
 
-Events, Summary, Combine and field suggestions accept any valid ordered absolute
+Event queries, comparisons, event joins and field suggestions accept valid ordered absolute
 dates, including historical dates outside retention and future end dates. The
 interval remains inclusive at From and exclusive at To. A range with no matching
 stored events returns an empty result, not a retention error. Retention controls
@@ -735,6 +741,10 @@ cards continue to use their own saved-definition and column restrictions.
   sources and the result. `event-sql.ts` binds parameters and compiles filters.
   `event-time-sql.ts` owns calendar buckets and distinct history predicates.
   Keep query-specific SQL in `query.ts`, `combine-read.ts` or `analytics.ts`.
+- `read-snapshot.ts` starts a read-only Repeatable Read transaction for
+  Combine events and Combine queries. It checks the remaining time before
+  each statement. The caller commits only after all reads succeed.
+  The store discards the connection on failure so PostgreSQL rolls back.
 - `workflow-events/settings.ts` owns the persisted recording switch and retention
   through the managed settings repository. It is excluded from eager per-request
   snapshots; appends read the synchronized cache outside any opening request's snapshot.
@@ -852,7 +862,10 @@ metadata filters. They are display/query evidence, never access authority.
   query through string coercion.
 - Raw pages: 50 default, 100 maximum; 4 MiB response budget. Resume after the last
   returned row using its exact timestamp and UUID. No offset or count query per page.
-- Summaries: exact event/distinct-scalar counts, at most 500 displayed groups.
+- Summaries return exact event or distinct counts. `maxSummaryGroups` limits
+  the result to 500 groups. SQL reads one extra group to detect overflow,
+  plus a totals row for grouped queries. A comparison rejects overflow
+  because showing only some periods would misrepresent the date range.
   Grouping and exclusion totals use one statement/snapshot. Missing, null and
   scalar types stay distinct. Unsupported grouping values and missing/null/
   nonscalar distinct values are excluded and counted explicitly.
@@ -894,7 +907,7 @@ establish that every attempted business observation was recorded.
 
 ## Explorer panels
 
-Across all four views, top-align result cells and highlight the hovered body
+Across all result views, top-align cells and highlight the hovered body
 row. Render strings directly as text, preserving any quotes in the value.
 Keep JSON formatting for objects, arrays and expanded event details. Display
 formatting must leave CSV serialization and typed grouping unchanged.
@@ -908,7 +921,8 @@ Events, Summary and the query node keep the original `Conditions` storage label
 for **Event conditions** to preserve existing preferences and fold independently
 of Entity analytics. Both modes use `WorkflowEventCustomFields.tsx`, with a
 separate **Report custom fields** storage label for reports.
-Combine has Match on, Base source, each Additional
+Combine queries lists the saved summaries and their optional display names.
+Combine events has Match on, Base source, each Additional
 source, Columns and Result conditions. Source headings include their editable names so folded
 sources remain identifiable. An empty name falls back to its source number,
 and long names wrap within the panel.
@@ -945,11 +959,12 @@ arrow marks the current order. Choose another column to sort ascending or
 activate the current one to reverse it. The column picker and row details
 remain separate controls. A dashboard table can include `order` with the
 zero-based visible column index and direction of the initial server order.
-For Events and Combine this is the event time of the first source, falling
-back to its time bucket. Leave it out when neither is visible.
+For Events and Combine events this is the event time of the first source,
+falling back to its time bucket. Leave it out when neither is visible.
+Split comparisons start in chronological order.
 
-Sorting is local to the displayed result. Summary and Entity analytics sort
-all returned rows. Combine sorts before paging and returns to the first page.
+Sorting is local to the displayed result. Summary, Combine queries and Entity
+analytics sort all rows. Combine events sorts before paging and returns to the first page.
 For raw Events the server cursor follows recorded time, so the button says
 **Sort this page** when more than one page exists. Paging keeps the chosen
 sort and starts at the top. Moving a column keeps its sort. Applying another
@@ -986,6 +1001,7 @@ saved definitions, table columns, pagination and CSV output unchanged.
 | --- | --- |
 | Events | Count events across all pages. Group by event name by default, by source for a single named event, or by time alone for a split query. Pick a field to compare groups. |
 | Summary | Use the returned counts or distinct counts at the requested grouping level. Keep both group keys together. Adding distinct counts across groups can double-count a value. |
+| Combine queries | Compare saved ungrouped summaries in source order, with one series per query. Split results default to side-by-side columns. Unsplit results compare the whole-range counts as ranked bars. |
 | Combine events | Count the final combined rows by matched sources, or by time alone for a split query. Group by a projected scalar or choose the average of a numeric column. Each row contributes once regardless of source match counts. |
 | Entity analytics | Plot the returned statistic. Switch to the number of contributing entities, events or intervals to check sample size. For distributions, plot the frequency of each value within its group. |
 
@@ -999,7 +1015,7 @@ query again refreshes it, even for unchanged exact dates. Closing the chart
 cancels a pending read. Access denial clears the results.
 Keep truncated summaries out of charts and direct the user to narrow the query.
 
-Combine's default grouping follows the applied time split. Keep explicit
+The default grouping in Combine events follows the applied time split. Keep explicit
 group and metric selections while the projected columns stay the same. If a
 new result has no numeric measurements for a selected average, keep that
 average selected and explain the missing data. Count unsupported group
@@ -1010,8 +1026,10 @@ horizontal bars for categories. Timestamp results use positions on a UTC
 scale. Distributions start in the server's typed value order. With a split,
 use lines or columns in bucket order. Keep explicit zeros, break lines at
 missing observations and mark compressed gaps between reported periods.
-Compare up to six series at once, initially those with the largest absolute
-result peaks. Switching to contributor counts keeps the same groups and
+Show up to six series at once. Combine queries uses the saved series order
+and keeps each series' color when the viewer hides another series.
+Other charts initially show the largest absolute peaks.
+Switching to contributor counts keeps the same groups and
 colors so the two measurements can be compared directly.
 The series picker can replace any of them.
 
@@ -1083,8 +1101,8 @@ the development server.
 ## Web app dashboards
 
 In the Studio Server web app builder, choose **Components → Workflow events**
-and add a **Table** or **Graph**. Pick a saved Events or Summary query,
-Combine events query, or Entity analytics report. Add two components pointing
+and add a **Table** or **Graph**. Pick a saved Events, Summary, Combine queries
+or Combine events query, or an Entity analytics report. Add two components pointing
 at the same saved item to show both outputs. Each loads independently and
 starts with the saved **Last** or **Exact dates** period. **Refresh** applies
 the viewer's dates to that component. Paging keeps the same absolute bounds.
@@ -1155,6 +1173,11 @@ that could be interpreted as a formula is escaped as a literal; negative numeric
 values remain numbers. Nested values remain JSON, with explicit `null` and
 `Missing` representations.
 
+**Download CSV** in Combine queries executes the current draft once.
+`comparisonTable` supplies the headers and cells for both table and export.
+Renaming a series changes the export immediately. The displayed result
+keeps its original labels until the next successful run.
+
 **Export CSV** in Entity analytics uses the same CSV writer. It runs one
 report against a single database snapshot. `analysisTable` supplies the rows
 and headers for both the table and the download. Duration and gap measures
@@ -1178,6 +1201,51 @@ retain the existing 500-group query limit. Event pages do not share one database
 snapshot; concurrent retention can remove rows while an export is in progress.
 
 ## Deployment and compatibility
+
+### Combine queries
+
+The operator posts `mode: 'compare'`, absolute bounds, an optional `timeBucket` and an ordered
+`series` list of `{queryId, label?}` to `/api/workflow-events/query`. Store this
+definition in the ordinary saved queries collection with the usual optional
+`last`. Each of the 2–6 different IDs must reference a Summary with no grouping
+fields, so each source supplies exactly one count per period. The editor,
+settings validator and query reader share `resolveComparisonSeries` for
+eligibility and unique display names. Check the full proposed collection on
+save, including forward references. Removing a source from an unsaved draft's
+library leaves its row editable and blocks Run, CSV and Save until repaired.
+
+Existing Events and Summary definitions need no conversion. Older readers
+expect every entry in this collection to have a `definition.query`. Finish
+upgrading the servers that read the collection before saving a comparison.
+Before reverting to a version without comparison support, remove the
+comparisons using the current editor and check any dashboard references.
+
+Switching to **Combine queries** with a saved Summary selected can fill the
+first row of an empty comparison. Clear the saved selection so **Save query**
+creates a separate item. While a save is pending, block only switches that
+would clear that selection. **Combine events** owns a separate collection.
+Use the submitted range and normalized query to detect stale results.
+Remembering an inactive date preset or split zone must not mark an unchanged
+query stale. The chart remembers hidden names so new series remain visible.
+
+`comparisonSources` resolves current definitions at run time. Reapply project
+and source restrictions and replace every source's bounds and split with the
+comparison's, including an absent split. Apply the viewing zone at execution.
+Bind variables from one settings read to freshly parsed queries. The store
+holds one reader slot for a repeatable-read snapshot with a shared five-second
+deadline. Reuse the Summary SQL for zero-filled buckets, history and outcome
+filters. Require identical ordered bucket starts and reject more than 500
+periods or any failed source before returning data. A database statement timeout
+and the local deadline both return a range error so viewers can shorten the
+period and retry. A successful response has ordered `labels`, `rows` and an
+`excluded` flag. Each row pairs one count per label with the bucket start.
+An unsplit result has one row and omits the bucket start. Counts stay
+decimal strings through tables and CSV.
+
+Web apps bind comparisons as `kind: 'query'` through the existing component
+and revision checks. The server resolves the source IDs. Return only projected
+chart points or table cells, labels and warnings. The viewer can change dates
+and viewing zone while the split and sources stay fixed.
 
 ### Saved queries
 
@@ -1223,7 +1291,7 @@ uses operator authentication, a 256 KiB request/collection limit, at most 50
 unique named definitions and the existing ETag/If-Match conflict protection.
 Conflicts refresh the collection baseline while retaining the edited form.
 `SavedEventQueries.tsx` and `useSavedEventDefinitions` share the controls
-and conflict checks across Events, Summary and Combine. Compare the originally
+and conflict checks across Events, Summary and both Combine views. Compare the originally
 selected query with the refreshed entry before retrying a write. If another
 session changed or deleted that entry, disable updates and deletion. Reselect
 the query to load its current definition or choose **Unsaved query** and
@@ -1364,6 +1432,22 @@ both orders. The stale write must fail. The browser case saves a list and
 query, checks that deletion is blocked and edits the name and values. It
 then reloads the query and compares it with the dashboard projection. Check
 both the resulting count and the absence of unselected IDs in the response.
+
+### Combine queries checks
+
+Keep malformed requests, invalid saved references and failed reads in the API
+unit suite. The web unit suite checks response shape and period order. Use
+the mocked editor for draft recovery after a source disappears.
+
+The managed browser test runs one saved comparison against PostgreSQL.
+Use the same daily counts for the table, grouped bars, CSV and dashboard
+preview. Include a return visit, a repeated first visit and an empty day.
+Check that exporting a renamed series uses the current draft while the chart
+keeps its last run. Without a split, count each player once across the range.
+
+In the published dashboard test in `api-profile.test.ts`, keep the same local
+day across a variable edit. Only the filtered series should change. Include
+IDs from another project and source to make a missing restriction visible.
 
 ### Field discovery test plan
 

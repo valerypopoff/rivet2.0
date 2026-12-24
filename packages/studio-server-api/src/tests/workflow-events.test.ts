@@ -32,6 +32,8 @@ import { createDeferred } from './helpers/managed-backend-harness.js';
 import { withMemoryAppSettings } from './helpers/memory-app-settings.js';
 import {
   savedWorkflowEventQueriesRepository,
+  comparisonSources,
+  parseComparison,
   readSavedWorkflowEventQueries,
   writeSavedWorkflowEventQueries,
 } from '../workflow-events/saved-queries.js';
@@ -371,19 +373,109 @@ test('saved retention changes do not reject date filters before or after SQL', a
   });
 });
 
+const savedId = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+
 // Each collection violates only one invariant, so duplicate IDs cannot mask a missing count limit.
 function invalidSavedCollections<T extends { id: string; name: string }>(item: T) {
-  const another = (i: number) => ({
-    ...item,
-    id: '00000000-0000-4000-8000-' + String(i).padStart(12, '0'),
-    name: 'Report ' + i,
-  });
+  const another = (i: number) => ({ ...item, id: savedId(i), name: 'Report ' + i });
   return [
     [item, { ...item, name: 'Different report' }],
     [item, { ...another(1), name: item.name.toUpperCase() }],
     Array.from({ length: 51 }, (_, i) => another(i)),
   ];
 }
+
+test('Combine queries accepts two through six summaries and rejects inline filters', () => {
+  const series = Array.from({ length: 7 }, (_, i) => ({ queryId: savedId(i) }));
+  const comparison = { ...base, mode: 'compare', series: series.slice(0, 6) };
+  assert.deepEqual(parseComparison(comparison), comparison);
+  for (const change of [{ series: series.slice(0, 1) }, { series }, { filter: {} }]) {
+    assert.throws(() => parseComparison({ ...comparison, ...change }), /saved summaries/);
+  }
+});
+
+test('comparisons follow saved summaries by ID and reject broken or ambiguous dependencies atomically', async () => {
+  await withMemoryAppSettings(async () => {
+    const weekly: WorkflowEventQuery = { ...base, mode: 'summary', timeBucket: { unit: 'week', timeZone: 'UTC' } };
+    const source = (n: number, name: string, query = weekly) => ({
+      id: savedId(n),
+      name,
+      definition: { query, source: '', projectId: '', fieldTypes: [], columns: [] },
+    });
+    const a = source(1, 'A');
+    const b = source(2, 'B');
+    const pair = (queryId: string) => ({
+      id: savedId(0),
+      name: 'Players',
+      definition: parseComparison({ ...base, mode: 'compare', series: [{ queryId: a.id, label: 'All' }, { queryId }] }),
+    });
+    const combined = pair(b.id);
+    const save = (queries: unknown[]) =>
+      writeSavedWorkflowEventQueries({ queries }, savedWorkflowEventQueriesRepository.readSync().revision);
+    await save([combined, a, b]);
+    const renamed = source(2, 'New', { ...weekly, eventName: 'play' });
+    const saved = await save([combined, a, renamed]);
+    const sources = comparisonSources(combined.definition, saved.queries);
+    assert.deepEqual(
+      sources.map((s) => s.label),
+      ['All', 'New'],
+    );
+    assert.equal(sources[1]!.query.eventName, 'play');
+    assert.equal(sources[1]!.query.timeBucket, undefined);
+    const reject = (queries: unknown[], message: RegExp) => assert.rejects(save(queries), { status: 400, message });
+    await reject([combined, a], /missing summary/);
+    await reject([combined, a, { ...b, name: 'ALL' }], /unique series names/);
+    await reject([combined, a, source(2, 'B', base)], /Summary without grouping/);
+    const grouped = source(2, 'B', { ...weekly, groupBy: [{ kind: 'metadata', name: 'projectId' }] });
+    await reject([combined, a, grouped], /Summary without grouping/);
+    await reject([pair(a.id), a], /different saved summary/);
+    await reject([pair(combined.id), a], /Summary without grouping/);
+    assert.deepEqual(await readSavedWorkflowEventQueries(), saved);
+  });
+});
+
+const dailySummaries = ['A', 'B'].map((label) => ({
+  label,
+  query: {
+    from: '2026-12-01T00:00:00Z',
+    to: '2026-12-03T00:00:00Z',
+    mode: 'summary' as const,
+    timeBucket: { unit: 'day' as const, timeZone: 'UTC' },
+    eventName: label,
+  },
+}));
+
+test('a failed or misaligned second summary discards the entire comparison and releases the reader', async () => {
+  const first = { bucketStart: '2026-12-01T00:00:00Z', count: '1', excluded: '0' };
+  const next = { ...first, bucketStart: '2026-12-02T00:00:00Z' };
+  for (const failure of ['timeout', 'short', 'misaligned']) {
+    let discarded = false;
+    const reads: string[] = [];
+    const store = testEventStore(
+      async (_, values) => {
+        const source = dailySummaries.find(({ label }) => values?.includes(label));
+        if (!source) return { rows: [] };
+        reads.push(source.label);
+        if (source.label === 'A') return { rows: [first, next] };
+        if (failure === 'timeout') throw Object.assign(new Error('private SQL'), { code: '57014' });
+        return { rows: failure === 'short' ? [first] : [first, first] };
+      },
+      (discard) => {
+        discarded = discard;
+      },
+    );
+    await assert.rejects(
+      store.compare(dailySummaries, new AbortController().signal, () => {}),
+      {
+        status: 400,
+        message: failure === 'timeout' ? /shorter time range/ : /different time periods/,
+      },
+    );
+    assert.deepEqual(reads, ['A', 'B']);
+    assert.equal(discarded, true);
+    assert.equal(store.reads.active, 0);
+  }
+});
 
 test('saved queries survive reload and old dates; invalid and stale writes preserve the collection', async () => {
   await withMemoryAppSettings(async () => {
@@ -471,8 +563,13 @@ test('version-one saved queries retain their default columns and optional extra 
     });
     savedWorkflowEventQueriesRepository.invalidate();
     const loaded = await readSavedWorkflowEventQueries();
-    assert.deepEqual(loaded.queries[0]!.definition.columns, ['time', 'event', 'project', old.definition.column]);
-    assert.deepEqual(loaded.queries[1]!.definition.columns, ['time', 'event', 'project']);
+    assert.deepEqual(
+      loaded.queries.map(({ definition }) => 'query' in definition && definition.columns),
+      [
+        ['time', 'event', 'project', old.definition.column],
+        ['time', 'event', 'project'],
+      ],
+    );
     assert.equal(Object.hasOwn(loaded.queries[0]!.definition, 'column'), false);
     await writeSavedWorkflowEventQueries(loaded, savedWorkflowEventQueriesRepository.readSync().revision);
     assert.equal((await backend.read('workflow event queries'))!.schemaVersion, 2);
@@ -880,6 +977,7 @@ test('readers discard results when their store is replaced during SQL', async ()
     summary: (store, check) => store.query({ ...range, mode: 'summary' }, undefined, check),
     fields: (store, check) => store.fields(range, undefined, check),
     combine: (store, check) => store.combine(combination, undefined, check),
+    compare: (store, check) => store.compare(dailySummaries, new AbortController().signal, check),
     combineFields: (store, check) => store.combineFields(sample, undefined, check),
     analytics: (store, check) => store.analyze(report, undefined, check),
   };

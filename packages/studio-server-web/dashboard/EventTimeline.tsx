@@ -20,17 +20,18 @@ import { WorkflowEventPicker, type WorkflowEventOption } from './WorkflowEventSe
 import { chartTimeline, type EventChart } from '../../studio-server-shared/workflow-events-charts';
 import { useEventChartValue } from './useEventChartValue';
 
-const palette = ['#72b5ff', '#ffb454', '#63d7b0', '#c4a0ff', '#ff849d', '#f4dc77'];
+export const eventSeriesColors = ['#72b5ff', '#ffb454', '#63d7b0', '#c4a0ff', '#ff849d', '#f4dc77'];
+type TimelineSeries = WorkflowEventOption & { colorIndex?: number };
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 4 });
 
-function SeriesLabel(props: MultiValueProps<WorkflowEventOption, true>) {
+function SeriesLabel(props: MultiValueProps<TimelineSeries, true>) {
   return (
     <components.MultiValue
       {...props}
       removeProps={{ ...props.removeProps, 'aria-label': `Remove ${props.data.label}` }}
     >
       <span title={props.data.label}>
-        <i style={{ background: palette[props.index] }} />
+        <i style={{ background: eventSeriesColors[props.data.colorIndex ?? props.index] }} />
         {props.children}
       </span>
     </components.MultiValue>
@@ -38,19 +39,39 @@ function SeriesLabel(props: MultiValueProps<WorkflowEventOption, true>) {
 }
 
 export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: EventTimeBucket }) {
-  const { series, rows, axis, compressed } = useMemo(() => chartTimeline(chart.points, bucket), [chart.points, bucket]);
-  const [pick, setPick] = useState<readonly WorkflowEventOption[]>();
-  const [columns, setColumns] = useEventChartPreference('columns', false);
-  // A dashboard refresh can reuse an ordinal series ID for a different group.
-  const selected = pick?.filter((p) => series.some((s) => s.value === p.value && s.label === p.label));
-  const visible = selected?.length ? selected : series.slice(0, palette.length);
-  const canUseColumns = !chart.dates && rows.length > 1;
+  const { series, rows, axis, compressed } = useMemo(
+    () => chartTimeline(chart.points, bucket, chart.orderedSeries),
+    [chart.points, bucket, chart.orderedSeries],
+  );
+  const [pick, setPick] = useState<{ visible: readonly WorkflowEventOption[] } | { hidden: string[] }>();
+  const [columns, setColumns] = useEventChartPreference('columns', !!chart.orderedSeries);
+  // Comparisons fit every series and have unique names. Keep their source order
+  // and include newly added series even if the viewer hid an earlier one.
+  let selected: readonly TimelineSeries[] | undefined;
+  if (chart.orderedSeries && pick && 'hidden' in pick) {
+    selected = series.filter((s) => !pick.hidden.includes(s.label));
+  } else if (!chart.orderedSeries && pick && 'visible' in pick) {
+    // A dashboard refresh can reuse an ordinal series ID for a different group.
+    selected = pick.visible.filter((p) => series.some((s) => s.value === p.value && s.label === p.label));
+  }
+  function chooseSeries(next: readonly WorkflowEventOption[]) {
+    if (!next.length) return setPick(undefined);
+    if (!chart.orderedSeries) return setPick({ visible: next });
+    const shown = new Set(next.map((s) => s.label));
+    setPick({ hidden: series.filter((s) => !shown.has(s.label)).map((s) => s.label) });
+  }
+  const visible: readonly TimelineSeries[] = selected?.length ? selected : series.slice(0, eventSeriesColors.length);
+  const canUseColumns = !chart.dates && (rows.length > 1 || !!chart.orderedSeries);
   const bars = canUseColumns && columns;
   const axisColor = 'var(--grey-light)';
   const dates = chart.dates;
   const chartValue = useEventChartValue(dates);
   // Fixed internal keys keep property paths and untrusted group names out of Recharts accessors.
-  const lines = visible.map((s, i) => ({ dataKey: 'v' + i, stroke: palette[i]!, name: s.label || chart.metric }));
+  const lines = visible.map((s, i) => ({
+    dataKey: 'v' + i,
+    stroke: eventSeriesColors[s.colorIndex ?? i]!,
+    name: s.label || chart.metric,
+  }));
   const data: Record<string, string | number | null>[] = rows.map(({ label, values }) => ({
     label,
     ...Object.fromEntries(visible.map((s, i) => [lines[i]!.dataKey, values.get(s.value)?.value ?? null])),
@@ -84,14 +105,14 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
             closeMenuOnSelect={false}
             options={series}
             value={visible}
-            isOptionDisabled={() => visible.length >= palette.length}
+            isOptionDisabled={() => visible.length >= eventSeriesColors.length}
             components={{ MultiValue: SeriesLabel }}
-            onChange={setPick}
+            onChange={chooseSeries}
           />
           {series.length > visible.length && (
             <span>
               {visible.length} of {series.length} series{!selected?.length && ' · Largest absolute result peaks'}
-              {visible.length === palette.length && ' · Remove one to add another'}
+              {visible.length === eventSeriesColors.length && ' · Remove one to add another'}
               {selected?.length ? (
                 <button type="button" onClick={() => setPick(undefined)}>
                   Reset series
@@ -143,7 +164,7 @@ export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: Ev
                       const point = row.values.get(s.value);
                       return (
                         <div key={s.value}>
-                          <span style={{ color: palette[i] }}>{s.label || chart.metric}</span>
+                          <span style={{ color: lines[i]!.stroke }}>{s.label || chart.metric}</span>
                           <div className="event-chart-reading">
                             <strong>{point ? chartValue(point.value) : '—'}</strong>
                             {point?.detail && <small>{point.detail}</small>}

@@ -14,7 +14,7 @@ import {
 } from './helpers/hostedEditorObserve';
 import { createProjectSettingsFixture } from './helpers/projectSettingsObserve';
 
-test('Graph Builder sends the selected model and reasoning without changing Settings', async ({ page }) => {
+test('Graph Builder remembers the last submitted model and effort across close and reload', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
     localStorage.setItem('ai', JSON.stringify({ selectAssistModel: 'openai:gpt-4o' }));
@@ -30,6 +30,7 @@ test('Graph Builder sends the selected model and reasoning without changing Sett
   const reasoning = editor.getByRole('combobox', { name: 'Reasoning' });
   await open.click();
   await expect(editor.getByText('Cmd + Enter to send', { exact: true })).toBeVisible();
+  await expect(editor.getByText('GPT-4o', { exact: true })).toBeVisible();
   await expect(reasoning).toBeDisabled();
   await model.fill('Terra');
   await editor.getByText('GPT-6.1 Terra', { exact: true }).click();
@@ -50,8 +51,12 @@ test('Graph Builder sends the selected model and reasoning without changing Sett
   await expect(editor.getByText('Default', { exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Close modal' }).click();
   await open.click();
-  await expect(editor.getByText('GPT-4o', { exact: true })).toBeVisible();
-  await expect(reasoning).toBeDisabled();
+  await expect(editor.getByText('GPT-6.1 Terra', { exact: true })).toBeVisible();
+  await expect(editor.getByText('High', { exact: true })).toBeVisible();
+  await page.reload();
+  await open.click();
+  await expect(editor.getByText('GPT-6.1 Terra', { exact: true })).toBeVisible();
+  await expect(editor.getByText('High', { exact: true })).toBeVisible();
 });
 
 test('Graph Builder keeps local restructuring opt-in, reviews the impact and restores the preview after a denied refinement', async ({
@@ -405,6 +410,81 @@ test('opt-in Evaluations compare private cases, require review of an unverified 
   expect(leaks).toEqual([]);
 });
 
+test('Changes colors the changed words and aligns both markers after switching to a wrapped node', async ({ page }) => {
+  const updates = [
+    { id: 'short', title: 'Short' },
+    { id: 'prompt', title: 'Greeting' },
+  ];
+  await mockBuilder(page, (turn) => ({
+    type: 'compose',
+    baseRevision: turn.draftRevision,
+    complete: true,
+    graphs: [{ target: 'active', nodes: [], connections: [], updates }],
+  }));
+  const editor = await openNodeTestProject(page, 'builder-wrapped-diff', [
+    {
+      id: 'short',
+      type: 'text',
+      title: 'First',
+      data: { text: 'abc' },
+      visualData: { x: 100, y: 520, width: 260 },
+    },
+    {
+      id: 'prompt',
+      type: 'text',
+      title: 'Prompt',
+      data: { text: 'long-preview-value-'.repeat(6) },
+      visualData: { x: 100, y: 120, width: 260 },
+    },
+  ]);
+  const button = (name: string) => editor.getByRole('button', { name, exact: true });
+  await button('Open AI Graph Builder').click();
+  await editor
+    .getByPlaceholder('Describe the graph to create or edit...')
+    .fill('Rename First to Short and Prompt to Greeting');
+  await button('Generate').click();
+  await expect(button('Apply')).toBeEnabled();
+  await button('Changes').click();
+  const comparison = editor.locator('.project-compare-monaco-diff-editor');
+  await expect(comparison).toContainText('Short');
+  await expect(comparison.locator('.line-insert')).toBeVisible();
+  await button('Next change').click();
+  await expect(comparison.locator('.line-delete')).toBeVisible();
+  await expect(comparison.locator('.line-insert')).toBeVisible();
+  const titles = comparison.locator('.view-line').filter({ hasText: 'title:' });
+  await expect(titles.locator('.diff-text-removed')).toHaveText('Prompt');
+  await expect(titles.locator('.diff-text-added')).toHaveText('Greeting');
+
+  // Let the browser resolve the theme's color-mix() without depending on a CSS serialization format.
+  const colors = await titles.locator('.diff-text-removed, .diff-text-added').evaluateAll((spans) => {
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    return spans.map((span) => {
+      ctx.fillStyle = getComputedStyle(span).color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [red, green] = ctx.getImageData(0, 0, 1, 1).data;
+      return red! - green!;
+    });
+  });
+  expect(colors[0]).toBeGreaterThan(0);
+  expect(colors[1]).toBeLessThan(0);
+
+  // The whole document fits. Each transparent ruler should have ink at the title's midpoint.
+  await expect
+    .poll(() =>
+      comparison.evaluate((root) =>
+        ['original', 'modified'].map((side) => {
+          const lines = Array.from(root.querySelectorAll('.' + side + '-in-monaco-diff-editor .view-line'));
+          const title = lines.find((line) => line.textContent?.includes('title:'))!.getBoundingClientRect();
+          const ruler = root.querySelector<HTMLCanvasElement>('canvas.' + side + '.diffOverviewRuler')!;
+          const rect = ruler.getBoundingClientRect();
+          const y = Math.floor(((title.top + title.height / 2 - rect.top) * ruler.height) / rect.height);
+          return !!ruler.getContext('2d')!.getImageData(0, y, 1, 1).data[3];
+        }),
+      ),
+    )
+    .toEqual([true, true]);
+});
+
 test('review and refine one private draft before applying it in a single undo step', async ({ page }) => {
   const canaries = /private-call|Private caller|canary-secret|affected-caller/;
   const leaks: string[] = [];
@@ -515,7 +595,7 @@ test('review and refine one private draft before applying it in a single undo st
   await expect(editor.getByText('This edit removes a node with protected settings.')).toBeVisible();
   const comparison = editor.locator('.project-compare-monaco-diff-editor');
   await editor.getByRole('button', { name: /Inspect Prompt .*output.*Result.*value/ }).press('Enter');
-  await expect(comparison).toContainText('inputNodeId');
+  await expect(comparison.locator('.diff-text-added').filter({ hasText: 'inputNodeId' })).toBeVisible();
   await button('Graph').click();
   await button('Inspect Prompt').click();
   await expect(comparison).toContainText('start-marker');

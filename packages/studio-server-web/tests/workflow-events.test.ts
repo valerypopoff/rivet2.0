@@ -78,7 +78,12 @@ import {
   refId,
   restoreCombine,
 } from '../dashboard/workflowEventsCombineDraft';
-import { requestAnalysis, requestCombinedEvents, workflowEventsRequest } from '../dashboard/workflowEventsApi';
+import {
+  requestAnalysis,
+  requestCombinedEvents,
+  requestEventComparison,
+  workflowEventsRequest,
+} from '../dashboard/workflowEventsApi';
 
 const csvQuery = { from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', mode: 'events' as const };
 const csvRow = {
@@ -1282,7 +1287,30 @@ test('Combine keeps alias identity, typed paths and headers across save and edit
   assert.throws(() => captureCombine(reopened), /current field|current source/);
 });
 
-test('Combine rejects ordinary results, wrong source arity and wrong column arity without replay', async (t) => {
+test('Combine queries rejects incomplete series and ambiguous periods before display or export', async (t) => {
+  const query = { ...csvQuery, mode: 'compare' as const, series: [{ queryId: 'a' }, { queryId: 'b' }] };
+  const first = { bucketStart, counts: ['1', '2'] };
+  const second = { bucketStart: '2026-12-01T20:00:00Z', counts: ['0', '3'] };
+  const valid = { labels: ['New', 'All'], rows: [first, second], excluded: false };
+  let response: unknown = valid;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const { signal } = new AbortController();
+  const read = () => requestEventComparison({ ...query, timeBucket: day }, signal);
+  assert.deepEqual(await read(), valid);
+  for (const invalid of [
+    { labels: ['New'] },
+    { rows: [first, { ...second, counts: ['0'] }] },
+    { rows: [first, first] },
+    { rows: [second, first] },
+  ]) {
+    response = { ...valid, ...invalid };
+    await assert.rejects(read(), /invalid query comparison/);
+  }
+  response = { ...valid, rows: [{ counts: first.counts }, { counts: second.counts }] };
+  await assert.rejects(requestEventComparison(query, signal), /invalid query comparison/);
+});
+
+test('Combine events rejects ordinary results, wrong source arity and wrong column arity without replay', async (t) => {
   const q = priceQuery();
   const base = { mode: 'combine', queriedAt: csvPage().queriedAt, invalidKeys: [0, 0] };
   let response: Response;
