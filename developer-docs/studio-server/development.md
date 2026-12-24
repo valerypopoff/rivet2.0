@@ -109,8 +109,16 @@ run `yarn studio-server:ui:observe graph-builder-edit-scope.spec.ts` against
 the current web build. Start with the default editor settings. The fixture
 intercepts requests and supplies synthetic credentials and scripted replies.
 
-- Check the outgoing model and reasoning effort. **Start over** keeps the
-  selection editable. Closing the dialog restores the saved default.
+- Check the outgoing model and reasoning effort. After **Start over**, try
+  another model without submitting. Closing and reopening the dialog and
+  reloading the editor should restore the last submitted pair. The drafting
+  model in Settings stays unchanged.
+- In **Changes**, step from a short node to one with wrapped text above a
+  renamed title. Check the red and green text on the old and new names.
+  The shared `title:` prefix keeps its normal color. Both line highlights
+  and scrollbar markers should follow the title when the comparison fits.
+  For longer documents the markers represent positions across the full
+  scroll range.
 - The [edit scope](../GRAPH-BUILDER-DOMAIN.md#edit-scope) cases cover empty
   and Shift-click selections, required graph choices and permission reset
   on close. Use distinct editable and read-only graphs to keep both pickers

@@ -31,7 +31,7 @@ const styles = css`
 `;
 
 export function GraphBuilderModelPicker() {
-  const { selectedModel, reasoning, options } = useAtomValue(graphBuilderModelState);
+  const { preferredModel, selectedModel, reasoning, options } = useAtomValue(graphBuilderModelState);
   const select = useSetAtom(graphBuilderModelSelectionState);
   const savedModel = useAtomValue(selectedAssistModelState);
   const customModel = useAtomValue(aiAssistCustomModelState).trim();
@@ -46,9 +46,10 @@ export function GraphBuilderModelPicker() {
         const models = catalog
           ? createAiAssistModelOptions(provider, catalog)
           : getAiAssistModelOptionsForProvider(provider);
-        return { label, options: includeCurrentAiAssistModelOption(models, savedModel, provider) };
+        const withDefault = includeCurrentAiAssistModelOption(models, savedModel, provider);
+        return { label, options: includeCurrentAiAssistModelOption(withDefault, preferredModel, provider) };
       }),
-    [customModel, savedModel],
+    [customModel, savedModel, preferredModel],
   );
   const current = groups.flatMap((group) => group.options).find((option) => option.value === selectedModel);
   const fixed = options.length === 1;

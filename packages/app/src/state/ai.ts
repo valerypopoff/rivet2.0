@@ -1,7 +1,4 @@
-import {
-  defaultAiAssistModelSelectorValue,
-  type AiAssistModelSelectorValue,
-} from '../utils/aiAssistModelSettings';
+import { defaultAiAssistModelSelectorValue, type AiAssistModelSelectorValue } from '../utils/aiAssistModelSettings';
 import { createHybridStorage } from './storage';
 import { atomWithStorage } from 'jotai/utils';
 
@@ -13,10 +10,14 @@ export const selectedAssistModelState = atomWithStorage<AiAssistModelSelectorVal
   storage,
 );
 
-export const aiAssistCustomProviderBaseURLState = atomWithStorage<string>(
-  'aiAssistCustomProviderBaseURL',
-  '',
+export type GraphBuilderModelSelection = { model: AiAssistModelSelectorValue; reasoning: string };
+
+export const lastGraphBuilderModelState = atomWithStorage<GraphBuilderModelSelection | undefined>(
+  'graphBuilderModel',
+  undefined,
   storage,
 );
+
+export const aiAssistCustomProviderBaseURLState = atomWithStorage<string>('aiAssistCustomProviderBaseURL', '', storage);
 
 export const aiAssistCustomModelState = atomWithStorage<string>('aiAssistCustomModel', '', storage);

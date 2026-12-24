@@ -47,6 +47,13 @@ export type ResolvedAiAssistModelSettings = {
   >;
 };
 
+export function isAiAssistModelSelectorValue(value: unknown): value is AiAssistModelSelectorValue {
+  return (
+    value === 'custom' ||
+    (typeof value === 'string' && !!getBuiltInProviderFromModel(value) && !!getAiAssistModelId(value))
+  );
+}
+
 export function getAiAssistProviderFromModel(value: AiAssistModelSelectorValue | string | undefined): AiAssistProvider {
   if (value === 'custom') {
     return 'custom';
