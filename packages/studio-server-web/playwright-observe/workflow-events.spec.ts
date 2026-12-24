@@ -3268,11 +3268,21 @@ test(
     await chooseEventOption(page, 'Field for column 1', 'Source 1 · Data: flag');
     await chooseEventOption(page, 'Field for column 2', 'Source 2 · Data: orderId');
     await modal.getByLabel('Column heading', { exact: true }).nth(1).fill('Order ID');
+    await chooseLast(page, 2, 'hours');
+    await saveEventQuery(page, 'Matched orders');
+    const orders = await dashboardPreview(page, 'Matched orders', 'combine', 'eventChart');
+    expect(orders.chart.points).toMatchObject([
+      { label: 'Source 1 + Source 2', value: 30 },
+      { label: 'Source 1 only', value: 1 },
+    ]);
     await chooseLast(page, 48, 'hours');
     await chooseEventOption(page, 'Split by time', 'Hour');
-    await saveEventQuery(page, 'Combined browser fixture');
+    await modal.getByLabel('Query name', { exact: true }).fill('Combined browser fixture');
+    await modal.getByRole('button', { name: 'Update query', exact: true }).click();
+    await expect(eventSelectControl(page, 'Saved queries')).toContainText('Combined browser fixture');
     const preview = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventChart');
-    expect(preview.chart.points.reduce((total: number, p: { value: number }) => total + p.value, 0)).toBe(61);
+    expect(preview.chart.points).toMatchObject([{ value: 31 }, { value: 30 }]);
+    const { table } = await dashboardPreview(page, 'Combined browser fixture', 'combine', 'eventTable');
     await modal.getByRole('button', { name: 'Exact dates' }).click();
     await chooseEventOption(page, 'Split by time', 'No split');
     await modal.getByRole('button', { name: 'Close workflow events' }).click();
@@ -3299,10 +3309,14 @@ test(
     const downloading = page.waitForEvent('download');
     await modal.getByRole('button', { name: 'Download CSV' }).click();
     const csv = await csvRows(await downloading);
-    expect(csv).toHaveLength(62);
     expect(csv[0]).toEqual([expect.stringMatching(/^Hour \(/), 'Source 1 · Data: flag', 'Export order ID']);
+    expect(csv.slice(1)).toEqual(table.cells);
     expect(csv.slice(1)).toEqual(
-      Array.from({ length: 61 }, (_, i) => [expect.stringMatching(/\d\d:00/), 'false', String(61 - i)]),
+      Array.from({ length: 61 }, (_, i) => [
+        expect.stringMatching(/\d\d:00/),
+        'false',
+        i === 30 ? 'No match' : String(61 - i),
+      ]),
     );
     await expect(modal.getByRole('columnheader', { name: 'Order ID', exact: true })).toBeVisible();
     expect(joins).toBe(2);
@@ -3565,7 +3579,7 @@ test('Combine sorts before paging and charts keep their metric across time split
   await expect(table.getByRole('row').nth(1)).toContainText('2026-12-01 10:00 UTC');
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   const chart = page.getByRole('region', { name: 'Result chart' });
-  await expect(chart.getByRole('listitem').locator('span')).toHaveText('Source 1 / Source 2');
+  await expect(chart.getByRole('listitem').locator('span')).toHaveText('Source 1 + Source 2');
   await expect(chart.getByRole('listitem').locator('strong')).toHaveText('51');
   await chooseEventOption(page, 'Chart show', 'Average · Price');
   await expect(chart.getByRole('listitem').locator('strong')).toHaveText('17');
@@ -3574,7 +3588,7 @@ test('Combine sorts before paging and charts keep their metric across time split
   await expect(chart.getByRole('application')).toBeVisible();
   await expect(eventSelectControl(page, 'Chart group by')).toHaveText('No grouping');
   await chooseEventOption(page, 'Chart group by', 'Matched sources');
-  await expect(chart).toContainText('Source 1 / Source 2');
+  await expect(chart).toContainText('Source 1 + Source 2');
   await chooseEventOption(page, 'Chart group by', 'No grouping');
   await chooseEventOption(page, 'Split by time', 'No split');
   matched = false;

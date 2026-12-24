@@ -25,11 +25,65 @@ Recording can be switched off while retained events remain queryable.
 The API advertises the two views independently through `canCombine` and
 `canCompareQueries`. Only **Combine events** needs the join qualification.
 
+## Combine events
+
 The control-plane router owns capability negotiation. `combine-definition.ts`
-validates execution and saved definitions. `combine-read.ts` admits scoped
-event IDs, measures input, ranks whole events, bounds projected bytes, and
-returns the chosen cells in one read-only Repeatable Read transaction.
-Look up both events and run completions by primary key after admitting event IDs.
+validates saved definitions and incoming queries. The explorer, CSV export
+and web app dashboards all use `readCombine` in `combine-read.ts`. All batches
+share one reader permit, a read-only Repeatable Read transaction and a
+five-second deadline. Any failure discards the accumulated results.
+
+| Limit | With a time split | Without a split |
+| --- | --- | --- |
+| Candidate events across all sources | 25,000 per period | 25,000 across the range |
+| Input data | 8 MiB per period | 8 MiB across the range |
+| Combined rows | 2,000 per report | 2,000 per report |
+| Response size | 4 MiB per report | 4 MiB per report |
+
+A period is a minute, hour, day or other selected interval in the query's
+time zone. A **page** bounds timestamp discovery. A **batch** holds complete
+periods for matching. Changing the page or batch size must preserve period
+boundaries, ordering, counts and the report-wide limits.
+
+### Admission and matching
+
+`batches` counts candidates by event name and time, or by project and time
+for a node. Count overlapping aliases separately. Apply graph, node and source
+predicates after admission. An unsplit read probes each source up to the
+remaining allowance plus one. For a split read, `periodPage` merges indexed
+timestamp streams newest first and groups the first 25,001 candidates with
+the same period expression as matching. Empty periods cost no extra queries.
+
+Defer the oldest period on a full page. Resume strictly before the earliest
+consumed timestamp, preserving microseconds. A clock rollback across midnight
+can interleave two dates. Check the previous offset before cutting the page,
+even when only the later midnight is visible. If neither date can be consumed,
+retry once with up to 50,001 timestamps and check each date separately.
+
+Compute running totals and extrema from a fixed window edge to keep long
+minute ranges efficient. Group complete periods into batches targeting 5,000
+candidates. When another page remains, yield between batches for 20% of the
+preceding batch's elapsed time, capped at 20 ms. This leaves CPU for writers.
+The wait counts toward the same deadline. Single-page reads have no delay.
+
+Keep planner preferences local to the transaction. Sorting an unrelated index
+can read past the probe limit. Discovery passes the selector through a scalar
+subquery. For payloads, the singleton `ANY` predicate preserves the leading
+selector in index order even for a very common source.
+
+`collectMatches` sizes the columns used by each alias, charging the logical
+JSON text once per candidate for payload paths. If a batch exceeds the input
+budget, split it at a period boundary near the midpoint and process each half
+serially. For interleaved dates, filter the admitted rows by period and restore
+event order after matching each date. Reject an oversized single period.
+
+Match by typed key and period. For first/latest, keep the winning timestamp
+and UUID together with the full count. Expanded sources keep each event and
+its partition count. Count every occurrence of an invalid key. Apply result
+conditions before charging rows against the shared output limit. Size repeated
+cells before loading them and check the final serialized response again.
+
+Use primary-key lookups for result predicates, projections and run completions.
 This applies when a run result or duration is used as a key, filter or output.
 Keep the correlated `LIMIT 1` on those lookups. Without it PostgreSQL can hash the
 whole completion table for a small report. Reports and field suggestions recheck
@@ -37,8 +91,11 @@ storage availability before returning data. Date bounds are filters over existin
 rows, independent of retention settings or the current time. Reuse the existing
 event reader, authorization and ordinary SQL predicates. Keep all of this out of
 event recording and completion.
-The additional saved collection has its own ETag. Only
-a qualified control or combined process registers it. There is no migration.
+
+### Saved joins and results
+
+The saved Combine events collection has its own ETag. Only a qualified
+control or combined process registers it. There is no migration.
 
 The dashboard keeps the Combine draft separate from its last run. Pages slice
 one completed result. CSV runs one fresh authorized query and does not replace
@@ -50,6 +107,8 @@ load their selected saved query on mount.
 Field suggestions apply only while their source, date range and custom fields
 remain current. Keep source aliases stable when a source is removed or added.
 Saved query and source IDs must also work on plain-HTTP local dashboards.
+
+## Shared condition editors
 
 Events, Summary, Entity analytics and the source and result filters in
 Combine events share the operators and typed operand conversion in
@@ -1015,11 +1074,18 @@ query again refreshes it, even for unchanged exact dates. Closing the chart
 cancels a pending read. Access denial clears the results.
 Keep truncated summaries out of charts and direct the user to narrow the query.
 
-The default grouping in Combine events follows the applied time split. Keep explicit
-group and metric selections while the projected columns stay the same. If a
-new result has no numeric measurements for a selected average, keep that
-average selected and explain the missing data. Count unsupported group
-values and missing numeric measurements separately, omitting each row once.
+Without a time split, Combine events defaults to **Matched sources**. With a
+split it defaults to **No grouping**. The explorer and web apps use
+`matchedSources` in `workflow-events-charts.ts`. Each combined row contributes
+once. Show `Pregen only` for the base source alone and `Pregen + Gen` for both.
+Keep the ordered list of names as the grouping key. Quote names containing a
+literal plus sign so that `Pregen + "Gen + Bonus"` stays distinct from
+`Pregen + Gen + Bonus`.
+
+Keep explicit group and metric selections while the projected columns stay
+the same. If a new result has no numeric measurements for a selected average,
+keep that average selected and explain the missing data. Count unsupported
+group values and missing numeric measurements separately, omitting each row once.
 
 Without a time split, show a single value for an overall result and ranked
 horizontal bars for categories. Timestamp results use positions on a UTC
@@ -1613,10 +1679,52 @@ skipped daylight-saving hours, historical offsets with seconds, and empty matche
 
 ### PostgreSQL and workload checks
 
-The managed PostgreSQL fixture reuses one completion ledger for ordinary and
-Combine query plans. Inspect executed completion lookups and account for loop
-counts. Run Combine's EXPLAIN ANALYZE after the timed read with the same planner
-setting so instrumentation does not consume the report's deadline.
+The managed PostgreSQL fixture owns the exact candidate, input byte, output
+row and response byte boundaries. It reuses the same events to check repeated
+hours, overlapping dates and page boundaries. A second connection inserts
+one event into the older period after the newer page is joined. The in-flight
+read must keep its snapshot and a fresh read must reject the oversized period.
+The store tests cover cancellation, draining and timeouts while SQL is in flight.
+
+For Combine sizing and planner changes, run the optional PostgreSQL workload.
+
+```powershell
+yarn workspace @valerypopoff/rivet-studio-server-api test:workflow-events-managed --combine-study
+```
+
+Inspect `COMBINE_STUDY` lines for three request times per case, process RSS
+and per-statement buffer reads and hits. The last sample captures the actual
+queries. The shared plan helper replays them with EXPLAIN ANALYZE on the same
+fixture and planner settings outside the request deadline. Account for loops
+when checking join comparisons and completion lookups.
+
+The study covers repeated and distinct keys, long composite
+keys within a full period and across days, a dominant source, four sources,
+expansion, sparse nodes and oversized inputs. It exercises 120,000 events as
+daily and minute reports and as an oversized single month. Check for ordered
+index reads, sequential scans, excessive join comparisons and temporary
+writes, including on rejected requests. The managed browser check uses one
+saved join to verify matched and unmatched labels, counts in each hour and
+agreement between dashboard rows and CSV across more than 25,000 candidates.
+
+Before increasing the limit, compare published workflows with zero and one
+recorded event on the same disposable database as two active reporting clients.
+Use separate execution and control processes, an unchanged control, and three
+interleaved comparisons with reports idle and under load. Confirm sustained
+successful reports, inspect database CPU, I/O, temporary writes and memory,
+and reconcile event receipts, rows and completions. Check each pair for added
+endpoint latency (1 ms median, 3 ms p95 and p99), throughput loss, unexpected
+rejections and timeouts. Repeat noisy controls. An isolated SQL timing cannot
+establish shared database capacity.
+
+For HTTP 429 responses, capture the response code, UTC request time, active
+execution permits, running and queued workers, event append latency and
+PostgreSQL waits at rejection. `execution_capacity_exceeded` means the
+workflow endpoint refused a new run. Compare reporting activity with the
+idle control and check `pg_stat_activity` for event writers waiting on
+`WALWrite` or `WALSync`. Correlate with checkpoint and storage timings before
+assigning a cause. Keep durability and admission settings fixed, count
+rejections without retries and reconcile accepted writes after the queue drains.
 
 Run-result test ownership stays split by boundary. Core uses a controlled clock
 for exact elapsed time, zero and processor reuse, and extends existing async

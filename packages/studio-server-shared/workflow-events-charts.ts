@@ -191,6 +191,13 @@ export function defaultCombineChartGroup(query: CombineQuery) {
   return query.timeBucket ? '' : 'matches';
 }
 
+function matchedSources(query: CombineQuery, counts: number[]) {
+  const names = query.sources.filter((_, i) => counts[i]).map((source) => source.label);
+  // Quote names containing the separator so a single source cannot look like several.
+  const label = names.map((name) => (/[+"\r\n\t]/.test(name) ? JSON.stringify(name) : name)).join(' + ');
+  return { key: JSON.stringify(names), label: names.length === 1 ? label + ' only' : label };
+}
+
 // Aggregate the final join, across every table page. A row contributes once even if a source matched many events.
 export function combineChart(
   query: CombineQuery,
@@ -204,14 +211,9 @@ export function combineChart(
   let missingValues = 0;
   for (const row of result.rows) {
     const cell = (index: string) => columns[Number(index)]!.value(row);
-    const key =
-      group === 'matches'
-        ? query.sources.filter((_, i) => row.counts[i]).map((s) => s.label)
-        : group
-          ? [cell(group)]
-          : [];
+    const dimension = group && group !== 'matches' ? cell(group) : undefined;
     const value = metric ? cell(metric) : 1;
-    if (key.some((v) => v !== null && typeof v === 'object')) {
+    if (dimension !== null && typeof dimension === 'object') {
       invalidGroups++;
       continue;
     }
@@ -219,7 +221,7 @@ export function combineChart(
       missingValues++;
       continue;
     }
-    const item = category(key);
+    const item = group === 'matches' ? matchedSources(query, row.counts) : category(group ? [dimension] : []);
     const id = JSON.stringify([row.bucketStart, item.key]);
     const point = points.get(id) ?? { ...item, period: row.bucketStart, value: 0, n: 0 };
     point.n++;

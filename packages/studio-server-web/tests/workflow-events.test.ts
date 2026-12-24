@@ -621,6 +621,37 @@ function priceQuery() {
   return query;
 }
 
+test('Matched sources counts rows once and distinguishes a literal plus sign from two sources', () => {
+  const query = priceQuery();
+  query.sources[0]!.label = 'Pregen';
+  query.sources[1]!.label = 'Gen';
+  query.sources.push(
+    { ...query.sources[1]!, id: 'third', label: 'Bonus' },
+    { ...query.sources[1]!, id: 'fourth', label: 'Gen + Bonus' },
+  );
+  const chart = combineChart(query, {
+    mode: 'combine',
+    queriedAt: csvPage().queriedAt,
+    invalidKeys: [0, 0, 0, 0],
+    rows: [
+      { counts: [2, 0, 0, 0], cells: [[], [0]] },
+      { counts: [1, 3, 0, 0], cells: [[10], [3]] },
+      { counts: [1, 1, 2, 0], cells: [[12], [1]] },
+      { counts: [1, 0, 0, 1], cells: [[], [0]] },
+      { counts: [1, 1, 0, 0], cells: [[10], [1]] },
+    ],
+  });
+  assert.deepEqual(
+    chart.points.map((p) => [p.label, p.value]),
+    [
+      ['Pregen only', 1],
+      ['Pregen + Gen', 2],
+      ['Pregen + Gen + Bonus', 1],
+      ['Pregen + "Gen + Bonus"', 1],
+    ],
+  );
+});
+
 test('Combine charts and CSV distinguish unmatched, missing, null and non-numeric values', async (t) => {
   const query = priceQuery();
   const prices: CombineCell[] = [[], [], [null], [0], [6], ['9'], [{ price: 3 }]];

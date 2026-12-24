@@ -176,6 +176,28 @@ filters candidates. A result condition filters the joined rows. **No match**
 means no qualifying event was recorded in that period. **Missing** means a
 matching event lacked the chosen field.
 
+In the chart, choose **Group by → Matched sources**. If you name the sources
+`Order` and `Payment`, **Order only** counts rows without a matching payment.
+**Order + Payment** counts rows where both sources matched. With **By day**,
+the events must match on the same day in your analytics time zone. A payment
+after midnight won't match an order from the previous day. Choose **No split**
+to match across the full selected date range.
+
+Combine events allows **25,000 candidate events per time period across all
+sources**. With **By day**, 30 days of 4,000 events each fit the event limit.
+One day with 25,001 events exceeds it. With **No split**, the 25,000 limit
+applies to the entire selected range.
+
+Only events inside the selected dates count. Each source counts separately,
+including repeated matches and events that appear in more than one source.
+The check uses the event name or the node's project before applying conditions
+or choosing the first or latest match. If a period is too busy, try a finer
+split or narrow the source. A finer split also changes which events can match.
+
+A single period can use up to 8 MiB of input. The whole report must finish
+within five seconds and fit 2,000 combined rows and a 4 MiB response. If any
+limit is exceeded, the query fails without returning a partial count.
+
 ## Build an entity report
 
 Choose **Entity analytics** to give each entity one contribution per group.
