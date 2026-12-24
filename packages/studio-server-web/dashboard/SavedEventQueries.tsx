@@ -2,6 +2,45 @@ import Button from '@atlaskit/button';
 import type { useSavedEventDefinitions } from './useSavedWorkflowEventQueries';
 import { WorkflowEventSelect } from './WorkflowEventSelect';
 
+type EventFields = { name: string; description: string };
+
+export function SavedEventFields({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: 'Query name' | 'Report name';
+  value: EventFields;
+  onChange: (patch: Partial<EventFields>) => void;
+  disabled: boolean;
+}) {
+  return (
+    <>
+      <label>
+        {label}
+        <input
+          value={value.name}
+          maxLength={100}
+          disabled={disabled}
+          placeholder={label === 'Report name' ? 'Name this report' : undefined}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+      </label>
+      <label className="workflow-events-description">
+        Description
+        <textarea
+          rows={2}
+          placeholder="Optional"
+          value={value.description}
+          onChange={(e) => onChange({ description: e.target.value })}
+          disabled={disabled}
+        />
+      </label>
+    </>
+  );
+}
+
 export function SavedEventQueries({
   saved,
   canSave,
@@ -12,7 +51,7 @@ export function SavedEventQueries({
   const disabled = saved.disabled || !!saved.conflict;
   return (
     <div className="workflow-events-saved">
-      <div className="workflow-events-controls">
+      <div className="workflow-events-controls workflow-events-save-form">
         <label>
           Saved queries
           <WorkflowEventSelect
@@ -27,15 +66,12 @@ export function SavedEventQueries({
             searchable
           />
         </label>
-        <label>
-          Query name
-          <input
-            value={saved.name}
-            onChange={(e) => saved.setName(e.target.value)}
-            maxLength={100}
-            disabled={saved.disabled}
-          />
-        </label>
+        <SavedEventFields
+          label="Query name"
+          value={saved.details}
+          onChange={saved.updateDetails}
+          disabled={saved.disabled}
+        />
         <Button onClick={saved.save} isDisabled={disabled || !canSave}>
           {saved.selectedId ? 'Update query' : 'Save query'}
         </Button>

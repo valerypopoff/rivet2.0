@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AnalysisLibrary } from '../../studio-server-shared/workflow-events-analytics';
 import { analysisLibraryResource } from './appSettingsApi';
 import { useSettingsFormResource } from './app-settings/useSettingsFormResource';
-import { useWorkflowEventResource } from './useSavedWorkflowEventQueries';
+import { useWorkflowEventResource, validSavedEventDetails } from './useSavedWorkflowEventQueries';
 import {
   analysisFields,
   buildAnalysis,
@@ -59,7 +59,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
         decodeEventField(encodeEventField(entity.field));
       }
       for (const saved of value.reports) {
-        if (typeof saved.name !== 'string' || typeof saved.id !== 'string') throw new Error('Invalid saved report.');
+        if (!validSavedEventDetails(saved)) throw new Error('Invalid saved report.');
         const restored = restoreAnalysis(saved);
         buildAnalysis(restored, analysisFields(restored, value));
       }
@@ -122,7 +122,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
   function selectReport(id: string) {
     const saved = reports.find((r) => r.id === id);
     try {
-      const next = saved ? restoreAnalysis(saved) : { original: null, name: '' };
+      const next = saved ? restoreAnalysis(saved) : { original: null, name: '', description: '' };
       const nextSource = reportSource(saved ?? null);
       const reuse = busy === 'fields' && source && nextSource && sameFieldSource(source, eventFieldSource(nextSource));
       if (!reuse) {
@@ -168,6 +168,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
         !current.original &&
         !current.entity &&
         !current.name &&
+        !current.description &&
         !current.breakdown &&
         current.property === 'count' &&
         current.statistic === 'average'
@@ -190,6 +191,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
         next.push({
           id,
           name,
+          description: draft.description.trim() || undefined,
           query,
           last: draft.last,
           columns: visibleAnalysisColumns(draft),
@@ -200,7 +202,7 @@ export function useEntityAnalytics({ draft, setDraft, discovery, openingSource, 
       const saved = await library.save({ entities, reports: next }, 'report');
       if (saved && mounted.current) {
         const original = saved.reports.find((r) => r.id === id) ?? null;
-        setDraft((d) => ({ ...d, original, name: original?.name ?? '' }));
+        setDraft((d) => ({ ...d, original, name: original?.name ?? '', description: original?.description ?? '' }));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not save this report.');

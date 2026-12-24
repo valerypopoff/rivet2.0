@@ -247,10 +247,14 @@ export function eventLookbackStart({ amount, unit }: EventLookback, end: number)
   if (start.getUTCFullYear() >= 1) return start;
 }
 
-export type SavedQueryEntry<D = SavedEventDefinition> = {
+export type SavedEventDetails = {
   id: string;
   name: string;
+  description?: string;
   last?: EventLookback;
+};
+
+export type SavedQueryEntry<D = SavedEventDefinition> = SavedEventDetails & {
   definition: D;
 };
 

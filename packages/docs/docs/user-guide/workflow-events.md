@@ -124,6 +124,11 @@ Enter a **Query name** and choose **Save query** to reuse the filters, period
 and columns on the server. Choose **Unsaved query** to save a separate copy.
 Deleting a query leaves its events intact.
 
+Use the optional **Description** below **Query name** or **Report name** to
+explain what your numbers mean. Anyone who can view the web app sees this
+text below the title of the corresponding graph or table. Save your changes
+and refresh the card to see them. Leave the field blank to show just the title.
+
 **Download CSV** exports the matching results, including later pages. Keep
 the explorer open until it finishes. Narrow the query if it exceeds 32 MiB
 or two minutes.

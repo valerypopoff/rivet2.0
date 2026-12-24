@@ -2,15 +2,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { SavedCombineQueries } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { VersionedSettingsRepository } from '../app-settings/settings-repository.js';
-import { EventQueryError, portableString, savedLookback } from './query-definition.js';
+import { EventQueryError, savedEventDetails } from './query-definition.js';
 import { parseCombine } from './combine-definition.js';
 const envelope = z.strictObject({
   queries: z
     .array(
       z.strictObject({
-        id: z.string().uuid(),
-        name: z.string().trim().min(1).max(100).refine(portableString),
-        last: savedLookback,
+        ...savedEventDetails,
         definition: z.unknown(),
       }),
     )

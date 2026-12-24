@@ -1,5 +1,5 @@
 import type {
-  EventLookback,
+  SavedQueryEntry,
   EventTimeBucket,
   WorkflowEventField,
   WorkflowEventFilter,
@@ -36,7 +36,7 @@ export type CombineCell = [] | [unknown];
 export type CombineRow = { bucketStart?: string; counts: number[]; cells: CombineCell[] };
 export type CombineResult = { mode: 'combine'; queriedAt: string; rows: CombineRow[]; invalidKeys: number[] };
 export type SavedCombineQueries = {
-  queries: Array<{ id: string; name: string; last?: EventLookback; definition: CombineQuery }>;
+  queries: SavedQueryEntry<CombineQuery>[];
 };
 
 // A missing source is different from a matched event without the selected field.

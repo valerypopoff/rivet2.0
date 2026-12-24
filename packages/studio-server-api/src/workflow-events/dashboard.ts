@@ -6,7 +6,7 @@ import {
   eventColumnNeedsRunMetadata,
   type WorkflowEventRow,
   type EventTimeBucket,
-  type EventLookback,
+  type SavedEventDetails,
 } from '../../../studio-server-shared/workflow-events-types.js';
 import {
   analysisChart,
@@ -96,18 +96,19 @@ export async function dashboardCatalog(combineEnabled: boolean) {
   ];
 }
 
-function periodFor(
+function viewDetails(
+  { name, description, last }: SavedEventDetails,
   defaults: { from: string; to: string },
-  last: EventLookback | undefined,
   period: Selection['period'],
 ) {
-  if (period && 'from' in period) return { range: period };
+  const heading = { name, description };
+  if (period && 'from' in period) return { ...heading, range: period };
   const rolling = period?.last ?? last;
-  if (!rolling) return { range: { from: defaults.from, to: defaults.to } };
+  if (!rolling) return { ...heading, range: { from: defaults.from, to: defaults.to } };
   const now = Date.now();
   const start = eventLookbackStart(rolling, now);
   if (!start) throw createHttpError(400, 'Invalid time period.');
-  return { range: { from: start.toISOString(), to: new Date(now).toISOString() }, last: rolling };
+  return { ...heading, range: { from: start.toISOString(), to: new Date(now).toISOString() }, last: rolling };
 }
 
 // Group keys may contain typed source values. Only send opaque series IDs
@@ -181,13 +182,12 @@ export async function readDashboard(
       value: { reports, entities },
     } = await analysisRepository.read();
     const item = requireItem(reports.find((r) => r.id === saved.id));
-    const dates = periodFor(item.query.source, item.last, period);
-    const query = eventViewQuery({ ...item.query, source: { ...item.query.source, ...dates.range } }, timeZone);
+    const details = viewDetails(item, item.query.source, period);
+    const query = eventViewQuery({ ...item.query, source: { ...item.query.source, ...details.range } }, timeZone);
     const entityName = entities.find((e) => JSON.stringify(e.field) === JSON.stringify(query.entity))?.name;
     const result = await store.analyze(query, signal, verifyAvailable);
     const base = {
-      name: item.name,
-      ...dates,
+      ...details,
       warning:
         Number(result.invalidKeys) || Number(result.excluded)
           ? 'Some IDs, groups or measurements were missing or invalid and were excluded.'
@@ -204,12 +204,11 @@ export async function readDashboard(
   }
   if (saved.kind === 'combine') {
     const item = requireItem((await combinations()).find((r) => r.id === saved.id));
-    const dates = periodFor(item.definition, item.last, period);
-    const query = eventViewQuery({ ...item.definition, ...dates.range }, timeZone);
+    const details = viewDetails(item, item.definition, period);
+    const query = eventViewQuery({ ...item.definition, ...details.range }, timeZone);
     const result = await store.combine(query, signal, verifyAvailable);
     const base = {
-      name: item.name,
-      ...dates,
+      ...details,
       warning: result.invalidKeys.some(Boolean)
         ? 'Events with missing or invalid match keys were excluded.'
         : undefined,
@@ -229,16 +228,16 @@ export async function readDashboard(
   const item = requireItem(queries.find((r) => r.id === saved.id));
   if ('series' in item.definition) {
     if (cursor) throw createHttpError(400, 'Invalid dashboard page.');
-    const dates = periodFor(item.definition, item.last, period);
-    const comparison = eventViewQuery({ ...item.definition, ...dates.range }, timeZone);
+    const details = viewDetails(item, item.definition, period);
+    const comparison = eventViewQuery({ ...item.definition, ...details.range }, timeZone);
     const result = await store.compare(comparisonSources(comparison, queries), signal, verifyAvailable);
     const warning = result.excluded ? comparisonExclusionWarning : undefined;
-    const base = { name: item.name, ...dates, warning };
+    const base = { ...details, warning };
     return graph
       ? { ...base, chart: projectChart(comparisonChart(result, comparison.timeBucket)) }
       : { ...base, table: comparisonTable(result, comparison.timeBucket) };
   }
-  const base = { name: item.name, ...periodFor(item.definition.query, item.last, period) };
+  const base = viewDetails(item, item.definition.query, period);
   const query = eventViewQuery({ ...executableSavedQuery(item.definition), ...base.range }, timeZone);
   const { columns } = item.definition;
   if (query.mode === 'events' && !graph) {

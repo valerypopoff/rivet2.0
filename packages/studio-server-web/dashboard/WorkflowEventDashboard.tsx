@@ -172,6 +172,9 @@ function DashboardCard({ path, selection, scope }: { path: string; selection: Se
         >
           {result && <strong>{result.name}</strong>}
           {period && !period.last && timeZone && <small className="workflow-event-dashboard-zone">{timeZone}</small>}
+          {result?.description?.trim() && (
+            <div className="workflow-event-dashboard-description">{result.description}</div>
+          )}
           {period && (
             <form
               className="workflow-events-controls workflow-events-results-bar"

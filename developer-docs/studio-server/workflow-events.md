@@ -1177,8 +1177,13 @@ per component in that browser. The chart includes the same numeric labels,
 series picker, hover and keyboard details and ranking controls as the explorer
 when applicable.
 
-Web app graphs use the saved query or report name as the card title. Only
-the Workflow events modal shows the generated metric and grouping heading.
+Web app tables and graphs show the saved name and optional **Description**
+above the date controls. The dashboard catalog lists only kind, ID and name.
+Each card read returns the selected item's own description, including for
+comparisons. Render it as plain text with line breaks and omit the row when
+blank. Review descriptions along with the results before sharing a web app.
+
+Only the Workflow events modal shows the generated metric and grouping heading.
 Keep the metric switcher when available and omit the entire heading row
 when the web app has no switcher to show.
 
@@ -1320,6 +1325,16 @@ PostgreSQL through the existing versioned settings backend. They are shared by
 operators of this Rivet Server and survive browser/server restarts. Save query
 creates a definition; selecting it offers Update query and Delete saved query.
 Choose Unsaved query to save the current form under a different name.
+
+Queries, comparisons, Combine events and Entity analytics reports share
+`SavedEventDetails`. Keep `description` beside `name` in the saved record so
+it stays out of executable definitions. The API's `savedEventDetails`
+schema trims the text and omits blank values. Older records need no migration.
+
+`SavedEventFields` places **Description** below the name at the same width.
+The name fills the space between the selector and actions. On narrow screens
+the actions sit below both fields. Editing either field clears the save
+confirmation. Selecting a saved item restores both fields.
 
 Definitions retain the [time period](#time-periods), filters, comparison types, result mode,
 grouping, selected display columns and every explicitly added custom field, even
@@ -1637,9 +1652,12 @@ that no recording settings were written. For a combined save, fail the first
 preference write and verify that retrying sends no second server update.
 For a late read, hold the response until the replacement has completed.
 Synchronize on the request and visible result instead of relying on request numbers.
-Change the draft before testing saved-query restoration, move a column before
-cancelling a drag, and hold the first run metadata response while selecting
-the second run column to catch duplicate reads.
+Change the draft before testing saved-query restoration. Check that editing
+the description clears the save confirmation, reopening retains the draft
+and selecting the saved query restores its text. Use the managed save and
+dashboard preview tests for persisted descriptions and blank values.
+Move a column before cancelling a drag and hold the first run metadata
+response while selecting the second run column to catch duplicate reads.
 
 Dashboard tests share `mockDashboardShell`, which supplies an empty tree and an
 editor-ready message. Register scenario routes after this fixture. Unhandled

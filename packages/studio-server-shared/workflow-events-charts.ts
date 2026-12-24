@@ -1,6 +1,6 @@
 import { combineColumns, noMatch, type CombineQuery, type CombineResult } from './workflow-events-combine.js';
 import type {
-  EventLookback,
+  SavedEventDetails,
   EventComparisonResult,
   EventTimeBucket,
   WorkflowEventField,
@@ -42,10 +42,8 @@ export type EventChart = {
   note?: string;
 };
 
-export type EventViewResult = {
-  name: string;
+export type EventViewResult = Pick<SavedEventDetails, 'name' | 'description' | 'last'> & {
   range: { from: string; to: string };
-  last?: EventLookback;
   warning?: string;
 } & ({ chart: EventChart } | { table: EventTableData & { nextCursor?: string | null } });
 
