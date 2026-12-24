@@ -196,12 +196,17 @@ type Match = { bucketStart?: string; at?: string; ids: (string | null)[]; counts
  * source needs every row. For first/latest, aggregate by key instead of
  * materializing and sorting every repeated key twice. PostgreSQL supports
  * min/max on arrays of records and compares their fields in native order. */
-function selectMatches(i: number, pick: CombineSource['pick'], valid: string) {
+function selectMatches(i: number, pick: CombineSource['pick'], valid: string, needEvent: boolean) {
   // Compute the partition counts before the join. Otherwise PostgreSQL
   // can rescan the entire expanded side for every base key.
   if (pick === 'all')
     return `v${i} AS MATERIALIZED (SELECT *,(${valid}) AS ok,
       count(*) OVER (PARTITION BY k)::int AS n FROM k${i})`;
+  // All events in a group share its period. Counts need a representative
+  // timestamp, but only a projected row or a result predicate needs a winner.
+  if (!needEvent)
+    return `v${i} AS MATERIALIZED (SELECT k,min(recorded_at) AS recorded_at,
+      count(*)::int AS n,(${valid}) AS ok FROM k${i} GROUP BY k)`;
   const choose = pick === 'first' ? 'min' : 'max';
   return `v${i} AS MATERIALIZED (
     SELECT k,recorded_at,event_id,n,(${valid}) AS ok
@@ -212,6 +217,7 @@ function selectMatches(i: number, pick: CombineSource['pick'], valid: string) {
 }
 function compileMatches(batch: Batch, remaining: number) {
   const q = batch.range;
+  const project = q.columns.length > 0;
   const { param: p, values } = sqlParameters(),
     ctes: string[] = [];
   const time = eventBucketSql(q.timeBucket, p);
@@ -240,7 +246,7 @@ function compileMatches(batch: Batch, remaining: number) {
     const valid = key.map((_, k) => `jsonb_typeof(k->${k}) IN ('string','number','boolean')`).join(' AND ');
     ctes.push(
       `k${i} AS (SELECT e.event_id,e.recorded_at,jsonb_build_array(${key.join(',')}) AS k FROM (${batchSource(batch, s.selector, p)}) e ${needs ? outcomeJoin('e') : ''} ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''} OFFSET 0)`,
-      selectMatches(i, s.pick, valid),
+      selectMatches(i, s.pick, valid, project || inspect.has(i)),
       `s${i} AS (SELECT * FROM v${i} WHERE ok)`,
     );
   }
@@ -264,7 +270,7 @@ function compileMatches(batch: Batch, remaining: number) {
     order = (expand > 0 ? [0, expand] : [0])
       .flatMap((i) => [`s${i}.recorded_at DESC`, `s${i}.event_id DESC`])
       .join(',');
-  const evidence = sourceNames.map((s) => s + '.event_id'),
+  const evidence = project ? sourceNames.map((s) => s + '.event_id') : [],
     counts = sourceNames.map((s) => 'coalesce(' + s + '.n,0)');
   const invalid = q.sources.map(
     (s, i) => `(SELECT ${s.pick === 'all' ? 'count(*)' : 'coalesce(sum(n),0)'}::int FROM v${i} WHERE NOT ok)`,
@@ -272,7 +278,7 @@ function compileMatches(batch: Batch, remaining: number) {
   const period = time ? `${utcTimeSql(time.start('s0.recorded_at'))} AS "bucketStart",` : '';
   const at = batch.period ? `${utcTimeSql('s0.recorded_at')} AS "at",` : '';
   ctes.push(
-    `matches AS (SELECT ${period}${at}ARRAY[${evidence.join(',')}] AS ids,ARRAY[${counts.join(',')}] AS counts FROM s0 ${joins.join(' ')} WHERE ${filter} ORDER BY ${order} LIMIT ${remaining + 1})`,
+    `matches AS (SELECT ${period}${at}ARRAY[${evidence.join(',')}]::uuid[] AS ids,ARRAY[${counts.join(',')}] AS counts FROM s0 ${joins.join(' ')} WHERE ${filter} ${project ? 'ORDER BY ' + order : ''} LIMIT ${remaining + 1})`,
   );
   return {
     text: `WITH ${ctes.join(',')} SELECT ARRAY[${invalid.join(',')}] AS invalid, ARRAY(SELECT row_to_json(m) FROM matches m) AS matches`,
@@ -382,6 +388,38 @@ async function collectMatches(query: Read, q: CombineQuery) {
   }
   for await (const batch of batches(query, q)) await match(batch);
   return { matches, invalid };
+}
+
+// A comparison with only joins has no Summary to supply its zero-filled calendar.
+export async function comparisonPeriods(
+  read: Read,
+  { from, to, timeBucket }: Pick<CombineQuery, 'from' | 'to' | 'timeBucket'>,
+) {
+  const { param, values } = sqlParameters();
+  const calendar = eventBucketSql(timeBucket, param);
+  if (!calendar) return [{}];
+  const series = calendar.series(param(from) + '::timestamptz', param(to) + '::timestamptz');
+  return read<{ bucketStart: string }>(
+    `SELECT ${utcTimeSql('period_start')} AS "bucketStart" FROM (${series}) ticks ORDER BY period_start`,
+    values,
+  );
+}
+
+// Use the same admission limits, match choices and result conditions as Combine events.
+// A count never needs the projected cells or a second join for the denominator.
+export async function readCombinedCounts(read: Read, query: CombineQuery) {
+  // A validated saved join always has columns. An empty internal projection
+  // skips both the output sort and byte charges for fields we never read.
+  const { matches, invalid } = await collectMatches(read, { ...query, columns: [] });
+  const periods = new Map<string | undefined, { all: number; only: number; matched: number }>();
+  for (const { bucketStart, counts } of matches) {
+    const totals = periods.get(bucketStart) ?? { all: 0, only: 0, matched: 0 };
+    totals.all++;
+    if (counts.some((n, i) => i > 0 && n > 0)) totals.matched++;
+    else totals.only++;
+    periods.set(bucketStart, totals);
+  }
+  return { periods, excluded: invalid.some(Boolean) };
 }
 
 export async function readCombine(

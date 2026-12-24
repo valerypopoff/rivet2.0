@@ -3,7 +3,8 @@ import type { Pool } from 'pg';
 import type { CombineQuery } from '@valerypopoff/rivet-studio-server-shared/workflow-events-combine.js';
 import { combineCandidateLimit } from '../../workflow-events/combine-read.js';
 import type { WorkflowEventStore } from '../../workflow-events/store.js';
-import { inspectCombine } from './workflow-event-combine-plans.js';
+import { rowCountInputs } from './workflow-event-store.js';
+import { inspectCombineRead } from './workflow-event-combine-plans.js';
 
 const tooWide = /8 MiB/;
 const tooMany = /Too many candidate/;
@@ -25,18 +26,18 @@ export async function measureCombine(admin: Pool, store: WorkflowEventStore) {
       [instant(0), name, count, groups, width],
     );
   };
-  async function measure(name: string, q: CombineQuery, rejection?: RegExp) {
+  async function sample<T>(name: string, run: (db: WorkflowEventStore) => Promise<T>, rejection?: RegExp) {
     const elapsed = [];
     for (let i = 0; i < 2; i++) {
       const t = performance.now();
-      const read = store.combine(q);
+      const read = run(store);
       if (rejection) await assert.rejects(read, rejection);
-      else assert.equal((await read).rows.length, opens, name);
+      else await read;
       elapsed.push(Math.round(performance.now() - t));
     }
-    const { result, elapsed: last, plans } = await inspectCombine(store.readPool, q, rejection);
+    const { result, elapsed: last, plans } = await inspectCombineRead(store.readPool, run, rejection);
     elapsed.push(last);
-    if (result) assert.equal(result.rows.length, opens, name);
+
     const phases = plans.map(({ nodes, root, ms, columns }) => {
       for (const node of nodes) {
         assert.notEqual(node['Node Type'], 'Seq Scan', name);
@@ -56,7 +57,42 @@ export async function measureCombine(admin: Pool, store: WorkflowEventStore) {
       return { ms, hits: root['Shared Hit Blocks'], reads: root['Shared Read Blocks'] };
     });
     console.log('COMBINE_STUDY', JSON.stringify({ name, elapsed, phases, rss: process.memoryUsage().rss }));
+    return { result, batches: plans.filter((p) => p.columns.includes('matches')).length };
+  }
+  async function measure(name: string, q: CombineQuery, rejection?: RegExp) {
+    const { result } = await sample(name, (db) => db.combine(q), rejection);
+    if (result) assert.equal(result.rows.length, opens, name);
     return result?.rows ?? [];
+  }
+
+  async function measureDaily(name: string, q: CombineQuery, days: number, unmatched: number, actions?: number) {
+    const full = await sample(name, (db) => db.combine(q));
+    const inputs = rowCountInputs(q);
+    const counts = await sample('compare-' + days, (db) => db.compare(inputs, new AbortController().signal, () => {}));
+    assert.ok(full.batches > 0);
+    assert.equal(counts.batches, full.batches, 'All three counts must share one join per batch');
+    const rows = full.result!.rows;
+    assert.equal(rows.length, opens);
+    assert.equal(counts.result!.rows.length, days);
+    const perDay = opens / days;
+    for (let day = 0; day < days; day++) {
+      const bucketStart = midnight(day).replace('.000Z', '.000000Z');
+      // The joined table is newest first, the comparison is chronological.
+      const end = opens - day * perDay;
+      const slice = rows.slice(end - perDay, end);
+      assert.ok(slice.every((row) => row.bucketStart === bucketStart));
+      assert.equal(slice.filter((row) => !row.counts[1]).length, unmatched);
+      if (actions !== undefined)
+        assert.equal(
+          slice.reduce((n, row) => n + row.counts[1]!, 0),
+          actions,
+        );
+      assert.deepEqual(counts.result!.rows[day], {
+        bucketStart,
+        counts: [unmatched, perDay, perDay - unmatched].map(String),
+      });
+    }
+    return rows;
   }
 
   const source = (id: string): CombineQuery['sources'][number] => ({
@@ -118,15 +154,7 @@ export async function measureCombine(admin: Pool, store: WorkflowEventStore) {
     [instant(0)],
   );
   const byDay = { ...query(combineCandidateLimit), timeBucket: dayBucket };
-  const daily = await measure('day-' + combineCandidateLimit, byDay);
-  const days = new Map<string, number[]>();
-  for (const row of daily) {
-    const counts = days.get(row.bucketStart!) ?? [0, 0];
-    counts[row.counts[1] ? 1 : 0]++;
-    days.set(row.bucketStart!, counts);
-  }
-  assert.equal(days.size, 12);
-  for (const counts of days.values()) assert.deepEqual(counts, [5, 20]);
+  const daily = await measureDaily('day-' + combineCandidateLimit, byDay, 12, 5);
 
   // A full-range sort on long composite keys can spill despite fitting the
   // input budget. Every event has the same title, so results must be identical.
@@ -163,17 +191,7 @@ export async function measureCombine(admin: Pool, store: WorkflowEventStore) {
     to: midnight(30),
     sources: byDay.sources.map((s, i) => ({ ...s, selector: { kind: 'event', eventName: i ? 'action' : 'open' } })),
   };
-  const rows = await measure('month-daily', month);
-  for (let day = 0; day < 30; day++) {
-    const slice = rows.slice(day * 10, day * 10 + 10);
-    const expected = midnight(29 - day).replace('.000Z', '.000000Z');
-    assert.ok(slice.every((row) => row.bucketStart === expected));
-    assert.equal(slice.filter((row) => !row.counts[1]).length, 2);
-    assert.equal(
-      slice.reduce((n, row) => n + row.counts[1]!, 0),
-      3990,
-    );
-  }
+  await measureDaily('month-daily', month, 30, 2, 3990);
   const minutes = await measure('month-minutes', { ...month, timeBucket: { unit: 'minute', timeZone: 'UTC' } });
   // The first action is at 00:03:20, one minute bucket after the last open.
   assert.ok(minutes.every((r) => r.counts[1] === 0));

@@ -320,6 +320,8 @@ function WorkflowEventsExplorer({ open, onClose }: ModalProps) {
               ) : comparing ? (
                 <CombineQueriesPanel
                   controller={comparison}
+                  access={access}
+                  canCombine={!!canCombine}
                   saved={saved}
                   viewPicker={viewPicker}
                   available={capabilities && !!capabilities.canCompareQueries}

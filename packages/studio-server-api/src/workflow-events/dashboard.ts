@@ -38,6 +38,7 @@ import {
 } from '../../../studio-server-shared/workflow-events-presentation.js';
 import { combineColumns, noMatch } from '../../../studio-server-shared/workflow-events-combine.js';
 import { createHttpError } from '../utils/httpError.js';
+import { comparisonValues, usesCombinedRows } from '../workflow-event-comparison.js';
 import { analysisRepository } from './analytics-settings.js';
 import { getSavedCombineRepository } from './combine-settings.js';
 import { COMBINE_QUALIFIED } from './combine-release.js';
@@ -80,7 +81,7 @@ export function previewSelection(body: unknown): Selection {
 }
 
 async function combinations() {
-  return COMBINE_QUALIFIED ? (await getSavedCombineRepository().read()).value.queries : [];
+  return (await getSavedCombineRepository().read()).value.queries;
 }
 
 export async function dashboardCatalog(combineEnabled: boolean) {
@@ -90,7 +91,9 @@ export async function dashboardCatalog(combineEnabled: boolean) {
     analysisRepository.read(),
   ]);
   return [
-    ...queries.map(({ id, name }) => ({ kind: 'query', id, name })),
+    ...queries
+      .filter(({ definition }) => combineEnabled || !usesCombinedRows(definition))
+      .map(({ id, name }) => ({ kind: 'query', id, name })),
     ...combined.map(({ id, name }) => ({ kind: 'combine', id, name })),
     ...library.value.reports.map(({ id, name }) => ({ kind: 'report', id, name })),
   ];
@@ -116,6 +119,9 @@ function viewDetails(
 function projectChart(chart: EventChart): EventChart {
   if (!supportedChartValues(chart.points))
     return { ...chart, points: [], note: 'A value is outside the supported chart range.' };
+  // Comparisons already use opaque ordinal keys. Renumbering them by first
+  // appearance swaps colors when a denominator starts at zero.
+  if (chart.orderedSeries) return chart;
   const ids = new Map<string, string>();
   const points = chart.points.map(({ key, ...point }) => {
     if (!ids.has(key)) ids.set(key, String(ids.size));
@@ -172,6 +178,7 @@ export async function readDashboard(
   store: Pick<WorkflowEventStore, 'query' | 'analyze' | 'combine' | 'compare'>,
   signal: AbortSignal,
   verifyAvailable: () => void,
+  combineEnabled = COMBINE_QUALIFIED,
 ): Promise<EventViewResult> {
   const graph = type === 'eventChart';
   if (cursor && (graph || saved.kind !== 'query' || !period || !('from' in period)))
@@ -203,6 +210,7 @@ export async function readDashboard(
     return { ...base, table: { headers, cells, order, sortKeys } };
   }
   if (saved.kind === 'combine') {
+    if (!combineEnabled) throw createHttpError(400, 'Combine events is unavailable on this server.');
     const item = requireItem((await combinations()).find((r) => r.id === saved.id));
     const details = viewDetails(item, item.definition, period);
     const query = eventViewQuery({ ...item.definition, ...details.range }, timeZone);
@@ -230,8 +238,13 @@ export async function readDashboard(
     if (cursor) throw createHttpError(400, 'Invalid dashboard page.');
     const details = viewDetails(item, item.definition, period);
     const comparison = eventViewQuery({ ...item.definition, ...details.range }, timeZone);
-    const result = await store.compare(comparisonSources(comparison, queries), signal, verifyAvailable);
-    const warning = result.excluded ? comparisonExclusionWarning : undefined;
+    const raw = await store.compare(
+      await comparisonSources(comparison, queries, combineEnabled),
+      signal,
+      verifyAvailable,
+    );
+    const result = comparisonValues(raw, comparison);
+    const warning = raw.excluded ? comparisonExclusionWarning : undefined;
     const base = { ...details, warning };
     return graph
       ? { ...base, chart: projectChart(comparisonChart(result, comparison.timeBucket)) }

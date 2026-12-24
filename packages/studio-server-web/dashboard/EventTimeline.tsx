@@ -40,8 +40,8 @@ function SeriesLabel(props: MultiValueProps<TimelineSeries, true>) {
 
 export function EventTimeline({ chart, bucket }: { chart: EventChart; bucket: EventTimeBucket }) {
   const { series, rows, axis, compressed } = useMemo(
-    () => chartTimeline(chart.points, bucket, chart.orderedSeries),
-    [chart.points, bucket, chart.orderedSeries],
+    () => chartTimeline(chart.points, bucket, chart.orderedSeries, chart.emptyPeriods),
+    [chart.points, bucket, chart.orderedSeries, chart.emptyPeriods],
   );
   const [pick, setPick] = useState<{ visible: readonly WorkflowEventOption[] } | { hidden: string[] }>();
   const [columns, setColumns] = useEventChartPreference('columns', !!chart.orderedSeries);

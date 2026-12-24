@@ -1,8 +1,8 @@
+import type { ComparisonValues } from './workflow-events-comparison.js';
 import {
   WORKFLOW_EVENT_RUN_FIELD_LABELS,
   isWorkflowEventRange,
   type EventTimeBucket,
-  type EventComparisonResult,
   type WorkflowEventColumn,
   type WorkflowEventQuery,
   type WorkflowEventQueryResult,
@@ -216,15 +216,25 @@ export function combineTableOrder(query: CombineQuery) {
   return newestFirstOrder(time, !!query.timeBucket);
 }
 
-export const comparisonExclusionWarning = 'Some distinct values were missing or invalid and were excluded.';
+export const comparisonExclusionWarning =
+  'Some distinct values or match keys were missing or invalid and were excluded.';
 
-export function comparisonTable(result: EventComparisonResult, timeBucket?: EventTimeBucket): EventTableData {
+export function comparisonTable(result: ComparisonValues, timeBucket?: EventTimeBucket): EventTableData {
   const bucket = timeBucketColumn(timeBucket);
+  const sortKeys = bucketSortKeys(timeBucket, result.rows);
+  const cells = result.rows.map(({ bucketStart, counts }, row) => [
+    ...(bucket ? [bucket.format(bucketStart!)] : []),
+    ...counts.map((value, i) => {
+      if (value !== null) return value;
+      (sortKeys[i + Number(!!bucket)] ??= {})[row] = null;
+      return '';
+    }),
+  ]);
   return {
     headers: [...(bucket ? [bucket.label] : []), ...result.labels],
-    cells: result.rows.map(({ bucketStart, counts }) => [...(bucket ? [bucket.format(bucketStart!)] : []), ...counts]),
+    cells,
     order: bucket ? { column: 0, direction: 'ascending' } : undefined,
-    sortKeys: bucketSortKeys(timeBucket, result.rows),
+    sortKeys,
   };
 }
 

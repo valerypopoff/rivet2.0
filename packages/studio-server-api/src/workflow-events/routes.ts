@@ -44,20 +44,23 @@ export function createWorkflowEventsRouter(readStore = getWorkflowEventStore, co
       Promise.resolve()
         .then(async () => {
           const combine = req.body?.mode === 'combine';
-          if (!combineEnabled && (combine || (operation === 'dashboard' && req.body?.saved?.kind === 'combine')))
-            throw createHttpError(400, 'Combine events is unavailable on this server.');
+          if (!combineEnabled && combine) throw createHttpError(400, 'Combine events is unavailable on this server.');
           const store = readStore();
           const verifyAvailable = () => {
             if (readStore() !== store) throw createHttpError(503, 'Workflow event storage changed.');
           };
           if (operation === 'dashboard')
-            return readDashboard(previewSelection(req.body), store, controller.signal, verifyAvailable);
+            return readDashboard(previewSelection(req.body), store, controller.signal, verifyAvailable, combineEnabled);
           if (operation === 'query' && req.body?.mode === 'analytics')
             return store.analyze(req.body, controller.signal, verifyAvailable);
           if (operation === 'query' && req.body?.mode === 'compare') {
             const comparison = parseComparison(req.body);
             const { queries } = await readSavedWorkflowEventQueries();
-            return store.compare(comparisonSources(comparison, queries), controller.signal, verifyAvailable);
+            return store.compare(
+              await comparisonSources(comparison, queries, combineEnabled),
+              controller.signal,
+              verifyAvailable,
+            );
           }
           if (combine) {
             return operation === 'query'

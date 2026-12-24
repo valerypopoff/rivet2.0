@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
+import { authenticateIfNeeded, mockHostedEditorBootstrap } from './helpers/hostedEditorObserve';
 import { seedHostedEditorProject } from './helpers/hostedEditorStorage';
 
 test('Workflow events offers independent graph and table components with live preview', async ({ page }) => {
@@ -63,6 +63,7 @@ test('Workflow events offers independent graph and table components with live pr
     });
   });
   await page.goto('/?editor', { waitUntil: 'domcontentloaded' });
+  await authenticateIfNeeded(page);
   await page.locator('[data-uigraphid="app"]').click();
   const palette = page.locator('.ui-graph-builder-palette');
   const preview = page.locator('.ui-graph-builder-preview');

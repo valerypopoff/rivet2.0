@@ -266,14 +266,25 @@ export type SavedWorkflowEventQuery = SavedQueryEntry<{
   fieldTypes: TypedField[];
 }>;
 
-// A comparison always reads the current saved summaries, never copies of their filters.
+// A comparison always reads the current saved queries, never copies of their filters.
 export const maxComparisonSeries = 6;
+export const comparisonRows = ['all', 'only', 'matched'] as const;
+export type ComparisonRows = (typeof comparisonRows)[number];
+export const calculationOperators = ['percentage', 'divide', 'subtract', 'add', 'multiply'] as const;
+export type ComparisonCalculation = {
+  label: string;
+  operator: (typeof calculationOperators)[number];
+  left: number;
+  right: number;
+};
 export type EventComparison = {
   mode: 'compare';
   from: string;
   to: string;
   timeBucket?: EventTimeBucket;
-  series: { queryId: string; label?: string }[];
+  series: { queryId: string; label?: string; rows?: ComparisonRows }[];
+  calculations?: ComparisonCalculation[];
+  includeSources?: boolean;
 };
 export type EventComparisonResult = {
   labels: string[];
@@ -287,29 +298,6 @@ export function isComparisonSource(
   definition: SavedEventDefinition,
 ): definition is SavedWorkflowEventQuery['definition'] & { query: { mode: 'summary'; groupBy?: [] } } {
   return 'query' in definition && definition.query.mode === 'summary' && !definition.query.groupBy?.length;
-}
-
-/** Use the same eligibility and effective names for editing, saving and execution. */
-export function resolveComparisonSeries(
-  series: EventComparison['series'],
-  queries: SavedQueryEntry[],
-  owner = 'Combine queries',
-) {
-  const sources: { label: string; definition: SavedWorkflowEventQuery['definition'] }[] = [];
-  const labels = new Set<string>();
-  if (new Set(series.map((s) => s.queryId)).size !== series.length)
-    return `${owner} needs a different saved summary for each series.`;
-  for (const { queryId, label } of series) {
-    const source = queries.find((q) => q.id === queryId);
-    if (!source) return `${owner} references a missing summary. Remove or replace that source first.`;
-    if (!isComparisonSource(source.definition))
-      return `${owner} requires “${source.name}” to remain a Summary without grouping.`;
-    const name = label?.trim() || source.name;
-    if (labels.has(name.toLowerCase())) return `Use unique series names in ${owner}.`;
-    labels.add(name.toLowerCase());
-    sources.push({ label: name, definition: source.definition });
-  }
-  return sources;
 }
 
 export function outcomeFilter(filter: WorkflowEventFilter | undefined): boolean {

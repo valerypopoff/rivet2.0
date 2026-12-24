@@ -2965,7 +2965,8 @@ test(
       'app-settings/workflow-event-variables',
       'app-settings/workflow-event-queries',
     );
-    await open(page);
+    // The initial browse holds the single database reader even if changing tabs aborts the browser request.
+    await Promise.all([page.waitForResponse('**/api/workflow-events/query'), open(page)]);
     const variables = page.getByRole('button', { name: 'Variables', exact: true });
     await variables.click();
     const name = page.getByLabel('Variable name');
@@ -3048,8 +3049,10 @@ test('value operators follow the distinct field type and preserve literal commas
   await expect(page.getByRole('cell', { name: '1', exact: true })).toBeVisible();
 });
 
-test('a comparison draft can recover from a duplicate name and a deleted source', async ({ page }) => {
-  const savedQueries = ['All', 'Purchases', 'Visits'].map(
+test('a comparison draft keeps its operands when repairing a deleted source or removing an unused one', async ({
+  page,
+}) => {
+  const savedQueries = ['All', 'Purchases', 'Visits', 'Returns'].map(
     (name, i): SavedQueryEntry => ({
       id: `12345678-1234-4234-8234-123456789ab${i}`,
       name,
@@ -3067,7 +3070,7 @@ test('a comparison draft can recover from a duplicate name and a deleted source'
   await chooseEventOption(page, 'Saved queries', 'Purchases');
   const compare = page.getByRole('button', { name: 'Combine queries', exact: true });
   await compare.click();
-  await chooseEventOption(page, 'Saved summary 2', 'All');
+  await chooseEventOption(page, 'Source query 2', 'All');
   const alias = page.getByLabel('Display name 2');
   const run = page.getByRole('button', { name: 'Run query' });
   await alias.fill(' purchases ');
@@ -3080,7 +3083,7 @@ test('a comparison draft can recover from a duplicate name and a deleted source'
   await page.getByRole('button', { name: 'Delete saved query' }).click();
   await expect(eventSelectControl(page, 'Saved queries')).toContainText('Unsaved query');
   await compare.click();
-  await expect(eventSelectControl(page, 'Saved summary 1')).toContainText('Purchases');
+  await expect(eventSelectControl(page, 'Source query 1')).toContainText('Purchases');
   await expect(alias).toHaveValue('Total');
   await page.getByLabel('Query name', { exact: true }).fill('Comparison');
   const actions = [
@@ -3089,12 +3092,23 @@ test('a comparison draft can recover from a duplicate name and a deleted source'
     page.getByRole('button', { name: 'Download CSV' }),
   ];
   for (const action of actions) await expect(action).toBeDisabled();
-  await chooseEventOption(page, 'Saved summary 2', 'Visits');
+  await chooseEventOption(page, 'Source query 2', 'Visits');
   for (const action of actions) await expect(action).toBeEnabled();
+
+  await page.getByRole('button', { name: '+ Add query', exact: true }).click();
+  await chooseEventOption(page, 'Source query 3', 'Returns');
+  await page.getByRole('button', { name: '+ Add calculation' }).click();
+  await page.getByLabel('Calculation name 1').fill('Return rate');
+  await chooseEventOption(page, 'Left input 1', 'Returns');
+  await expect(page.getByRole('button', { name: 'Remove query 3' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Remove query 1' }).click();
+  await expect(eventSelectControl(page, 'Left input 1')).toContainText('Returns');
+  await expect(eventSelectControl(page, 'Right input 1')).toContainText('Total');
+  await expect(run).toBeEnabled();
 });
 
 test(
-  'Combine queries compares all and first-time players over the same days in the explorer, CSV and dashboards',
+  'Combine queries aligns saved summaries and restores grouped bars, line selection and unsplit totals',
   { tag: '@managed-workflow-events' },
   async ({ page }) => {
     await setupManaged(
@@ -3122,12 +3136,12 @@ test(
     await chooseLast(page, 1, 'weeks');
     await saveEventQuery(page, 'First visits');
     await page.getByRole('button', { name: 'Combine queries', exact: true }).click();
-    await expect(eventSelectControl(page, 'Saved summary 1')).toContainText('First visits');
+    await expect(eventSelectControl(page, 'Source query 1')).toContainText('First visits');
     await expect(page.getByLabel('Period length')).toHaveValue('1');
     await expect(eventSelectControl(page, 'Period unit')).toHaveText('week');
     const run = page.getByRole('button', { name: 'Run query', exact: true });
     await expect(run).toBeDisabled();
-    await chooseEventOption(page, 'Saved summary 2', 'Unique players');
+    await chooseEventOption(page, 'Source query 2', 'Unique players');
     await page.getByLabel('Display name 1').fill('New');
     await page.getByRole('button', { name: 'Exact dates' }).click();
     await page.getByLabel('From (UTC)').fill('2026-12-02T00:00');
@@ -3171,7 +3185,7 @@ test(
     const table = await dashboardPreview(page, 'Daily audience', 'query', 'eventTable', 'UTC');
     expect(table).toMatchObject({ description: 'New and total players', table: { headers, cells } });
 
-    // CSV uses the draft. The chart keeps its last run until refreshed.
+    // Reverting a split clears the stale warning. A renamed series should become visible.
     const warning = page.getByText('Showing the previous result.', { exact: false });
     await chooseEventOption(page, 'Split by time', 'No split');
     await expect(warning).toBeVisible();
@@ -3179,9 +3193,6 @@ test(
     await expect(warning).toHaveCount(0);
     await chart.getByRole('button', { name: 'Remove Unique players' }).click();
     await page.getByLabel('Display name 2').fill('Total');
-    const download = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download CSV' }).click();
-    expect(await csvRows(await download)).toEqual([['Day (UTC)', 'New', 'Total'], ...cells]);
     await expect(warning).toBeVisible();
     await run.click();
     await expect(chart.getByRole('button', { name: 'Remove Total' })).toBeVisible();
@@ -3190,7 +3201,7 @@ test(
 
     // Unsplit totals must recompute distinct values across the entire range.
     await page.getByRole('button', { name: '+ Add query', exact: true }).click();
-    await chooseEventOption(page, 'Saved summary 3', 'Play events');
+    await chooseEventOption(page, 'Source query 3', 'Play events');
     await chooseEventOption(page, 'Split by time', 'No split');
     await run.click();
     await expect(page.getByRole('cell')).toHaveText(['3', '4', '6']);
@@ -3258,6 +3269,67 @@ test(
     await expect(menu.getByText(/^(Users by workflow|Updated query)$/)).toHaveCount(0);
     await page.getByRole('combobox', { name: 'Saved queries', exact: true }).press('Escape');
     await expect(page.getByLabel('Event name', { exact: true })).toHaveValue('workflow_step');
+  },
+);
+
+test(
+  'Combine queries calculates the daily share of unmatched threads from a single saved join',
+  { tag: '@managed-workflow-events' },
+  async ({ page }) => {
+    await setupManaged(
+      page,
+      'workflow-events/capabilities',
+      'workflow-events/query',
+      'app-settings/workflow-event-queries',
+      'app-settings/workflow-event-combinations',
+    );
+    await page.addInitScript(() => localStorage.setItem('rivet.workflow-events.timeZone', 'UTC'));
+    await open(page);
+    await page.getByRole('button', { name: 'Combine queries', exact: true }).click();
+    await chooseEventOption(page, 'Source query 1', 'Thread activity · Pregen only');
+    await chooseEventOption(page, 'Source query 2', 'Thread activity · All rows');
+    await page.getByRole('button', { name: '+ Add calculation' }).click();
+    await page.getByLabel('Calculation name 1').fill('Unmatched');
+    await page.getByRole('button', { name: 'Exact dates' }).click();
+    await page.getByLabel('From (UTC)').fill('2026-12-01T00:00');
+    await page.getByLabel('To (exclusive, UTC)').fill('2026-12-05T00:00');
+    await saveEventQuery(page, 'Daily unmatched');
+    await open(page);
+    await chooseEventOption(page, 'Saved queries', 'Daily unmatched');
+    await expect(page.getByLabel('Calculation name 1')).toHaveValue('Unmatched');
+    await submitQuery(page);
+    const cells = [
+      ['2026-12-01', '50'],
+      ['2026-12-02', '100'],
+      ['2026-12-03', ''],
+      ['2026-12-04', '0'],
+    ];
+    await expect(page.getByRole('cell')).toHaveText(cells.flat());
+    await page.getByRole('button', { name: 'Chart', exact: true }).click();
+    const chartRegion = page.getByRole('region', { name: 'Result chart' });
+    await expect(chartRegion.locator('.chart-value-label')).toHaveText(['50', '100', '0']);
+    await expect(chartRegion.getByText('2026-12-03', { exact: true })).toBeVisible();
+    const headers = ['Day (UTC)', 'Unmatched (%)'];
+    // Export a changed formula without replacing the displayed percentage.
+    await chooseEventOption(page, 'Operation 1', '÷ Divide by');
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download CSV' }).click();
+    expect(await csvRows(await download)).toEqual([
+      ['Day (UTC)', 'Unmatched'],
+      ...cells.map(([date, count]) => [date, count === '' ? '' : String(Number(count) / 100)]),
+    ]);
+    await expect(page.getByRole('columnheader')).toHaveText(headers);
+    expect((await dashboardPreview(page, 'Daily unmatched', 'query', 'eventTable', 'UTC')).table).toMatchObject({
+      headers,
+      cells,
+    });
+    const { chart } = await dashboardPreview(page, 'Daily unmatched', 'query', 'eventChart', 'UTC');
+    expect(chart.points.map((p: { value: number }) => p.value)).toEqual([50, 100, 0]);
+    expect(chart.emptyPeriods).toEqual([expect.stringMatching(/^2026-12-03/)]);
+    await chooseEventOption(page, 'Operation 1', '% of');
+    await chooseEventOption(page, 'Split by time', 'No split');
+    await submitQuery(page);
+    await expect(page.getByRole('cell')).toHaveText(['25']);
   },
 );
 

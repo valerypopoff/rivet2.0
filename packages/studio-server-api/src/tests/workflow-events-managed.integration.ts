@@ -99,7 +99,7 @@ const range = () => ({
   mode: 'events' as const,
 });
 
-async function verifyVariableSaveConflicts(baseUrl: string, backend: PostgresAppSettingsBackend) {
+async function verifySavedQueryConflicts(baseUrl: string, backend: PostgresAppSettingsBackend) {
   const save = async (kind: string, body: unknown) => {
     const url = baseUrl + '/api/app-settings/workflow-event-' + kind;
     const current = await fetch(url);
@@ -113,11 +113,6 @@ async function verifyVariableSaveConflicts(baseUrl: string, backend: PostgresApp
     await response.arrayBuffer();
     return response.status;
   };
-  const id = randomUUID();
-  const variables = [{ id, name: 'Players', value: ['001'] }];
-  const filter = { field: { kind: 'data', path: ['id'] }, operator: 'in', value: { variableId: id, type: 'string' } };
-  const definition = { query: { ...range(), filter }, source: '', projectId: '', columns: ['time'], fieldTypes: [] };
-  const queries = [{ id: randomUUID(), name: 'Visits', definition }];
   // Commit a second replica's edit after validation but just before the first replica's write.
   const write = backend.write.bind(backend);
   async function interleave(kind: string, value: object) {
@@ -132,18 +127,58 @@ async function verifyVariableSaveConflicts(baseUrl: string, backend: PostgresApp
       { times: 1 },
     );
   }
-  assert.equal(await save('variables', { variables }), 200);
-  await interleave('variables', { variables: [] });
-  assert.equal(
-    await save('queries', { queries }),
-    409,
-    'A concurrent deletion must prevent saving a dangling reference',
-  );
-  assert.equal(await save('variables', { variables }), 200);
-  await interleave('queries', { queries });
-  assert.equal(await save('variables', { variables: [] }), 409, 'A concurrent reference must prevent deletion');
-  assert.equal(await save('queries', { queries: [] }), 200);
+  async function checkDependency(kind: string, source: object, empty: object, definition: object) {
+    const dependent = { queries: [{ id: randomUUID(), name: 'Dependent', definition }] };
+    assert.equal(await save(kind, source), 200);
+    await interleave(kind, empty);
+    assert.equal(await save('queries', dependent), 409, 'A concurrent deletion must prevent a dangling reference');
+    assert.equal(await save(kind, source), 200);
+    await interleave('queries', dependent);
+    assert.equal(await save(kind, empty), 409, 'A concurrent reference must prevent deletion');
+    assert.equal(await save(kind, empty), 400, 'A referenced source cannot be deleted');
+    assert.equal(await save('queries', { queries: [] }), 200);
+  }
+
+  const id = randomUUID();
+  const variables = [{ id, name: 'Players', value: ['001'] }];
+  const filter = { field: { kind: 'data', path: ['id'] }, operator: 'in', value: { variableId: id, type: 'string' } };
+  const definition = { query: { ...range(), filter }, source: '', projectId: '', columns: ['time'], fieldTypes: [] };
+  await checkDependency('variables', { variables }, { variables: [] }, definition);
   assert.equal(await save('variables', { variables: [] }), 200);
+
+  // Keep this saved join for the browser test. Its own dates and split must be
+  // overridden by the comparison, including when the user chooses no split.
+  const queryId = randomUUID();
+  const join = {
+    ...range(),
+    mode: 'combine',
+    match: 'fields',
+    timeBucket: { unit: 'hour', timeZone: 'UTC' },
+    sources: ['preGenerationStart', 'generationStart'].map((eventName, i) => ({
+      id: eventName,
+      label: i ? 'Gen' : 'Pregen',
+      selector: { kind: 'event', eventName },
+      pick: 'first',
+      required: i === 0,
+      keys: [{ kind: 'data', path: ['thread', 'id'] }],
+      fields: [],
+    })),
+    columns: [{ alias: 'preGenerationStart', label: 'Time', field: { kind: 'time' } }],
+  };
+  await checkDependency(
+    'combinations',
+    { queries: [{ id: queryId, name: 'Thread activity', definition: join }] },
+    { queries: [] },
+    {
+      ...range(),
+      mode: 'compare',
+      series: [
+        { queryId, rows: 'only' },
+        { queryId, rows: 'all' },
+      ],
+      calculations: [{ label: 'Share', operator: 'percentage', left: 0, right: 1 }],
+    },
+  );
 }
 
 function fixture(eventName?: string) {
@@ -350,7 +385,7 @@ try {
   // Playwright pools connections across scenarios. Let the harness close them at
   // teardown so a new request cannot race the server's idle socket timer.
   http = await listenTestServer(createServer({ keepAliveTimeout: 0 }, app));
-  await verifyVariableSaveConflicts(http.baseUrl, settingsBackend);
+  await verifySavedQueryConflicts(http.baseUrl, settingsBackend);
   const { project, id } = fixture();
   const processor = new GraphProcessor(project, id, createBuiltInRegistry());
   const sink = createEditorWorkflowEventSink(new URL(http.baseUrl), headers);
@@ -660,6 +695,13 @@ try {
       SELECT gen_random_uuid(),statement_timestamp()-interval '5 minutes'+s*interval '1 second','continuation',gen_random_uuid()::text,'published-endpoint','game','game','{}',
         jsonb_build_object('story',jsonb_build_object('id','A'),'thread',jsonb_build_object('id',id,'currentScene',scene))
       FROM (VALUES (1,0,1),(1,10,3),(1,30,2),(2,3,1),(2,63,5)) turns(id,s,scene)`);
+    // One player opens several threads. Repeat both kinds of event and include a next-day and an unrelated generation.
+    await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
+      SELECT gen_random_uuid(), '2026-12-01 09:00Z'::timestamptz + d*interval '24 hours', event,
+        gen_random_uuid()::text,'published-endpoint','game','game','{}',jsonb_build_object('thread',jsonb_build_object('id',id,'userId','one'))
+      FROM (VALUES (0,'a','preGenerationStart'),(0,'a','preGenerationStart'),(0,'b','preGenerationStart'),
+        (0,'a','generationStart'),(0,'a','generationStart'),(0,'unrelated','generationStart'),
+        (1,'b','generationStart'),(1,'c','preGenerationStart'),(3,'d','preGenerationStart'),(3,'d','generationStart')) events(d,id,event)`);
     // 25,261 candidates across two hours. Leave order 31 unmatched in the newer hour.
     await admin.query(`INSERT INTO workflow_events(event_id,recorded_at,event_name,operation_id,source,project_id,root_project_id,metadata,payload)
       SELECT gen_random_uuid(),date_trunc('minute',statement_timestamp())-interval '5 minutes'+n*interval '1 microsecond'
