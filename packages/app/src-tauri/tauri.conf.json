@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Rivet 2",
-  "version": "2.47.0",
+  "version": "2.47.1",
   "mainBinaryName": "Rivet 2",
   "identifier": "com.valerypopoff.rivet2",
   "build": {

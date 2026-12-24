@@ -1692,6 +1692,10 @@ can recognize the node without gaining access to event storage.
 For web app changes, check where the renderer runs. A fix to shared Core
 styles can affect the Node host and Desktop preview without affecting the
 execution sidecar. Workflow events dashboard controls ship with Studio Server.
+For shared editor fixes, check both Desktop and the hosted editor. For example,
+the [recording edit guard](studio-server/recording-browser.md) also applies
+when a Desktop user loads a recording over a local project. That fix warrants
+a Desktop patch even when the same release adds new Studio Server features.
 
 | Release track | What to update and verify |
 | --- | --- |
